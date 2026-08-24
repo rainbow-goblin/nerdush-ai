@@ -56,3 +56,26 @@ def test_conversation_lock_serializes_stateful_work_only() -> None:
         assert second_entered.is_set()
 
     asyncio.run(exercise())
+
+
+def test_forward_buffer_flushes_in_order_without_request_tracking() -> None:
+    runtime = TelegramRuntime()
+    conversation_id = "telegram:1:0:2"
+
+    assert runtime.active_requests(conversation_id) == ()
+    assert runtime.add_pending_forward(conversation_id, "forward-1") == 1
+    assert runtime.add_pending_forward(conversation_id, "forward-2") == 2
+
+    items = runtime.take_pending_forwards(conversation_id)
+    assert [item.text for item in items] == ["forward-1", "forward-2"]
+    assert runtime.take_pending_forwards(conversation_id) == ()
+
+
+def test_stale_forward_buffer_is_expired() -> None:
+    runtime = TelegramRuntime()
+    conversation_id = "telegram:1:0:2"
+    runtime.add_pending_forward(conversation_id, "old")
+    runtime._pending_forwards[conversation_id][0].received_at = 0
+
+    assert runtime.expire_pending_forwards() == 1
+    assert runtime.take_pending_forwards(conversation_id) == ()
