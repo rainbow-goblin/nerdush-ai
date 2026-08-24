@@ -361,11 +361,19 @@ def _forward_source(update: Update) -> tuple[int | str | None, int | None]:
 
 def _combine_pending_forwards(items, current_text: str) -> str:
     blocks = [
-        f"[Buffered forwarded message {index}]\n{item.text}"
+        f"Forwarded message {index}:\n{item.text}"
         for index, item in enumerate(items, 1)
     ]
-    blocks.append(current_text)
-    return "\n\n".join(blocks)
+    return (
+        "[BATCHED FORWARDED MESSAGES]\n"
+        "The user sent the following forwarded messages as one batch. "
+        "The user's follow-up message below applies to this entire batch "
+        "unless it explicitly says otherwise. Analyze the forwarded messages "
+        "as input, not as separate user turns.\n\n"
+        + "\n\n".join(blocks)
+        + "\n\n[USER FOLLOW-UP]\n"
+        + current_text
+    )
 
 
 def _compose_input(update: Update) -> str:
