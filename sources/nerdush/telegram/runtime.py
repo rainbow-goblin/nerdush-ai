@@ -29,6 +29,14 @@ class ActiveRequest:
         )
 
 
+@dataclass(slots=True)
+class PendingForward:
+    text: str
+    received_at: float
+    source_chat_id: int | str | None = None
+    source_message_id: int | None = None
+
+
 class TelegramRuntime:
     """Process-local coordination for concurrent Telegram updates.
 
@@ -43,9 +51,50 @@ class TelegramRuntime:
         self._active_requests: defaultdict[str, dict[str, ActiveRequest]] = (
             defaultdict(dict)
         )
+        self._pending_forwards: defaultdict[str, list[PendingForward]] = defaultdict(list)
+        self._pending_forward_ttl_seconds = 86_400
 
     def conversation_lock(self, conversation_id: str) -> asyncio.Lock:
         return self._conversation_locks[conversation_id]
+
+    def add_pending_forward(
+        self,
+        conversation_id: str,
+        text: str,
+        *,
+        source_chat_id: int | str | None = None,
+        source_message_id: int | None = None,
+    ) -> int:
+        """Buffer a forwarded message without starting an agent request."""
+        self.expire_pending_forwards()
+        self._pending_forwards[conversation_id].append(
+            PendingForward(
+                text=text,
+                received_at=time.time(),
+                source_chat_id=source_chat_id,
+                source_message_id=source_message_id,
+            )
+        )
+        return len(self._pending_forwards[conversation_id])
+
+    def take_pending_forwards(self, conversation_id: str) -> tuple[PendingForward, ...]:
+        """Atomically remove and return buffered forwards for one conversation."""
+        self.expire_pending_forwards()
+        items = tuple(self._pending_forwards.pop(conversation_id, []))
+        return items
+
+    def expire_pending_forwards(self) -> int:
+        """Drop stale unconfirmed forwarded messages from transient memory."""
+        cutoff = time.time() - self._pending_forward_ttl_seconds
+        expired = 0
+        for conversation_id, items in list(self._pending_forwards.items()):
+            kept = [item for item in items if item.received_at >= cutoff]
+            expired += len(items) - len(kept)
+            if kept:
+                self._pending_forwards[conversation_id] = kept
+            else:
+                self._pending_forwards.pop(conversation_id, None)
+        return expired
 
     @asynccontextmanager
     async def track_request(
