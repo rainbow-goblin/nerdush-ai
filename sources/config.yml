@@ -6,7 +6,7 @@ telegram:
   - 641423805
   - 5922733167
   allowed_chat_ids:
-  - -1002297313639
+  - -1003690235201
   reply_chunk_size: 4000
   reply_timeout_seconds: 30
   reply_soft_limit_chars: 1400
