@@ -390,8 +390,8 @@ agent:
       - fireworks_deepseek_v4_flash_thinking
       max_input_tokens: 28000
       temperature: 0.0
-      summary_max_tokens: 6144
-      summary_retry_max_tokens: 12288
+      summary_max_tokens: 16384
+      summary_retry_max_tokens: 32768
       log_profile: session-passport-summary
       index_namespace: session-passports
       key_namespace: session-passport
