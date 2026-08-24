@@ -1,0 +1,9 @@
+.project
+.pydevproject
+__pycache__/
+ai/__pycache__/
+handlers/__pycache__/
+redis_store/__pycache__/
+sysexec/__pycache__/
+utils/__pycache__/
+/sources.zip

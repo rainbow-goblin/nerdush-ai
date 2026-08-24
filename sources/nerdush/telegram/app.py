@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+import logging
+import time
+
+import httpx
+
+from telegram.ext import Application, CommandHandler, MessageHandler, filters
+
+from nerdush.bootstrap import Container
+
+from .access import AuthorizedMessageFilter
+from .handlers import (
+    end_command,
+    handle_message,
+    hello_command,
+    live_crit_command,
+    live_downtime_command,
+    live_discovery_command,
+    live_host_command,
+    live_problems_command,
+    live_recent_command,
+    live_summary_command,
+    new_command,
+    profile_command,
+    resume_command,
+    resolved_command,
+    sessions_command,
+    set_commands,
+    start_command,
+    status_command,
+    tools_command,
+)
+from .runtime import TelegramRuntime
+
+logger = logging.getLogger(__name__)
+
+
+def build_telegram_application(container: Container) -> Application:
+    authorized = AuthorizedMessageFilter(
+        container.settings.telegram.allowed_user_ids,
+        container.settings.telegram.allowed_chat_ids,
+    )
+
+    async def post_init(application: Application) -> None:
+        await container.redis.ping()
+        await container.agent.initialize()
+        await container.conversation_segments.ensure_index()
+        if not container.settings.session_lifecycle.retention_cleanup_enabled:
+            # Remove legacy TTLs before the first scheduled janitor run so old
+            # conversations cannot expire during the preservation rollout.
+            await container.sessions.run_janitor()
+        await set_commands(application)
+        chat_warmup = container.settings.llm.chat_warmup
+        if chat_warmup.enabled:
+            if application.job_queue is None:
+                raise RuntimeError(
+                    "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
+                )
+            application.job_queue.run_repeating(
+                chat_warmup_job,
+                interval=chat_warmup.interval_seconds,
+                first=chat_warmup.first_run_seconds,
+                name="ollama-chat-warmup",
+            )
+            logger.info(
+                "Ollama chat warmup scheduled model=%s interval_seconds=%s "
+                "first_run_seconds=%s",
+                chat_warmup.model,
+                chat_warmup.interval_seconds,
+                chat_warmup.first_run_seconds,
+            )
+
+        warmup = container.settings.llm.embedding_warmup
+        if warmup.enabled:
+            if application.job_queue is None:
+                raise RuntimeError(
+                    "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
+                )
+            application.job_queue.run_repeating(
+                embedding_warmup_job,
+                interval=warmup.interval_seconds,
+                first=warmup.first_run_seconds,
+                name="embedding-warmup",
+            )
+            logger.info(
+                "Embedding warmup scheduled route=%s interval_seconds=%s "
+                "first_run_seconds=%s",
+                warmup.route,
+                warmup.interval_seconds,
+                warmup.first_run_seconds,
+            )
+
+        lifecycle = container.settings.session_lifecycle
+        if lifecycle.janitor_enabled:
+            if application.job_queue is None:
+                raise RuntimeError(
+                    "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
+                )
+            application.job_queue.run_repeating(
+                session_janitor_job,
+                interval=lifecycle.janitor_interval_seconds,
+                first=lifecycle.janitor_first_run_seconds,
+                name="session-janitor",
+            )
+            logger.info(
+                "Session janitor scheduled interval_seconds=%s first_run_seconds=%s",
+                lifecycle.janitor_interval_seconds,
+                lifecycle.janitor_first_run_seconds,
+            )
+
+    async def post_shutdown(application: Application) -> None:
+        await container.redis.close()
+
+    async def error_handler(update: object, context) -> None:
+        logger.error("Unhandled Telegram update error", exc_info=context.error)
+
+    async def chat_warmup_job(context) -> None:
+        warmup = container.settings.llm.chat_warmup
+        started = time.perf_counter()
+        try:
+            model = container.models.model(warmup.model)
+            connection = container.models.connection(model.connections[0])
+            base_url = str(connection.base_url).rstrip("/")
+            timeout = httpx.Timeout(15.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"{base_url}/api/generate",
+                    json={
+                        "model": model.model,
+                        "prompt": "",
+                        "stream": False,
+                        "keep_alive": warmup.keep_alive,
+                        "options": {"num_ctx": warmup.context_length},
+                    },
+                )
+                response.raise_for_status()
+            logger.info(
+                "OLLAMA_CHAT_WARMUP status=ok model=%s context_length=%d "
+                "keep_alive=%s duration_ms=%d",
+                model.model,
+                warmup.context_length,
+                warmup.keep_alive,
+                round((time.perf_counter() - started) * 1000),
+            )
+        except Exception as exc:
+            logger.warning(
+                "OLLAMA_CHAT_WARMUP status=error model=%s duration_ms=%d "
+                "error_type=%s error=%s",
+                warmup.model,
+                round((time.perf_counter() - started) * 1000),
+                type(exc).__name__,
+                str(exc),
+            )
+
+    async def embedding_warmup_job(context) -> None:
+        warmup = container.settings.llm.embedding_warmup
+        started = time.perf_counter()
+        try:
+            result = await container.embeddings.embed_query_result(
+                warmup.text,
+                route_name=warmup.route,
+            )
+            logger.info(
+                "EMBEDDING_WARMUP status=ok route=%s model=%s duration_ms=%d",
+                warmup.route,
+                result.descriptor.model,
+                round((time.perf_counter() - started) * 1000),
+            )
+        except Exception as exc:
+            logger.warning(
+                "EMBEDDING_WARMUP status=error route=%s duration_ms=%d "
+                "error_type=%s error=%s",
+                warmup.route,
+                round((time.perf_counter() - started) * 1000),
+                type(exc).__name__,
+                str(exc),
+            )
+
+    async def session_janitor_job(context) -> None:
+        try:
+            inactivity = await container.segment_manager.close_inactive_sessions()
+            stats = await container.sessions.run_janitor()
+            stats.update(inactivity)
+            if stats["lock_acquired"]:
+                logger.info("Session janitor completed stats=%s", stats)
+            else:
+                logger.info("Session janitor skipped: lock is held by another instance")
+        except Exception:
+            logger.exception("Session janitor failed")
+
+    application = (
+        Application.builder()
+        .token(container.settings.bot_token.get_secret_value())
+        .concurrent_updates(container.settings.telegram.concurrent_updates)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+    application.bot_data["container"] = container
+    application.bot_data["telegram_runtime"] = TelegramRuntime()
+
+    application.add_handler(
+        CommandHandler(("system_health", "hello"), hello_command, filters=authorized)
+    )
+    application.add_handler(CommandHandler("start", start_command, filters=authorized))
+    application.add_handler(
+        CommandHandler(("chat_new", "new"), new_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(("chat_end", "end"), end_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(("chat_status", "status"), status_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(("chat_list", "sessions"), sessions_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(("chat_resume", "resume"), resume_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("live_summary", live_summary_command, filters=authorized)
+    )
+    application.add_handler(CommandHandler("live_crit", live_crit_command, filters=authorized))
+    application.add_handler(
+        CommandHandler("live_problems", live_problems_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("live_recent", live_recent_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("live_downtime", live_downtime_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("live_host", live_host_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("live_discovery", live_discovery_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(("system_tools", "tools"), tools_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("system_profile", profile_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(
+            ("incident_resolved", "resolved"),
+            resolved_command,
+            filters=authorized,
+        )
+    )
+    application.add_handler(
+        MessageHandler(
+            authorized
+            & ~filters.COMMAND
+            & (filters.TEXT | filters.PHOTO | filters.Document.ALL),
+            handle_message,
+        )
+    )
+    application.add_error_handler(error_handler)
+    return application

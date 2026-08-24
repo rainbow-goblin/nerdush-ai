@@ -1,0 +1,16 @@
+python-telegram-bot[ext]
+PyYAML
+redis[hiredis]
+google-genai
+pydantic
+langchain
+langgraph
+langchain-openai
+langchain-google-genai
+langchain-fireworks
+langchain-ollama
+langgraph-checkpoint-redis
+numpy
+yappi
+ansible
+ansible-runner

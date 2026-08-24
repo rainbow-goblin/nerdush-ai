@@ -1,0 +1,638 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, RetryAfter, TimedOut
+
+from nerdush.config import TelegramActivitySettings
+from nerdush.telegram.handlers import (
+    _format_nmap_networks,
+    _large_result_caption,
+    _reply_chunks,
+    _reply_text_chunks,
+    end_command,
+    handle_message,
+    live_discovery_command,
+    live_summary_command,
+    new_command,
+    set_commands,
+    status_command,
+    tools_command,
+)
+from nerdush.telegram.runtime import TelegramRuntime
+
+
+def _context(container):
+    return SimpleNamespace(
+        application=SimpleNamespace(
+            bot_data={
+                "container": container,
+                "telegram_runtime": TelegramRuntime(),
+            }
+        ),
+        args=[],
+    )
+
+
+def _update(message=None):
+    message = message or SimpleNamespace(
+        text="hello",
+        caption=None,
+        reply_to_message=None,
+        forward_origin=None,
+        message_thread_id=None,
+        reply_text=AsyncMock(),
+    )
+    chat = SimpleNamespace(id=123, send_action=AsyncMock())
+    return SimpleNamespace(
+        effective_message=message,
+        effective_chat=chat,
+        effective_user=SimpleNamespace(id=456),
+    )
+
+
+def test_status_command_reports_active_session_without_routing_fields() -> None:
+    sessions = SimpleNamespace(
+        current_thread=AsyncMock(return_value="telegram:123:0:456:session-123"),
+        metadata=AsyncMock(
+            return_value={
+                "session_id": "session-123",
+                "state": "active",
+                "turn_count": "4",
+            }
+        ),
+    )
+    message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
+    update = _update(message)
+    context = _context(SimpleNamespace(sessions=sessions))
+
+    asyncio.run(status_command(update, context))
+
+    response = message.reply_text.await_args.args[0]
+    assert "Active session: session-123" in response
+    assert "Turns: 4" in response
+    assert "Active requests: none" in response
+    assert "Route" not in response
+    assert "Style" not in response
+
+
+def test_command_menu_contains_no_classifier_or_routing_commands() -> None:
+    bot = SimpleNamespace(set_my_commands=AsyncMock())
+    asyncio.run(set_commands(SimpleNamespace(bot=bot)))
+
+    commands = bot.set_my_commands.await_args_list[0].args[0]
+    command_names = [command.command for command in commands]
+    expected = {
+        "chat_new",
+        "chat_end",
+        "chat_status",
+        "chat_list",
+        "chat_resume",
+        "incident_resolved",
+        "live_summary",
+        "live_crit",
+        "live_problems",
+        "live_recent",
+        "live_downtime",
+        "live_host",
+        "live_discovery",
+        "system_health",
+        "system_tools",
+        "system_profile",
+    }
+    assert expected.issubset(command_names)
+    assert {"chat_route", "chat_style", "system_routing"}.isdisjoint(command_names)
+
+
+def test_status_does_not_create_context_when_none_is_active() -> None:
+    sessions = SimpleNamespace(current_thread=AsyncMock(return_value=None))
+    message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
+    update = _update(message)
+    context = _context(SimpleNamespace(sessions=sessions))
+
+    asyncio.run(status_command(update, context))
+
+    message.reply_text.assert_awaited_once_with(
+        "No active conversation. Send a message or use /chat_new."
+    )
+
+
+def test_new_command_starts_session() -> None:
+    sessions = SimpleNamespace(
+        new_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
+    )
+    message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
+    update = _update(message)
+    context = _context(SimpleNamespace(sessions=sessions))
+
+    asyncio.run(new_command(update, context))
+
+    sessions.new_thread.assert_awaited_once_with("telegram:123:0:456")
+    assert "session-123" in message.reply_text.await_args.args[0]
+
+
+def test_end_command_closes_context_without_creating_another() -> None:
+    sessions = SimpleNamespace(
+        end_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
+    )
+    message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
+    update = _update(message)
+    context = _context(SimpleNamespace(sessions=sessions))
+
+    asyncio.run(end_command(update, context))
+
+    sessions.end_thread.assert_awaited_once_with("telegram:123:0:456")
+    response = message.reply_text.await_args.args[0]
+    assert "Conversation ended: session-123" in response
+    assert "next message will start a new context" in response
+
+
+def test_agent_reply_uses_telegram_html() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+
+    asyncio.run(_reply_chunks(update, "- **Important**", 4000))
+
+    message.reply_text.assert_awaited_once_with(
+        "• <b>Important</b>",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+def test_agent_reply_falls_back_to_plain_text() -> None:
+    message = SimpleNamespace(
+        reply_text=AsyncMock(side_effect=[BadRequest("bad entities"), None])
+    )
+    update = SimpleNamespace(effective_message=message)
+
+    asyncio.run(_reply_chunks(update, "- **Important**", 4000))
+
+    assert message.reply_text.await_count == 2
+    message.reply_text.assert_awaited_with("• Important")
+
+
+def test_agent_reply_retries_after_telegram_flood_control() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(side_effect=[RetryAfter(2), None]))
+    update = SimpleNamespace(effective_message=message)
+
+    with patch(
+        "nerdush.telegram.handlers.asyncio.sleep",
+        new=AsyncMock(),
+    ) as sleep_mock:
+        asyncio.run(_reply_chunks(update, "answer", 4000))
+
+    assert message.reply_text.await_count == 2
+    sleep_mock.assert_awaited_once_with(2.25)
+
+
+def test_deterministic_reply_uses_extended_timeouts_and_retries_timed_out_send() -> (
+    None
+):
+    message = SimpleNamespace(reply_text=AsyncMock(side_effect=[TimedOut(), None]))
+    update = SimpleNamespace(effective_message=message)
+    container = SimpleNamespace(
+        settings=SimpleNamespace(
+            telegram=SimpleNamespace(
+                reply_chunk_size=4000,
+                reply_timeout_seconds=30.0,
+            )
+        )
+    )
+
+    with patch(
+        "nerdush.telegram.handlers.asyncio.sleep",
+        new=AsyncMock(),
+    ) as sleep_mock:
+        asyncio.run(_reply_text_chunks(update, "cached discovery", container))
+
+    assert message.reply_text.await_count == 2
+    assert message.reply_text.await_args.kwargs == {
+        "read_timeout": 30.0,
+        "write_timeout": 30.0,
+        "connect_timeout": 10.0,
+        "pool_timeout": 10.0,
+    }
+    sleep_mock.assert_awaited_once_with(0.5)
+
+
+def test_live_summary_is_deterministic_and_does_not_call_llm() -> None:
+    topology = SimpleNamespace(
+        monitoring_summary=AsyncMock(
+            return_value={
+                "hosts": {"up": 5, "down": 1, "unreachable": 0, "pending": 0},
+                "services": {"ok": 40, "warn": 2, "crit": 1, "unknown": 0},
+            }
+        )
+    )
+    message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+    context = SimpleNamespace(
+        application=SimpleNamespace(
+            bot_data={"container": SimpleNamespace(topology=topology)}
+        ),
+        args=[],
+    )
+
+    asyncio.run(live_summary_command(update, context))
+
+    response = message.reply_text.await_args.args[0]
+    assert "Hosts: UP 5 | DOWN 1" in response
+    assert "Services: OK 40 | WARN 2 | CRIT 1" in response
+
+
+def test_live_discovery_force_refreshes_without_calling_llm() -> None:
+    discovery = SimpleNamespace(
+        discover=AsyncMock(
+            return_value={
+                "network_count": 1,
+                "host_count": 2,
+                "fping_timeout_ms": 2000,
+                "cache_ttl_seconds": 86400,
+                "networks": [
+                    {
+                        "network_id": "servers",
+                        "name": "Servers",
+                        "cidr": "192.0.2.0/29",
+                        "host_count": 2,
+                        "hosts": ["192.0.2.2", "192.0.2.3"],
+                    }
+                ],
+            }
+        )
+    )
+    message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+    container = SimpleNamespace(
+        network_discovery=discovery,
+        settings=SimpleNamespace(telegram=SimpleNamespace(reply_chunk_size=4000)),
+    )
+    context = SimpleNamespace(
+        application=SimpleNamespace(bot_data={"container": container}),
+        args=["servers"],
+    )
+
+    asyncio.run(live_discovery_command(update, context))
+
+    discovery.discover.assert_awaited_once_with(
+        network_id="servers", force_refresh=True
+    )
+    response = message.reply_text.await_args.args[0]
+    assert "Network discovery refreshed" in response
+    assert "192.0.2.2" in response
+
+
+def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
+    result = {
+        "network_count": 1,
+        "host_count": 1,
+        "profile": "two-stage-v3",
+        "fast_cache_ttl_seconds": 21600,
+        "deep_cache_ttl_seconds": 259200,
+        "target_hosts_by_network": {"servers": ["192.0.2.2"]},
+        "networks": [
+            {
+                "network_id": "servers",
+                "name": "Servers",
+                "cidr": "192.0.2.0/29",
+                "host_count": 1,
+                "fast_scanned_host_count": 1,
+                "deep_scanned_host_count": 0,
+                "hosts": [
+                    {
+                        "ip": "192.0.2.2",
+                        "hostname": "node.example",
+                        "ports": [],
+                        "scan_stages": {
+                            "fast": {
+                                "available": True,
+                                "refreshed": True,
+                                "ttl_remaining_seconds": 21600,
+                            },
+                            "deep": {
+                                "available": True,
+                                "refreshed": False,
+                                "ttl_remaining_seconds": 80000,
+                            },
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    discovery = SimpleNamespace(discover_nmap=AsyncMock(side_effect=[result, result]))
+    message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+    container = SimpleNamespace(
+        network_discovery=discovery,
+        settings=SimpleNamespace(telegram=SimpleNamespace(reply_chunk_size=4000)),
+    )
+    context = SimpleNamespace(
+        application=SimpleNamespace(bot_data={"container": container}),
+        args=["nmap", "servers"],
+    )
+
+    asyncio.run(live_discovery_command(update, context))
+
+    assert discovery.discover_nmap.await_args_list[0].kwargs == {
+        "network_id": "servers",
+        "stage": "fast",
+        "force_refresh": False,
+    }
+    assert discovery.discover_nmap.await_args_list[1].kwargs == {
+        "network_id": "servers",
+        "stage": "deep",
+        "force_refresh": False,
+        "target_hosts_by_network": {"servers": ["192.0.2.2"]},
+    }
+    first_response = message.reply_text.await_args_list[0].args[0]
+    second_response = message.reply_text.await_args_list[1].args[0]
+    assert "Fast nmap stage complete" in first_response
+    assert "deep scan has not started yet" in first_response
+    assert "fast: refreshed" in first_response
+    assert "Deep nmap stage complete" in second_response
+    assert "deep: cached" in second_response
+
+
+def test_live_discovery_does_not_start_deep_when_fast_reply_cannot_be_delivered() -> (
+    None
+):
+    result = {
+        "network_count": 1,
+        "host_count": 0,
+        "fast_cache_ttl_seconds": 21600,
+        "deep_cache_ttl_seconds": 259200,
+        "networks": [],
+    }
+    discovery = SimpleNamespace(discover_nmap=AsyncMock(return_value=result))
+    message = SimpleNamespace(
+        reply_text=AsyncMock(
+            side_effect=[TimedOut(), TimedOut(), TimedOut(), TimedOut()]
+        )
+    )
+    update = SimpleNamespace(effective_message=message)
+    container = SimpleNamespace(
+        network_discovery=discovery,
+        settings=SimpleNamespace(
+            telegram=SimpleNamespace(
+                reply_chunk_size=4000,
+                reply_timeout_seconds=30.0,
+            )
+        ),
+    )
+    context = SimpleNamespace(
+        application=SimpleNamespace(bot_data={"container": container}),
+        args=["nmap", "servers"],
+    )
+
+    with patch(
+        "nerdush.telegram.handlers.asyncio.sleep",
+        new=AsyncMock(),
+    ):
+        asyncio.run(live_discovery_command(update, context))
+
+    discovery.discover_nmap.assert_awaited_once_with(
+        network_id="servers",
+        stage="fast",
+        force_refresh=False,
+    )
+    assert message.reply_text.await_count == 4
+
+
+def test_nmap_partial_failures_are_rendered_with_skipped_hosts_and_reason() -> None:
+    lines = _format_nmap_networks(
+        [
+            {
+                "network_id": "servers",
+                "cidr": "192.0.2.0/29",
+                "host_count": 1,
+                "hosts": [],
+                "deep_skipped_no_fast_hosts": ["192.0.2.3"],
+                "scan_errors": [
+                    {
+                        "stage": "fast",
+                        "protocol": "fast",
+                        "hosts": ["192.0.2.3"],
+                        "error_type": "RuntimeError",
+                        "message": "nmap timeout",
+                    }
+                ],
+            }
+        ]
+    )
+
+    rendered = "\n".join(lines)
+    assert "deep skipped (fast unavailable): 192.0.2.3" in rendered
+    assert "fast/fast failed for 192.0.2.3: RuntimeError: nmap timeout" in rendered
+
+
+def test_tools_command_lists_runtime_tools() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+    container = SimpleNamespace(
+        agent=SimpleNamespace(
+            tools=[
+                SimpleNamespace(
+                    name="get_monitoring_summary",
+                    description="Get current state counts. Full internal instructions.",
+                ),
+                SimpleNamespace(
+                    name="search_conversation_segments",
+                    description="Search archived conversations. Full internal instructions.",
+                ),
+            ]
+        ),
+        settings=SimpleNamespace(
+            telegram=SimpleNamespace(
+                reply_chunk_size=4000,
+                activity=TelegramActivitySettings(enabled=False),
+            )
+        ),
+    )
+    context = SimpleNamespace(
+        application=SimpleNamespace(bot_data={"container": container}),
+        args=[],
+    )
+
+    asyncio.run(tools_command(update, context))
+    response = message.reply_text.await_args.args[0]
+    assert response == (
+        "Agent tools · 2\n\n"
+        "Monitoring\n"
+        "• get_monitoring_summary — Current Check_MK state totals\n\n"
+        "Memory\n"
+        "• search_conversation_segments — Search archived conversations"
+    )
+    message.reply_document.assert_not_awaited()
+
+
+def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
+    sessions = SimpleNamespace(
+        active_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
+    )
+    agent = SimpleNamespace(respond=AsyncMock(return_value="answer"))
+    container = SimpleNamespace(
+        sessions=sessions,
+        agent=agent,
+        settings=SimpleNamespace(
+            telegram=SimpleNamespace(
+                reply_chunk_size=4000,
+                activity=TelegramActivitySettings(enabled=False),
+            )
+        ),
+    )
+    message = SimpleNamespace(
+        text="Why is node3 down?",
+        caption=None,
+        reply_to_message=None,
+        forward_origin=None,
+        message_thread_id=None,
+        reply_text=AsyncMock(),
+    )
+    update = _update(message)
+    context = _context(container)
+
+    asyncio.run(handle_message(update, context))
+
+    agent.respond.assert_awaited_once()
+    assert agent.respond.await_args.args[1] == "Why is node3 down?"
+    message.reply_text.assert_awaited_once_with("answer", parse_mode=ParseMode.HTML)
+
+
+def test_handle_reply_preserves_replied_message_as_context() -> None:
+    sessions = SimpleNamespace(
+        active_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
+    )
+    agent = SimpleNamespace(respond=AsyncMock(return_value="ok"))
+    container = SimpleNamespace(
+        sessions=sessions,
+        agent=agent,
+        settings=SimpleNamespace(
+            telegram=SimpleNamespace(
+                reply_chunk_size=4000,
+                activity=TelegramActivitySettings(enabled=False),
+            )
+        ),
+    )
+    replied = SimpleNamespace(text="Host node3 is DOWN", caption=None)
+    message = SimpleNamespace(
+        text="Analyze this",
+        caption=None,
+        reply_to_message=replied,
+        forward_origin=None,
+        message_thread_id=None,
+        reply_text=AsyncMock(),
+    )
+    update = _update(message)
+    context = _context(container)
+
+    asyncio.run(handle_message(update, context))
+
+    user_text = agent.respond.await_args.args[1]
+    assert "[Message being replied to]\nHost node3 is DOWN" in user_text
+    assert "[Current user message]\nAnalyze this" in user_text
+
+
+def test_oversized_agent_reply_is_delivered_as_document() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+    text = "# Full result\n" + ("x" * 200)
+
+    asyncio.run(
+        _reply_chunks(
+            update,
+            text,
+            4000,
+            file_threshold_chars=100,
+            reply_timeout_seconds=30.0,
+        )
+    )
+
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    kwargs = message.reply_document.await_args.kwargs
+    assert kwargs["filename"].startswith("nerdush-answer-")
+    assert kwargs["filename"].endswith(".md")
+    assert kwargs["parse_mode"] == ParseMode.HTML
+    assert "Full result attached" in kwargs["caption"]
+    assert len(kwargs["caption"]) < 800
+
+
+def test_document_delivery_falls_back_to_plain_caption_on_bad_html() -> None:
+    message = SimpleNamespace(
+        reply_document=AsyncMock(
+            side_effect=[BadRequest("Can't parse entities: unmatched end tag"), None]
+        )
+    )
+    update = SimpleNamespace(effective_message=message)
+
+    asyncio.run(
+        _reply_chunks(
+            update,
+            "# Full result\n" + ("x" * 200),
+            4000,
+            file_threshold_chars=100,
+            reply_timeout_seconds=30.0,
+        )
+    )
+
+    assert message.reply_document.await_count == 2
+    first = message.reply_document.await_args_list[0].kwargs
+    second = message.reply_document.await_args_list[1].kwargs
+    assert first["parse_mode"] == ParseMode.HTML
+    assert "parse_mode" not in second
+    assert second["caption"].startswith("Full result attached")
+
+
+def test_large_result_caption_preserves_readable_structure() -> None:
+    caption = _large_result_caption(
+        "# Incident summary\n\n"
+        "- Host: node3\n"
+        "- State: DOWN\n\n"
+        "Next steps:\n"
+        "1. Check power\n"
+        "2. Check the switch port"
+    )
+
+    assert caption.startswith("<b>Preview</b>\n\n<b>Incident summary</b>\n\n")
+    assert "• Host: node3\n• State: DOWN" in caption
+    assert "Next steps:\n1. Check power\n2. Check the switch port" in caption
+    assert "Incident summary • Host" not in caption
+    assert caption.endswith("Full result attached · 100 characters")
+
+
+def test_large_result_caption_converts_markdown_table_to_formatted_list() -> None:
+    caption = _large_result_caption(
+        "# Live status\n\n"
+        "| Category | Detail |\n"
+        "|---|---|\n"
+        "| **Host state** | **DOWN**<br>100% packet loss |\n"
+        "| Downtime | None |"
+    )
+
+    assert "|" not in caption
+    assert "• <b>Host state:</b> <b>DOWN</b>; 100% packet loss" in caption
+    assert "• <b>Downtime:</b> None" in caption
+
+
+def test_oversized_deterministic_reply_is_delivered_as_document() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    update = SimpleNamespace(effective_message=message)
+    container = SimpleNamespace(
+        settings=SimpleNamespace(
+            telegram=SimpleNamespace(
+                reply_chunk_size=4000,
+                reply_timeout_seconds=30.0,
+                reply_file_threshold_chars=100,
+            )
+        )
+    )
+    text = "Discovery result\n" + ("x" * 200)
+
+    asyncio.run(_reply_text_chunks(update, text, container))
+
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    kwargs = message.reply_document.await_args.kwargs
+    assert kwargs["filename"].startswith("nerdush-result-")
+    assert kwargs["filename"].endswith(".txt")

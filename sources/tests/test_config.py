@@ -1,0 +1,198 @@
+from pathlib import Path
+
+import pytest
+
+from nerdush.config import load_settings
+from nerdush.models import EmbeddingRegistry
+
+
+def _config_path() -> Path:
+    root = Path(__file__).parents[1]
+    runtime = root / "config.yml"
+    return runtime if runtime.exists() else root / "config.example.yml"
+
+
+def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    settings = load_settings(_config_path())
+
+    assert settings.bot_token.get_secret_value() == "test-token"
+    assert set(settings.llm.connections) == {
+        "fireworks_primary",
+        "openai_primary",
+        "gemini_primary",
+    }
+    fireworks = settings.llm.connections["fireworks_primary"]
+    assert fireworks.driver == "fireworks"
+    assert fireworks.api_key is None
+    assert fireworks.api_key_env == "FIREWORKS_API_KEY"
+    assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
+    assert [item.model for item in settings.llm.defaults.chat_models] == [
+        "openai_gpt56_luna",
+        "fireworks_deepseek_v4_flash_0731"
+    ]
+    assert settings.llm.defaults.consultation_models == [
+        "openai_gpt56_luna_high",
+        "fireworks_qwen3p7_plus",
+        "fireworks_deepseek_v4_pro_0813",
+        "gemini_31_pro",
+        "openai_gpt56_terra",
+        "fireworks_nemotron_3_ultra_nvfp4",
+        "openai_gpt56_sol",
+    ]
+    primary = settings.llm.models["openai_gpt56_luna"]
+    assert primary.model == "gpt-5.6-luna"
+    assert primary.mode == "tool_agent"
+    assert primary.priority == 10
+    assert primary.options == {
+        "timeout": 180,
+        "max_retries": 0,
+        "use_responses_api": True,
+        "reasoning": {"effort": "low", "summary": "auto"},
+        "verbosity": "low",
+    }
+    fallback = settings.llm.models["fireworks_deepseek_v4_flash_0731"]
+    assert fallback.model == "accounts/fireworks/models/deepseek-v4-flash-0731"
+    assert fallback.priority == 20
+    assert fallback.options["extra_body"] == {"reasoning_effort": "low"}
+    embedding = settings.llm.models["embedding_qwen_fireworks"]
+    assert embedding.model == "fireworks/qwen3-embedding-8b"
+    assert embedding.options["dimensions"] == 1024
+    assert embedding.options["embedding_space_id"] == "qwen3-embedding-8b-1024"
+    assert embedding.options["index_version"] == 2
+    assert settings.llm.embeddings["incidents"].primary == "embedding_qwen_fireworks"
+    assert settings.llm.embeddings["knowledge"].primary == "embedding_qwen_fireworks"
+    assert settings.llm.embedding_warmup.enabled is False
+    assert settings.llm.embedding_warmup.route == "knowledge"
+    assert settings.llm.embedding_warmup.interval_seconds == 300
+    assert settings.llm.embedding_warmup.first_run_seconds == 15
+    assert settings.llm.chat_warmup.enabled is False
+    assert "routing" not in settings.llm.embeddings
+    assert settings.agent.enable_model_consultation is True
+    assert settings.agent.delegation.enabled is True
+    assert settings.agent.delegation.max_level == 4
+    assert settings.agent.delegation.max_calls_per_request == 1
+    assert settings.agent.delegation.primary_max_output_tokens == 16_384
+    assert settings.agent.delegation.levels["E2"].models == [
+        "openai_gpt56_luna_high",
+        "fireworks_qwen3p7_plus",
+    ]
+    assert settings.agent.delegation.levels["E3"].models == [
+        "gemini_31_pro",
+        "openai_gpt56_terra",
+        "fireworks_deepseek_v4_pro_0813",
+        "fireworks_nemotron_3_ultra_nvfp4",
+    ]
+    assert not hasattr(settings.agent, "conversation_memory")
+    assert settings.agent.conversation_segments.context_length == 131072
+    assert settings.agent.conversation_segments.max_output_tokens == 16_384
+    assert (
+        settings.agent.conversation_segments.segment_summary.summary_max_tokens == 8192
+    )
+    assert (
+        settings.agent.conversation_segments.segment_summary.summary_retry_max_tokens
+        == 16_384
+    )
+    assert (
+        settings.agent.conversation_segments.session_passport.summary_max_tokens
+        == 6144
+    )
+    assert (
+        settings.agent.conversation_segments.session_passport.summary_retry_max_tokens
+        == 12_288
+    )
+    assert settings.agent.conversation_segments.hnsw_m == 16
+    assert settings.agent.conversation_segments.hnsw_ef_runtime == 50
+    assert settings.session_lifecycle.retention_cleanup_enabled is False
+    assert settings.redis.vector_db == 0
+    assert settings.redis.checkpoint_db == 0
+    assert settings.agent.max_model_output_tokens == 2400
+    assert settings.agent.tool_prefetch.enabled is True
+    assert settings.agent.tool_prefetch.embedding_route == "knowledge"
+    assert settings.agent.tool_prefetch.similarity_threshold == 0.80
+    assert settings.agent.tool_cache.enabled is True
+    assert settings.agent.tool_cache.live_freshness_seconds == 120.0
+    assert "Adaptive task behavior" in settings.llm.defaults.system_prompt
+    assert "route or style labels" in settings.llm.defaults.system_prompt
+    assert settings.telegram.activity.typing_enabled is True
+    assert settings.telegram.reply_timeout_seconds == 30.0
+    assert settings.telegram.reply_file_threshold_chars == 4096
+    assert settings.agent.tool_result_encoding == "compact"
+    assert settings.network_discovery.enabled is True
+
+
+def test_redis_search_backed_databases_must_be_zero() -> None:
+    from pydantic import ValidationError
+
+    from nerdush.config import RedisSettings
+
+    for field in ("vector_db", "checkpoint_db"):
+        try:
+            RedisSettings.model_validate({field: 2})
+        except ValidationError as exc:
+            assert f"redis.{field} must be 0" in str(exc)
+        else:
+            raise AssertionError(f"{field}=2 was accepted")
+
+
+def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    settings = load_settings(_config_path())
+
+    assert "openai_primary" in settings.llm.connections
+    assert "gemini_primary" in settings.llm.connections
+    assert "ollama_local" not in settings.llm.connections
+    assert "openai_gpt56_luna" in settings.llm.models
+    assert "openai_gpt56_terra" in settings.llm.models
+    assert "openai_gpt56_sol" in settings.llm.models
+    assert "fireworks_qwen37" not in settings.llm.models
+    assert "gemini_31_pro" in settings.llm.models
+    assert "ollama_qwen3_14b" not in settings.llm.models
+    assert settings.llm.connections["fireworks_primary"].driver == "fireworks"
+    assert settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability == "chat"
+    assert settings.llm.models["fireworks_deepseek_v4_flash_0731"].capability == "chat"
+    assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
+
+
+def test_prefetch_legacy_min_similarity_alias_is_accepted() -> None:
+    from nerdush.config import ToolPrefetchSettings
+
+    settings = ToolPrefetchSettings.model_validate({"min_similarity": 0.65})
+
+    assert settings.similarity_threshold == 0.65
+    assert settings.min_similarity == 0.65
+    assert "similarity_threshold" in settings.model_dump()
+    assert "min_similarity" not in settings.model_dump()
+
+
+def test_active_llm_config_uses_fireworks_key_environment_reference(monkeypatch) -> None:
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    settings = load_settings(_config_path())
+
+    fireworks = settings.llm.connections["fireworks_primary"]
+    assert fireworks.api_key is None
+    assert fireworks.api_key_env == "FIREWORKS_API_KEY"
+    registry = EmbeddingRegistry(
+        settings.llm.connections,
+        settings.llm.models,
+        settings.llm.embeddings,
+    )
+    descriptor = registry.descriptor(route_name="knowledge")
+    assert descriptor.provider == "fireworks"
+    assert descriptor.model == "fireworks/qwen3-embedding-8b"
+
+
+def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("NERDUSH_TELEGRAM_BOT_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="Telegram bot token is missing"):
+        load_settings(_config_path())
+
+
+def test_runtime_version_marker_matches_release_metadata() -> None:
+    from nerdush import __version__
+
+    assert __version__ == "0.7.30.18.0"

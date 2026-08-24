@@ -1,0 +1,118 @@
+from nerdush.tool_runtime import (
+    canonical_arguments,
+    current_tool_state,
+    loggable_arguments,
+    lookup_entry,
+    mark_visible,
+    record_call,
+    remember_entry,
+    request_snapshot,
+    tool_call_origin,
+    tool_request_scope,
+)
+
+
+def test_request_scope_preserves_original_user_text() -> None:
+    with tool_request_scope("r-language", user_text="Проведи анализ node3"):
+        state = current_tool_state()
+        assert state is not None
+        assert state.user_text == "Проведи анализ node3"
+
+
+def test_canonical_arguments_are_order_independent() -> None:
+    left = canonical_arguments({"b": 2, "a": {"y": 2, "x": 1}})
+    right = canonical_arguments({"a": {"x": 1, "y": 2}, "b": 2})
+    assert left == right
+
+
+def test_request_cache_visibility_and_snapshot() -> None:
+    args = {"host": "", "limit": 100}
+    with tool_request_scope("r1"):
+        with tool_call_origin("prefetch"):
+            entry = remember_entry(
+                name="get_problem_services",
+                arguments=args,
+                payload="FULL",
+                payload_chars=4,
+                baseline_chars=10,
+                encoding="table-v1",
+                visible_to_model=False,
+            )
+            assert entry is not None
+            record_call(
+                name="get_problem_services",
+                arguments=args,
+                evidence_id=entry.evidence_id,
+                cache_hit=False,
+                returned_reference=False,
+                result_chars=4,
+                baseline_result_chars=10,
+                duration_ms=2,
+            )
+
+        cached = lookup_entry("get_problem_services", args)
+        assert cached is not None
+        assert cached.visible_to_model is False
+        mark_visible("get_problem_services", args)
+        assert cached.visible_to_model is True
+
+        snapshot = request_snapshot()
+        assert snapshot["request_id"] == "r1"
+        assert snapshot["calls"][0]["origin"] == "prefetch"
+        assert snapshot["entries"][0]["evidence_id"] == "E1"
+
+
+def test_loggable_arguments_keep_operational_values_but_redact_freeform_content() -> None:
+    args = {
+        "host": "gpu-dm3",
+        "limit": 50,
+        "query": "sensitive free-form text",
+        "evidence": "large evidence payload",
+    }
+    logged = loggable_arguments(args, content_enabled=False)
+    assert logged["host"] == "gpu-dm3"
+    assert logged["limit"] == 50
+    assert logged["query"] == "<redacted>"
+    assert logged["evidence"] == "<redacted>"
+
+
+def test_request_cache_freshness_and_refresh_replacement() -> None:
+    from nerdush.tool_runtime import entry_is_fresh
+
+    args = {"host": "", "limit": 100}
+    with tool_request_scope("freshness"):
+        first = remember_entry(
+            name="get_problem_services",
+            arguments=args,
+            payload="OLD",
+            payload_chars=3,
+            baseline_chars=3,
+            encoding="json",
+            visible_to_model=True,
+        )
+        assert first is not None
+        assert entry_is_fresh(
+            first,
+            10.0,
+            now_monotonic=first.fetched_monotonic + 9.999,
+        )
+        assert not entry_is_fresh(
+            first,
+            10.0,
+            now_monotonic=first.fetched_monotonic + 10.001,
+        )
+
+        refreshed = remember_entry(
+            name="get_problem_services",
+            arguments=args,
+            payload="NEW",
+            payload_chars=3,
+            baseline_chars=3,
+            encoding="json",
+            visible_to_model=True,
+            replace_existing=True,
+        )
+        assert refreshed is not None
+        assert refreshed.evidence_id == "E2"
+        assert refreshed.payload == "NEW"
+        assert lookup_entry("get_problem_services", args) is refreshed

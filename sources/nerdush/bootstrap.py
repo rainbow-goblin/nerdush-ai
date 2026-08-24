@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from nerdush.agent import AgentService
+from nerdush.agent.tools import build_agent_tools
+from nerdush.agent.segment_tools import build_conversation_segment_tools
+from nerdush.checkmk import LivestatusClient, TopologyService
+from nerdush.config import Settings
+from nerdush.memory import (
+    ConversationSegmentManager,
+    ConversationSegmentStore,
+    IncidentMemory,
+    RedisClients,
+    SessionPassportStore,
+    SessionRepository,
+    ToolExperienceMemory,
+    SegmentSummarizer,
+    build_conversation_checkpointer,
+)
+from nerdush.models import EmbeddingRegistry, ModelRegistry
+from nerdush.network import NetworkDiscoveryService
+from nerdush.observability import ProfilerService, RequestTimingRegistry
+
+
+@dataclass(slots=True)
+class Container:
+    settings: Settings
+    redis: RedisClients
+    sessions: SessionRepository
+    incidents: IncidentMemory
+    tool_experience: ToolExperienceMemory
+    topology: TopologyService
+    network_discovery: NetworkDiscoveryService
+    models: ModelRegistry
+    embeddings: EmbeddingRegistry
+    profiler: ProfilerService
+    request_timings: RequestTimingRegistry
+    conversation_segments: ConversationSegmentStore
+    session_passports: SessionPassportStore
+    segment_manager: ConversationSegmentManager
+    agent: AgentService
+
+
+def build_container(settings: Settings) -> Container:
+    redis = RedisClients.build(settings.redis)
+    models = ModelRegistry(
+        settings.llm.connections,
+        settings.llm.models,
+        settings.llm.defaults,
+        settings.logging.llm,
+    )
+    embeddings = EmbeddingRegistry(
+        settings.llm.connections,
+        settings.llm.models,
+        settings.llm.embeddings,
+    )
+    sessions = SessionRepository(
+        redis.sessions,
+        ttl_seconds=settings.redis.session_ttl_seconds,
+        lifecycle=settings.session_lifecycle,
+    )
+    incidents = IncidentMemory(redis.memory, redis.vectors, embeddings)
+    tool_experience = ToolExperienceMemory(
+        redis.vectors,
+        embeddings,
+        settings.agent.tool_prefetch,
+    )
+    conversation_segments = ConversationSegmentStore(
+        redis.vectors,
+        embeddings,
+        settings.agent.conversation_segments,
+    )
+    session_passports = SessionPassportStore(
+        redis.vectors,
+        embeddings,
+        settings.agent.conversation_segments,
+    )
+    segment_manager = ConversationSegmentManager(
+        sessions=sessions,
+        store=conversation_segments,
+        summarizer=SegmentSummarizer(
+            models, settings.agent.conversation_segments
+        ),
+        settings=settings.agent.conversation_segments,
+        lifecycle=settings.session_lifecycle,
+        session_passport_store=session_passports,
+    )
+    topology = TopologyService(
+        LivestatusClient(
+            settings.checkmk.livestatus_socket,
+            timeout_seconds=settings.checkmk.query_timeout_seconds,
+            max_concurrent_queries=settings.checkmk.max_concurrent_queries,
+        )
+    )
+    network_discovery = NetworkDiscoveryService(
+        redis.runtime, settings.network_discovery
+    )
+    tools = build_agent_tools(
+        topology,
+        incidents,
+        models,
+        enable_model_consultation=settings.agent.enable_model_consultation,
+        network_discovery=network_discovery,
+        tool_logging=settings.logging.tools,
+        tool_result_encoding=settings.agent.tool_result_encoding,
+        tool_cache=settings.agent.tool_cache,
+        delegation=settings.agent.delegation,
+    )
+    tools.extend(build_conversation_segment_tools(conversation_segments))
+    profiler = ProfilerService(
+        enabled=settings.profiling.enabled,
+        output_dir=settings.profiling.output_dir,
+        default_clock=settings.profiling.default_clock,
+        default_top=settings.profiling.default_top,
+    )
+    request_timings = RequestTimingRegistry()
+    agent = AgentService(
+        settings=settings.agent,
+        models=models,
+        sessions=sessions,
+        tools=tools,
+        tool_experience=tool_experience,
+        request_timings=request_timings,
+        segment_manager=segment_manager,
+        checkpointer=build_conversation_checkpointer(
+            redis.checkpoints, settings.agent.conversation_segments
+        ),
+    )
+    return Container(
+        settings=settings,
+        redis=redis,
+        sessions=sessions,
+        incidents=incidents,
+        tool_experience=tool_experience,
+        topology=topology,
+        network_discovery=network_discovery,
+        models=models,
+        embeddings=embeddings,
+        profiler=profiler,
+        request_timings=request_timings,
+        conversation_segments=conversation_segments,
+        session_passports=session_passports,
+        segment_manager=segment_manager,
+        agent=agent,
+    )

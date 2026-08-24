@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+from langchain.agents import AgentState
+from langchain.agents.middleware import AgentMiddleware
+
+from nerdush.config import ConversationSegmentSettings
+from nerdush.context_budget import messages_tokens, tool_schema_tokens
+
+
+class ModelInputBudgetExceeded(RuntimeError):
+    pass
+
+
+class ModelInputBudgetMiddleware(AgentMiddleware):
+    """Validate the budget immediately before every model call in a tool loop."""
+
+    def __init__(self, settings: ConversationSegmentSettings, tools: list) -> None:
+        super().__init__()
+        self.settings = settings
+        self.schema_tokens = tool_schema_tokens(
+            tools, chars_per_token=settings.chars_per_token
+        )
+
+    def _check(self, state: AgentState) -> None:
+        # The state already contains all system/dynamic/catalog messages. Tool
+        # schemas are provider metadata and therefore reserved separately.
+        input_limit = (
+            self.settings.context_length
+            - self.schema_tokens
+            - self.settings.max_output_tokens
+            - self.settings.tool_result_reserve_tokens
+            - self.settings.safety_margin_tokens
+        )
+        used = messages_tokens(
+            state["messages"],
+            chars_per_token=self.settings.chars_per_token,
+            per_message_overhead_tokens=self.settings.per_message_overhead_tokens,
+        )
+        if used > input_limit:
+            raise ModelInputBudgetExceeded(
+                "tool exchange exceeded the reserved model input budget; "
+                "the exchange was not split or partially persisted"
+            )
+
+    def before_model(self, state: AgentState, runtime) -> dict | None:
+        self._check(state)
+        return None
+
+    async def abefore_model(self, state: AgentState, runtime) -> dict | None:
+        self._check(state)
+        return None

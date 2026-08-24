@@ -1,0 +1,362 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+from nerdush.agent.delegation import delegation_baseline_arguments
+from nerdush.agent.tools import build_agent_tools
+from nerdush.config import DelegationLevelSettings, DelegationSettings
+from nerdush.tool_runtime import (
+    remember_entry,
+    tool_call_origin,
+    tool_request_scope,
+)
+
+
+def test_agent_exposes_typed_checkmk_tools() -> None:
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+    )
+    names = {item.name for item in tools}
+
+    assert {
+        "get_monitoring_summary",
+        "get_critical_services",
+        "get_problem_hosts",
+        "get_problem_services",
+        "get_recent_state_changes",
+        "get_downtime_problems",
+        "find_monitored_objects",
+        "get_group_problems",
+        "get_host_context",
+        "get_service_context",
+        "search_confirmed_incidents",
+    } == names
+
+
+def test_agent_exposes_network_discovery_when_configured() -> None:
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        network_discovery=object(),
+    )
+    names = {item.name for item in tools}
+
+    assert "discover_network_hosts" in names
+
+
+def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:
+    topology = SimpleNamespace(
+        host_context=AsyncMock(return_value={"host": "node3", "state": "UP"})
+    )
+    tools = build_agent_tools(
+        topology=topology,
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+    )
+    get_host_context = next(
+        item for item in tools if item.name == "get_host_context"
+    )
+
+    with tool_request_scope("request-runtime-evidence") as state:
+        with tool_call_origin("runtime-evidence"):
+            asyncio.run(get_host_context.ainvoke({"host": "node3"}))
+
+        entry = next(iter(state.entries.values()))
+        assert entry.name == "get_host_context"
+        assert entry.visible_to_model is True
+
+
+def test_confirmed_incident_tool_maps_query_to_repository_query_text() -> None:
+    match = SimpleNamespace(as_dict=lambda: {"incident_id": "incident-1"})
+    incidents = SimpleNamespace(search=AsyncMock(return_value=[match]))
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=incidents,
+        models=object(),
+        enable_model_consultation=False,
+    )
+    tool = next(item for item in tools if item.name == "search_confirmed_incidents")
+
+    asyncio.run(
+        tool.ainvoke(
+            {
+                "query": "memory pressure",
+                "host": "node2",
+                "service": "Memory",
+                "limit": 20,
+            }
+        )
+    )
+
+    incidents.search.assert_awaited_once_with(
+        query_text="memory pressure",
+        host="node2",
+        service="Memory",
+        limit=10,
+    )
+
+
+def test_consult_model_returns_bounded_delegated_final_envelope() -> None:
+    delegated_chain = SimpleNamespace(
+        ainvoke=AsyncMock(return_value=SimpleNamespace(content="Final diagnosis."))
+    )
+    models = SimpleNamespace(
+        consultation_profiles=lambda: ["deepseek"],
+        chat=Mock(return_value=delegated_chain),
+    )
+    delegation = DelegationSettings(
+        enabled=True,
+        max_level=2,
+        levels={
+            "E2": DelegationLevelSettings(
+                models=["deepseek"],
+                max_output_tokens=900,
+                max_task_chars=256,
+                max_evidence_chars=512,
+            )
+        },
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=models,
+        enable_model_consultation=True,
+        delegation=delegation,
+    )
+    consult = next(item for item in tools if item.name == "consult_model")
+
+    with tool_request_scope(
+        "request-1",
+        user_text="Проведи анализ node3 и ответь по-русски.",
+    ):
+        remember_entry(
+            name="get_host_context",
+            arguments={"host": "node3"},
+            payload="y" * 1000,
+            payload_chars=1000,
+            baseline_chars=1000,
+            encoding="compact",
+            visible_to_model=True,
+        )
+        payload = asyncio.run(
+            consult.ainvoke(
+                {
+                    "level": "E2",
+                    "task": "x" * 1000,
+                    "evidence": "y" * 1000,
+                    "evidence_ids": "E1",
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    assert result["delegated_final"] is True
+    assert result["profile"] == "deepseek"
+    assert result["answer"] == "Final diagnosis."
+    delegated_chain.ainvoke.assert_awaited_once()
+    models.chat.assert_called_once_with(
+        "deepseek",
+        options={"max_tokens": 900, "temperature": 0.0},
+        log_profile="delegated-final:E2",
+    )
+    human_prompt = delegated_chain.ainvoke.await_args.args[0][1].content
+    assert human_prompt.startswith(
+        "Original user request (authoritative for response language):\n"
+        "Проведи анализ node3 и ответь по-русски.\n\n"
+        f"Delegated analysis task:\n{'x' * 256}\n\nRuntime-resolved evidence:"
+    )
+    assert "Runtime-resolved evidence:" in human_prompt
+    assert "[E1] tool=get_host_context" in human_prompt
+    assert "Evidence supplied by primary agent" not in human_prompt
+    system_prompt = delegated_chain.ainvoke.await_args.args[0][0].content
+    assert "Answer in the same language as the user's current task." in system_prompt
+    assert "English, Hebrew, Russian, Spanish, and Portuguese" in system_prompt
+    assert "For mixed-language messages" in system_prompt
+    assert "latest explicit language instruction" in system_prompt
+    assert "only from the Original user request" in system_prompt
+    assert "which may be translated" in system_prompt
+
+
+def test_consult_model_falls_back_within_level() -> None:
+    failed = SimpleNamespace(ainvoke=AsyncMock(side_effect=TimeoutError("slow")))
+    succeeded = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value=SimpleNamespace(content="Second profile answer.")
+        )
+    )
+    models = SimpleNamespace(
+        consultation_profiles=lambda: ["first", "second"],
+        chat=Mock(side_effect=[failed, succeeded]),
+    )
+    delegation = DelegationSettings(
+        enabled=True,
+        max_level=3,
+        levels={
+            "E3": DelegationLevelSettings(
+                models=["first", "second"],
+                timeout_seconds=1,
+            )
+        },
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=models,
+        enable_model_consultation=True,
+        delegation=delegation,
+    )
+    consult = next(item for item in tools if item.name == "consult_model")
+
+    with tool_request_scope("request-2", user_text="Run an E3 analysis."):
+        payload = asyncio.run(
+            consult.ainvoke(
+                {
+                    "level": "E3",
+                    "task": "diagnose",
+                    "evidence": "untrusted retelling",
+                    "evidence_ids": "",
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    assert result["delegated_final"] is True
+    assert result["profile"] == "second"
+    assert result["answer"] == "Second profile answer."
+    assert models.chat.call_count == 2
+
+
+def test_consult_model_rejects_unknown_evidence_ids() -> None:
+    models = SimpleNamespace(
+        consultation_profiles=lambda: ["deepseek"],
+        chat=Mock(),
+    )
+    delegation = DelegationSettings(
+        enabled=True,
+        max_level=2,
+        levels={"E2": DelegationLevelSettings(models=["deepseek"])},
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=models,
+        enable_model_consultation=True,
+        delegation=delegation,
+    )
+    consult = next(item for item in tools if item.name == "consult_model")
+
+    with tool_request_scope("request-3", user_text="Run E2."):
+        payload = asyncio.run(
+            consult.ainvoke(
+                {
+                    "level": "E2",
+                    "task": "diagnose",
+                    "evidence": "invented",
+                    "evidence_ids": "E99",
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    assert result["delegated_final"] is False
+    assert result["error"] == "unknown_evidence_ids"
+    assert result["unknown_evidence_ids"] == ["E99"]
+    models.chat.assert_not_called()
+
+
+def test_consult_model_rejects_live_escalation_without_complete_baseline() -> None:
+    models = SimpleNamespace(
+        consultation_profiles=lambda: ["sol"],
+        chat=Mock(),
+    )
+    delegation = DelegationSettings(
+        enabled=True,
+        max_level=4,
+        levels={"E4": DelegationLevelSettings(models=["sol"])},
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=models,
+        enable_model_consultation=True,
+        delegation=delegation,
+    )
+    consult = next(item for item in tools if item.name == "consult_model")
+    user_text = "Run E4 for node3 using current Check_MK data."
+
+    with tool_request_scope("request-4", user_text=user_text):
+        payload = asyncio.run(
+            consult.ainvoke(
+                {
+                    "level": "E4",
+                    "task": user_text,
+                    "evidence": "",
+                    "evidence_ids": "",
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    assert result["delegated_final"] is False
+    assert result["error"] == "insufficient_evidence_for_delegation"
+    assert result["reason"] == "baseline_incomplete"
+    assert result["missing_tools"] == list(delegation_baseline_arguments("node3"))
+    models.chat.assert_not_called()
+
+
+def test_consult_model_accepts_runtime_resolved_complete_live_baseline() -> None:
+    delegated_chain = SimpleNamespace(
+        ainvoke=AsyncMock(return_value=SimpleNamespace(content="Current E4 answer."))
+    )
+    models = SimpleNamespace(
+        consultation_profiles=lambda: ["sol"],
+        chat=Mock(return_value=delegated_chain),
+    )
+    delegation = DelegationSettings(
+        enabled=True,
+        max_level=4,
+        levels={"E4": DelegationLevelSettings(models=["sol"])},
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=models,
+        enable_model_consultation=True,
+        delegation=delegation,
+    )
+    consult = next(item for item in tools if item.name == "consult_model")
+    user_text = "Run E4 for node3 using current Check_MK data."
+
+    with tool_request_scope("request-5", user_text=user_text):
+        for name, arguments in delegation_baseline_arguments("node3").items():
+            remember_entry(
+                name=name,
+                arguments=arguments,
+                payload=json.dumps({"tool": name}),
+                payload_chars=20,
+                baseline_chars=20,
+                encoding="json",
+                visible_to_model=True,
+            )
+        payload = asyncio.run(
+            consult.ainvoke(
+                {
+                    "level": "E4",
+                    "task": user_text,
+                    "evidence": "",
+                    "evidence_ids": "E1,E2,E3,E4",
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    assert result["delegated_final"] is True
+    assert result["answer"] == "Current E4 answer."
+    assert result["evidence_ids"] == ["E1", "E2", "E3", "E4"]

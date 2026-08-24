@@ -1,0 +1,58 @@
+import asyncio
+
+from nerdush.telegram.runtime import TelegramRuntime
+
+
+def test_request_tracking_exposes_state_and_cleans_up() -> None:
+    async def exercise() -> None:
+        runtime = TelegramRuntime()
+        conversation_id = "telegram:1:0:2"
+
+        async with runtime.track_request(
+            conversation_id,
+            operation="agent_response",
+        ) as request:
+            tracked = runtime.active_requests(conversation_id)
+            assert tracked == (request,)
+            assert tracked[0].state == "queued"
+            assert tracked[0].request_id
+            assert tracked[0].started_at > 0
+            assert tracked[0].started_at_iso.endswith("+00:00")
+
+            request.state = "running"
+            assert runtime.active_requests(conversation_id)[0].state == "running"
+
+        assert runtime.active_requests(conversation_id) == ()
+
+    asyncio.run(exercise())
+
+
+def test_conversation_lock_serializes_stateful_work_only() -> None:
+    async def exercise() -> None:
+        runtime = TelegramRuntime()
+        conversation_id = "telegram:1:0:2"
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+        second_entered = asyncio.Event()
+
+        async def first() -> None:
+            async with runtime.conversation_lock(conversation_id):
+                first_entered.set()
+                await release_first.wait()
+
+        async def second() -> None:
+            await first_entered.wait()
+            async with runtime.conversation_lock(conversation_id):
+                second_entered.set()
+
+        first_task = asyncio.create_task(first())
+        second_task = asyncio.create_task(second())
+        await first_entered.wait()
+        await asyncio.sleep(0)
+        assert not second_entered.is_set()
+
+        release_first.set()
+        await asyncio.gather(first_task, second_task)
+        assert second_entered.is_set()
+
+    asyncio.run(exercise())

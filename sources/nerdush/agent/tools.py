@@ -1,0 +1,862 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.tools import tool
+
+from nerdush.checkmk import TopologyService
+from nerdush.config import (
+    DelegationSettings,
+    ToolCacheSettings,
+    ToolLoggingSettings,
+    ToolResultEncoding,
+)
+from nerdush.memory import IncidentMemory
+from nerdush.models import ModelRegistry
+from nerdush.network import NetworkDiscoveryService
+from nerdush.observability import current_request_id, redact_log_content
+from nerdush.tool_runtime import (
+    argument_fingerprint,
+    current_origin,
+    current_tool_state,
+    delegation_is_mandatory,
+    entry_age_seconds,
+    entry_is_fresh,
+    loggable_arguments,
+    lookup_entry,
+    mark_visible,
+    record_call,
+    remember_entry,
+)
+from nerdush.tool_serialization import serialize_tool_result
+
+from .delegation import (
+    contains_hidden_reasoning,
+    delegation_baseline_arguments,
+    delegation_requires_live_evidence,
+    explicit_delegation_level,
+    extract_host_candidate,
+)
+
+logger = logging.getLogger(__name__)
+
+
+_EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+def _origin_exposes_evidence(origin: str) -> bool:
+    return origin in {"agent", "runtime-evidence"}
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _requested_evidence_ids(value: str) -> list[str]:
+    result: list[str] = []
+    for match in _EVIDENCE_ID_RE.finditer(str(value)):
+        evidence_id = match.group(0).upper()
+        if evidence_id not in result:
+            result.append(evidence_id)
+    return result
+
+
+def _deterministic_evidence_bundle(
+    evidence_ids: str,
+    *,
+    max_chars: int,
+) -> tuple[str, list[str], list[str]]:
+    """Resolve evidence IDs against the request-local store.
+
+    The primary model's free-form evidence argument is deliberately not used as
+    infrastructure evidence. If no IDs are supplied, all current non-delegation
+    entries are selected in collection order for runtime-enforced escalation.
+    """
+
+    state = current_tool_state()
+    entries = [
+        entry
+        for entry in (state.entries.values() if state is not None else [])
+        if entry.name != "consult_model" and entry.visible_to_model
+    ]
+    by_id = {entry.evidence_id.upper(): entry for entry in entries}
+    requested = _requested_evidence_ids(evidence_ids)
+    selected_ids = requested or [entry.evidence_id for entry in entries]
+    unknown = [item for item in selected_ids if item.upper() not in by_id]
+    if unknown:
+        return "", [], unknown
+
+    blocks: list[str] = []
+    used: list[str] = []
+    remaining = max_chars
+    for evidence_id in selected_ids:
+        entry = by_id[evidence_id.upper()]
+        block = "\n".join(
+            [
+                f"[{entry.evidence_id}] tool={entry.name}",
+                "arguments="
+                + json.dumps(
+                    entry.arguments,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
+                ),
+                "result=",
+                entry.payload,
+            ]
+        )
+        separator = "\n\n" if blocks else ""
+        available = remaining - len(separator)
+        if available <= 0:
+            break
+        blocks.append(separator + block[:available])
+        used.append(entry.evidence_id)
+        remaining -= len(separator) + min(len(block), available)
+        if len(block) > available:
+            break
+    return "".join(blocks), used, []
+
+
+async def _execute_tool(
+    name: str,
+    arguments: dict[str, Any],
+    operation: Callable[[], Awaitable[object]],
+    settings: ToolLoggingSettings,
+    result_encoding: ToolResultEncoding,
+    *,
+    cache_enabled: bool = True,
+    cache_freshness_seconds: float | None = None,
+    force_refresh: bool = False,
+) -> str:
+    start = time.monotonic()
+    origin = current_origin()
+    fingerprint = argument_fingerprint(name, arguments)
+    logged_arguments = loggable_arguments(
+        arguments,
+        content_enabled=settings.content,
+    )
+
+    if settings.enabled:
+        logger.info(
+            "TOOL_START %s",
+            _json(
+                {
+                    "name": name,
+                    "request_id": current_request_id(),
+                    "origin": origin,
+                    "arguments": logged_arguments,
+                    "argument_fingerprint": fingerprint,
+                    "force_refresh": force_refresh,
+                }
+            ),
+        )
+
+    cached = lookup_entry(name, arguments) if cache_enabled else None
+    cached_age_seconds = entry_age_seconds(cached) if cached is not None else None
+    cache_bypass_reason: str | None = None
+    if cached is not None:
+        if force_refresh:
+            cache_bypass_reason = "force_refresh"
+        elif not entry_is_fresh(cached, cache_freshness_seconds):
+            cache_bypass_reason = "stale"
+
+    if cached is not None and cache_bypass_reason is None:
+        # If the model has already seen the exact payload in this request, return
+        # only a stable reference. If a speculative prefetch was not injected due
+        # to the actual payload budget, replay the cached full payload once.
+        returned_reference = bool(cached.visible_to_model)
+        if returned_reference:
+            payload = _json(
+                {
+                    "cache_hit": True,
+                    "evidence_id": cached.evidence_id,
+                    "message": (
+                        "Exact fresh tool result already supplied earlier in this request; "
+                        "reuse that evidence instead of requesting it again."
+                    ),
+                }
+            )
+        else:
+            payload = cached.payload
+            if _origin_exposes_evidence(origin):
+                mark_visible(name, arguments)
+
+        duration_ms = round((time.monotonic() - start) * 1000)
+        record_call(
+            name=name,
+            arguments=arguments,
+            evidence_id=cached.evidence_id,
+            cache_hit=True,
+            returned_reference=returned_reference,
+            result_chars=cached.payload_chars,
+            baseline_result_chars=cached.baseline_chars,
+            duration_ms=duration_ms,
+        )
+        if settings.enabled:
+            logger.info(
+                "TOOL_END %s",
+                _json(
+                    {
+                        "name": name,
+                        "request_id": current_request_id(),
+                        "origin": origin,
+                        "duration_ms": duration_ms,
+                        "arguments": logged_arguments,
+                        "argument_fingerprint": fingerprint,
+                        "force_refresh": force_refresh,
+                        "evidence_id": cached.evidence_id,
+                        "cache_hit": True,
+                        "cache_return": "reference"
+                        if returned_reference
+                        else "full_replay",
+                        "cache_age_seconds": round(cached_age_seconds or 0.0, 3),
+                        "cache_freshness_seconds": cache_freshness_seconds,
+                        "fetched_at": cached.fetched_at,
+                        "result_chars": len(payload),
+                        "cached_result_chars": cached.payload_chars,
+                        "baseline_result_chars": cached.baseline_chars,
+                        "result_encoding": "cache-ref"
+                        if returned_reference
+                        else cached.encoding,
+                    }
+                ),
+            )
+        return payload
+
+    try:
+        result = await operation()
+    except Exception:
+        if settings.enabled:
+            logger.exception(
+                "TOOL_ERROR %s",
+                _json(
+                    {
+                        "name": name,
+                        "request_id": current_request_id(),
+                        "origin": origin,
+                        "arguments": logged_arguments,
+                        "argument_fingerprint": fingerprint,
+                        "force_refresh": force_refresh,
+                    }
+                ),
+            )
+        raise
+
+    serialized = serialize_tool_result(result, mode=result_encoding)
+    payload = serialized.payload
+    entry = remember_entry(
+        name=name,
+        arguments=arguments,
+        payload=payload,
+        payload_chars=serialized.payload_chars,
+        baseline_chars=serialized.baseline_chars,
+        encoding=serialized.encoding,
+        visible_to_model=_origin_exposes_evidence(origin),
+        replace_existing=(cached is not None),
+    )
+    evidence_id = entry.evidence_id if entry is not None else ""
+    duration_ms = round((time.monotonic() - start) * 1000)
+    record_call(
+        name=name,
+        arguments=arguments,
+        evidence_id=evidence_id,
+        cache_hit=False,
+        returned_reference=False,
+        result_chars=serialized.payload_chars,
+        baseline_result_chars=serialized.baseline_chars,
+        duration_ms=duration_ms,
+    )
+
+    if settings.enabled:
+        event: dict[str, Any] = {
+            "name": name,
+            "request_id": current_request_id(),
+            "origin": origin,
+            "duration_ms": duration_ms,
+            "arguments": logged_arguments,
+            "argument_fingerprint": fingerprint,
+            "force_refresh": force_refresh,
+            "evidence_id": evidence_id,
+            "cache_hit": False,
+            "cache_bypass_reason": cache_bypass_reason,
+            "replaced_evidence_id": cached.evidence_id if cached is not None else None,
+            "cached_age_seconds": (
+                round(cached_age_seconds, 3) if cached_age_seconds is not None else None
+            ),
+            "cache_freshness_seconds": cache_freshness_seconds,
+            "fetched_at": entry.fetched_at if entry is not None else time.time(),
+            "result_chars": serialized.payload_chars,
+            "baseline_result_chars": serialized.baseline_chars,
+            "chars_saved": serialized.chars_saved,
+            "result_encoding": serialized.encoding,
+        }
+        if serialized.baseline_chars:
+            event["size_ratio"] = round(
+                serialized.payload_chars / serialized.baseline_chars,
+                3,
+            )
+        if settings.content:
+            event["result"] = redact_log_content(
+                payload,
+                settings.max_content_chars,
+            )
+        logger.info("TOOL_END %s", _json(event))
+    return payload
+
+
+def build_agent_tools(
+    topology: TopologyService,
+    incidents: IncidentMemory,
+    models: ModelRegistry,
+    *,
+    enable_model_consultation: bool,
+    network_discovery: NetworkDiscoveryService | None = None,
+    tool_logging: ToolLoggingSettings | None = None,
+    tool_result_encoding: ToolResultEncoding = "compact",
+    tool_cache: ToolCacheSettings | None = None,
+    delegation: DelegationSettings | None = None,
+) -> list:
+    tool_logging = tool_logging or ToolLoggingSettings()
+    tool_cache = tool_cache or ToolCacheSettings()
+
+    @tool
+    async def get_monitoring_summary(force_refresh: bool = False) -> str:
+        """Get live Check_MK host/service counts by state. Use when high-level counts themselves answer or materially frame an overview. Do not use as a mandatory first step before detailed diagnosis; for broad diagnosis call the relevant problem/change/downtime tools directly in one parallel batch. Set force_refresh=true only to bypass still-fresh request-local evidence when a deliberate re-check is required."""
+        return await _execute_tool(
+            "get_monitoring_summary",
+            {},
+            topology.monitoring_summary,
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_critical_services(
+        host: str = "",
+        hard_state_only: bool = True,
+        unacknowledged_only: bool = True,
+        exclude_downtime: bool = True,
+        limit: int = 100,
+        force_refresh: bool = False,
+    ) -> str:
+        """Get current CRIT services from Check_MK, optionally for one exact host. Set force_refresh=true only when a deliberate re-check of current state is required. Defaults return actionable hard, unacknowledged problems outside downtime. This is a focused CRIT view; do not call it together with get_problem_services unless that separate actionable subset is actually needed. Use get_service_context for full metrics."""
+        arguments = {
+            "host": host,
+            "hard_state_only": hard_state_only,
+            "unacknowledged_only": unacknowledged_only,
+            "exclude_downtime": exclude_downtime,
+            "limit": limit,
+        }
+        return await _execute_tool(
+            "get_critical_services",
+            arguments,
+            lambda: topology.critical_services(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_problem_hosts(
+        host: str = "",
+        hard_state_only: bool = False,
+        unacknowledged_only: bool = False,
+        exclude_downtime: bool = False,
+        limit: int = 100,
+        force_refresh: bool = False,
+    ) -> str:
+        """Get current non-UP Check_MK hosts with state age, acknowledgment, downtime, parent, and group data. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {
+            "host": host,
+            "hard_state_only": hard_state_only,
+            "unacknowledged_only": unacknowledged_only,
+            "exclude_downtime": exclude_downtime,
+            "limit": limit,
+        }
+        return await _execute_tool(
+            "get_problem_hosts",
+            arguments,
+            lambda: topology.problem_hosts(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_problem_services(
+        host: str = "",
+        hard_state_only: bool = False,
+        unacknowledged_only: bool = False,
+        exclude_downtime: bool = False,
+        limit: int = 100,
+        force_refresh: bool = False,
+    ) -> str:
+        """Get current WARN, CRIT, and UNKNOWN Check_MK services, optionally restricted to one exact host. Set force_refresh=true only when a deliberate re-check of current state is required. Prefer this broad service-problem view for general diagnosis; use get_critical_services only when a distinct actionable CRIT subset is needed, and get_service_context for selected full metrics."""
+        arguments = {
+            "host": host,
+            "hard_state_only": hard_state_only,
+            "unacknowledged_only": unacknowledged_only,
+            "exclude_downtime": exclude_downtime,
+            "limit": limit,
+        }
+        return await _execute_tool(
+            "get_problem_services",
+            arguments,
+            lambda: topology.problem_services(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_recent_state_changes(
+        minutes: int = 60,
+        host: str = "",
+        problems_only: bool = True,
+        limit: int = 50,
+        force_refresh: bool = False,
+    ) -> str:
+        """Get hosts and services whose current state changed recently. Use for incident timelines, correlation, and cascade analysis. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {
+            "minutes": minutes,
+            "host": host,
+            "problems_only": problems_only,
+            "limit": limit,
+        }
+        return await _execute_tool(
+            "get_recent_state_changes",
+            arguments,
+            lambda: topology.recent_state_changes(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_downtime_problems(
+        host: str = "", limit: int = 100, force_refresh: bool = False
+    ) -> str:
+        """Get current non-OK hosts and services that are inside scheduled downtime. Use to distinguish maintenance from actionable incidents. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {"host": host, "limit": limit}
+        return await _execute_tool(
+            "get_downtime_problems",
+            arguments,
+            lambda: topology.downtime_problems(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def find_monitored_objects(
+        query: str, limit: int = 20, force_refresh: bool = False
+    ) -> str:
+        """Find Check_MK hosts and services by partial case-insensitive name. Use before exact-name tools when the user supplied an incomplete name. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {"query": query, "limit": limit}
+        return await _execute_tool(
+            "find_monitored_objects",
+            arguments,
+            lambda: topology.find_monitored_objects(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_group_problems(
+        group: str,
+        group_kind: Literal["host", "service"] = "host",
+        limit: int = 100,
+        force_refresh: bool = False,
+    ) -> str:
+        """Get current non-OK services belonging to an exact Check_MK host group or service group. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {
+            "group": group,
+            "group_kind": group_kind,
+            "limit": limit,
+        }
+        return await _execute_tool(
+            "get_group_problems",
+            arguments,
+            lambda: topology.group_problems(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_host_context(host: str, force_refresh: bool = False) -> str:
+        """Get detailed live Check_MK context for one exact host: status, services, parents, groups, and child hosts. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {"host": host}
+        return await _execute_tool(
+            "get_host_context",
+            arguments,
+            lambda: topology.host_context(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def get_service_context(
+        host: str, service: str, force_refresh: bool = False
+    ) -> str:
+        """Get detailed live Check_MK data for one exact host/service, including long output, metrics, state age, attempts, acknowledgment, and downtime. Set force_refresh=true only when a deliberate re-check of current state is required."""
+        arguments = {"host": host, "service": service}
+        return await _execute_tool(
+            "get_service_context",
+            arguments,
+            lambda: topology.service_context(**arguments),
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def search_confirmed_incidents(
+        query: str,
+        host: str = "",
+        service: str = "",
+        limit: int = 5,
+    ) -> str:
+        """Semantically search human-confirmed incident resolutions; filters are optional exact names."""
+        bounded_limit = max(1, min(limit, 10))
+        arguments = {
+            "query": query,
+            "host": host,
+            "service": service,
+            "limit": bounded_limit,
+        }
+
+        async def operation() -> object:
+            matches = await incidents.search(
+                query_text=query,
+                host=host,
+                service=service,
+                limit=bounded_limit,
+            )
+            return [match.as_dict() for match in matches]
+
+        return await _execute_tool(
+            "search_confirmed_incidents",
+            arguments,
+            operation,
+            tool_logging,
+            tool_result_encoding,
+        )
+
+    if network_discovery is not None:
+
+        @tool
+        async def discover_network_hosts(
+            network_id: str = "", force_refresh: bool = False
+        ) -> str:
+            """Discover ICMP-reachable IPv4 hosts with fping in configured allow-listed networks. Use the Redis-cached result until its discovery TTL expires; an expired or missing cache is rescanned automatically. network_id must be a configured network id; empty or 'all' means all configured networks. Set force_refresh=true only for an explicit deliberate rescan."""
+            arguments = {"network_id": network_id}
+            return await _execute_tool(
+                "discover_network_hosts",
+                arguments,
+                lambda: network_discovery.discover(
+                    network_id=network_id, force_refresh=force_refresh
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=False,
+                force_refresh=force_refresh,
+            )
+
+    result = [
+        get_monitoring_summary,
+        get_critical_services,
+        get_problem_hosts,
+        get_problem_services,
+        get_recent_state_changes,
+        get_downtime_problems,
+        find_monitored_objects,
+        get_group_problems,
+        get_host_context,
+        get_service_context,
+        search_confirmed_incidents,
+    ]
+    if network_discovery is not None:
+        result.append(discover_network_hosts)
+
+    delegation = delegation or DelegationSettings()
+    if enable_model_consultation and delegation.enabled:
+
+        @tool(return_direct=True)
+        async def consult_model(
+            level: str,
+            task: str,
+            evidence: str = "",
+            evidence_ids: str = "",
+        ) -> str:
+            """Delegate the final user-facing analysis to one allowed stronger model.
+
+            Use only after collecting the relevant live evidence. The delegated
+            model receives a bounded evidence bundle and its answer is returned
+            directly to the user; do not ask it to execute tools or treat its
+            reasoning as infrastructure evidence. Use E2 for difficult analysis,
+            E3 for complex RCA or conflicting evidence, and E4 only for an
+            exceptional unresolved case.
+            """
+            normalized_level = str(level).strip().upper()
+            arguments = {
+                "level": normalized_level,
+                "task": task,
+                "evidence": evidence,
+                "evidence_ids": evidence_ids,
+            }
+
+            async def operation() -> object:
+                if (
+                    not normalized_level.startswith("E")
+                    or not normalized_level[1:].isdigit()
+                ):
+                    return {
+                        "delegated_final": False,
+                        "error": "invalid_delegation_level",
+                        "level": normalized_level,
+                    }
+                level_number = int(normalized_level[1:])
+                if level_number > delegation.max_level:
+                    return {
+                        "delegated_final": False,
+                        "error": "delegation_level_not_allowed",
+                        "max_level": delegation.max_level,
+                    }
+                level_settings = delegation.levels.get(normalized_level)
+                if level_settings is None:
+                    return {
+                        "delegated_final": False,
+                        "error": "delegation_level_not_configured",
+                    }
+
+                state = current_tool_state()
+                previous_calls = 0
+                if state is not None:
+                    previous_calls = sum(
+                        call.name == "consult_model" for call in state.calls
+                    )
+                explicit_level = (
+                    explicit_delegation_level(state.user_text)
+                    if state is not None
+                    else None
+                )
+                evidence_call_count = sum(
+                    entry.name != "consult_model" and entry.visible_to_model
+                    for entry in (state.entries.values() if state is not None else [])
+                )
+                original_request = state.user_text if state is not None else ""
+                if delegation_requires_live_evidence(original_request):
+                    baseline_host = extract_host_candidate(original_request)
+                    if not baseline_host:
+                        return {
+                            "delegated_final": False,
+                            "error": "insufficient_evidence_for_delegation",
+                            "reason": "host_not_identified",
+                            "level": normalized_level,
+                        }
+                    baseline = delegation_baseline_arguments(baseline_host)
+                    missing_baseline = [
+                        name
+                        for name, required_arguments in baseline.items()
+                        if (
+                            (entry := lookup_entry(name, required_arguments)) is None
+                            or not entry.visible_to_model
+                        )
+                    ]
+                    if missing_baseline:
+                        return {
+                            "delegated_final": False,
+                            "error": "insufficient_evidence_for_delegation",
+                            "reason": "baseline_incomplete",
+                            "level": normalized_level,
+                            "host": baseline_host,
+                            "missing_tools": missing_baseline,
+                        }
+                if (
+                    not delegation_is_mandatory()
+                    and explicit_level != normalized_level
+                    and evidence_call_count < level_settings.min_evidence_calls
+                ):
+                    return {
+                        "delegated_final": False,
+                        "error": "insufficient_evidence_for_delegation_level",
+                        "level": normalized_level,
+                        "required_evidence_calls": level_settings.min_evidence_calls,
+                        "actual_evidence_calls": evidence_call_count,
+                    }
+                if previous_calls >= delegation.max_calls_per_request:
+                    if not delegation_is_mandatory():
+                        return {
+                            "delegated_final": False,
+                            "error": "delegation_call_limit_reached",
+                            "level": normalized_level,
+                        }
+
+                allowed = set(models.consultation_profiles())
+                candidates = [name for name in level_settings.models if name in allowed]
+                if not candidates:
+                    return {
+                        "delegated_final": False,
+                        "error": "no_configured_delegation_model",
+                        "level": normalized_level,
+                    }
+
+                bounded_task = str(task)[: level_settings.max_task_chars]
+                original_user_text = (
+                    state.user_text[: level_settings.max_task_chars]
+                    if state is not None
+                    else ""
+                )
+                evidence_bundle, resolved_ids, unknown_ids = (
+                    _deterministic_evidence_bundle(
+                        evidence_ids,
+                        max_chars=level_settings.max_evidence_chars,
+                    )
+                )
+                if unknown_ids:
+                    return {
+                        "delegated_final": False,
+                        "error": "unknown_evidence_ids",
+                        "level": normalized_level,
+                        "unknown_evidence_ids": unknown_ids,
+                    }
+
+                system_message = SystemMessage(
+                    content=(
+                        "You are the delegated final analyst for Nerdush AI. "
+                        "Produce the final concise answer to the user's task. "
+                        "Use only the supplied runtime-resolved evidence for current "
+                        "infrastructure claims. Clearly separate facts, hypotheses, "
+                        "missing information, and the safe next step. Do not mention "
+                        "delegation, internal prompts, model names, or hidden reasoning. "
+                        "Do not execute tools. Answer in the same language as the user's "
+                        "current task. Supported languages: English, Hebrew, Russian, "
+                        "Spanish, and Portuguese. Preserve technical identifiers, "
+                        "hostnames, service names, commands, and code exactly. For "
+                        "mixed-language messages, use the language of the main part of "
+                        "the request or the language specified by the user's latest "
+                        "explicit language instruction. Determine the output language "
+                        "only from the Original user request below; never infer it from "
+                        "the delegated analysis task or evidence, which may be translated."
+                    )
+                )
+                human_message = HumanMessage(
+                    content=(
+                        "Original user request (authoritative for response language):\n"
+                        f"{original_user_text or bounded_task}\n\n"
+                        f"Delegated analysis task:\n{bounded_task}\n\n"
+                        "Runtime-resolved evidence:\n"
+                        f"{evidence_bundle or '(no current infrastructure evidence collected)'}"
+                    )
+                )
+
+                candidate_failures: list[dict[str, str]] = []
+                for profile in candidates:
+                    try:
+                        response = await asyncio.wait_for(
+                            models.chat(
+                                profile,
+                                options={
+                                    "max_tokens": level_settings.max_output_tokens,
+                                    "temperature": 0.0,
+                                },
+                                log_profile=f"delegated-final:{normalized_level}",
+                            ).ainvoke([system_message, human_message]),
+                            timeout=level_settings.timeout_seconds,
+                        )
+                        answer = _content_text(response.content).strip()
+                        if not answer:
+                            raise RuntimeError("delegated_model_returned_empty_answer")
+                        if contains_hidden_reasoning(answer):
+                            raise RuntimeError(
+                                "delegated_model_exposed_hidden_reasoning"
+                            )
+                        return {
+                            "delegated_final": True,
+                            "level": normalized_level,
+                            "profile": profile,
+                            "evidence_ids": resolved_ids,
+                            "answer": answer,
+                        }
+                    except Exception as exc:
+                        error_type = (
+                            "TimeoutError"
+                            if isinstance(exc, asyncio.TimeoutError)
+                            else type(exc).__name__
+                        )
+                        candidate_failures.append(
+                            {"profile": profile, "error": error_type}
+                        )
+                        logger.warning(
+                            "Delegation candidate failed request_id=%s level=%s "
+                            "profile=%s error=%s",
+                            current_request_id(),
+                            normalized_level,
+                            profile,
+                            error_type,
+                        )
+
+                return {
+                    "delegated_final": False,
+                    "error": "delegation_candidates_failed",
+                    "level": normalized_level,
+                    "attempts": candidate_failures,
+                }
+
+            return await _execute_tool(
+                "consult_model",
+                arguments,
+                operation,
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=False,
+            )
+
+        result.append(consult_model)
+
+    return result
+
+
+def _content_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                chunks.append(block)
+            elif isinstance(block, dict) and block.get("text"):
+                chunks.append(str(block["text"]))
+        return "\n".join(chunks)
+    return str(content)

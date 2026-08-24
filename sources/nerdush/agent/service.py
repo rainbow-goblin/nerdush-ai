@@ -1,0 +1,1268 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+import uuid
+from collections import defaultdict
+from typing import Annotated, TypedDict
+
+from langchain.agents import create_agent
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
+
+from nerdush.config import AgentSettings
+from nerdush.context_budget import calculate_input_budget
+from nerdush.memory import (
+    ConversationSegmentManager,
+    SessionRepository,
+    ToolExperienceMemory,
+)
+from nerdush.memory.segment_manager import session_identity
+from nerdush.models import ModelRegistry, ResolvedChatCandidate
+from nerdush.observability import (
+    RequestTimingRegistry,
+    current_llm_usage,
+    current_request_id,
+    llm_request_context,
+)
+from nerdush.tool_prefetch import prefetch_block_reason
+from nerdush.tool_runtime import (
+    current_tool_state,
+    lookup_entry,
+    mandatory_delegation_call,
+    mark_visible,
+    request_snapshot,
+    tool_call_origin,
+    tool_request_scope,
+)
+
+from .budget_middleware import ModelInputBudgetMiddleware
+from .context import ConversationContext
+from .delegation import (
+    contains_hidden_reasoning,
+    delegation_baseline_arguments,
+    delegation_failure_answer,
+    delegation_requires_live_evidence,
+    explicit_delegation_level,
+    extract_host_candidate,
+)
+from .runtime_context import AgentRuntimeContext
+from .tools import _content_text
+
+logger = logging.getLogger(__name__)
+
+
+def _message_fingerprint(message) -> dict:
+    return {
+        "type": type(message).__name__,
+        "role": getattr(message, "type", None),
+        "content": _content_text(getattr(message, "content", "")),
+        "tool_calls": getattr(message, "tool_calls", None),
+        "tool_call_id": getattr(message, "tool_call_id", None),
+    }
+
+
+def _prefix_hash(messages: list) -> str:
+    payload = json.dumps(
+        [_message_fingerprint(message) for message in messages],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _provider_turn_tail(
+    result_messages: list,
+    current_user: HumanMessage,
+) -> list:
+    """Return generated provider messages after the current user message."""
+
+    current_index = -1
+    current_id = getattr(current_user, "id", None)
+    if current_id:
+        for index, message in enumerate(result_messages):
+            if (
+                isinstance(message, HumanMessage)
+                and getattr(message, "id", None) == current_id
+            ):
+                current_index = index
+
+    if current_index < 0:
+        for index in range(len(result_messages) - 1, -1, -1):
+            message = result_messages[index]
+            if (
+                isinstance(message, HumanMessage)
+                and message.content == current_user.content
+            ):
+                current_index = index
+                break
+
+    if current_index < 0:
+        # Some wrappers return only newly generated messages instead of the
+        # complete agent state. Preserve those messages rather than dropping
+        # the tool exchange; the next checkpoint still remains valid.
+        generated_only = [
+            message
+            for message in result_messages
+            if isinstance(message, (AIMessage, ToolMessage))
+        ]
+        if generated_only:
+            return generated_only
+        raise RuntimeError("Cannot locate current user message in tool-agent result")
+
+    return [
+        message
+        for message in result_messages[current_index + 1 :]
+        if isinstance(message, (AIMessage, ToolMessage))
+    ]
+
+
+def _delegation_payload(messages: list) -> dict | None:
+    """Return the latest success or failure envelope from consult_model."""
+
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            continue
+        try:
+            payload = json.loads(_content_text(message.content))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and "delegated_final" in payload:
+            if payload.get("delegated_final") is True:
+                answer = str(payload.get("answer", "")).strip()
+                if not answer:
+                    continue
+                return {**payload, "answer": answer}
+            return payload
+    return None
+
+
+def _delegated_final_payload(messages: list) -> dict | None:
+    """Return a successful delegated-final envelope, if present."""
+
+    payload = _delegation_payload(messages)
+    if payload is not None and payload.get("delegated_final") is True:
+        return payload
+    return None
+
+
+def _is_delegation_message(message) -> bool:
+    if isinstance(message, ToolMessage):
+        if getattr(message, "name", None) == "consult_model":
+            return True
+        try:
+            payload = json.loads(_content_text(message.content))
+        except (TypeError, ValueError):
+            return False
+        return isinstance(payload, dict) and "delegated_final" in payload
+    if isinstance(message, AIMessage):
+        return any(
+            str(call.get("name", "")) == "consult_model"
+            for call in (getattr(message, "tool_calls", None) or [])
+        )
+    return False
+
+
+def _canonical_final_tail(messages: list, answer: str, **metadata: object) -> list:
+    """Keep ordinary tool evidence but replace generated/delegation final text."""
+
+    tail = [
+        message
+        for message in messages
+        if not _is_delegation_message(message)
+        and (
+            isinstance(message, ToolMessage)
+            or bool(getattr(message, "tool_calls", None))
+        )
+    ]
+    tail.append(AIMessage(content=answer, additional_kwargs=dict(metadata)))
+    return tail
+
+
+class AgentState(TypedDict):
+    request_id: str
+    thread_id: str
+    user_text: str
+    user_received_at: float
+    messages: Annotated[list, add_messages]
+    context: dict
+    prefetch_context: str
+    catalog_context: str
+    retrieval_context: str
+    requested_delegation_level: str
+    delegation_evidence_required: bool
+    answer: str
+
+
+class AgentService:
+    """Conversation continuity, tool-capable model execution, and provider fallback.
+
+    The main model receives one combined behavioral prompt and adapts directly
+    to the current request while retaining direct access to the configured tools.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: AgentSettings,
+        models: ModelRegistry,
+        sessions: SessionRepository,
+        tools: list,
+        tool_experience: ToolExperienceMemory | None = None,
+        request_timings: RequestTimingRegistry | None = None,
+        segment_manager: ConversationSegmentManager | None = None,
+        checkpointer=None,
+    ) -> None:
+        self.settings = settings
+        self.models = models
+        self.sessions = sessions
+        self.tools = tools
+        self._tools_by_name = {tool.name: tool for tool in tools}
+        self.tool_experience = tool_experience
+        self.segment_manager = segment_manager
+        self.checkpointer = checkpointer
+        self._active_tool_observations: dict[str, str] = {}
+        self.request_timings = request_timings or RequestTimingRegistry()
+        self.system_prompt = models.defaults.system_prompt
+        self._agents: dict[str, object] = {}
+        self._budget_middleware = (
+            ModelInputBudgetMiddleware(settings.conversation_segments, tools)
+            if segment_manager is not None
+            else None
+        )
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._request_semaphore = asyncio.Semaphore(
+            getattr(settings, "max_concurrent_requests", 2)
+        )
+
+        builder = StateGraph(AgentState)
+        builder.add_node("load_context", self._load_context)
+        builder.add_node("prefetch", self._prefetch_node)
+        builder.add_node("respond", self._respond_node)
+        builder.add_node("persist", self._persist)
+        builder.add_edge(START, "load_context")
+        builder.add_edge("load_context", "prefetch")
+        builder.add_edge("prefetch", "respond")
+        builder.add_edge("respond", "persist")
+        builder.add_edge("persist", END)
+        self.graph = builder.compile(checkpointer=checkpointer)
+
+    async def initialize(self) -> None:
+        if self.checkpointer is not None:
+            await self.checkpointer.asetup()
+
+    def _agent(
+        self,
+        candidate: ResolvedChatCandidate,
+        *,
+        options: dict,
+        log_profile: str,
+    ):
+        options_key = json.dumps(options, sort_keys=True, default=str)
+        cache_key = f"{log_profile}:{candidate.label}:{options_key}"
+        if cache_key not in self._agents:
+            self._agents[cache_key] = create_agent(
+                model=self.models.chat(
+                    candidate.model_name,
+                    candidate.connection_name,
+                    options=options,
+                    log_profile=log_profile,
+                ),
+                tools=self.tools,
+                name=f"nerdush-{candidate.model_name}-{candidate.connection_name}",
+                context_schema=AgentRuntimeContext,
+                middleware=(
+                    [self._budget_middleware]
+                    if self._budget_middleware is not None
+                    else []
+                ),
+            )
+        return self._agents[cache_key]
+
+    async def _load_context(self, state: AgentState) -> dict:
+        started = time.perf_counter()
+        current_messages = list(state.get("messages", []))
+        history_task = None
+        if not current_messages:
+            history_task = (
+                self.segment_manager.working_messages(state["thread_id"])
+                if self.segment_manager is not None
+                else self.sessions.load(state["thread_id"])
+            )
+        raw_context = await self.sessions.load_context(state["thread_id"])
+        history = await history_task if history_task is not None else current_messages
+        context = ConversationContext.from_dict(raw_context)
+        context.update(state["user_text"])
+        self.request_timings.add(
+            state["request_id"],
+            "session_context",
+            time.perf_counter() - started,
+        )
+        return {
+            "messages": history,
+            "context": context.as_dict(),
+            "requested_delegation_level": (
+                explicit_delegation_level(state["user_text"]) or ""
+            ),
+            "delegation_evidence_required": delegation_requires_live_evidence(
+                state["user_text"]
+            ),
+        }
+
+    async def _prefetch_node(self, state: AgentState) -> dict:
+        if self.tool_experience is None or not self.settings.tool_prefetch.enabled:
+            return {"prefetch_context": ""}
+
+        started = time.perf_counter()
+        block_reason = prefetch_block_reason(
+            [
+                _content_text(message.content)
+                for message in state["messages"]
+                if isinstance(message, HumanMessage)
+            ]
+            + [state["user_text"]]
+        )
+        if block_reason:
+            logger.info(
+                "PREFETCH_SKIPPED %s",
+                json.dumps(
+                    {
+                        "request_id": state["request_id"],
+                        "reason": block_reason,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+            self.request_timings.add(
+                state["request_id"],
+                "tool_prefetch",
+                time.perf_counter() - started,
+            )
+            return {"prefetch_context": ""}
+
+        try:
+            lookup = await self.tool_experience.begin(state["user_text"])
+            suggestions = lookup.suggestions
+            if lookup.observation_id:
+                self._active_tool_observations[state["request_id"]] = (
+                    lookup.observation_id
+                )
+        except Exception:
+            logger.exception(
+                "Semantic tool prefetch lookup failed request_id=%s",
+                state["request_id"],
+            )
+            self.request_timings.add(
+                state["request_id"],
+                "tool_prefetch",
+                time.perf_counter() - started,
+            )
+            return {"prefetch_context": ""}
+
+        runnable = [item for item in suggestions if item.name in self._tools_by_name]
+        prefetch_plan_log = {
+            "request_id": state["request_id"],
+            "observation_id": lookup.observation_id,
+            "neighbor_count": lookup.neighbor_count,
+            "retrieved_similarities": [
+                round(value, 4) for value in lookup.neighbor_similarities
+            ],
+            "best_match_similarity": lookup.max_similarity,
+            "similarity_threshold": (self.settings.tool_prefetch.similarity_threshold),
+            "eligible_count": lookup.eligible_count,
+            "candidate_tools": lookup.candidate_tools,
+            "selected": [item.as_dict() for item in runnable],
+        }
+        logger.info(
+            "PREFETCH_PLAN %s",
+            json.dumps(
+                prefetch_plan_log,
+                ensure_ascii=False,
+                default=str,
+            ),
+        )
+        if not runnable:
+            self.request_timings.add(
+                state["request_id"],
+                "tool_prefetch",
+                time.perf_counter() - started,
+            )
+            return {"prefetch_context": ""}
+
+        async def invoke_one(item):
+            try:
+                with tool_call_origin("prefetch"):
+                    await self._tools_by_name[item.name].ainvoke(item.arguments)
+                entry = lookup_entry(item.name, item.arguments)
+                return item, entry, None
+            except Exception as exc:
+                logger.warning(
+                    "Prefetch tool failed request_id=%s tool=%s error=%s",
+                    state["request_id"],
+                    item.name,
+                    type(exc).__name__,
+                )
+                return item, None, exc
+
+        results = await asyncio.gather(*(invoke_one(item) for item in runnable))
+
+        blocks: list[str] = []
+        actual_chars = 0
+        included: list[dict] = []
+        skipped_budget: list[dict] = []
+        for item, entry, error in results:
+            if error is not None or entry is None:
+                continue
+            next_total = actual_chars + entry.payload_chars
+            if next_total > self.settings.tool_prefetch.max_actual_result_chars:
+                skipped_budget.append(
+                    {
+                        "name": item.name,
+                        "evidence_id": entry.evidence_id,
+                        "result_chars": entry.payload_chars,
+                    }
+                )
+                continue
+
+            mark_visible(item.name, item.arguments)
+            actual_chars = next_total
+            blocks.append(
+                "\n".join(
+                    [
+                        f"[{entry.evidence_id}] tool={item.name}",
+                        "arguments="
+                        + json.dumps(
+                            item.arguments,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            default=str,
+                        ),
+                        "result=",
+                        entry.payload,
+                    ]
+                )
+            )
+            included.append(
+                {
+                    "name": item.name,
+                    "evidence_id": entry.evidence_id,
+                    "result_chars": entry.payload_chars,
+                }
+            )
+
+        logger.info(
+            "PREFETCH_END %s",
+            json.dumps(
+                {
+                    "request_id": state["request_id"],
+                    "included": included,
+                    "skipped_actual_budget": skipped_budget,
+                    "actual_result_chars": actual_chars,
+                },
+                ensure_ascii=False,
+            ),
+        )
+        self.request_timings.add(
+            state["request_id"],
+            "tool_prefetch",
+            time.perf_counter() - started,
+        )
+        if not blocks:
+            return {"prefetch_context": ""}
+
+        return {
+            "prefetch_context": (
+                "PREFETCHED LIVE EVIDENCE\n"
+                "The following read-only live tool results were fetched speculatively "
+                "from semantic experience with similar requests. They are current tool "
+                "evidence, but their presence does not imply relevance. Use only what "
+                "helps the present request. You may call any other tool you need. If an "
+                "exact later tool call returns a cache-hit evidence reference, reuse the "
+                "matching evidence below instead of requesting it again.\n\n"
+                + "\n\n".join(blocks)
+            )
+        }
+
+    @staticmethod
+    def _delegation_contract_block(level: str, host: str | None) -> str:
+        target = host or "the exact host named by the user"
+        return (
+            "MANDATORY DELEGATION EVIDENCE CONTRACT\n"
+            f"The user explicitly requested {level} escalation for current "
+            f"monitoring analysis of {target}. Before calling consult_model or "
+            "producing a final answer, collect current Check_MK evidence with "
+            "get_host_context, get_problem_services, get_recent_state_changes, "
+            "and get_downtime_problems for the same exact host. Do not substitute "
+            "conversation history, model recollection, or free-text retelling for "
+            "tool evidence. If the exact host cannot be identified or evidence "
+            "collection fails, do not invent current state."
+        )
+
+    @staticmethod
+    def _host_from_visible_evidence() -> str | None:
+        state = current_tool_state()
+        hosts = {
+            str(entry.arguments.get("host", "")).strip()
+            for entry in (state.entries.values() if state is not None else [])
+            if entry.visible_to_model
+            and entry.name != "consult_model"
+            and str(entry.arguments.get("host", "")).strip()
+        }
+        return next(iter(hosts)) if len(hosts) == 1 else None
+
+    async def _ensure_delegation_baseline(self, user_text: str) -> dict:
+        """Collect the canonical safe Check_MK baseline when the agent skipped it."""
+
+        host = extract_host_candidate(user_text) or self._host_from_visible_evidence()
+        if not host:
+            return {
+                "ok": False,
+                "error": "insufficient_evidence_for_delegation",
+                "reason": "host_not_identified",
+                "missing_tools": list(delegation_baseline_arguments("").keys()),
+            }
+
+        baseline = delegation_baseline_arguments(host)
+
+        def missing_tools() -> list[str]:
+            return [
+                name
+                for name, arguments in baseline.items()
+                if (
+                    (entry := lookup_entry(name, arguments)) is None
+                    or not entry.visible_to_model
+                )
+            ]
+
+        missing_before = missing_tools()
+        unavailable = [
+            name for name in missing_before if name not in self._tools_by_name
+        ]
+        failures: list[dict[str, str]] = []
+
+        async def invoke_one(name: str) -> None:
+            try:
+                with tool_call_origin("runtime-evidence"):
+                    await self._tools_by_name[name].ainvoke(baseline[name])
+            except Exception as exc:
+                failures.append({"tool": name, "error": type(exc).__name__})
+                logger.warning(
+                    "Runtime evidence tool failed request_id=%s host=%s "
+                    "tool=%s error=%s",
+                    current_request_id(),
+                    host,
+                    name,
+                    type(exc).__name__,
+                )
+
+        runnable = [name for name in missing_before if name not in unavailable]
+        if runnable:
+            await asyncio.gather(*(invoke_one(name) for name in runnable))
+
+        missing_after = missing_tools()
+        result = {
+            "ok": not missing_after,
+            "host": host,
+            "error": "" if not missing_after else "insufficient_evidence_for_delegation",
+            "reason": "" if not missing_after else "baseline_incomplete",
+            "required_tools": list(baseline),
+            "runtime_tools": runnable,
+            "missing_tools": missing_after,
+            "unavailable_tools": unavailable,
+            "failures": failures,
+        }
+        logger.info(
+            "DELEGATION_EVIDENCE_BASELINE %s",
+            json.dumps(
+                {"request_id": current_request_id(), **result},
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+        )
+        return result
+
+    async def _mandatory_consultation(
+        self,
+        *,
+        level: str,
+        user_text: str,
+    ) -> dict:
+        """Execute an explicit user-requested escalation from runtime code."""
+
+        consult = self._tools_by_name.get("consult_model")
+        if consult is None:
+            return {
+                "delegated_final": False,
+                "level": level,
+                "error": "consult_model_not_available",
+            }
+
+        state = current_tool_state()
+        evidence_ids = ",".join(
+            entry.evidence_id
+            for entry in (state.entries.values() if state is not None else [])
+            if entry.name != "consult_model" and entry.visible_to_model
+        )
+        try:
+            with mandatory_delegation_call(), tool_call_origin("runtime-delegation"):
+                raw = await consult.ainvoke(
+                    {
+                        "level": level,
+                        "task": user_text,
+                        "evidence": "",
+                        "evidence_ids": evidence_ids,
+                    }
+                )
+            payload = json.loads(_content_text(raw))
+            if isinstance(payload, dict) and "delegated_final" in payload:
+                return payload
+            return {
+                "delegated_final": False,
+                "level": level,
+                "error": "invalid_delegation_result",
+            }
+        except Exception as exc:
+            logger.exception(
+                "Runtime-enforced delegation failed request_id=%s level=%s",
+                current_request_id(),
+                level,
+            )
+            return {
+                "delegated_final": False,
+                "level": level,
+                "error": f"delegation_runtime_error:{type(exc).__name__}",
+            }
+
+    async def _respond_node(self, state: AgentState) -> dict:
+        context = ConversationContext.from_dict(state["context"])
+        messages = state["messages"]
+        failures: list[str] = []
+        candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        requested_level = str(
+            state.get("requested_delegation_level")
+            or explicit_delegation_level(state["user_text"])
+            or ""
+        )
+        evidence_required = bool(
+            requested_level
+            and state.get(
+                "delegation_evidence_required",
+                delegation_requires_live_evidence(state["user_text"]),
+            )
+        )
+        delegation_settings = getattr(self.settings, "delegation", None)
+        request_max_output_tokens = (
+            getattr(
+                delegation_settings,
+                "primary_max_output_tokens",
+                self.settings.max_model_output_tokens,
+            )
+            if requested_level
+            else self.settings.max_model_output_tokens
+        )
+
+        base_options = dict(self.models.defaults.options)
+        if self.models.defaults.temperature is not None:
+            base_options["temperature"] = self.models.defaults.temperature
+        if request_max_output_tokens is not None:
+            if requested_level:
+                base_options["max_tokens"] = request_max_output_tokens
+            else:
+                base_options.setdefault("max_tokens", request_max_output_tokens)
+
+        catalog_context = ""
+        retrieval_context = ""
+        prepared_messages = [*messages, HumanMessage(content=state["user_text"])]
+        dynamic_context = context.prompt_context()
+        if evidence_required:
+            dynamic_context = "\n\n".join(
+                block
+                for block in (
+                    dynamic_context,
+                    self._delegation_contract_block(
+                        requested_level,
+                        extract_host_candidate(state["user_text"]),
+                    ),
+                )
+                if block
+            )
+        if self.segment_manager is not None:
+            configured_context = None
+            if candidates:
+                value = self.models.model(candidates[0].model_name).options.get(
+                    "num_ctx"
+                )
+                if isinstance(value, int) and value > 0:
+                    configured_context = value
+            budget = calculate_input_budget(
+                self.settings.conversation_segments,
+                system_prompt=self.system_prompt,
+                tools=self.tools,
+                model_context_length=configured_context,
+                max_output_tokens=request_max_output_tokens,
+            )
+            prepared = await self.segment_manager.prepare(
+                state["thread_id"],
+                state["user_text"],
+                current_messages=messages,
+                dynamic_context=dynamic_context,
+                prefetch_context=state.get("prefetch_context", ""),
+                budget=budget,
+            )
+            prepared_messages = prepared.messages
+            catalog_context = prepared.catalog_context
+            retrieval_context = prepared.retrieval_context
+
+        for candidate in candidates:
+            model = self.models.model(candidate.model_name)
+            connection = self.models.connection(candidate.connection_name)
+            options = dict(base_options)
+            if connection.driver == "fireworks":
+                headers = dict(options.get("default_headers", {}) or {})
+                headers.setdefault(
+                    "x-session-affinity",
+                    self._fireworks_session_affinity(state["thread_id"]),
+                )
+                options["default_headers"] = headers
+            mode = model.mode or self.models.defaults.mode
+            log_profile = f"combined:{candidate.label}"
+            try:
+                logger.info(
+                    "MODEL_SELECTED request_id=%s model=%s connection=%s mode=%s",
+                    state["request_id"],
+                    candidate.model_name,
+                    candidate.connection_name,
+                    mode,
+                )
+                model_started = time.perf_counter()
+                result = await self._invoke(
+                    candidate,
+                    prepared_messages,
+                    dynamic_context=dynamic_context,
+                    prefetch_context=state.get("prefetch_context", ""),
+                    catalog_context=catalog_context,
+                    retrieval_context=retrieval_context,
+                    mode=mode,
+                    options=options,
+                    log_profile=log_profile,
+                    thread_id=state["thread_id"],
+                )
+                self.request_timings.add(
+                    state["request_id"],
+                    "model_invoke",
+                    time.perf_counter() - model_started,
+                )
+                delegated_final = False
+                delegation_level = ""
+                delegation_profile = ""
+                delegation_error = ""
+                delegation_enforced = False
+                if isinstance(result, AIMessage):
+                    answer = _content_text(result.content).strip()
+                    turn_tail = [result]
+                    delegation_outcome = None
+                else:
+                    result_messages = result.get("messages", [])
+                    turn_tail = _provider_turn_tail(
+                        result_messages,
+                        prepared_messages[-1],
+                    )
+                    delegation_outcome = _delegation_payload(turn_tail)
+                    answer = self._last_answer(turn_tail)
+
+                delegated = (
+                    delegation_outcome
+                    if delegation_outcome is not None
+                    and delegation_outcome.get("delegated_final") is True
+                    else None
+                )
+                consultation_called = any(
+                    _is_delegation_message(message) for message in turn_tail
+                )
+                if requested_level and (
+                    delegated is None
+                    or str(delegated.get("level", "")) != requested_level
+                ):
+                    failed_requested_call = (
+                        consultation_called
+                        and delegation_outcome is not None
+                        and delegation_outcome.get("delegated_final") is False
+                        and str(delegation_outcome.get("level", requested_level))
+                        == requested_level
+                    )
+                    retryable_evidence_failure = bool(
+                        failed_requested_call
+                        and delegation_outcome is not None
+                        and delegation_outcome.get("error")
+                        == "insufficient_evidence_for_delegation"
+                    )
+                    if failed_requested_call and not retryable_evidence_failure:
+                        delegated = None
+                    else:
+                        delegation_enforced = True
+                        baseline_result = {"ok": True}
+                        if evidence_required:
+                            baseline_result = await self._ensure_delegation_baseline(
+                                state["user_text"]
+                            )
+                        if baseline_result.get("ok") is True:
+                            delegation_outcome = await self._mandatory_consultation(
+                                level=requested_level,
+                                user_text=state["user_text"],
+                            )
+                        else:
+                            delegation_outcome = {
+                                "delegated_final": False,
+                                "level": requested_level,
+                                "error": "insufficient_evidence_for_delegation",
+                                "reason": baseline_result.get(
+                                    "reason", "baseline_incomplete"
+                                ),
+                                "host": baseline_result.get("host", ""),
+                                "missing_tools": baseline_result.get(
+                                    "missing_tools", []
+                                ),
+                            }
+                        delegated = (
+                            delegation_outcome
+                            if delegation_outcome.get("delegated_final") is True
+                            else None
+                        )
+
+                if delegated is not None:
+                    delegated_final = True
+                    delegation_level = str(delegated.get("level", ""))
+                    delegation_profile = str(delegated.get("profile", ""))
+                    answer = str(delegated["answer"]).strip()
+                    # Delegation is request-local. Preserve ordinary live-tool
+                    # evidence, replace any rejected primary final text, and
+                    # checkpoint only the canonical delegated answer.
+                    turn_tail = _canonical_final_tail(
+                        turn_tail,
+                        answer,
+                        delegated_final=True,
+                        delegation_level=delegation_level,
+                        delegation_profile=delegation_profile,
+                    )
+                elif delegation_outcome is not None:
+                    delegation_level = str(
+                        delegation_outcome.get("level", requested_level or "")
+                    )
+                    delegation_error = str(
+                        delegation_outcome.get("error", "delegation_failed")
+                    )
+                    answer = delegation_failure_answer(
+                        state["user_text"],
+                        delegation_level or requested_level or "requested",
+                        delegation_error,
+                    )
+                    turn_tail = _canonical_final_tail(
+                        turn_tail,
+                        answer,
+                        delegated_final=False,
+                        delegation_level=delegation_level,
+                        delegation_profile="",
+                        delegation_error=delegation_error,
+                    )
+                if not answer:
+                    raise RuntimeError("model returned no final assistant text")
+                if contains_hidden_reasoning(answer):
+                    raise RuntimeError("model output exposed hidden reasoning")
+
+                # Preserve the exact request-local tail in the checkpoint.
+                # It is part of the provider-visible prompt and must remain
+                # byte-identical in the next turn for Fireworks prefix caching.
+                tail_message = self._dynamic_tail_message(
+                    dynamic_context=dynamic_context,
+                    prefetch_context=state.get("prefetch_context", ""),
+                    retrieval_context=retrieval_context,
+                )
+
+                prompt_for_log = self._build_prompt_messages(
+                    candidate,
+                    prepared_messages,
+                    dynamic_context=dynamic_context,
+                    prefetch_context=state.get("prefetch_context", ""),
+                    catalog_context=catalog_context,
+                    retrieval_context=retrieval_context,
+                )
+                logger.info(
+                    "LLM_PREFIX %s",
+                    json.dumps(
+                        {
+                            "request_id": state["request_id"],
+                            "thread_id": state["thread_id"],
+                            "model": candidate.model_name,
+                            "prefix_hash": _prefix_hash(prompt_for_log),
+                            "message_count": len(prompt_for_log),
+                        },
+                        sort_keys=True,
+                    ),
+                )
+                logger.info(
+                    "FINAL_RESPONSE %s",
+                    json.dumps(
+                        {
+                            "request_id": state["request_id"],
+                            "model": candidate.model_name,
+                            "connection": candidate.connection_name,
+                            "response_chars": len(answer),
+                            "delegated_final": delegated_final,
+                            "delegation_level": delegation_level,
+                            "delegation_profile": delegation_profile,
+                            "delegation_error": delegation_error,
+                            "delegation_enforced": delegation_enforced,
+                            "delegation_evidence_required": evidence_required,
+                            "delegation_evidence_ids": [
+                                entry.evidence_id
+                                for entry in (
+                                    current_tool_state().entries.values()
+                                    if current_tool_state() is not None
+                                    else []
+                                )
+                                if entry.name != "consult_model"
+                                and entry.visible_to_model
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                )
+                if failures:
+                    logger.warning(
+                        "Model fallback succeeded with %s after %s",
+                        candidate.label,
+                        failures,
+                    )
+                context.guiding_question_in_last_reply = answer.rstrip().endswith("?")
+                if context.guiding_question_in_last_reply:
+                    context.turns_since_guiding_question = 0
+                return {
+                    "answer": answer,
+                    "context": context.as_dict(),
+                    "messages": [
+                        RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                        *prepared_messages,
+                        *([tail_message] if tail_message is not None else []),
+                        *turn_tail,
+                    ],
+                    "catalog_context": catalog_context,
+                    "retrieval_context": retrieval_context,
+                }
+            except Exception as exc:
+                if "model_started" in locals():
+                    self.request_timings.add(
+                        state["request_id"],
+                        "model_invoke",
+                        time.perf_counter() - model_started,
+                    )
+                logger.exception("Model candidate %s failed", candidate.label)
+                failures.append(f"{candidate.label}: {type(exc).__name__}")
+
+        if not candidates:
+            raise RuntimeError("No configured chat model connection is available")
+        raise RuntimeError(
+            "All configured chat model candidates failed: " + ", ".join(failures)
+        )
+
+    async def _persist(self, state: AgentState) -> dict:
+        started = time.perf_counter()
+        await asyncio.gather(
+            self.sessions.append_turn(
+                state["thread_id"],
+                state["user_text"],
+                state["answer"],
+                user_created_at=state["user_received_at"],
+            ),
+            self.sessions.save_context(state["thread_id"], state["context"]),
+        )
+        self.request_timings.add(
+            state["request_id"], "persist", time.perf_counter() - started
+        )
+        # _respond_node already returned the complete canonical provider
+        # transcript, including tool calls and ToolMessages. Do not append the
+        # final assistant answer a second time here.
+        return {}
+
+    @staticmethod
+    def _fireworks_session_affinity(thread_id: str) -> str:
+        """Return a stable opaque routing key without exposing Telegram identity."""
+
+        return hashlib.sha256(f"nerdushbridge:{thread_id}".encode("utf-8")).hexdigest()
+
+    def _static_system_message(self, candidate: ResolvedChatCandidate) -> SystemMessage:
+        connection = self.models.connection(candidate.connection_name)
+        if connection.driver == "openai":
+            # GPT-5.6+ explicit prompt caching: cache exactly the stable combined
+            # behavioral prompt. Conversation state and user content follow in
+            # later messages and therefore do not invalidate this prefix.
+            return SystemMessage(
+                content=[
+                    {
+                        "type": "text",
+                        "text": self.system_prompt,
+                        "prompt_cache_breakpoint": {"mode": "explicit"},
+                    }
+                ]
+            )
+        # Fireworks prompt caching is automatic for exact common prefixes.
+        return SystemMessage(content=self.system_prompt)
+
+    async def _invoke(
+        self,
+        candidate: ResolvedChatCandidate,
+        messages: list,
+        *,
+        dynamic_context: str,
+        prefetch_context: str,
+        catalog_context: str,
+        retrieval_context: str,
+        mode: str,
+        options: dict,
+        log_profile: str,
+        thread_id: str,
+    ):
+        # Immutability hierarchy: static prefix -> frozen segment context ->
+        # append-only provider transcript -> current turn -> request-local tail.
+        # The tail may change on every request; it must never precede the first
+        # user message of the append-only transcript.
+        prompt_messages = self._build_prompt_messages(
+            candidate,
+            list(messages),
+            dynamic_context=dynamic_context,
+            prefetch_context=prefetch_context,
+            catalog_context=catalog_context,
+            retrieval_context=retrieval_context,
+        )
+
+        if mode == "plain_chat":
+            return await self.models.chat(
+                candidate.model_name,
+                candidate.connection_name,
+                options=options,
+                log_profile=log_profile,
+            ).ainvoke(prompt_messages)
+        if mode == "tool_agent":
+            agent = self._agent(candidate, options=options, log_profile=log_profile)
+            metadata = await self.sessions.metadata(thread_id)
+            identity = session_identity(thread_id, metadata)
+            return await agent.ainvoke(
+                {"messages": prompt_messages},
+                config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
+                context=AgentRuntimeContext(
+                    tenant_id=identity.tenant_id,
+                    user_id=identity.user_id,
+                    session_id=identity.session_id,
+                    thread_id=thread_id,
+                    allow_cross_session_memory=self.settings.conversation_segments.cross_session_retrieval_enabled,
+                ),
+            )
+        raise RuntimeError(
+            f"Unsupported chat mode for candidate {candidate.label}: {mode}"
+        )
+
+    def _build_prompt_messages(
+        self,
+        candidate: ResolvedChatCandidate,
+        messages: list,
+        *,
+        dynamic_context: str,
+        prefetch_context: str,
+        catalog_context: str,
+        retrieval_context: str,
+    ) -> list:
+        """Build the provider prompt with all mutable data in the suffix."""
+
+        transcript = list(messages)
+        current_turn: list = []
+        if transcript and isinstance(transcript[-1], HumanMessage):
+            current_turn = [transcript.pop()]
+
+        prompt_messages = [self._static_system_message(candidate)]
+
+        # Catalog is the frozen segment context. It may change only when a
+        # segment rolls over, which intentionally starts a new cache chain.
+        if catalog_context:
+            prompt_messages.append(SystemMessage(content=catalog_context))
+
+        prompt_messages.extend(transcript)
+        prompt_messages.extend(current_turn)
+
+        tail_message = self._dynamic_tail_message(
+            dynamic_context=dynamic_context,
+            prefetch_context=prefetch_context,
+            retrieval_context=retrieval_context,
+        )
+        if tail_message is not None:
+            prompt_messages.append(tail_message)
+
+        return prompt_messages
+
+    @staticmethod
+    def _dynamic_tail_message(
+        *,
+        dynamic_context: str,
+        prefetch_context: str,
+        retrieval_context: str,
+    ) -> SystemMessage | None:
+        blocks = [
+            block
+            for block in (
+                retrieval_context,
+                dynamic_context,
+                prefetch_context,
+            )
+            if block
+        ]
+        if not blocks:
+            return None
+        return SystemMessage(content="\n\n".join(blocks))
+
+    async def respond(
+        self,
+        thread_id: str,
+        user_text: str,
+        *,
+        request_id: str | None = None,
+    ) -> str:
+        request_id = request_id or str(uuid.uuid4())
+        self.request_timings.start(request_id, thread_id)
+        success = False
+        lock_started = time.perf_counter()
+        async with self._locks[thread_id]:
+            self.request_timings.add(
+                request_id,
+                "thread_lock_wait",
+                time.perf_counter() - lock_started,
+            )
+            logger.info(
+                "Agent request started request_id=%s thread_id=%s",
+                request_id,
+                thread_id,
+            )
+            with llm_request_context(request_id):
+                try:
+                    semaphore_started = time.perf_counter()
+                    with tool_request_scope(request_id, user_text=user_text):
+                        async with self._request_semaphore:
+                            self.request_timings.add(
+                                request_id,
+                                "agent_slot_wait",
+                                time.perf_counter() - semaphore_started,
+                            )
+                            graph_started = time.perf_counter()
+                            result = await self.graph.ainvoke(
+                                {
+                                    "request_id": request_id,
+                                    "thread_id": thread_id,
+                                    "user_text": user_text,
+                                    "user_received_at": time.time(),
+                                    "context": {},
+                                    "prefetch_context": "",
+                                    "catalog_context": "",
+                                    "retrieval_context": "",
+                                    "requested_delegation_level": "",
+                                    "delegation_evidence_required": False,
+                                    "answer": "",
+                                },
+                                config={"configurable": {"thread_id": thread_id}},
+                            )
+                            self.request_timings.add(
+                                request_id,
+                                "graph_total",
+                                time.perf_counter() - graph_started,
+                            )
+                            await self.sessions.record_llm_usage(
+                                thread_id, current_llm_usage()
+                            )
+
+                        snapshot = request_snapshot()
+                        # Delegated-final output is request-local analysis. It
+                        # must not become a future prefetch signal or semantic
+                        # tool-memory entry; ordinary read-only tool calls stay
+                        # eligible for the existing experience memory.
+                        snapshot["calls"] = [
+                            call
+                            for call in snapshot["calls"]
+                            if call.get("name") != "consult_model"
+                        ]
+                        snapshot["entries"] = [
+                            entry
+                            for entry in snapshot["entries"]
+                            if entry.get("name") != "consult_model"
+                        ]
+                        if (
+                            self.tool_experience is not None
+                            and self.settings.tool_prefetch.enabled
+                        ):
+                            memory_started = time.perf_counter()
+                            try:
+                                observation_id = self._active_tool_observations.pop(
+                                    request_id, None
+                                )
+                                await self.tool_experience.complete(
+                                    observation_id, snapshot
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Tool experience persistence failed request_id=%s",
+                                    request_id,
+                                )
+                                if observation_id:
+                                    try:
+                                        await self.tool_experience.discard(
+                                            observation_id
+                                        )
+                                    except Exception:
+                                        logger.exception(
+                                            "Failed to discard incomplete tool experience request_id=%s",
+                                            request_id,
+                                        )
+                            finally:
+                                self.request_timings.add(
+                                    request_id,
+                                    "tool_experience_store",
+                                    time.perf_counter() - memory_started,
+                                )
+                    logger.info("Agent request completed request_id=%s", request_id)
+                    success = True
+                    return result["answer"]
+                except Exception:
+                    observation_id = self._active_tool_observations.pop(
+                        request_id, None
+                    )
+                    if self.tool_experience is not None and observation_id:
+                        try:
+                            await self.tool_experience.discard(observation_id)
+                        except Exception:
+                            logger.exception(
+                                "Failed to discard incomplete tool experience request_id=%s",
+                                request_id,
+                            )
+                    logger.exception("Agent request failed request_id=%s", request_id)
+                    raise
+                finally:
+                    self.request_timings.finish(request_id, success=success)
+
+    async def clear_thread(self, thread_id: str) -> None:
+        await self.sessions.clear(thread_id)
+
+    @staticmethod
+    def _last_answer(messages: list) -> str:
+        for message in reversed(messages):
+            if isinstance(message, AIMessage) and not getattr(
+                message, "tool_calls", None
+            ):
+                return _content_text(message.content).strip()
+        return ""

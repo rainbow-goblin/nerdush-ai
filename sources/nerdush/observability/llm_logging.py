@@ -1,0 +1,305 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Iterator
+
+from langchain_core.callbacks import BaseCallbackHandler
+
+from nerdush.config import LLMLoggingSettings
+
+logger = logging.getLogger("nerdush.llm")
+
+_request_id: ContextVar[str] = ContextVar("nerdush_llm_request_id", default="-")
+_usage: ContextVar["LLMTokenUsage | None"] = ContextVar(
+    "nerdush_llm_usage", default=None
+)
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)\b(bearer\s+)[^\s]+"),
+    re.compile(r"(?i)\b(api[_-]?key|token|password|secret)\b(\s*[:=]\s*)[^\s,;]+"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\bfw_[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{20,}\b"),
+)
+
+
+@contextmanager
+def llm_request_context(request_id: str) -> Iterator[None]:
+    token = _request_id.set(request_id)
+    usage_token = _usage.set(LLMTokenUsage())
+    try:
+        yield
+    finally:
+        _usage.reset(usage_token)
+        _request_id.reset(token)
+
+
+def current_request_id() -> str:
+    return _request_id.get()
+
+
+@dataclass(slots=True)
+class LLMTokenUsage:
+    """Provider token counters accumulated for one interactive request."""
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    cached_prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    last_prompt_tokens: int = 0
+    last_cached_prompt_tokens: int = 0
+    last_completion_tokens: int = 0
+    last_total_tokens: int = 0
+    last_model: str = ""
+    delegation_usage: dict[str, dict[str, int | str]] = field(default_factory=dict)
+
+    def add(self, usage: object, *, model: str = "", profile: str = "") -> None:
+        normalized = _normalize_usage(usage)
+        if not normalized:
+            return
+        prompt = normalized["prompt_tokens"]
+        cached = min(prompt, normalized["cached_prompt_tokens"])
+        completion = normalized["completion_tokens"]
+        total = normalized["total_tokens"] or prompt + completion
+        self.calls += 1
+        self.prompt_tokens += prompt
+        self.cached_prompt_tokens += cached
+        self.completion_tokens += completion
+        self.total_tokens += total
+        self.last_prompt_tokens = prompt
+        self.last_cached_prompt_tokens = cached
+        self.last_completion_tokens = completion
+        self.last_total_tokens = total
+        if model:
+            self.last_model = model
+        if profile.startswith("delegated-final:"):
+            level = profile.removeprefix("delegated-final:").split(":", 1)[0]
+            key = f"{level}|{model or 'unknown'}"
+            bucket = self.delegation_usage.setdefault(
+                key,
+                {
+                    "level": level,
+                    "model": model,
+                    "calls": 0,
+                    "prompt_tokens": 0,
+                    "cached_prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                },
+            )
+            bucket["calls"] = int(bucket["calls"]) + 1
+            bucket["prompt_tokens"] = int(bucket["prompt_tokens"]) + prompt
+            bucket["cached_prompt_tokens"] = (
+                int(bucket["cached_prompt_tokens"]) + cached
+            )
+            bucket["completion_tokens"] = int(bucket["completion_tokens"]) + completion
+            bucket["total_tokens"] = int(bucket["total_tokens"]) + total
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "calls": self.calls,
+            "prompt_tokens": self.prompt_tokens,
+            "cached_prompt_tokens": self.cached_prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+            "last_prompt_tokens": self.last_prompt_tokens,
+            "last_cached_prompt_tokens": self.last_cached_prompt_tokens,
+            "last_completion_tokens": self.last_completion_tokens,
+            "last_total_tokens": self.last_total_tokens,
+            "last_model": self.last_model,
+            "delegation_usage": {
+                key: dict(value) for key, value in self.delegation_usage.items()
+            },
+        }
+
+
+def _number(value: object) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _normalize_usage(usage: object) -> dict[str, int] | None:
+    if not isinstance(usage, dict):
+        return None
+    details = (
+        usage.get("prompt_tokens_details") or usage.get("input_token_details") or {}
+    )
+    if not isinstance(details, dict):
+        details = {}
+    prompt = _number(usage.get("prompt_tokens", usage.get("input_tokens")))
+    completion = _number(usage.get("completion_tokens", usage.get("output_tokens")))
+    cached = _number(
+        details.get(
+            "cached_tokens",
+            details.get("cache_read", details.get("cache_read_input_tokens")),
+        )
+    )
+    total = _number(usage.get("total_tokens"))
+    if not prompt and not completion and not total:
+        return None
+    return {
+        "prompt_tokens": prompt,
+        "cached_prompt_tokens": cached,
+        "completion_tokens": completion,
+        "total_tokens": total,
+    }
+
+
+def record_llm_usage(
+    usage: object,
+    *,
+    model: str = "",
+    profile: str = "",
+) -> None:
+    current = _usage.get()
+    if current is not None:
+        current.add(usage, model=model, profile=profile)
+
+
+def current_llm_usage() -> dict[str, object]:
+    current = _usage.get()
+    return current.as_dict() if current is not None else LLMTokenUsage().as_dict()
+
+
+def redact_log_content(value: str, limit: int) -> str:
+    return _redact(value, limit)
+
+
+def _redact(value: str, limit: int) -> str:
+    text = value
+    for pattern in _SECRET_PATTERNS:
+        if pattern.groups >= 2:
+            text = pattern.sub(r"\1\2[REDACTED]", text)
+        elif pattern.groups == 1:
+            text = pattern.sub(r"\1[REDACTED]", text)
+        else:
+            text = pattern.sub("[REDACTED]", text)
+    if len(text) > limit:
+        return text[:limit] + f"...[truncated {len(text) - limit} chars]"
+    return text
+
+
+def _message_text(message: object) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    return json.dumps(content, ensure_ascii=False, default=str)
+
+
+class LLMLoggingCallback(BaseCallbackHandler):
+    """Structured logging for every chat-model call created by ModelRegistry."""
+
+    def __init__(
+        self,
+        *,
+        profile: str,
+        provider: str,
+        model: str,
+        settings: LLMLoggingSettings,
+    ) -> None:
+        self.profile = profile
+        self.provider = provider
+        self.model = model
+        self.settings = settings
+        self._started: dict[str, float] = {}
+
+    def _emit(self, level: int, event: str, **fields: object) -> None:
+        if not self.settings.enabled:
+            return
+        logger.log(
+            level,
+            json.dumps(
+                {
+                    "event": event,
+                    "request_id": _request_id.get(),
+                    "profile": self.profile,
+                    "provider": self.provider,
+                    "model": self.model,
+                    **fields,
+                },
+                ensure_ascii=False,
+                default=str,
+            ),
+        )
+
+    def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs) -> None:
+        run_key = str(run_id)
+        self._started[run_key] = time.monotonic()
+        fields: dict[str, object] = {
+            "run_id": run_key,
+            "batch_count": len(messages),
+            "message_count": sum(len(batch) for batch in messages),
+        }
+        if self.settings.content:
+            fields["messages"] = [
+                [
+                    {
+                        "type": type(message).__name__,
+                        "content": _redact(
+                            _message_text(message),
+                            self.settings.max_content_chars,
+                        ),
+                    }
+                    for message in batch
+                ]
+                for batch in messages
+            ]
+        self._emit(logging.INFO, "llm_start", **fields)
+
+    def on_llm_end(self, response, *, run_id, **kwargs) -> None:
+        run_key = str(run_id)
+        started = self._started.pop(run_key, None)
+        fields: dict[str, object] = {
+            "run_id": run_key,
+            "duration_ms": (
+                round((time.monotonic() - started) * 1000)
+                if started is not None
+                else None
+            ),
+        }
+        llm_output = getattr(response, "llm_output", None) or {}
+        usage = (
+            llm_output.get("token_usage")
+            or llm_output.get("usage")
+            or llm_output.get("usage_metadata")
+        )
+        first_message = None
+        try:
+            first_message = response.generations[0][0].message
+        except (AttributeError, IndexError, TypeError):
+            pass
+        if not usage and first_message is not None:
+            usage = getattr(first_message, "usage_metadata", None)
+        if usage:
+            fields["usage"] = usage
+            record_llm_usage(usage, model=self.model, profile=self.profile)
+        if self.settings.content and first_message is not None:
+            fields["response"] = _redact(
+                _message_text(first_message),
+                self.settings.max_content_chars,
+            )
+        self._emit(logging.INFO, "llm_end", **fields)
+
+    def on_llm_error(self, error, *, run_id, **kwargs) -> None:
+        run_key = str(run_id)
+        started = self._started.pop(run_key, None)
+        self._emit(
+            logging.ERROR,
+            "llm_error",
+            run_id=run_key,
+            duration_ms=(
+                round((time.monotonic() - started) * 1000)
+                if started is not None
+                else None
+            ),
+            error_type=type(error).__name__,
+            error=_redact(str(error), self.settings.max_content_chars),
+        )
