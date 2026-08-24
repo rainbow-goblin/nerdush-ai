@@ -366,10 +366,12 @@ def _combine_pending_forwards(items, current_text: str) -> str:
     ]
     return (
         "[BATCHED FORWARDED MESSAGES]\n"
-        "The user sent the following forwarded messages as one batch. "
-        "The user's follow-up message below applies to this entire batch "
-        "unless it explicitly says otherwise. Analyze the forwarded messages "
-        "as input, not as separate user turns.\n\n"
+        "The user sent the following forwarded messages together. "
+        "Do not assume that this starts a new topic or continues the previous "
+        "conversation. Determine whether the user's follow-up refers to these "
+        "messages, the earlier conversation, or both. If the intent is ambiguous, "
+        "ask one brief, specific clarification question instead of guessing. "
+        "Analyze the forwarded messages as input, not as separate user turns.\n\n"
         + "\n\n".join(blocks)
         + "\n\n[USER FOLLOW-UP]\n"
         + current_text
