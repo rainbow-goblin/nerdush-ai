@@ -343,6 +343,29 @@ def _message_text(message) -> str:
     return (message.text or message.caption or "").strip()
 
 
+def _is_forward(update: Update) -> bool:
+    message = update.effective_message
+    return bool(message is not None and getattr(message, "forward_origin", None))
+
+
+def _forward_source(update: Update) -> tuple[int | str | None, int | None]:
+    message = update.effective_message
+    origin = getattr(message, "forward_origin", None)
+    source_chat = getattr(origin, "chat", None)
+    source_chat_id = getattr(source_chat, "id", None)
+    source_message_id = getattr(message, "forward_from_message_id", None)
+    return source_chat_id, source_message_id
+
+
+def _combine_pending_forwards(items, current_text: str) -> str:
+    blocks = [
+        f"[Buffered forwarded message {index}]\n{item.text}"
+        for index, item in enumerate(items, 1)
+    ]
+    blocks.append(current_text)
+    return "\n\n".join(blocks)
+
+
 def _compose_input(update: Update) -> str:
     message = update.effective_message
     text = _message_text(message)
@@ -1164,7 +1187,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     conversation_id = _conversation_id(update)
     runtime = _runtime(context)
 
+    if _is_forward(update):
+        text = _compose_input(update)
+        if not text.strip():
+            return
+        source_chat_id, source_message_id = _forward_source(update)
+        count = runtime.add_pending_forward(
+            conversation_id,
+            text,
+            source_chat_id=source_chat_id,
+            source_message_id=source_message_id,
+        )
+        logger.info(
+            "TELEGRAM_FORWARD_BUFFERED conversation_id=%s count=%d source_chat_id=%s source_message_id=%s",
+            conversation_id,
+            count,
+            source_chat_id,
+            source_message_id,
+        )
+        return
+
     text = _compose_input(update)
+    pending_forwards = runtime.take_pending_forwards(conversation_id)
+    if pending_forwards:
+        text = _combine_pending_forwards(pending_forwards, text)
+        logger.info(
+            "TELEGRAM_FORWARD_BATCH_FLUSHED conversation_id=%s count=%d",
+            conversation_id,
+            len(pending_forwards),
+        )
+
     if not text:
         await update.effective_message.reply_text(
             "This file type is not supported yet. Add a text caption or send text."
