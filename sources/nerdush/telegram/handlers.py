@@ -1200,27 +1200,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     runtime = _runtime(context)
 
     if _is_forward(update):
-        if not _message_text(update.effective_message):
-            logger.info(
-                "TELEGRAM_FORWARD_BUFFER_SKIPPED reason=no_text conversation_id=%s",
+        async with runtime.conversation_lock(conversation_id):
+            if not _message_text(update.effective_message):
+                logger.info(
+                    "TELEGRAM_FORWARD_BUFFER_SKIPPED reason=no_text conversation_id=%s",
+                    conversation_id,
+                )
+                return
+            text = _compose_input(update)
+            source_chat_id, source_message_id = _forward_source(update)
+            count = runtime.add_pending_forward(
                 conversation_id,
+                text,
+                source_chat_id=source_chat_id,
+                source_message_id=source_message_id,
             )
-            return
-        text = _compose_input(update)
-        source_chat_id, source_message_id = _forward_source(update)
-        count = runtime.add_pending_forward(
-            conversation_id,
-            text,
-            source_chat_id=source_chat_id,
-            source_message_id=source_message_id,
-        )
-        logger.info(
-            "TELEGRAM_FORWARD_BUFFERED conversation_id=%s count=%d source_chat_id=%s source_message_id=%s",
-            conversation_id,
-            count,
-            source_chat_id,
-            source_message_id,
-        )
+            logger.info(
+                "TELEGRAM_FORWARD_BUFFERED conversation_id=%s count=%d source_chat_id=%s source_message_id=%s",
+                conversation_id,
+                count,
+                source_chat_id,
+                source_message_id,
+            )
         return
 
     text = _compose_input(update)
@@ -1230,20 +1231,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
 
-    pending_forwards = runtime.take_pending_forwards(conversation_id)
-    if pending_forwards:
-        text = _combine_pending_forwards(pending_forwards, text)
-        logger.info(
-            "TELEGRAM_FORWARD_BATCH_FLUSHED conversation_id=%s count=%d",
-            conversation_id,
-            len(pending_forwards),
-        )
-
     async with runtime.track_request(
         conversation_id,
         operation="agent_response",
     ) as request:
         async with runtime.conversation_lock(conversation_id):
+            pending_forwards = runtime.take_pending_forwards(conversation_id)
+            if pending_forwards:
+                text = _combine_pending_forwards(pending_forwards, text)
+                logger.info(
+                    "TELEGRAM_FORWARD_BATCH_FLUSHED conversation_id=%s count=%d",
+                    conversation_id,
+                    len(pending_forwards),
+                )
             request.state = "running"
             try:
                 manager = getattr(container, "segment_manager", None)
