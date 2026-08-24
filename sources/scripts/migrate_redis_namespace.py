@@ -26,10 +26,11 @@ def _text(value: object) -> str:
 
 
 async def _keys(client: redis.Redis, prefix: str) -> list[str]:
-    return sorted(
+    keys = [
         _text(key)
         async for key in client.scan_iter(match=f"{prefix}*", count=500)
-    )
+    ]
+    return sorted(keys)
 
 
 async def _indexes(client: redis.Redis, prefix: str) -> list[str]:
