@@ -655,11 +655,18 @@ class AgentService:
             or explicit_delegation_level(state["user_text"])
             or ""
         )
+        explicit_host = extract_host_candidate(state["user_text"])
         evidence_required = bool(
             requested_level
-            and state.get(
-                "delegation_evidence_required",
-                delegation_requires_live_evidence(state["user_text"]),
+            and (
+                state.get(
+                    "delegation_evidence_required",
+                    delegation_requires_live_evidence(state["user_text"]),
+                )
+                or (
+                    requested_level in {"E2", "E3", "E4"}
+                    and explicit_host is not None
+                )
             )
         )
         delegation_settings = getattr(self.settings, "delegation", None)
