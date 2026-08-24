@@ -353,7 +353,9 @@ def _forward_source(update: Update) -> tuple[int | str | None, int | None]:
     origin = getattr(message, "forward_origin", None)
     source_chat = getattr(origin, "chat", None)
     source_chat_id = getattr(source_chat, "id", None)
-    source_message_id = getattr(message, "forward_from_message_id", None)
+    source_message_id = getattr(origin, "message_id", None)
+    if source_message_id is None:
+        source_message_id = getattr(message, "forward_from_message_id", None)
     return source_chat_id, source_message_id
 
 
