@@ -1188,9 +1188,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     runtime = _runtime(context)
 
     if _is_forward(update):
-        text = _compose_input(update)
-        if not text.strip():
+        if not _message_text(update.effective_message):
+            logger.info(
+                "TELEGRAM_FORWARD_BUFFER_SKIPPED reason=no_text conversation_id=%s",
+                conversation_id,
+            )
             return
+        text = _compose_input(update)
         source_chat_id, source_message_id = _forward_source(update)
         count = runtime.add_pending_forward(
             conversation_id,
@@ -1208,6 +1212,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     text = _compose_input(update)
+    if not text:
+        await update.effective_message.reply_text(
+            "This file type is not supported yet. Add a text caption or send text."
+        )
+        return
+
     pending_forwards = runtime.take_pending_forwards(conversation_id)
     if pending_forwards:
         text = _combine_pending_forwards(pending_forwards, text)
@@ -1216,12 +1226,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             conversation_id,
             len(pending_forwards),
         )
-
-    if not text:
-        await update.effective_message.reply_text(
-            "This file type is not supported yet. Add a text caption or send text."
-        )
-        return
 
     async with runtime.track_request(
         conversation_id,
