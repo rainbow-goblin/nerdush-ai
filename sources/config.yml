@@ -30,7 +30,7 @@ redis:
   session_ttl_seconds: 2592000
 session_lifecycle:
   janitor_enabled: true
-  janitor_interval_seconds: 3600
+  janitor_interval_seconds: 120
   janitor_first_run_seconds: 60
   janitor_lock_seconds: 300
   janitor_scan_count: 100
@@ -38,7 +38,7 @@ session_lifecycle:
   short_ttl_seconds: 259200
   regular_ttl_seconds: 2592000
   short_max_turns: 2
-  inactivity_timeout_seconds: 86400
+  inactivity_timeout_seconds: 3600
   session_lock_seconds: 120
   retention_cleanup_enabled: false
 checkmk:
