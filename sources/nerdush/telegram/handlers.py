@@ -25,6 +25,19 @@ from .runtime import TelegramRuntime
 
 logger = logging.getLogger(__name__)
 
+_AMBIGUOUS_FORWARD_WAIT_SECONDS = 2.0
+_AMBIGUOUS_FORWARD_PATTERNS = (
+    r"\bиз\s+этого\b",
+    r"\bпо\s+этому\b",
+    r"\bпро\s+это\b",
+    r"\bчто\s+это\b",
+    r"\bчто\s+можно\s+(?:узнать|сказать|понять)\b",
+    r"\bпрокомментируй\b",
+    r"\bпрокомментируйте\b",
+    r"\bрасскажи(?:те)?\s+(?:об\s+этом|про\s+это|подробнее)\b",
+    r"\bподробнее\b",
+)
+
 
 _TOOL_CATALOG = (
     (
@@ -376,6 +389,13 @@ def _combine_pending_forwards(items, current_text: str) -> str:
         + "\n\n[USER FOLLOW-UP]\n"
         + current_text
     )
+
+
+def _is_ambiguous_forward_follow_up(text: str) -> bool:
+    normalized = " ".join(text.lower().split())
+    if not normalized or len(normalized) > 240:
+        return False
+    return any(re.search(pattern, normalized) for pattern in _AMBIGUOUS_FORWARD_PATTERNS)
 
 
 def _compose_input(update: Update) -> str:
@@ -1238,6 +1258,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             "This file type is not supported yet. Add a text caption or send text."
         )
         return
+
+    explicit_reply_to_forward = bool(
+        getattr(
+            getattr(update.effective_message, "reply_to_message", None),
+            "forward_origin",
+            None,
+        )
+    )
+    if (
+        not explicit_reply_to_forward
+        and _is_ambiguous_forward_follow_up(text)
+    ):
+        logger.info(
+            "TELEGRAM_FORWARD_INTAKE_SETTLE_WAIT conversation_id=%s seconds=%.1f",
+            conversation_id,
+            _AMBIGUOUS_FORWARD_WAIT_SECONDS,
+        )
+        await asyncio.sleep(_AMBIGUOUS_FORWARD_WAIT_SECONDS)
 
     async with runtime.track_request(
         conversation_id,
