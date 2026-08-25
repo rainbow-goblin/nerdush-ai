@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import ipaddress
+import json
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+SCHEMA_VERSION = 1
+CAUSAL_RELATIONS = {"depends_on", "hosted_on", "mounts_from", "runs_on"}
+MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def stable_id(prefix: str, *parts: Any) -> str:
+    body = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
+    return f"{prefix}:{hashlib.sha256(body.encode()).hexdigest()[:20]}"
+
+
+def host_id(name: str) -> str:
+    return f"host:{name}"
+
+
+def service_id(host: str, service: str) -> str:
+    return stable_id("service", host, service)
+
+
+def _list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item) for item in value if item not in (None, "")]
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return []
+
+
+def _ip(value: Any) -> str | None:
+    try:
+        return str(ipaddress.ip_address(str(value).strip()))
+    except ValueError:
+        return None
+
+
+def _mac(value: Any) -> str | None:
+    text = str(value or "").strip().lower().replace("-", ":")
+    return text if MAC_RE.fullmatch(text) else None
+
+
+def _labels(value: Any) -> dict[str, str]:
+    if isinstance(value, Mapping):
+        return {str(key): str(item) for key, item in value.items()}
+    result: dict[str, str] = {}
+    for item in _list(value):
+        if ":" in item:
+            key, val = item.split(":", 1)
+        elif "=" in item:
+            key, val = item.split("=", 1)
+        else:
+            key, val = item, item
+        result[key.strip()] = val.strip()
+    return result
+
+
+def criticality(row: Mapping[str, Any]) -> str:
+    labels = _labels(row.get("labels"))
+    groups = {item.lower() for item in _list(row.get("groups"))}
+    candidates = [
+        labels.get("criticality"),
+        labels.get("Criticality"),
+        labels.get("host_criticality"),
+        *(labels.values()),
+        *groups,
+    ]
+    for item in candidates:
+        normalized = str(item or "").strip().lower()
+        if normalized == "unmonitored":
+            return "unmonitored"
+        if normalized == "production":
+            return "production"
+    # A Check_MK-owned host is production unless Check_MK explicitly labels it
+    # unmonitored.  Discovered-only assets are handled separately.
+    return "production"
+
+
+def _merge_dict(left: dict[str, Any], right: Mapping[str, Any]) -> dict[str, Any]:
+    for key, value in right.items():
+        if value in (None, "", [], {}):
+            continue
+        if isinstance(left.get(key), dict) and isinstance(value, Mapping):
+            _merge_dict(left[key], value)
+        elif key not in left or left[key] in (None, "", [], {}):
+            left[key] = value
+        elif left[key] != value:
+            conflicts = left.setdefault("_conflicts", {})
+            values = conflicts.setdefault(key, [left[key]])
+            if value not in values:
+                values.append(value)
+    return left
+
+
+class GraphBuilder:
+    def __init__(self, generated_at: str) -> None:
+        self.generated_at = generated_at
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.edges: dict[str, dict[str, Any]] = {}
+        self.sources: dict[str, Any] = {}
+
+    def node(
+        self,
+        node_id: str,
+        node_type: str,
+        name: str,
+        *,
+        attributes: Mapping[str, Any] | None = None,
+        aliases: Iterable[Any] = (),
+        source: str,
+        confidence: float = 1.0,
+    ) -> dict[str, Any]:
+        item = self.nodes.setdefault(
+            node_id,
+            {
+                "id": node_id,
+                "type": node_type,
+                "name": name,
+                "aliases": [],
+                "attributes": {},
+                "sources": [],
+                "evidence": [],
+            },
+        )
+        # Check_MK owns canonical host names; enrichment never overwrites them.
+        if source == "checkmk_livestatus" or not item.get("name"):
+            item["name"] = name
+        _merge_dict(item["attributes"], dict(attributes or {}))
+        for alias in [name, *aliases]:
+            value = str(alias or "").strip()
+            if value and value not in item["aliases"]:
+                item["aliases"].append(value)
+        if source not in item["sources"]:
+            item["sources"].append(source)
+        evidence = {
+            "source": source,
+            "observed_at": self.generated_at,
+            "confidence": round(float(confidence), 3),
+        }
+        if evidence not in item["evidence"]:
+            item["evidence"].append(evidence)
+        return item
+
+    def edge(
+        self,
+        relation: str,
+        source_id: str,
+        target_id: str,
+        *,
+        source: str,
+        directed: bool = True,
+        attributes: Mapping[str, Any] | None = None,
+        confidence: float = 1.0,
+    ) -> None:
+        edge_id = stable_id("edge", relation, source_id, target_id, attributes or {})
+        item = self.edges.setdefault(
+            edge_id,
+            {
+                "id": edge_id,
+                "relation": relation,
+                "from": source_id,
+                "to": target_id,
+                "directed": directed,
+                "causal": relation in CAUSAL_RELATIONS,
+                "attributes": dict(attributes or {}),
+                "sources": [],
+                "evidence": [],
+            },
+        )
+        if source not in item["sources"]:
+            item["sources"].append(source)
+        item["evidence"].append(
+            {
+                "source": source,
+                "observed_at": self.generated_at,
+                "confidence": round(float(confidence), 3),
+            }
+        )
+
+    def graph(self) -> dict[str, Any]:
+        nodes = [self.nodes[key] for key in sorted(self.nodes)]
+        edges = [self.edges[key] for key in sorted(self.edges)]
+        canonical = json.dumps(
+            {"nodes": nodes, "edges": edges},
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        )
+        digest = hashlib.sha256(canonical.encode()).hexdigest()[:16]
+        stamp = re.sub(r"[^0-9]", "", self.generated_at)[:14]
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "generation": f"{stamp}-{digest}",
+            "generated_at": self.generated_at,
+            "edge_direction": "from depends on/runs on/is connected to to",
+            "sources": self.sources,
+            "summary": {
+                "nodes": len(nodes),
+                "edges": len(edges),
+                "hosts": sum(item["type"] == "host" for item in nodes),
+                "services": sum(item["type"] == "service" for item in nodes),
+                "unaccounted_hosts": sum(
+                    item["type"] == "host"
+                    and bool(item.get("attributes", {}).get("unaccounted"))
+                    for item in nodes
+                ),
+            },
+            "nodes": nodes,
+            "edges": edges,
+        }
+
+
+def _nmap_rows(
+    snapshot: Mapping[str, Any] | None,
+) -> Iterable[tuple[str, str, Mapping[str, Any]]]:
+    for network in (snapshot or {}).get("networks", []):
+        network_id = str(network.get("network_id") or "")
+        for item in network.get("hosts", []):
+            row = item.get("effective") or item.get("deep") or item.get("fast") or item
+            if isinstance(row, Mapping) and _ip(row.get("ip")):
+                yield network_id, str(row["ip"]), row
+
+
+def _identity_index(
+    nodes: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    names: dict[str, str] = {}
+    ips: dict[str, str] = {}
+    macs: dict[str, str] = {}
+    for node_id, node in nodes.items():
+        if node.get("type") != "host":
+            continue
+        for value in [node.get("name"), *node.get("aliases", [])]:
+            normalized = str(value or "").lower().split(".", 1)[0]
+            if normalized:
+                names.setdefault(normalized, node_id)
+        attrs = node.get("attributes", {})
+        for value in [attrs.get("address"), attrs.get("ansible_host")]:
+            if ip := _ip(value):
+                ips.setdefault(ip, node_id)
+        for value in attrs.get("macs", []):
+            if mac := _mac(value):
+                macs.setdefault(mac, node_id)
+    return names, ips, macs
+
+
+def _nvdct_parts(connection: Any) -> tuple[Any, Any, dict[str, Any]] | None:
+    if not isinstance(connection, list):
+        return None
+    if (
+        len(connection) >= 2
+        and isinstance(connection[0], (str, list))
+        and isinstance(connection[1], (str, list))
+    ):
+        return (
+            connection[0],
+            connection[1],
+            connection[2]
+            if len(connection) > 2 and isinstance(connection[2], dict)
+            else {},
+        )
+    if connection and isinstance(connection[0], list) and len(connection[0]) >= 2:
+        return (
+            connection[0][0],
+            connection[0][1],
+            connection[1]
+            if len(connection) > 1 and isinstance(connection[1], dict)
+            else {},
+        )
+    return None
+
+
+def _endpoint(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and value:
+        return str(value[0])
+    return None
+
+
+def _nvdct_owner(
+    object_id: str,
+    obj: Mapping[str, Any],
+    names: Mapping[str, str],
+    ips: Mapping[str, str],
+    macs: Mapping[str, str],
+) -> str | None:
+    link = obj.get("link")
+    core = link.get("core") if isinstance(link, Mapping) else None
+    if isinstance(core, str):
+        return names.get(core.lower().split(".", 1)[0]) or host_id(core)
+    if isinstance(core, list) and core:
+        return names.get(str(core[0]).lower().split(".", 1)[0]) or host_id(str(core[0]))
+    values = [object_id, obj.get("name")]
+    for value in values:
+        if ip := _ip(value):
+            if ip in ips:
+                return ips[ip]
+        if mac := _mac(value):
+            if mac in macs:
+                return macs[mac]
+        normalized = str(value or "").lower().split(".", 1)[0].split("@", 1)[0]
+        if normalized in names:
+            return names[normalized]
+    return None
+
+
+def build_canonical_graph(
+    *,
+    checkmk: Mapping[str, Any],
+    nmap: Mapping[str, Any] | None = None,
+    nvdct: Mapping[str, Any] | None = None,
+    inventory_hosts: Mapping[str, Mapping[str, Any]] | None = None,
+    ansible_facts: Mapping[str, Mapping[str, Any]] | None = None,
+    source_status: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compile a source-attributed graph with Check_MK as authority."""
+    generated_at = utc_now()
+    builder = GraphBuilder(generated_at)
+    builder.sources = dict(source_status or {})
+
+    for row in checkmk.get("hosts", []):
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        hid = host_id(name)
+        builder.node(
+            hid,
+            "host",
+            name,
+            attributes={
+                "canonical_name": name,
+                "display_name": row.get("display_name") or name,
+                "address": _ip(row.get("address")) or row.get("address"),
+                "criticality": criticality(row),
+                "unaccounted": False,
+                "checkmk_groups": _list(row.get("groups")),
+                "checkmk_labels": _labels(row.get("labels")),
+            },
+            aliases=[row.get("display_name"), row.get("address")],
+            source="checkmk_livestatus",
+        )
+        for parent in _list(row.get("parents")):
+            parent_id = host_id(parent)
+            if parent_id not in builder.nodes:
+                builder.node(
+                    parent_id,
+                    "host",
+                    parent,
+                    source="checkmk_livestatus",
+                    confidence=0.8,
+                )
+            builder.edge(
+                "reachability_parent",
+                hid,
+                parent_id,
+                source="checkmk_livestatus",
+                attributes={"causal_evidence": False},
+            )
+
+    for row in checkmk.get("services", []):
+        owner = str(row.get("host_name") or "").strip()
+        description = str(row.get("description") or "").strip()
+        if not owner or not description:
+            continue
+        hid = host_id(owner)
+        if hid not in builder.nodes:
+            builder.node(hid, "host", owner, source="checkmk_livestatus")
+        sid = service_id(owner, description)
+        builder.node(
+            sid,
+            "service",
+            description,
+            attributes={
+                "service_kind": "monitored_check",
+                "host_name": owner,
+                "display_name": row.get("display_name") or description,
+                "check_command": row.get("check_command"),
+                "groups": _list(row.get("groups")),
+                "labels": _labels(row.get("labels")),
+            },
+            source="checkmk_livestatus",
+        )
+        builder.edge("runs_on", sid, hid, source="checkmk_livestatus")
+
+    names, ips, macs = _identity_index(builder.nodes)
+    for network_id, ip, row in _nmap_rows(nmap):
+        hid = ips.get(ip)
+        hostnames = _list(row.get("hostnames"))
+        if row.get("hostname") and str(row.get("hostname")) not in hostnames:
+            hostnames.insert(0, str(row.get("hostname")))
+        if not hid:
+            candidate = hostnames[0] if hostnames else ip
+            hid = f"host:unaccounted:{ip}"
+            builder.node(
+                hid,
+                "host",
+                candidate,
+                attributes={
+                    "address": ip,
+                    "criticality": "unmonitored",
+                    "unaccounted": True,
+                    "discovery_network": network_id,
+                },
+                aliases=[ip, *hostnames],
+                source="nmap",
+                confidence=0.9,
+            )
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={
+                "nmap": {
+                    "status": row.get("status"),
+                    "hostnames": hostnames,
+                    "os": row.get("os"),
+                    "uptime": row.get("uptime"),
+                    "distance": row.get("distance"),
+                },
+                "macs": [value for value in [_mac(row.get("mac"))] if value],
+            },
+            aliases=hostnames,
+            source="nmap",
+        )
+        for port in row.get("ports", []):
+            if not isinstance(port, Mapping) or str(port.get("state")) != "open":
+                continue
+            protocol = str(port.get("protocol") or "tcp")
+            number = int(port.get("port") or port.get("portid") or 0)
+            service_data = port.get("service")
+            if not isinstance(service_data, Mapping):
+                service_data = {"name": service_data} if service_data else {}
+            endpoint_name = str(service_data.get("name") or f"{protocol}/{number}")
+            sid = stable_id("endpoint", hid, protocol, number)
+            builder.node(
+                sid,
+                "service",
+                endpoint_name,
+                attributes={
+                    "service_kind": "network_endpoint",
+                    "protocol": protocol,
+                    "port": number,
+                    "product": service_data.get("product"),
+                    "version": service_data.get("version"),
+                },
+                source="nmap",
+            )
+            builder.edge("runs_on", sid, hid, source="nmap", confidence=0.9)
+
+    # Merge the trusted Git inventory, retaining only non-secret variables.
+    names, ips, macs = _identity_index(builder.nodes)
+    for inventory_name, variables in (inventory_hosts or {}).items():
+        ip = _ip(variables.get("ansible_host"))
+        hid = names.get(str(inventory_name).lower()) or (ips.get(ip) if ip else None)
+        if not hid:
+            hid = f"host:unaccounted:{ip or inventory_name}"
+            builder.node(
+                hid,
+                "host",
+                str(inventory_name),
+                attributes={"criticality": "unmonitored", "unaccounted": True},
+                source="ansible_inventory",
+                confidence=0.9,
+            )
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={"ansible": dict(variables), "ansible_host": ip},
+            aliases=[inventory_name, ip],
+            source="ansible_inventory",
+        )
+
+    names, ips, macs = _identity_index(builder.nodes)
+    for fact_name, facts in (ansible_facts or {}).items():
+        default_ipv4 = facts.get("ansible_default_ipv4", {})
+        fact_ip = (
+            _ip(default_ipv4.get("address"))
+            if isinstance(default_ipv4, Mapping)
+            else None
+        )
+        hid = names.get(str(fact_name).lower()) or (
+            ips.get(fact_ip) if fact_ip else None
+        )
+        if not hid:
+            continue
+        interfaces: list[dict[str, Any]] = []
+        for iface in facts.get("ansible_interfaces", []):
+            data = facts.get(f"ansible_{str(iface).replace('-', '_')}", {})
+            if not isinstance(data, Mapping):
+                continue
+            iface_id = stable_id("interface", hid, iface)
+            ipv4 = data.get("ipv4", {})
+            attrs = {
+                "owner": hid,
+                "name": iface,
+                "mac": _mac(data.get("macaddress")),
+                "ipv4": _ip(ipv4.get("address")) if isinstance(ipv4, Mapping) else None,
+                "active": data.get("active"),
+                "mtu": data.get("mtu"),
+            }
+            builder.node(
+                iface_id,
+                "interface",
+                str(iface),
+                attributes=attrs,
+                source="ansible_facts",
+            )
+            builder.edge("part_of", iface_id, hid, source="ansible_facts")
+            interfaces.append(attrs)
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={
+                "facts": {
+                    "fqdn": facts.get("ansible_fqdn"),
+                    "distribution": facts.get("ansible_distribution"),
+                    "distribution_version": facts.get("ansible_distribution_version"),
+                    "kernel": facts.get("ansible_kernel"),
+                    "architecture": facts.get("ansible_architecture"),
+                    "virtualization_role": facts.get("ansible_virtualization_role"),
+                    "virtualization_type": facts.get("ansible_virtualization_type"),
+                    "processor_vcpus": facts.get("ansible_processor_vcpus"),
+                    "memory_mb": facts.get("ansible_memtotal_mb"),
+                    "interfaces": interfaces,
+                }
+            },
+            aliases=[facts.get("ansible_hostname"), facts.get("ansible_fqdn")],
+            source="ansible_facts",
+        )
+
+    if nvdct and isinstance(nvdct.get("objects"), Mapping):
+        names, ips, macs = _identity_index(builder.nodes)
+        objects = nvdct["objects"]
+        owners: dict[str, str] = {}
+        for object_id, obj in objects.items():
+            if not isinstance(obj, Mapping):
+                continue
+            owner = _nvdct_owner(str(object_id), obj, names, ips, macs)
+            if owner:
+                if owner not in builder.nodes:
+                    owner_name = owner.split(":", 1)[-1]
+                    builder.node(
+                        owner,
+                        "host",
+                        owner_name,
+                        attributes={
+                            "criticality": "unmonitored",
+                            "unaccounted": True,
+                        },
+                        source="nvdct_lldp",
+                        confidence=0.8,
+                    )
+                owners[str(object_id)] = owner
+            else:
+                external = stable_id("external", object_id)
+                builder.node(
+                    external,
+                    "external",
+                    str(obj.get("name") or object_id),
+                    attributes={"nvdct_object_id": object_id},
+                    aliases=[object_id],
+                    source="nvdct_lldp",
+                    confidence=0.7,
+                )
+                owners[str(object_id)] = external
+        for connection in nvdct.get("connections", []):
+            parts = _nvdct_parts(connection)
+            if not parts:
+                continue
+            left, right, metadata = parts
+            left_id, right_id = _endpoint(left), _endpoint(right)
+            if (
+                not left_id
+                or not right_id
+                or left_id not in owners
+                or right_id not in owners
+            ):
+                continue
+            builder.edge(
+                "connected_to",
+                owners[left_id],
+                owners[right_id],
+                source="nvdct_lldp",
+                directed=False,
+                attributes={"metadata": metadata, "causal_evidence": False},
+                confidence=0.95,
+            )
+
+    return builder.graph()

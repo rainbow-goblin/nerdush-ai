@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+from nerdush.checkmk import TopologyService
+from nerdush.config import TopologySettings
+from nerdush.network import NetworkDiscoveryService
+from nerdush.topology import TopologyRepository, build_canonical_graph
+
+from .inventory import (
+    parse_inventory_baseline,
+    render_inventory,
+    write_validated_inventory,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class DiscoveryOrchestrator:
+    LOCK_KEY_SUFFIX = "discovery:active"
+
+    def __init__(
+        self,
+        *,
+        redis_client: Any,
+        topology: TopologyService,
+        network: NetworkDiscoveryService,
+        repository: TopologyRepository,
+        settings: TopologySettings,
+    ) -> None:
+        self.redis = redis_client
+        self.topology = topology
+        self.network = network
+        self.repository = repository
+        self.settings = settings
+
+    @property
+    def lock_key(self) -> str:
+        return f"{self.settings.redis_prefix}:discovery:active"
+
+    async def run(
+        self,
+        *,
+        mode: str = "full",
+        force: bool = False,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        if mode not in {"quick", "full"}:
+            raise ValueError("discovery mode must be quick or full")
+        selected_run_id = run_id or str(uuid.uuid4())
+        existing_lock = await self.redis.get(self.lock_key)
+        acquired = existing_lock == selected_run_id or await self.redis.set(
+            self.lock_key, selected_run_id, nx=True, ex=7200
+        )
+        if not acquired:
+            active = await self.redis.get(self.lock_key)
+            raise RuntimeError(f"another discovery run is active: {active}")
+        record: dict[str, Any] = {
+            "run_id": selected_run_id,
+            "mode": mode,
+            "force": bool(force),
+            "state": "running",
+            "started_at": _utc_now(),
+            "finished_at": None,
+            "generation": None,
+            "steps": {},
+            "errors": [],
+        }
+        await self.repository.save_run(selected_run_id, record)
+        try:
+            try:
+                checkmk = await self.topology.inventory_snapshot()
+                await self.repository.save_observation(
+                    selected_run_id, "checkmk", checkmk
+                )
+                await self.repository.save_state_overlay(
+                    {
+                        "observed_at": checkmk.get("observed_at"),
+                        "hosts": {
+                            str(row.get("name")): {
+                                "state": row.get("state"),
+                                "hard_state": row.get("hard_state"),
+                            }
+                            for row in checkmk.get("hosts", [])
+                        },
+                        "services": {
+                            f"{row.get('host_name')}::{row.get('description')}": {
+                                "state": row.get("state"),
+                                "hard_state": row.get("hard_state"),
+                            }
+                            for row in checkmk.get("services", [])
+                        },
+                    }
+                )
+                record["steps"]["checkmk"] = {
+                    "state": "completed",
+                    "hosts": len(checkmk.get("hosts", [])),
+                    "services": len(checkmk.get("services", [])),
+                }
+            except Exception as exc:
+                # No new topology is published without the authoritative source.
+                record["steps"]["checkmk"] = {"state": "failed"}
+                record["errors"].append(_error("checkmk", exc))
+                record["state"] = "failed"
+                return record
+
+            nmap: dict[str, Any] | None = None
+            try:
+                stage = "deep" if mode == "full" else "fast"
+                nmap = await self.network.discover_nmap(
+                    stage=stage, force_refresh=force
+                )
+                await self.repository.save_observation(selected_run_id, "nmap", nmap)
+                record["steps"]["network"] = {
+                    "state": "completed",
+                    "stage": stage,
+                    "networks": len(nmap.get("networks", [])),
+                    "hosts": sum(
+                        int(item.get("host_count", 0))
+                        for item in nmap.get("networks", [])
+                    ),
+                }
+            except Exception as exc:
+                record["steps"]["network"] = {"state": "failed"}
+                record["errors"].append(_error("network", exc))
+
+            nvdct = None
+            nvdct_path = Path(self.settings.nvdct_path).expanduser()
+            try:
+                if nvdct_path.is_file():
+                    value = json.loads(nvdct_path.read_text(encoding="utf-8"))
+                    if not isinstance(value, dict):
+                        raise RuntimeError("NVDCT root is not a JSON object")
+                    nvdct = value
+                    await self.repository.save_observation(
+                        selected_run_id, "nvdct", value
+                    )
+                    record["steps"]["nvdct"] = {
+                        "state": "completed",
+                        "objects": len(value.get("objects", {})),
+                        "connections": len(value.get("connections", [])),
+                    }
+                else:
+                    record["steps"]["nvdct"] = {
+                        "state": "skipped",
+                        "reason": "file_not_found",
+                        "path": str(nvdct_path),
+                    }
+            except Exception as exc:
+                record["steps"]["nvdct"] = {"state": "failed"}
+                record["errors"].append(_error("nvdct", exc))
+
+            baseline, disabled = parse_inventory_baseline(
+                self.settings.ansible_inventory_baseline
+            )
+            record["steps"]["inventory_baseline"] = {
+                "state": "completed",
+                "hosts": len(baseline),
+                "disabled": len(disabled),
+                "path": self.settings.ansible_inventory_baseline,
+            }
+            await self.repository.save_observation(
+                selected_run_id,
+                "ansible_inventory",
+                {"hosts": baseline, "disabled": sorted(disabled)},
+            )
+            source_status = {
+                "checkmk": record["steps"].get("checkmk"),
+                "network": record["steps"].get("network"),
+                "nvdct": record["steps"].get("nvdct"),
+                "ansible_inventory": record["steps"].get("inventory_baseline"),
+            }
+            preliminary = build_canonical_graph(
+                checkmk=checkmk,
+                nmap=nmap,
+                nvdct=nvdct,
+                inventory_hosts=baseline,
+                source_status=source_status,
+            )
+            inventory_content = render_inventory(preliminary, baseline, disabled)
+            await asyncio.to_thread(
+                write_validated_inventory,
+                inventory_content,
+                output_path=self.settings.runtime_inventory_path,
+                lock_path=self.settings.inventory_lock_path,
+                ansible_inventory_binary=self.settings.ansible_inventory_binary,
+            )
+            record["steps"]["inventory"] = {
+                "state": "completed",
+                "path": self.settings.runtime_inventory_path,
+                "generation": preliminary["generation"],
+            }
+
+            facts: dict[str, dict[str, Any]] = {}
+            if mode == "full" and self.settings.ansible_facts_enabled:
+                try:
+                    facts, fact_status = await asyncio.to_thread(
+                        _collect_ansible_facts,
+                        self.settings.runtime_inventory_path,
+                        self.settings.ansible_facts_timeout_seconds,
+                        self.settings.ansible_forks,
+                    )
+                    await self.repository.save_observation(
+                        selected_run_id,
+                        "ansible_facts",
+                        {"hosts": _safe_fact_observation(facts)},
+                    )
+                    record["steps"]["ansible_facts"] = fact_status
+                except Exception as exc:
+                    record["steps"]["ansible_facts"] = {"state": "failed"}
+                    record["errors"].append(_error("ansible_facts", exc))
+            else:
+                record["steps"]["ansible_facts"] = {
+                    "state": "skipped",
+                    "reason": "quick_mode_or_disabled",
+                }
+
+            source_status["ansible_facts"] = record["steps"]["ansible_facts"]
+            graph = build_canonical_graph(
+                checkmk=checkmk,
+                nmap=nmap,
+                nvdct=nvdct,
+                inventory_hosts=baseline,
+                ansible_facts=facts,
+                source_status=source_status,
+            )
+            generation = await self.repository.publish(graph)
+            # Rebuild the single runtime file with the final generation marker.
+            inventory_content = render_inventory(graph, baseline, disabled)
+            await asyncio.to_thread(
+                write_validated_inventory,
+                inventory_content,
+                output_path=self.settings.runtime_inventory_path,
+                lock_path=self.settings.inventory_lock_path,
+                ansible_inventory_binary=self.settings.ansible_inventory_binary,
+            )
+            record["generation"] = generation
+            record["summary"] = graph.get("summary", {})
+            record["state"] = "partial" if record["errors"] else "completed"
+            return record
+        except Exception as exc:
+            record["errors"].append(_error("pipeline", exc))
+            record["state"] = "failed"
+            return record
+        finally:
+            record["finished_at"] = _utc_now()
+            await self.repository.save_run(selected_run_id, record)
+            if await self.redis.get(self.lock_key) == selected_run_id:
+                await self.redis.delete(self.lock_key)
+
+    async def inventory_build(self, *, force: bool = False) -> dict[str, Any]:
+        graph = await self.repository.get_graph()
+        if force or not graph:
+            run = await self.run(mode="quick", force=force)
+            if run.get("state") not in {"completed", "partial"}:
+                raise RuntimeError("quick discovery failed; inventory was not updated")
+            graph = await self.repository.get_graph()
+        if not graph:
+            raise RuntimeError("no published topology is available")
+        baseline, disabled = parse_inventory_baseline(
+            self.settings.ansible_inventory_baseline
+        )
+        content = render_inventory(graph, baseline, disabled)
+        target = await asyncio.to_thread(
+            write_validated_inventory,
+            content,
+            output_path=self.settings.runtime_inventory_path,
+            lock_path=self.settings.inventory_lock_path,
+            ansible_inventory_binary=self.settings.ansible_inventory_binary,
+        )
+        return {
+            "state": "completed",
+            "path": str(target),
+            "generation": graph.get("generation"),
+            "summary": graph.get("summary", {}),
+        }
+
+
+def _collect_ansible_facts(
+    inventory_path: str,
+    timeout_seconds: int,
+    forks: int,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    try:
+        import ansible_runner  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("ansible-runner is not installed") from exc
+    facts: dict[str, dict[str, Any]] = {}
+    failures: list[dict[str, Any]] = []
+
+    def event_handler(event: dict[str, Any]) -> bool:
+        data = event.get("event_data", {})
+        host = data.get("host")
+        result = data.get("res", {})
+        event_name = event.get("event")
+        if event_name == "runner_on_ok" and host and isinstance(result, dict):
+            value = result.get("ansible_facts")
+            if isinstance(value, dict):
+                facts[str(host)] = value
+        elif event_name in {"runner_on_failed", "runner_on_unreachable"} and host:
+            failures.append(
+                {
+                    "host": str(host),
+                    "event": event_name,
+                    "message": str(result.get("msg") or "")[:500],
+                }
+            )
+        return True
+
+    with tempfile.TemporaryDirectory(prefix="nerdush-runner-") as private_data_dir:
+        result = ansible_runner.run(
+            private_data_dir=private_data_dir,
+            inventory=inventory_path,
+            host_pattern="all",
+            module="ansible.builtin.setup",
+            module_args="gather_subset=min,hardware,network,virtual",
+            cmdline=f"--check --forks {int(forks)}",
+            quiet=True,
+            json_mode=True,
+            suppress_ansible_output=True,
+            event_handler=event_handler,
+            timeout=int(timeout_seconds),
+        )
+    state = "completed" if result.status == "successful" and not failures else "partial"
+    return facts, {
+        "state": state,
+        "backend": "ansible-runner",
+        "check_mode": True,
+        "fixed_module": "ansible.builtin.setup",
+        "hosts_ok": len(facts),
+        "failures": failures,
+        "runner_status": result.status,
+        "runner_rc": result.rc,
+    }
+
+
+def _utc_now() -> str:
+    import datetime as dt
+
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def _error(step: str, exc: Exception) -> dict[str, str]:
+    return {
+        "step": step,
+        "type": type(exc).__name__,
+        "message": str(exc)[:2000],
+    }
+
+
+def _safe_fact_observation(
+    facts: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    allowed = {
+        "ansible_hostname",
+        "ansible_fqdn",
+        "ansible_distribution",
+        "ansible_distribution_version",
+        "ansible_kernel",
+        "ansible_architecture",
+        "ansible_virtualization_role",
+        "ansible_virtualization_type",
+        "ansible_processor_vcpus",
+        "ansible_memtotal_mb",
+        "ansible_default_ipv4",
+        "ansible_interfaces",
+    }
+    result: dict[str, dict[str, Any]] = {}
+    for host, values in facts.items():
+        selected = {key: value for key, value in values.items() if key in allowed}
+        for interface in values.get("ansible_interfaces", []):
+            key = f"ansible_{str(interface).replace('-', '_')}"
+            if key in values:
+                selected[key] = values[key]
+        result[host] = selected
+    return result

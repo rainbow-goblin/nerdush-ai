@@ -1,0 +1,171 @@
+# Network discovery, topology and runtime Ansible inventory
+
+Nerdush builds one enriched infrastructure graph from several read-only sources.
+Check_MK is authoritative for canonical host names, monitored services and the
+`production`/`unmonitored` criticality. fping/nmap, NVDCT/LLDP, the Git Ansible
+inventory and safe Ansible facts enrich those hosts with IP, MAC, ports,
+interfaces, OS/hardware and structural links.
+
+A host found outside Check_MK is retained and marked:
+
+```json
+{"criticality": "unmonitored", "unaccounted": true}
+```
+
+Check_MK parents are stored as `reachability_parent`, LLDP as `connected_to`.
+Neither is treated as proof of causality or included in blast-radius traversal.
+
+## Paths and safety
+
+- Git baseline inventory: `/opt/nerdush/playbooks/hosts` (configurable).
+- Generated runtime inventory: exactly `/tmp/ansible-hosts`.
+- Temporary write: `/tmp/.ansible-hosts.new`.
+- The generated file is mode `0600`, contains no password/token/vault variables,
+  is validated by `ansible-inventory --list`, and is then atomically replaced.
+- Git remains pull-only on the monitoring server; discovery never changes or
+  pushes the Git inventory.
+- If Check_MK is unavailable, no new canonical topology is published.
+- The fixed Ansible facts job uses `ansible.builtin.setup` in check mode. It does
+  not accept arbitrary modules, shell commands or extra variables.
+
+## First run after deployment
+
+Verify the code and installed commands:
+
+```bash
+docker exec nerdush-ai python3 -c \
+  'import nerdush; print(nerdush.__version__)'
+docker exec nerdush-ai ansible-inventory --version
+docker exec nerdush-ai dot -V
+```
+
+If the playbook repository is mounted elsewhere, change
+`topology.ansible_inventory_baseline` in the deployed `config.yml`. If the
+NVDCT file is mounted elsewhere, change `topology.nvdct_path`.
+
+## Run discovery manually
+
+Start a full run in the background. The command immediately returns `run_id`:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery run --mode full
+```
+
+Full mode runs Check_MK, fping/nmap deep, NVDCT, safe Ansible facts, compiles and
+publishes the graph, then validates `/tmp/ansible-hosts`.
+
+Quick mode skips deep/facts work:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery run --mode quick
+```
+
+Ignore valid fping/nmap TTL caches only for an explicit rescan:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery run --mode full --force
+```
+
+For foreground execution and complete output:
+
+```bash
+docker exec -it nerdush-ai python3 -m nerdush.discovery run --mode full --wait
+```
+
+Only one discovery run can be active. A second start reports the active run ID.
+
+## Inspect progress and results
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery status
+docker exec nerdush-ai python3 -m nerdush.discovery status --run-id RUN_ID
+docker exec nerdush-ai python3 -m nerdush.discovery results --run-id latest
+docker exec nerdush-ai python3 -m nerdush.discovery errors --run-id latest
+docker exec nerdush-ai python3 -m nerdush.discovery hosts --unaccounted
+docker exec nerdush-ai python3 -m nerdush.discovery host node3
+docker exec nerdush-ai python3 -m nerdush.discovery diff --previous
+```
+
+Run state is one of `queued`, `running`, `completed`, `partial`, or `failed`.
+`partial` means the authoritative graph was published but one enrichment source
+failed for some or all hosts; inspect `errors` and per-step status.
+
+## Build inventory only
+
+This guarantees that the single runtime file exists and matches the latest
+published topology. If no graph exists, it first performs quick discovery.
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery inventory-build
+```
+
+To refresh discovery before building it:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery inventory-build --force
+```
+
+Validate or inspect the result:
+
+```bash
+docker exec nerdush-ai ansible-inventory -i /tmp/ansible-hosts --graph
+docker exec nerdush-ai ansible-inventory -i /tmp/ansible-hosts --host node3
+docker exec nerdush-ai sed -n '1,80p' /tmp/ansible-hosts
+```
+
+Run a playbook manually:
+
+```bash
+docker exec -it nerdush-ai ansible-playbook \
+  -i /tmp/ansible-hosts \
+  /opt/nerdush/playbooks/example.yml \
+  --limit node3
+```
+
+Run `inventory-build` before every manual playbook if discovery may have changed.
+Automated Runner integrations must call the same inventory preflight and must
+not continue when generation or validation fails.
+
+## Export JSON and SVG
+
+Complete canonical JSON:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format json --output /tmp/topology.json
+```
+
+Readable filtered SVG views:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --view network --output /tmp/topology-network.svg
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --view dependencies --output /tmp/topology-dependencies.svg
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --view unaccounted --output /tmp/topology-unaccounted.svg
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --host node3 --depth 2 --output /tmp/topology-node3.svg
+```
+
+Copy files from the container:
+
+```bash
+docker cp nerdush-ai:/tmp/topology.json ./topology.json
+docker cp nerdush-ai:/tmp/topology-network.svg ./topology-network.svg
+```
+
+The full graph is intentionally exported as JSON. Use filtered SVG views because
+a single diagram containing every monitored service is generally unreadable.
+
+## Redis layout and tool access
+
+The current generation pointer and versioned graph live under
+`nerdush:topology:v1:*`. Each generation has a complete graph document,
+individual node/edge documents, and relation-specific adjacency sets. The
+pointer changes only after a complete graph validates and is stored.
+
+The agent receives bounded tools for asset lookup/search, subgraphs, explicit
+causal blast radius, unaccounted hosts and generation differences. It does not
+receive arbitrary Redis commands. Starting expensive discovery is intentionally
+kept out of ordinary LLM tools and requires an explicit administrator command.

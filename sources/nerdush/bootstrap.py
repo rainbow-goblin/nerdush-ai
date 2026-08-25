@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
-from nerdush.agent.tools import build_agent_tools
 from nerdush.agent.segment_tools import build_conversation_segment_tools
+from nerdush.agent.tools import build_agent_tools
 from nerdush.checkmk import LivestatusClient, TopologyService
 from nerdush.config import Settings
 from nerdush.memory import (
@@ -12,15 +12,16 @@ from nerdush.memory import (
     ConversationSegmentStore,
     IncidentMemory,
     RedisClients,
+    SegmentSummarizer,
     SessionPassportStore,
     SessionRepository,
     ToolExperienceMemory,
-    SegmentSummarizer,
     build_conversation_checkpointer,
 )
 from nerdush.models import EmbeddingRegistry, ModelRegistry
 from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import ProfilerService, RequestTimingRegistry
+from nerdush.topology import TopologyRepository
 
 
 @dataclass(slots=True)
@@ -32,6 +33,7 @@ class Container:
     tool_experience: ToolExperienceMemory
     topology: TopologyService
     network_discovery: NetworkDiscoveryService
+    topology_repository: TopologyRepository
     models: ModelRegistry
     embeddings: EmbeddingRegistry
     profiler: ProfilerService
@@ -96,12 +98,14 @@ def build_container(settings: Settings) -> Container:
     network_discovery = NetworkDiscoveryService(
         redis.runtime, settings.network_discovery
     )
+    topology_repository = TopologyRepository(redis.runtime, settings.topology)
     tools = build_agent_tools(
         topology,
         incidents,
         models,
         enable_model_consultation=settings.agent.enable_model_consultation,
         network_discovery=network_discovery,
+        topology_repository=topology_repository,
         tool_logging=settings.logging.tools,
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,
@@ -135,6 +139,7 @@ def build_container(settings: Settings) -> Container:
         tool_experience=tool_experience,
         topology=topology,
         network_discovery=network_discovery,
+        topology_repository=topology_repository,
         models=models,
         embeddings=embeddings,
         profiler=profiler,

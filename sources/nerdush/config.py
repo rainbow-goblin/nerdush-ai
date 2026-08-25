@@ -191,6 +191,36 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
+class TopologySettings(BaseModel):
+    """Canonical topology and generated Ansible inventory settings."""
+
+    enabled: bool = True
+    redis_prefix: str = "nerdush:topology:v1"
+    generation_ttl_seconds: int = Field(default=2_592_000, ge=3600)
+    retained_generations: int = Field(default=3, ge=1, le=20)
+    nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
+    ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
+    runtime_inventory_path: str = "/tmp/ansible-hosts"
+    inventory_lock_path: str = "/tmp/.ansible-hosts.lock"
+    ansible_inventory_binary: str = "ansible-inventory"
+    ansible_facts_enabled: bool = True
+    ansible_facts_timeout_seconds: int = Field(default=1800, ge=30, le=7200)
+    ansible_forks: int = Field(default=10, ge=1, le=100)
+    max_query_nodes: int = Field(default=200, ge=1, le=2000)
+    max_query_edges: int = Field(default=500, ge=1, le=5000)
+    max_query_depth: int = Field(default=3, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def topology_is_valid(self) -> "TopologySettings":
+        if not self.redis_prefix.strip():
+            raise ValueError("topology.redis_prefix cannot be empty")
+        if self.runtime_inventory_path != "/tmp/ansible-hosts":
+            raise ValueError(
+                "topology.runtime_inventory_path must be /tmp/ansible-hosts"
+            )
+        return self
+
+
 class ConnectionSettings(BaseModel):
     driver: ConnectionDriver
     priority: int = Field(default=100, ge=0)
@@ -661,6 +691,7 @@ class Settings(BaseModel):
     network_discovery: NetworkDiscoverySettings = Field(
         default_factory=NetworkDiscoverySettings
     )
+    topology: TopologySettings = Field(default_factory=TopologySettings)
     llm: LLMSettings
     agent: AgentSettings
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

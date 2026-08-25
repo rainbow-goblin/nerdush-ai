@@ -80,6 +80,23 @@ network_discovery:
       cidr: 192.168.72.0/22
       dns_servers:
         - 192.168.75.230
+
+topology:
+  enabled: true
+  redis_prefix: nerdush:topology:v1
+  generation_ttl_seconds: 2592000
+  retained_generations: 3
+  nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
+  ansible_inventory_baseline: /opt/nerdush/playbooks/hosts
+  runtime_inventory_path: /tmp/ansible-hosts
+  inventory_lock_path: /tmp/.ansible-hosts.lock
+  ansible_inventory_binary: ansible-inventory
+  ansible_facts_enabled: true
+  ansible_facts_timeout_seconds: 1800
+  ansible_forks: 10
+  max_query_nodes: 200
+  max_query_edges: 500
+  max_query_depth: 3
         
 profiling:
   enabled: true

@@ -6,7 +6,6 @@ from typing import Any, Literal
 
 from .client import LivestatusClient
 
-
 HOST_STATES = {
     0: "UP",
     1: "DOWN",
@@ -56,6 +55,44 @@ SERVICE_PROBLEM_COLUMNS = [
 class TopologyService:
     def __init__(self, client: LivestatusClient) -> None:
         self.client = client
+
+    async def inventory_snapshot(self) -> dict[str, Any]:
+        """Return the authoritative Check_MK host and service catalogue.
+
+        This is intentionally a read-only Livestatus snapshot.  Names,
+        criticality labels and monitoring ownership from this source take
+        precedence when the canonical topology is compiled.
+        """
+        host_columns = [
+            "name",
+            "display_name",
+            "parents",
+            "address",
+            "groups",
+            "labels",
+            "state",
+            "hard_state",
+        ]
+        service_columns = [
+            "host_name",
+            "description",
+            "display_name",
+            "groups",
+            "labels",
+            "state",
+            "hard_state",
+            "check_command",
+        ]
+        hosts, services = await asyncio.gather(
+            self.client.query("hosts", host_columns),
+            self.client.query("services", service_columns),
+        )
+        return {
+            "source": "checkmk_livestatus",
+            "observed_at": int(time.time()),
+            "hosts": hosts,
+            "services": services,
+        }
 
     async def monitoring_summary(self) -> dict[str, Any]:
         """Return compact current host/service state counts."""

@@ -3,7 +3,7 @@ LABEL maintainer="Andrey Luzgin"
 
 
 RUN apt-get update && \
-	apt-get install -y supervisor git-all net-tools socat iputils-ping dnsutils nmap fping  && \
+	apt-get install -y supervisor git-all net-tools socat iputils-ping dnsutils nmap fping graphviz  && \
 	apt-get clean	&& \
 	rm -rf /var/lib/apt/lists/*
 

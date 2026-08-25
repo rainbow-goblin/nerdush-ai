@@ -1,0 +1,105 @@
+from pathlib import Path
+from unittest.mock import patch
+
+from nerdush.discovery.inventory import (
+    parse_inventory_baseline,
+    render_inventory,
+    write_validated_inventory,
+)
+from nerdush.topology.graph import build_canonical_graph
+
+
+def _checkmk():
+    return {
+        "hosts": [
+            {
+                "name": "node3",
+                "display_name": "ceph-node3",
+                "address": "192.0.2.3",
+                "parents": ["switch1"],
+                "groups": ["linux"],
+                "labels": {"criticality": "production"},
+                "state": 0,
+                "hard_state": 0,
+            }
+        ],
+        "services": [
+            {
+                "host_name": "node3",
+                "description": "Filesystem /",
+                "state": 0,
+                "hard_state": 0,
+                "groups": [],
+                "labels": {},
+                "check_command": "check_mk",
+            }
+        ],
+    }
+
+
+def test_checkmk_is_authoritative_and_unknown_nmap_host_is_unaccounted():
+    graph = build_canonical_graph(
+        checkmk=_checkmk(),
+        nmap={
+            "networks": [
+                {
+                    "network_id": "test",
+                    "hosts": [
+                        {"ip": "192.0.2.3", "hostname": "wrong-name", "ports": []},
+                        {"ip": "192.0.2.44", "hostname": "new-host", "ports": []},
+                    ],
+                }
+            ]
+        },
+    )
+    by_id = {node["id"]: node for node in graph["nodes"]}
+    assert by_id["host:node3"]["name"] == "node3"
+    assert by_id["host:node3"]["attributes"]["criticality"] == "production"
+    unknown = by_id["host:unaccounted:192.0.2.44"]
+    assert unknown["attributes"]["criticality"] == "unmonitored"
+    assert unknown["attributes"]["unaccounted"] is True
+
+
+def test_reachability_parent_is_not_causal():
+    graph = build_canonical_graph(checkmk=_checkmk())
+    parent = next(
+        edge for edge in graph["edges"] if edge["relation"] == "reachability_parent"
+    )
+    assert parent["causal"] is False
+    assert parent["attributes"]["causal_evidence"] is False
+
+
+def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
+    baseline_path = tmp_path / "hosts"
+    baseline_path.write_text(
+        "[all]\n"
+        "node3 ansible_host=192.0.2.3 ansible_python_interpreter=/opt/python3\n"
+        "#old-switch ansible_host=192.0.2.9 ansible_connection=disabled\n",
+        encoding="utf-8",
+    )
+    baseline, disabled = parse_inventory_baseline(baseline_path)
+    graph = build_canonical_graph(checkmk=_checkmk(), inventory_hosts=baseline)
+    content = render_inventory(graph, baseline, disabled)
+    assert "[production]" in content
+    assert "[unmonitored]" in content
+    assert "node3 ansible_host=192.0.2.3" in content
+    assert "ansible_python_interpreter=/opt/python3" in content
+    assert "old-switch" not in content
+    assert "nerdush_unaccounted=false" in content
+
+
+def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
+    target = Path("/tmp/ansible-hosts")
+    temporary = Path("/tmp/.ansible-hosts.new")
+    target.unlink(missing_ok=True)
+    temporary.unlink(missing_ok=True)
+    completed = type("Completed", (), {"returncode": 0, "stderr": ""})()
+    with patch("nerdush.discovery.inventory.subprocess.run", return_value=completed):
+        written = write_validated_inventory(
+            "[production]\nnode3 ansible_host=192.0.2.3\n",
+            lock_path=tmp_path / "lock",
+        )
+    assert written == target
+    assert target.read_text(encoding="utf-8").startswith("[production]")
+    assert target.stat().st_mode & 0o777 == 0o600
+    target.unlink(missing_ok=True)

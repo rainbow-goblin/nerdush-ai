@@ -10,7 +10,6 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
-
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
     DelegationSettings,
@@ -36,6 +35,7 @@ from nerdush.tool_runtime import (
     remember_entry,
 )
 from nerdush.tool_serialization import serialize_tool_result
+from nerdush.topology import TopologyRepository
 
 from .delegation import (
     contains_hidden_reasoning,
@@ -318,6 +318,7 @@ def build_agent_tools(
     *,
     enable_model_consultation: bool,
     network_discovery: NetworkDiscoveryService | None = None,
+    topology_repository: TopologyRepository | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -593,6 +594,109 @@ def build_agent_tools(
                 force_refresh=force_refresh,
             )
 
+    if topology_repository is not None:
+
+        @tool
+        async def get_topology_asset(query: str) -> str:
+            """Resolve one host, service, interface or external asset from the current canonical topology. Use exact names, aliases, IP addresses or canonical IDs. Returns no result when the name is ambiguous."""
+            arguments = {"query": query}
+            return await _execute_tool(
+                "get_topology_asset",
+                arguments,
+                lambda: topology_repository.resolve_asset(query),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def search_topology_assets(
+            query: str, node_type: str = "", limit: int = 20
+        ) -> str:
+            """Search the compiled infrastructure topology by name, alias, IP or ID. node_type may be host, service, interface, external, group or storage_endpoint."""
+            bounded = max(1, min(int(limit), 100))
+            arguments = {"query": query, "node_type": node_type, "limit": bounded}
+            types = [node_type] if node_type else []
+            return await _execute_tool(
+                "search_topology_assets",
+                arguments,
+                lambda: topology_repository.search(query, node_types=types, limit=bounded),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def get_topology_subgraph(
+            asset: str,
+            depth: int = 1,
+            relations: str = "",
+        ) -> str:
+            """Get a bounded neighborhood around one topology asset. relations is an optional comma-separated allow-list. LLDP connected_to and Check_MK reachability_parent are structural, not causal evidence."""
+            bounded_depth = max(1, min(int(depth), 3))
+            arguments = {"asset": asset, "depth": bounded_depth, "relations": relations}
+
+            async def operation() -> object:
+                node = await topology_repository.resolve_asset(asset)
+                if not node:
+                    return {"error": "asset_not_found_or_ambiguous", "query": asset}
+                allowed = [item.strip() for item in relations.split(",") if item.strip()]
+                return await topology_repository.get_subgraph(
+                    str(node["id"]), depth=bounded_depth, relations=allowed
+                )
+
+            return await _execute_tool(
+                "get_topology_subgraph",
+                arguments,
+                operation,
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def get_topology_blast_radius(asset: str, depth: int = 3) -> str:
+            """Get reverse causal dependents for an asset. Traverses only explicit causal relations; Check_MK parents and LLDP links are deliberately excluded."""
+            bounded_depth = max(1, min(int(depth), 3))
+            arguments = {"asset": asset, "depth": bounded_depth}
+
+            async def operation() -> object:
+                node = await topology_repository.resolve_asset(asset)
+                if not node:
+                    return {"error": "asset_not_found_or_ambiguous", "query": asset}
+                return await topology_repository.get_blast_radius(
+                    str(node["id"]), depth=bounded_depth
+                )
+
+            return await _execute_tool(
+                "get_topology_blast_radius",
+                arguments,
+                operation,
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def get_unaccounted_hosts(limit: int = 100) -> str:
+            """List hosts discovered by network, LLDP or Ansible sources but absent from Check_MK. They are classified unmonitored and require separate review."""
+            bounded = max(1, min(int(limit), 500))
+            arguments = {"limit": bounded}
+            return await _execute_tool(
+                "get_unaccounted_hosts",
+                arguments,
+                lambda: topology_repository.get_unaccounted(bounded),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def get_topology_changes() -> str:
+            """Compare the current canonical topology with the previous retained generation."""
+            return await _execute_tool(
+                "get_topology_changes",
+                {},
+                topology_repository.diff_previous,
+                tool_logging,
+                tool_result_encoding,
+            )
+
     result = [
         get_monitoring_summary,
         get_critical_services,
@@ -608,6 +712,17 @@ def build_agent_tools(
     ]
     if network_discovery is not None:
         result.append(discover_network_hosts)
+    if topology_repository is not None:
+        result.extend(
+            [
+                get_topology_asset,
+                search_topology_assets,
+                get_topology_subgraph,
+                get_topology_blast_radius,
+                get_unaccounted_hosts,
+                get_topology_changes,
+            ]
+        )
 
     delegation = delegation or DelegationSettings()
     if enable_model_consultation and delegation.enabled:
