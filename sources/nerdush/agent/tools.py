@@ -686,13 +686,33 @@ def build_agent_tools(
                             "level": normalized_level,
                         }
                     baseline = delegation_baseline_arguments(baseline_host)
+
+                    def has_current_host_evidence(
+                        name: str,
+                        required_arguments: dict,
+                    ) -> bool:
+                        required_host = str(required_arguments.get("host", "")).strip()
+                        state = current_tool_state()
+                        entries = (
+                            state.entries.values()
+                            if state is not None
+                            else ()
+                        )
+                        return any(
+                            entry.name == name
+                            and entry.visible_to_model
+                            and (
+                                not required_host
+                                or str(entry.arguments.get("host", "")).strip()
+                                == required_host
+                            )
+                            for entry in entries
+                        )
+
                     missing_baseline = [
                         name
                         for name, required_arguments in baseline.items()
-                        if (
-                            (entry := lookup_entry(name, required_arguments)) is None
-                            or not entry.visible_to_model
-                        )
+                        if not has_current_host_evidence(name, required_arguments)
                     ]
                     if missing_baseline:
                         return {
