@@ -382,9 +382,17 @@ def _compose_input(update: Update) -> str:
     message = update.effective_message
     text = _message_text(message)
     context_parts: list[str] = []
-    replied = _message_text(getattr(message, "reply_to_message", None))
+    replied_message = getattr(message, "reply_to_message", None)
+    replied = _message_text(replied_message)
     if replied:
-        context_parts.append(f"[Message being replied to]\n{replied}")
+        if getattr(replied_message, "forward_origin", None):
+            context_parts.append(
+                "[EXPLICIT REPLY TO FORWARDED MESSAGE — THIS IS THE USER'S "
+                "DIRECT TARGET]\n"
+                + replied
+            )
+        else:
+            context_parts.append(f"[Message being replied to]\n{replied}")
     if getattr(message, "forward_origin", None):
         context_parts.append("[The current message was forwarded by the user]")
     if context_parts:
@@ -1237,7 +1245,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     ) as request:
         async with runtime.conversation_lock(conversation_id):
             pending_forwards = runtime.take_pending_forwards(conversation_id)
-            if pending_forwards:
+            explicit_reply_to_forward = bool(
+                getattr(
+                    getattr(update.effective_message, "reply_to_message", None),
+                    "forward_origin",
+                    None,
+                )
+            )
+            if pending_forwards and explicit_reply_to_forward:
+                logger.info(
+                    "TELEGRAM_FORWARD_BATCH_SUPERSEDED_BY_EXPLICIT_REPLY "
+                    "conversation_id=%s count=%d",
+                    conversation_id,
+                    len(pending_forwards),
+                )
+            elif pending_forwards:
                 text = _combine_pending_forwards(pending_forwards, text)
                 logger.info(
                     "TELEGRAM_FORWARD_BATCH_FLUSHED conversation_id=%s count=%d",
