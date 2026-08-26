@@ -96,6 +96,9 @@ def inventory_hosts_from_graph(
     for node in graph.get("nodes", []):
         if node.get("type") != "host":
             continue
+        sources = {str(source) for source in node.get("sources", [])}
+        if not sources.intersection({"checkmk_livestatus", "nmap"}):
+            continue
         attrs = node.get("attributes", {})
         name = _safe_host_name(str(node.get("name") or node.get("id")))
         address = str(attrs.get("address") or attrs.get("ansible_host") or "")

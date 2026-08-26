@@ -308,22 +308,23 @@ class DiscoveryOrchestrator:
                 inventory_hosts=baseline,
                 source_status=source_status,
             )
-            inventory_content = render_inventory(preliminary, baseline, disabled)
-            await asyncio.to_thread(
-                write_validated_inventory,
-                inventory_content,
-                output_path=self.settings.runtime_inventory_path,
-                lock_path=self.settings.inventory_lock_path,
-                ansible_inventory_binary=self.settings.ansible_inventory_binary,
-            )
-            record["steps"]["inventory"] = {
-                "state": "completed",
-                "path": self.settings.runtime_inventory_path,
-                "generation": preliminary["generation"],
-            }
-
             facts: dict[str, dict[str, Any]] = {}
             if mode == "full" and self.settings.ansible_facts_enabled:
+                inventory_content = render_inventory(preliminary, baseline, disabled)
+                await asyncio.to_thread(
+                    write_validated_inventory,
+                    inventory_content,
+                    output_path=self.settings.runtime_inventory_path,
+                    lock_path=self.settings.inventory_lock_path,
+                    ansible_inventory_binary=self.settings.ansible_inventory_binary,
+                )
+                record["steps"]["inventory"] = {
+                    "state": "completed",
+                    "phase": "pre_facts",
+                    "path": self.settings.runtime_inventory_path,
+                    "generation": preliminary["generation"],
+                }
+                await self._checkpoint(selected_run_id, record)
                 try:
                     record["steps"]["ansible_facts"] = {"state": "running"}
                     await self._checkpoint(selected_run_id, record)
@@ -376,13 +377,6 @@ class DiscoveryOrchestrator:
                 ansible_facts=facts,
                 source_status=source_status,
             )
-            record["steps"]["publish"] = {"state": "running"}
-            await self._checkpoint(selected_run_id, record)
-            logger.info(
-                "DISCOVERY_STEP_START run_id=%s step=publish", selected_run_id
-            )
-            generation = await self.repository.publish(graph)
-            # Rebuild the single runtime file with the final generation marker.
             inventory_content = render_inventory(graph, baseline, disabled)
             await asyncio.to_thread(
                 write_validated_inventory,
@@ -391,6 +385,19 @@ class DiscoveryOrchestrator:
                 lock_path=self.settings.inventory_lock_path,
                 ansible_inventory_binary=self.settings.ansible_inventory_binary,
             )
+            record["steps"]["inventory"] = {
+                "state": "completed",
+                "phase": "final",
+                "path": self.settings.runtime_inventory_path,
+                "generation": graph["generation"],
+            }
+            await self._checkpoint(selected_run_id, record)
+            record["steps"]["publish"] = {"state": "running"}
+            await self._checkpoint(selected_run_id, record)
+            logger.info(
+                "DISCOVERY_STEP_START run_id=%s step=publish", selected_run_id
+            )
+            generation = await self.repository.publish(graph)
             record["generation"] = generation
             record["summary"] = graph.get("summary", {})
             record["steps"]["publish"] = {

@@ -25,7 +25,9 @@ Neither is treated as proof of causality or included in blast-radius traversal.
   connection variables, are validated by `ansible-inventory --list`, and are
   then atomically replaced. Logical Check_MK hosts without a connectable address
   (`0.0.0.0`, `::` or empty) remain in topology but are excluded from runtime
-  Ansible inventory and facts collection.
+  Ansible inventory and facts collection. Baseline-only entries are not promoted
+  to Ansible targets; they provide connection overrides only to hosts evidenced
+  by Check_MK or network discovery.
 - Git remains pull-only on the monitoring server; discovery never changes or
   pushes the Git inventory.
 - If Check_MK is unavailable, no new canonical topology is published.
@@ -74,8 +76,8 @@ Start a full run in the background. The command immediately returns `run_id`:
 docker exec nerdush-ai python3 -m nerdush.discovery run --mode full
 ```
 
-Full mode runs Check_MK, fping/nmap deep, NVDCT, safe Ansible facts, compiles and
-publishes the graph, then validates `/tmp/ansible-hosts`.
+Full mode runs Check_MK, fping/nmap deep, NVDCT, safe Ansible facts, then
+validates and publishes the final graph and `/tmp/ansible-hosts`.
 
 Quick mode skips deep/facts work:
 

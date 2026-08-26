@@ -100,6 +100,7 @@ def test_inventory_excludes_logical_hosts_without_connectable_addresses():
             {
                 "type": "host",
                 "name": "operations-backup",
+                "sources": ["checkmk_livestatus"],
                 "attributes": {
                     "address": "0.0.0.0",
                     "criticality": "production",
@@ -108,6 +109,7 @@ def test_inventory_excludes_logical_hosts_without_connectable_addresses():
             {
                 "type": "host",
                 "name": "node3",
+                "sources": ["checkmk_livestatus"],
                 "attributes": {
                     "address": "192.0.2.3",
                     "criticality": "production",
@@ -124,6 +126,45 @@ def test_inventory_excludes_logical_hosts_without_connectable_addresses():
         set(),
     )
     assert "operations-backup" not in content
+    assert "node3 ansible_host=192.0.2.3" in content
+
+
+def test_inventory_excludes_baseline_only_hosts_without_live_evidence():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "type": "host",
+                "name": "winitu",
+                "sources": ["ansible_inventory"],
+                "attributes": {
+                    "address": "192.0.2.166",
+                    "criticality": "unmonitored",
+                },
+            },
+            {
+                "type": "host",
+                "name": "node3",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.3",
+                    "criticality": "production",
+                },
+            },
+        ],
+    }
+    content = render_inventory(
+        graph,
+        {
+            "winitu": {
+                "ansible_host": "192.0.2.166",
+                "ansible_python_interpreter": "/opt/python3.9/bin/python3.9",
+            },
+            "node3": {"ansible_host": "192.0.2.3"},
+        },
+        set(),
+    )
+    assert "winitu" not in content
     assert "node3 ansible_host=192.0.2.3" in content
 
 
