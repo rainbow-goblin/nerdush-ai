@@ -203,6 +203,9 @@ class TopologySettings(BaseModel):
     runtime_inventory_path: str = "/tmp/ansible-hosts"
     inventory_lock_path: str = "/tmp/.ansible-hosts.lock"
     ansible_inventory_binary: str = "ansible-inventory"
+    ansible_config_path: str | None = None
+    ansible_vault_vars_path: str | None = None
+    ansible_vault_password_file: str | None = None
     ansible_facts_enabled: bool = True
     ansible_facts_timeout_seconds: int = Field(default=1800, ge=30, le=7200)
     ansible_forks: int = Field(default=10, ge=1, le=100)
@@ -217,6 +220,13 @@ class TopologySettings(BaseModel):
         if self.runtime_inventory_path != "/tmp/ansible-hosts":
             raise ValueError(
                 "topology.runtime_inventory_path must be /tmp/ansible-hosts"
+            )
+        if bool(self.ansible_vault_vars_path) != bool(
+            self.ansible_vault_password_file
+        ):
+            raise ValueError(
+                "topology.ansible_vault_vars_path and "
+                "topology.ansible_vault_password_file must be configured together"
             )
         return self
 
