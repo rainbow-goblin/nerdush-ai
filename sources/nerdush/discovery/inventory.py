@@ -25,7 +25,23 @@ SAFE_VARIABLES = {
     "ansible_ssh_common_args",
     "ansible_become",
     "ansible_become_method",
+    "ansible_become_user",
 }
+
+
+OPENSHIFT_PROD_RE = re.compile(r"^worker[0-9]+-prod$", re.IGNORECASE)
+
+
+def _apply_connection_overrides(
+    host_name: str, variables: dict[str, str]
+) -> dict[str, str]:
+    """Apply known connection policy for OpenShift production workers."""
+    if OPENSHIFT_PROD_RE.fullmatch(host_name):
+        variables["ansible_user"] = "core"
+        variables["ansible_become"] = "true"
+        variables["ansible_become_method"] = "sudo"
+        variables["ansible_become_user"] = "root"
+    return variables
 
 
 def _is_safe_variable(key: str, value: Any) -> bool:
@@ -232,6 +248,7 @@ def inventory_hosts_from_graph(
             continue
         if "ansible_host" not in variables:
             variables["ansible_host"] = connection_target
+        _apply_connection_overrides(output_name, variables)
         variables["nerdush_criticality"] = str(
             attrs.get("criticality") or "unmonitored"
         )
