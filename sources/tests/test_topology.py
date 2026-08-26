@@ -243,6 +243,57 @@ def test_checkmk_agent_linux_evidence_allows_ansible_inventory():
     assert "agent-linux ansible_host=192.0.2.20" in content
 
 
+def test_juniper_with_open_netconf_uses_read_only_key_account():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "id": "host:junos-310",
+                "type": "host",
+                "name": "junos-310",
+                "sources": ["checkmk_livestatus", "nmap"],
+                "attributes": {
+                    "address": "192.0.2.243",
+                    "nmap": {"os": {"name": "Juniper JUNOS"}},
+                },
+            },
+            {
+                "id": "endpoint:netconf",
+                "type": "service",
+                "name": "netconf-ssh",
+                "attributes": {
+                    "service_kind": "network_endpoint",
+                    "protocol": "tcp",
+                    "port": 830,
+                },
+            },
+        ],
+        "edges": [
+            {
+                "relation": "runs_on",
+                "source": "endpoint:netconf",
+                "target": "host:junos-310",
+            }
+        ],
+    }
+    content = render_inventory(
+        graph,
+        {},
+        set(),
+        juniper_netconf_enabled=True,
+        juniper_netconf_user="nerdush-netconf",
+        juniper_netconf_port=830,
+        juniper_netconf_private_key_file="/opt/nerdush/keys/id_rsa",
+    )
+    assert "[juniper_netconf]" in content
+    assert "junos-310 ansible_connection=ansible.netcommon.netconf" in content
+    assert "ansible_host=192.0.2.243" in content
+    assert "ansible_network_os=junipernetworks.junos.junos" in content
+    assert "ansible_port=830" in content
+    assert "ansible_private_key_file=/opt/nerdush/keys/id_rsa" in content
+    assert "ansible_user=nerdush-netconf" in content
+
+
 def test_probe_targets_include_all_real_network_hosts():
     graph = {
         "nodes": [
@@ -394,6 +445,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
             str(vault_vars),
             str(vault_password),
             "ssh_askpass",
+            "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
         )
 
     assert captured["envvars"]["ANSIBLE_CONFIG"] == str(ansible_config)
@@ -401,12 +453,21 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
         vault_password
     )
     assert captured["envvars"]["ANSIBLE_SSH_PASSWORD_MECHANISM"] == "ssh_askpass"
+    assert "--ssh-common-args" in captured["cmdline"]
+    assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
     assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
+    assert captured["playbook_content"][0]["hosts"] == "linux"
+    assert captured["playbook_content"][1]["hosts"] == "juniper_netconf"
+    assert "junipernetworks.junos.junos_facts" in (
+        captured["playbook_content"][1]["tasks"][0]
+    )
     assert "module" not in captured
     assert captured["playbook"] == "nerdush_facts.yml"
     assert facts["node3"]["ansible_hostname"] == "node3"
     assert status["vault_password_fallback"] is True
     assert status["ssh_password_mechanism"] == "ssh_askpass"
+    assert status["ssh_common_args"] == "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    assert "junipernetworks.junos.junos_facts" in status["fixed_modules"]
 
 
 class _MemoryRedis:

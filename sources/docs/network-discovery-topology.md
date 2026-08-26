@@ -56,6 +56,17 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - `topology.ansible_ssh_password_mechanism` controls how the native OpenSSH
   connection receives that password. The default is `ssh_askpass`, available
   in `ansible-core` 2.19 and newer; no `sshpass` package is required.
+- `topology.ansible_ssh_common_args` is passed to the Ansible SSH connection.
+  The default enables `PubkeyAcceptedAlgorithms=+ssh-rsa`, which is required
+  by older Junos/OpenSSH devices using RSA user keys. It is configurable and
+  does not promote non-Linux devices into the Ansible facts inventory.
+- Juniper devices identified by discovery are added to `juniper_netconf` only
+  when TCP port 830 is confirmed open. They use the IP address as
+  `ansible_host`, the configurable `topology.juniper_netconf_user` (default
+  `nerdush-netconf`), and the key at
+  `topology.juniper_netconf_private_key_file`. Linux facts remain limited to
+  the `linux` inventory group; Junos facts are collected read-only through
+  `junipernetworks.junos.junos_facts` over NETCONF.
 - Before each new run, Nerdush removes only abandoned `queued`/`running`
   discovery records and their observations. A heartbeat prevents cleanup of a
   live worker. The configured lock, heartbeat and log settings are

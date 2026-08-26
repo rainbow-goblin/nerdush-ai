@@ -20,11 +20,21 @@ SAFE_VARIABLES = {
     "ansible_user",
     "ansible_connection",
     "ansible_network_os",
+    "ansible_private_key_file",
     "ansible_python_interpreter",
     "ansible_ssh_common_args",
     "ansible_become",
     "ansible_become_method",
 }
+
+
+def _is_safe_variable(key: str, value: Any) -> bool:
+    if key not in SAFE_VARIABLES:
+        return False
+    if key == "ansible_private_key_file":
+        text = str(value).strip()
+        return text.startswith("/") and "\n" not in text and "\r" not in text
+    return not SECRET_RE.search(key)
 
 
 def parse_inventory_baseline(
@@ -64,7 +74,7 @@ def parse_inventory_baseline(
             if "=" not in token:
                 continue
             key, value = token.split("=", 1)
-            if key in SAFE_VARIABLES and not SECRET_RE.search(key):
+            if _is_safe_variable(key, value):
                 variables[key] = value
         if commented:
             disabled.add(name)
@@ -134,6 +144,58 @@ def is_linux_host(node: Mapping[str, Any]) -> bool:
     return isinstance(facts, Mapping) and _contains_linux(facts.get("system"))
 
 
+def is_juniper_host(node: Mapping[str, Any]) -> bool:
+    """Return true only when discovery evidence identifies Juniper/Junos."""
+    attrs = node.get("attributes", {})
+    if not isinstance(attrs, Mapping):
+        return False
+
+    evidence: list[str] = []
+    labels = attrs.get("checkmk_labels", {})
+    if isinstance(labels, Mapping):
+        evidence.extend(f"{key}={value}" for key, value in labels.items())
+
+    nmap = attrs.get("nmap", {})
+    if isinstance(nmap, Mapping):
+        evidence.append(str(nmap.get("os") or ""))
+
+    probes = attrs.get("probes", {})
+    if isinstance(probes, Mapping):
+        snmp = probes.get("snmp", {})
+        if isinstance(snmp, Mapping):
+            evidence.extend(
+                [
+                    str(snmp.get("sys_description") or ""),
+                    str(snmp.get("sys_object_id") or ""),
+                ]
+            )
+
+    normalized = " ".join(evidence).lower()
+    return (
+        "juniper" in normalized
+        or "junos" in normalized
+        or "1.3.6.1.4.1.2636" in normalized
+    )
+
+
+def _netconf_host_ids(graph: Mapping[str, Any], port: int) -> set[str]:
+    endpoint_ids = {
+        str(node.get("id"))
+        for node in graph.get("nodes", [])
+        if node.get("type") == "service"
+        and isinstance(node.get("attributes"), Mapping)
+        and node["attributes"].get("service_kind") == "network_endpoint"
+        and str(node["attributes"].get("protocol") or "tcp").lower() == "tcp"
+        and int(node["attributes"].get("port") or 0) == int(port)
+    }
+    return {
+        str(edge.get("target"))
+        for edge in graph.get("edges", [])
+        if edge.get("relation") == "runs_on"
+        and str(edge.get("source")) in endpoint_ids
+    }
+
+
 def inventory_hosts_from_graph(
     graph: Mapping[str, Any],
     baseline: Mapping[str, Mapping[str, str]],
@@ -180,12 +242,81 @@ def inventory_hosts_from_graph(
     return result
 
 
+def juniper_netconf_hosts_from_graph(
+    graph: Mapping[str, Any],
+    baseline: Mapping[str, Mapping[str, str]],
+    disabled: set[str],
+    *,
+    user: str,
+    port: int,
+    private_key_file: str,
+) -> dict[str, dict[str, str]]:
+    result: dict[str, dict[str, str]] = {}
+    enabled_host_ids = _netconf_host_ids(graph, port)
+    baseline_by_ip = {
+        str(values.get("ansible_host")): (name, dict(values))
+        for name, values in baseline.items()
+        if values.get("ansible_host")
+    }
+    for node in graph.get("nodes", []):
+        node_id = str(node.get("id") or "")
+        if node.get("type") != "host" or node_id not in enabled_host_ids:
+            continue
+        if not is_juniper_host(node):
+            continue
+        sources = {str(source) for source in node.get("sources", [])}
+        if not sources.intersection({"checkmk_livestatus", "nmap"}):
+            continue
+        attrs = node.get("attributes", {})
+        if not isinstance(attrs, Mapping):
+            continue
+        name = _safe_host_name(str(node.get("name") or node_id))
+        address = str(attrs.get("address") or attrs.get("ansible_host") or "")
+        baseline_name = name if name in baseline else None
+        if not baseline_name and address in baseline_by_ip:
+            baseline_name = baseline_by_ip[address][0]
+        output_name = baseline_name or name
+        if name in disabled or output_name in disabled:
+            continue
+        connection_target = str(
+            baseline.get(output_name, {}).get("ansible_host") or address
+        ).strip()
+        if not _is_connectable_target(connection_target):
+            continue
+        result[output_name] = {
+            "ansible_host": connection_target,
+            "ansible_user": user,
+            "ansible_port": str(int(port)),
+            "ansible_connection": "ansible.netcommon.netconf",
+            "ansible_network_os": "junipernetworks.junos.junos",
+            "ansible_private_key_file": private_key_file,
+        }
+    return result
+
+
 def render_inventory(
     graph: Mapping[str, Any],
     baseline: Mapping[str, Mapping[str, str]],
     disabled: set[str],
+    *,
+    juniper_netconf_enabled: bool = False,
+    juniper_netconf_user: str = "nerdush-netconf",
+    juniper_netconf_port: int = 830,
+    juniper_netconf_private_key_file: str = "",
 ) -> str:
     hosts = inventory_hosts_from_graph(graph, baseline, disabled)
+    juniper_hosts = (
+        juniper_netconf_hosts_from_graph(
+            graph,
+            baseline,
+            disabled,
+            user=juniper_netconf_user,
+            port=juniper_netconf_port,
+            private_key_file=juniper_netconf_private_key_file,
+        )
+        if juniper_netconf_enabled and juniper_netconf_private_key_file
+        else {}
+    )
     groups: dict[str, list[tuple[str, dict[str, str]]]] = {
         "production": [],
         "unmonitored": [],
@@ -209,15 +340,28 @@ def render_inventory(
             rendered = " ".join(
                 f"{key}={shlex.quote(str(value))}"
                 for key, value in sorted(variables.items())
-                if key in SAFE_VARIABLES and not SECRET_RE.search(key)
+                if _is_safe_variable(key, value)
             )
             lines.append(f"{name} {rendered}".rstrip())
         lines.append("")
+    lines.append("[juniper_netconf]")
+    for name, variables in sorted(juniper_hosts.items()):
+        rendered = " ".join(
+            f"{key}={shlex.quote(str(value))}"
+            for key, value in sorted(variables.items())
+            if _is_safe_variable(key, value)
+        )
+        lines.append(f"{name} {rendered}".rstrip())
+    lines.append("")
     lines.extend(
         [
-            "[all:children]",
+            "[linux:children]",
             "production",
             "unmonitored",
+            "",
+            "[all:children]",
+            "linux",
+            "juniper_netconf",
             "",
         ]
     )

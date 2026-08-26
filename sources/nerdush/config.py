@@ -209,6 +209,17 @@ class TopologySettings(BaseModel):
     ansible_ssh_password_mechanism: Literal[
         "ssh_askpass", "sshpass", "disable"
     ] = "ssh_askpass"
+    # Legacy Junos/OpenSSH devices may require the SHA-1 RSA signature
+    # algorithm even when the host key itself negotiates modern algorithms.
+    ansible_ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    juniper_netconf_enabled: bool = True
+    juniper_netconf_user: str = Field(
+        default="nerdush-netconf", min_length=1, max_length=64
+    )
+    juniper_netconf_port: int = Field(default=830, ge=1, le=65_535)
+    juniper_netconf_private_key_file: str = (
+        "/opt/nerdush/bot/recipes/ssh_keys/id_rsa"
+    )
     discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
     discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
     discovery_log_path: str = "/proc/1/fd/1"
@@ -256,6 +267,13 @@ class TopologySettings(BaseModel):
             raise ValueError("topology.discovery_log_path cannot be empty")
         if self.snmp_probe_enabled and not self.snmp_community:
             raise ValueError("topology.snmp_community cannot be empty")
+        if self.juniper_netconf_enabled:
+            if not self.juniper_netconf_user.strip():
+                raise ValueError("topology.juniper_netconf_user cannot be empty")
+            if not Path(self.juniper_netconf_private_key_file).is_absolute():
+                raise ValueError(
+                    "topology.juniper_netconf_private_key_file must be absolute"
+                )
         return self
 
 

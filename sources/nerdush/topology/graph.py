@@ -549,12 +549,21 @@ def build_canonical_graph(
             builder.nodes[hid]["name"],
             attributes={
                 "facts": {
-                    "system": facts.get("ansible_system"),
-                    "fqdn": facts.get("ansible_fqdn"),
-                    "distribution": facts.get("ansible_distribution"),
-                    "distribution_version": facts.get("ansible_distribution_version"),
+                    "system": facts.get("ansible_system")
+                    or facts.get("ansible_net_system"),
+                    "fqdn": facts.get("ansible_fqdn")
+                    or facts.get("ansible_net_hostname"),
+                    "distribution": facts.get("ansible_distribution")
+                    or ("Junos" if facts.get("ansible_net_system") else None),
+                    "distribution_version": facts.get(
+                        "ansible_distribution_version"
+                    )
+                    or facts.get("ansible_net_version"),
                     "kernel": facts.get("ansible_kernel"),
                     "architecture": facts.get("ansible_architecture"),
+                    "model": facts.get("ansible_net_model"),
+                    "serial_number": facts.get("ansible_net_serialnum"),
+                    "image": facts.get("ansible_net_image"),
                     "virtualization_role": facts.get("ansible_virtualization_role"),
                     "virtualization_type": facts.get("ansible_virtualization_type"),
                     "processor_vcpus": facts.get("ansible_processor_vcpus"),

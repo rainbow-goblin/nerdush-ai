@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shlex
 import tempfile
 import uuid
 from pathlib import Path
@@ -369,7 +370,17 @@ class DiscoveryOrchestrator:
             )
             facts: dict[str, dict[str, Any]] = {}
             if mode == "full" and self.settings.ansible_facts_enabled:
-                inventory_content = render_inventory(preliminary, baseline, disabled)
+                inventory_content = render_inventory(
+                    preliminary,
+                    baseline,
+                    disabled,
+                    juniper_netconf_enabled=self.settings.juniper_netconf_enabled,
+                    juniper_netconf_user=self.settings.juniper_netconf_user,
+                    juniper_netconf_port=self.settings.juniper_netconf_port,
+                    juniper_netconf_private_key_file=(
+                        self.settings.juniper_netconf_private_key_file
+                    ),
+                )
                 await asyncio.to_thread(
                     write_validated_inventory,
                     inventory_content,
@@ -400,6 +411,7 @@ class DiscoveryOrchestrator:
                         self.settings.ansible_vault_vars_path,
                         self.settings.ansible_vault_password_file,
                         self.settings.ansible_ssh_password_mechanism,
+                        self.settings.ansible_ssh_common_args,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
@@ -437,7 +449,17 @@ class DiscoveryOrchestrator:
                 service_probes=service_probes,
                 source_status=source_status,
             )
-            inventory_content = render_inventory(graph, baseline, disabled)
+            inventory_content = render_inventory(
+                graph,
+                baseline,
+                disabled,
+                juniper_netconf_enabled=self.settings.juniper_netconf_enabled,
+                juniper_netconf_user=self.settings.juniper_netconf_user,
+                juniper_netconf_port=self.settings.juniper_netconf_port,
+                juniper_netconf_private_key_file=(
+                    self.settings.juniper_netconf_private_key_file
+                ),
+            )
             await asyncio.to_thread(
                 write_validated_inventory,
                 inventory_content,
@@ -500,7 +522,17 @@ class DiscoveryOrchestrator:
         baseline, disabled = parse_inventory_baseline(
             self.settings.ansible_inventory_baseline
         )
-        content = render_inventory(graph, baseline, disabled)
+        content = render_inventory(
+            graph,
+            baseline,
+            disabled,
+            juniper_netconf_enabled=self.settings.juniper_netconf_enabled,
+            juniper_netconf_user=self.settings.juniper_netconf_user,
+            juniper_netconf_port=self.settings.juniper_netconf_port,
+            juniper_netconf_private_key_file=(
+                self.settings.juniper_netconf_private_key_file
+            ),
+        )
         target = await asyncio.to_thread(
             write_validated_inventory,
             content,
@@ -524,6 +556,7 @@ def _collect_ansible_facts(
     ansible_vault_vars_path: str | None = None,
     ansible_vault_password_file: str | None = None,
     ansible_ssh_password_mechanism: str = "ssh_askpass",
+    ansible_ssh_common_args: str = "",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     try:
         import ansible_runner  # type: ignore
@@ -567,7 +600,7 @@ def _collect_ansible_facts(
         playbook: list[dict[str, Any]] = [
             {
                 "name": "Collect Nerdush topology facts",
-                "hosts": "all",
+                "hosts": "linux",
                 "gather_facts": False,
                 "check_mode": True,
                 "tasks": [
@@ -583,7 +616,21 @@ def _collect_ansible_facts(
                         },
                     }
                 ],
-            }
+            },
+            {
+                "name": "Collect read-only Junos NETCONF facts",
+                "hosts": "juniper_netconf",
+                "gather_facts": False,
+                "check_mode": True,
+                "tasks": [
+                    {
+                        "name": "Gather default Junos facts",
+                        "junipernetworks.junos.junos_facts": {
+                            "gather_subset": ["default"]
+                        },
+                    }
+                ],
+            },
         ]
         if ansible_vault_vars_path:
             playbook[0]["vars_files"] = [ansible_vault_vars_path]
@@ -600,12 +647,17 @@ def _collect_ansible_facts(
             envvars["ANSIBLE_CONFIG"] = ansible_config_path
         if ansible_vault_password_file:
             envvars["ANSIBLE_VAULT_PASSWORD_FILE"] = ansible_vault_password_file
+        cmdline_parts = ["--check", "--forks", str(int(forks))]
+        if ansible_ssh_common_args.strip():
+            cmdline_parts.extend(
+                ["--ssh-common-args", shlex.quote(ansible_ssh_common_args)]
+            )
         result = ansible_runner.run(
             private_data_dir=private_data_dir,
             project_dir=str(project_dir),
             inventory=inventory_path,
             playbook=playbook_name,
-            cmdline=f"--check --forks {int(forks)}",
+            cmdline=" ".join(cmdline_parts),
             quiet=True,
             json_mode=True,
             suppress_ansible_output=True,
@@ -618,9 +670,13 @@ def _collect_ansible_facts(
         "state": state,
         "backend": "ansible-runner",
         "check_mode": True,
-        "fixed_module": "ansible.builtin.setup",
+        "fixed_modules": [
+            "ansible.builtin.setup",
+            "junipernetworks.junos.junos_facts",
+        ],
         "ansible_configured": bool(ansible_config_path),
         "ssh_password_mechanism": ansible_ssh_password_mechanism,
+        "ssh_common_args": ansible_ssh_common_args,
         "vault_password_fallback": bool(
             ansible_vault_vars_path and ansible_vault_password_file
         ),
@@ -661,6 +717,12 @@ def _safe_fact_observation(
         "ansible_memtotal_mb",
         "ansible_default_ipv4",
         "ansible_interfaces",
+        "ansible_net_hostname",
+        "ansible_net_model",
+        "ansible_net_serialnum",
+        "ansible_net_system",
+        "ansible_net_version",
+        "ansible_net_image",
     }
     result: dict[str, dict[str, Any]] = {}
     for host, values in facts.items():

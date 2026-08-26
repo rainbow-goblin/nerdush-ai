@@ -95,6 +95,11 @@ topology:
   ansible_vault_vars_path: /opt/nerdush/bot/recipes/vars/secrets.yml
   ansible_vault_password_file: /opt/nerdush/bot/recipes/files/vault_pass.txt
   ansible_ssh_password_mechanism: ssh_askpass
+  ansible_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+  juniper_netconf_enabled: true
+  juniper_netconf_user: nerdush-netconf
+  juniper_netconf_port: 830
+  juniper_netconf_private_key_file: /opt/nerdush/bot/recipes/ssh_keys/id_rsa
   discovery_lock_ttl_seconds: 7200
   discovery_heartbeat_ttl_seconds: 90
   discovery_log_path: /proc/1/fd/1

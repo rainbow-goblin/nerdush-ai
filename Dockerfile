@@ -10,5 +10,6 @@ RUN apt-get update && \
 # Add supervisord conf, bootstrap.sh files
 ADD container-files /
 RUN pip3 install --no-cache-dir -r /config/requirements.txt
+RUN ansible-galaxy collection install -r /config/collections.yml
 EXPOSE 88
 ENTRYPOINT ["/config/bootstrap.sh"]
