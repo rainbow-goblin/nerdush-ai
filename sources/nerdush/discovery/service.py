@@ -205,6 +205,9 @@ class DiscoveryOrchestrator:
                         self.settings.runtime_inventory_path,
                         self.settings.ansible_facts_timeout_seconds,
                         self.settings.ansible_forks,
+                        self.settings.ansible_config_path,
+                        self.settings.ansible_vault_vars_path,
+                        self.settings.ansible_vault_password_file,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
@@ -286,6 +289,9 @@ def _collect_ansible_facts(
     inventory_path: str,
     timeout_seconds: int,
     forks: int,
+    ansible_config_path: str | None = None,
+    ansible_vault_vars_path: str | None = None,
+    ansible_vault_password_file: str | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     try:
         import ansible_runner  # type: ignore
@@ -313,18 +319,63 @@ def _collect_ansible_facts(
             )
         return True
 
+    configured_files = {
+        "ansible_config_path": ansible_config_path,
+        "ansible_vault_vars_path": ansible_vault_vars_path,
+        "ansible_vault_password_file": ansible_vault_password_file,
+    }
+    for name, value in configured_files.items():
+        if value and not Path(value).is_file():
+            raise RuntimeError(f"configured {name} does not exist: {value}")
+
     with tempfile.TemporaryDirectory(prefix="nerdush-runner-") as private_data_dir:
+        project_dir = Path(private_data_dir) / "project"
+        project_dir.mkdir(mode=0o700)
+        playbook_name = "nerdush_facts.yml"
+        playbook: list[dict[str, Any]] = [
+            {
+                "name": "Collect Nerdush topology facts",
+                "hosts": "all",
+                "gather_facts": False,
+                "check_mode": True,
+                "tasks": [
+                    {
+                        "name": "Gather bounded host facts",
+                        "ansible.builtin.setup": {
+                            "gather_subset": [
+                                "min",
+                                "hardware",
+                                "network",
+                                "virtual",
+                            ]
+                        },
+                    }
+                ],
+            }
+        ]
+        if ansible_vault_vars_path:
+            playbook[0]["vars_files"] = [ansible_vault_vars_path]
+        (project_dir / playbook_name).write_text(
+            json.dumps(playbook, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        envvars = {"ANSIBLE_NOCOLOR": "1"}
+        if ansible_config_path:
+            envvars["ANSIBLE_CONFIG"] = ansible_config_path
+        if ansible_vault_password_file:
+            envvars["ANSIBLE_VAULT_PASSWORD_FILE"] = ansible_vault_password_file
         result = ansible_runner.run(
             private_data_dir=private_data_dir,
+            project_dir=str(project_dir),
             inventory=inventory_path,
-            host_pattern="all",
-            module="ansible.builtin.setup",
-            module_args="gather_subset=min,hardware,network,virtual",
+            playbook=playbook_name,
             cmdline=f"--check --forks {int(forks)}",
             quiet=True,
             json_mode=True,
             suppress_ansible_output=True,
             event_handler=event_handler,
+            envvars=envvars,
             timeout=int(timeout_seconds),
         )
     state = "completed" if result.status == "successful" and not failures else "partial"
@@ -333,6 +384,10 @@ def _collect_ansible_facts(
         "backend": "ansible-runner",
         "check_mode": True,
         "fixed_module": "ansible.builtin.setup",
+        "ansible_configured": bool(ansible_config_path),
+        "vault_password_fallback": bool(
+            ansible_vault_vars_path and ansible_vault_password_file
+        ),
         "hosts_ok": len(facts),
         "failures": failures,
         "runner_status": result.status,
