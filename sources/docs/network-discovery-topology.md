@@ -125,7 +125,9 @@ docker exec nerdush-ai sed -n '1,80p' /tmp/ansible-hosts
 Run a playbook manually:
 
 ```bash
-docker exec -it nerdush-ai ansible-playbook \
+docker exec -it \
+  -e ANSIBLE_CONFIG=/opt/nerdush/bot/recipes/ansible.cfg \
+  nerdush-ai ansible-playbook \
   -i /tmp/ansible-hosts \
   -e @/opt/nerdush/bot/recipes/vars/secrets.yml \
   --vault-password-file /opt/nerdush/bot/recipes/files/vault_pass.txt \
