@@ -104,16 +104,16 @@ Start a full run in the background. The command immediately returns `run_id`:
 docker exec nerdush-ai python3 -m nerdush.discovery run --mode full
 ```
 
-Full mode runs Check_MK, fping/nmap deep, NVDCT, safe Ansible facts, then
+Full mode runs Check_MK, fping/nmap fast, NVDCT, service probes and safe Ansible facts, then
 validates and publishes the final graph and `/tmp/ansible-hosts`.
 
-Quick mode skips deep/facts work:
+Quick mode runs the same fast network scan but skips Ansible facts:
 
 ```bash
 docker exec nerdush-ai python3 -m nerdush.discovery run --mode quick
 ```
 
-Ignore valid fping/nmap TTL caches only for an explicit rescan:
+Ignore valid fping/nmap TTL caches only for an explicit fast rescan:
 
 ```bash
 docker exec nerdush-ai python3 -m nerdush.discovery run --mode full --force
