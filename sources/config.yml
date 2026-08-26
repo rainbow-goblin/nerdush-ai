@@ -87,10 +87,13 @@ topology:
   generation_ttl_seconds: 2592000
   retained_generations: 3
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
-  ansible_inventory_baseline: /opt/nerdush/playbooks/hosts
+  ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts
   runtime_inventory_path: /tmp/ansible-hosts
   inventory_lock_path: /tmp/.ansible-hosts.lock
   ansible_inventory_binary: ansible-inventory
+  ansible_config_path: /opt/nerdush/bot/recipes/ansible.cfg
+  ansible_vault_vars_path: /opt/nerdush/bot/recipes/vars/secrets.yml
+  ansible_vault_password_file: /opt/nerdush/bot/recipes/files/vault_pass.txt
   ansible_facts_enabled: true
   ansible_facts_timeout_seconds: 1800
   ansible_forks: 10
