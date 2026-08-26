@@ -286,9 +286,10 @@ def test_juniper_with_open_netconf_uses_read_only_key_account():
         juniper_netconf_private_key_file="/opt/nerdush/keys/id_rsa",
     )
     assert "[juniper_netconf]" in content
-    assert "junos-310 ansible_connection=ansible.netcommon.netconf" in content
+    assert "junos-310 ansible_host=192.0.2.243" in content
     assert "ansible_host=192.0.2.243" in content
-    assert "ansible_network_os=junipernetworks.junos.junos" in content
+    assert "ansible_connection" not in content
+    assert "ansible_network_os" not in content
     assert "ansible_port=830" in content
     assert "ansible_private_key_file=/opt/nerdush/keys/id_rsa" in content
     assert "ansible_user=nerdush-netconf" in content
@@ -448,7 +449,9 @@ def test_netconf_tcp_probe_creates_inventory_endpoint():
         juniper_netconf_private_key_file="/opt/nerdush/keys/id_rsa",
     )
     assert "junos-310" in content
-    assert "ansible_connection=ansible.netcommon.netconf" in content
+    assert "ansible_host=192.0.2.249" in content
+    assert "ansible_connection" not in content
+    assert "ansible_network_os" not in content
 
 
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
@@ -496,7 +499,16 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
         return SimpleNamespace(status="successful", rc=0)
 
     fake_module = SimpleNamespace(run=fake_run)
-    with patch.dict(sys.modules, {"ansible_runner": fake_module}):
+    with (
+        patch.dict(sys.modules, {"ansible_runner": fake_module}),
+        patch(
+            "nerdush.discovery.service.collect_inventory_juniper_facts",
+            return_value=(
+                {"junos-310": {"ansible_net_hostname": "junos-310"}},
+                [],
+            ),
+        ) as junos_collect,
+    ):
         facts, status = _collect_ansible_facts(
             "/tmp/ansible-hosts",
             60,
@@ -506,6 +518,9 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
             str(vault_password),
             "ssh_askpass",
             "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+            "ssh",
+            "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+            30,
         )
 
     assert captured["envvars"]["ANSIBLE_CONFIG"] == str(ansible_config)
@@ -517,17 +532,28 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
     assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
     assert captured["playbook_content"][0]["hosts"] == "linux"
-    assert captured["playbook_content"][1]["hosts"] == "juniper_netconf"
-    assert "junipernetworks.junos.junos_facts" in (
-        captured["playbook_content"][1]["tasks"][0]
-    )
+    assert len(captured["playbook_content"]) == 1
     assert "module" not in captured
     assert captured["playbook"] == "nerdush_facts.yml"
     assert facts["node3"]["ansible_hostname"] == "node3"
+    assert facts["junos-310"]["ansible_net_hostname"] == "junos-310"
     assert status["vault_password_fallback"] is True
     assert status["ssh_password_mechanism"] == "ssh_askpass"
     assert status["ssh_common_args"] == "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
-    assert "junipernetworks.junos.junos_facts" in status["fixed_modules"]
+    assert status["fixed_modules"] == ["ansible.builtin.setup"]
+    assert "openssh-netconf:get-system-information" in status["fixed_collectors"]
+    assert status["backend"] == "hybrid"
+    assert status["linux_backend"] == "ansible-runner"
+    assert status["junos_backend"] == "openssh-netconf"
+    assert status["junos_hosts_targeted"] == 1
+    assert status["junos_hosts_ok"] == 1
+    junos_collect.assert_called_once_with(
+        "/tmp/ansible-hosts",
+        ssh_binary="ssh",
+        ssh_common_args="-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+        timeout_seconds=30,
+        forks=10,
+    )
 
 
 class _MemoryRedis:

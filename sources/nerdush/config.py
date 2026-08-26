@@ -220,6 +220,13 @@ class TopologySettings(BaseModel):
     juniper_netconf_private_key_file: str = (
         "/opt/nerdush/bot/recipes/ssh_keys/id_rsa"
     )
+    juniper_netconf_ssh_binary: str = "ssh"
+    juniper_netconf_ssh_common_args: str = (
+        "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    )
+    juniper_netconf_timeout_seconds: float = Field(
+        default=30.0, ge=1.0, le=300.0
+    )
     discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
     discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
     discovery_log_path: str = "/proc/1/fd/1"

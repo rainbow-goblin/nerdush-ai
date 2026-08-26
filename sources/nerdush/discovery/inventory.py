@@ -303,8 +303,6 @@ def juniper_netconf_hosts_from_graph(
             "ansible_host": connection_target,
             "ansible_user": user,
             "ansible_port": str(int(port)),
-            "ansible_connection": "ansible.netcommon.netconf",
-            "ansible_network_os": "junipernetworks.junos.junos",
             "ansible_private_key_file": private_key_file,
         }
     return result

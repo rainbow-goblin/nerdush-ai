@@ -19,6 +19,7 @@ from .inventory import (
     render_inventory,
     write_validated_inventory,
 )
+from .netconf_openssh import collect_inventory_juniper_facts
 from .probes import probe_graph_hosts
 
 logger = logging.getLogger(__name__)
@@ -418,6 +419,9 @@ class DiscoveryOrchestrator:
                         self.settings.ansible_vault_password_file,
                         self.settings.ansible_ssh_password_mechanism,
                         self.settings.ansible_ssh_common_args,
+                        self.settings.juniper_netconf_ssh_binary,
+                        self.settings.juniper_netconf_ssh_common_args,
+                        self.settings.juniper_netconf_timeout_seconds,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
@@ -563,6 +567,11 @@ def _collect_ansible_facts(
     ansible_vault_password_file: str | None = None,
     ansible_ssh_password_mechanism: str = "ssh_askpass",
     ansible_ssh_common_args: str = "",
+    juniper_netconf_ssh_binary: str = "ssh",
+    juniper_netconf_ssh_common_args: str = (
+        "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    ),
+    juniper_netconf_timeout_seconds: float = 30.0,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     try:
         import ansible_runner  # type: ignore
@@ -623,20 +632,6 @@ def _collect_ansible_facts(
                     }
                 ],
             },
-            {
-                "name": "Collect read-only Junos NETCONF facts",
-                "hosts": "juniper_netconf",
-                "gather_facts": False,
-                "check_mode": True,
-                "tasks": [
-                    {
-                        "name": "Gather default Junos facts",
-                        "junipernetworks.junos.junos_facts": {
-                            "gather_subset": ["default"]
-                        },
-                    }
-                ],
-            },
         ]
         if ansible_vault_vars_path:
             playbook[0]["vars_files"] = [ansible_vault_vars_path]
@@ -671,14 +666,28 @@ def _collect_ansible_facts(
             envvars=envvars,
             timeout=int(timeout_seconds),
         )
+    linux_hosts_ok = len(facts)
+    junos_facts, junos_failures = collect_inventory_juniper_facts(
+        inventory_path,
+        ssh_binary=juniper_netconf_ssh_binary,
+        ssh_common_args=juniper_netconf_ssh_common_args,
+        timeout_seconds=juniper_netconf_timeout_seconds,
+        forks=forks,
+    )
+    facts.update(junos_facts)
+    failures.extend(junos_failures)
     state = "completed" if result.status == "successful" and not failures else "partial"
     return facts, {
         "state": state,
-        "backend": "ansible-runner",
+        "backend": "hybrid",
+        "linux_backend": "ansible-runner",
         "check_mode": True,
         "fixed_modules": [
             "ansible.builtin.setup",
-            "junipernetworks.junos.junos_facts",
+        ],
+        "fixed_collectors": [
+            "ansible.builtin.setup",
+            "openssh-netconf:get-system-information",
         ],
         "ansible_configured": bool(ansible_config_path),
         "ssh_password_mechanism": ansible_ssh_password_mechanism,
@@ -687,6 +696,11 @@ def _collect_ansible_facts(
             ansible_vault_vars_path and ansible_vault_password_file
         ),
         "hosts_ok": len(facts),
+        "linux_hosts_ok": linux_hosts_ok,
+        "junos_backend": "openssh-netconf",
+        "junos_hosts_targeted": len(junos_facts) + len(junos_failures),
+        "junos_hosts_ok": len(junos_facts),
+        "junos_failures": len(junos_failures),
         "failures": failures,
         "runner_status": result.status,
         "runner_rc": result.rc,

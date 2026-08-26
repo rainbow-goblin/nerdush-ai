@@ -56,17 +56,21 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - `topology.ansible_ssh_password_mechanism` controls how the native OpenSSH
   connection receives that password. The default is `ssh_askpass`, available
   in `ansible-core` 2.19 and newer; no `sshpass` package is required.
-- `topology.ansible_ssh_common_args` is passed to the Ansible SSH connection.
-  The default enables `PubkeyAcceptedAlgorithms=+ssh-rsa`, which is required
-  by older Junos/OpenSSH devices using RSA user keys. It is configurable and
-  does not promote non-Linux devices into the Ansible facts inventory.
+- `topology.ansible_ssh_common_args` is passed only to the Ansible SSH
+  connection used for Linux facts.
 - Juniper devices identified by discovery are added to `juniper_netconf` only
   when TCP port 830 is confirmed open. They use the IP address as
   `ansible_host`, the configurable `topology.juniper_netconf_user` (default
   `nerdush-netconf`), and the key at
   `topology.juniper_netconf_private_key_file`. Linux facts remain limited to
-  the `linux` inventory group; Junos facts are collected read-only through
-  `junipernetworks.junos.junos_facts` over NETCONF.
+  the `linux` inventory group. Junos facts use the system OpenSSH binary with
+  the NETCONF subsystem and a fixed read-only `get-system-information` RPC;
+  raw XML is not persisted. `topology.juniper_netconf_ssh_common_args`
+  enables legacy `ssh-rsa` user-key signatures for old Junos releases, while
+  `topology.juniper_netconf_timeout_seconds` bounds each device session.
+  Full-run status reports the hybrid backend plus separate
+  `linux_hosts_ok`, `junos_hosts_targeted`, `junos_hosts_ok` and
+  `junos_failures` counters.
 - Before each new run, Nerdush removes only abandoned `queued`/`running`
   discovery records and their observations. A heartbeat prevents cleanup of a
   live worker. The configured lock, heartbeat and log settings are

@@ -100,6 +100,9 @@ topology:
   juniper_netconf_user: nerdush-netconf
   juniper_netconf_port: 830
   juniper_netconf_private_key_file: /opt/nerdush/bot/recipes/ssh_keys/id_rsa
+  juniper_netconf_ssh_binary: ssh
+  juniper_netconf_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+  juniper_netconf_timeout_seconds: 30
   discovery_lock_ttl_seconds: 7200
   discovery_heartbeat_ttl_seconds: 90
   discovery_log_path: /proc/1/fd/1
