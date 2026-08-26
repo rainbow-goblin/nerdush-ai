@@ -271,8 +271,8 @@ def test_juniper_with_open_netconf_uses_read_only_key_account():
         "edges": [
             {
                 "relation": "runs_on",
-                "source": "endpoint:netconf",
-                "target": "host:junos-310",
+                "from": "endpoint:netconf",
+                "to": "host:junos-310",
             }
         ],
     }
@@ -410,6 +410,45 @@ def test_graph_attaches_snmp_and_checkmk_probe_results():
     assert node["attributes"]["probes"]["snmp"]["available"] is True
     assert node["attributes"]["probes"]["checkmk_agent"]["agent_os"] == "linux"
     assert "service_probes" in node["sources"]
+
+
+def test_netconf_tcp_probe_creates_inventory_endpoint():
+    checkmk = {
+        "hosts": [
+            {
+                "name": "junos-310",
+                "address": "192.0.2.249",
+                "groups": ["Network_Devices"],
+                "labels": {"cmk/device_type": "switch"},
+            }
+        ],
+        "services": [],
+    }
+    graph = build_canonical_graph(
+        checkmk=checkmk,
+        service_probes={
+            "junos-310": {
+                "address": "192.0.2.249",
+                "snmp": {
+                    "available": True,
+                    "sys_description": "Juniper Networks JUNOS",
+                    "sys_object_id": "1.3.6.1.4.1.2636.1",
+                },
+                "netconf": {"available": True, "port": 830},
+            }
+        },
+    )
+    content = render_inventory(
+        graph,
+        {},
+        set(),
+        juniper_netconf_enabled=True,
+        juniper_netconf_user="nerdush-netconf",
+        juniper_netconf_port=830,
+        juniper_netconf_private_key_file="/opt/nerdush/keys/id_rsa",
+    )
+    assert "junos-310" in content
+    assert "ansible_connection=ansible.netcommon.netconf" in content
 
 
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
