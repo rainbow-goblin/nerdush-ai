@@ -185,6 +185,34 @@ async def _probe_checkmk_agent(
     return result
 
 
+async def _probe_tcp_port(
+    address: str,
+    *,
+    port: int,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {"available": False, "port": int(port)}
+    writer = None
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(address, int(port)),
+            timeout=timeout_seconds,
+        )
+        result["available"] = True
+    except TimeoutError:
+        result["error"] = "timeout"
+    except OSError as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+    return result
+
+
 async def probe_graph_hosts(
     graph: Mapping[str, Any],
     *,
@@ -197,6 +225,8 @@ async def probe_graph_hosts(
     checkmk_agent_enabled: bool,
     checkmk_agent_port: int,
     checkmk_agent_max_bytes: int,
+    netconf_enabled: bool,
+    netconf_port: int,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     targets = probe_targets_from_graph(graph)
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
@@ -229,6 +259,15 @@ async def probe_graph_hosts(
                     )
                 )
                 call_names.append("checkmk_agent")
+            if netconf_enabled:
+                calls.append(
+                    _probe_tcp_port(
+                        address,
+                        port=netconf_port,
+                        timeout_seconds=timeout_seconds,
+                    )
+                )
+                call_names.append("netconf")
             values = await asyncio.gather(*calls)
             result.update(dict(zip(call_names, values, strict=True)))
             return name, result
@@ -256,12 +295,19 @@ async def probe_graph_hosts(
         if str(item.get("checkmk_agent", {}).get("agent_os") or "").lower()
         == "linux"
     )
+    netconf_ok = sum(
+        1
+        for item in results.values()
+        if item.get("netconf", {}).get("available")
+    )
     logger.info(
-        "DISCOVERY_SERVICE_PROBES targets=%d snmp_ok=%d checkmk_agent_ok=%d linux_agents=%d",
+        "DISCOVERY_SERVICE_PROBES targets=%d snmp_ok=%d checkmk_agent_ok=%d "
+        "linux_agents=%d netconf_ok=%d",
         len(targets),
         snmp_ok,
         agent_ok,
         linux_agents,
+        netconf_ok,
     )
     return results, {
         "state": "completed",
@@ -270,4 +316,5 @@ async def probe_graph_hosts(
         "snmp_ok": snmp_ok,
         "checkmk_agent_ok": agent_ok,
         "checkmk_linux_agents": linux_agents,
+        "netconf_ok": netconf_ok,
     }
