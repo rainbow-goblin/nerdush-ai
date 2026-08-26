@@ -28,7 +28,6 @@ SAFE_VARIABLES = {
     "ansible_become_user",
 }
 
-
 OPENSHIFT_PROD_RE = re.compile(r"^worker[0-9]+-prod$", re.IGNORECASE)
 
 
@@ -205,10 +204,10 @@ def _netconf_host_ids(graph: Mapping[str, Any], port: int) -> set[str]:
         and int(node["attributes"].get("port") or 0) == int(port)
     }
     return {
-        str(edge.get("target"))
+        str(edge.get("to") or edge.get("target"))
         for edge in graph.get("edges", [])
         if edge.get("relation") == "runs_on"
-        and str(edge.get("source")) in endpoint_ids
+        and str(edge.get("from") or edge.get("source")) in endpoint_ids
     }
 
 
