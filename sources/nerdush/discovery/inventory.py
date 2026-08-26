@@ -78,6 +78,10 @@ def _safe_host_name(value: str) -> str:
     return result or "unknown-host"
 
 
+def _is_connectable_target(value: str) -> bool:
+    return str(value).strip() not in {"", "0.0.0.0", "::"}
+
+
 def inventory_hosts_from_graph(
     graph: Mapping[str, Any],
     baseline: Mapping[str, Mapping[str, str]],
@@ -104,8 +108,11 @@ def inventory_hosts_from_graph(
         if output_name in disabled:
             continue
         variables = dict(baseline.get(output_name, {}))
-        if address and "ansible_host" not in variables:
-            variables["ansible_host"] = address
+        connection_target = str(variables.get("ansible_host") or address).strip()
+        if not _is_connectable_target(connection_target):
+            continue
+        if "ansible_host" not in variables:
+            variables["ansible_host"] = connection_target
         variables["nerdush_criticality"] = str(
             attrs.get("criticality") or "unmonitored"
         )

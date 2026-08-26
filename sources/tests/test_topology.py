@@ -93,6 +93,40 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     assert "nerdush_unaccounted" not in content
 
 
+def test_inventory_excludes_logical_hosts_without_connectable_addresses():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "type": "host",
+                "name": "operations-backup",
+                "attributes": {
+                    "address": "0.0.0.0",
+                    "criticality": "production",
+                },
+            },
+            {
+                "type": "host",
+                "name": "node3",
+                "attributes": {
+                    "address": "192.0.2.3",
+                    "criticality": "production",
+                },
+            },
+        ],
+    }
+    content = render_inventory(
+        graph,
+        {
+            "operations-backup": {"ansible_host": "0.0.0.0"},
+            "node3": {"ansible_host": "192.0.2.3"},
+        },
+        set(),
+    )
+    assert "operations-backup" not in content
+    assert "node3 ansible_host=192.0.2.3" in content
+
+
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
     target = Path("/tmp/ansible-hosts")
     temporary = Path("/tmp/.ansible-hosts.new")

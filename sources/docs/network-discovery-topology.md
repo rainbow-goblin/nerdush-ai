@@ -23,7 +23,9 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - The generated file is mode `0600`, contains no password/token/vault variables
   or Nerdush topology metadata. Host lines contain only allow-listed Ansible
   connection variables, are validated by `ansible-inventory --list`, and are
-  then atomically replaced.
+  then atomically replaced. Logical Check_MK hosts without a connectable address
+  (`0.0.0.0`, `::` or empty) remain in topology but are excluded from runtime
+  Ansible inventory and facts collection.
 - Git remains pull-only on the monitoring server; discovery never changes or
   pushes the Git inventory.
 - If Check_MK is unavailable, no new canonical topology is published.
