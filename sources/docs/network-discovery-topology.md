@@ -17,7 +17,7 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 
 ## Paths and safety
 
-- Git baseline inventory: `/opt/nerdush/playbooks/hosts` (configurable).
+- Git baseline inventory: `/opt/nerdush/bot/recipes/hosts` (configurable).
 - Generated runtime inventory: exactly `/tmp/ansible-hosts`.
 - Temporary write: `/tmp/.ansible-hosts.new`.
 - The generated file is mode `0600`, contains no password/token/vault variables,
@@ -26,7 +26,13 @@ Neither is treated as proof of causality or included in blast-radius traversal.
   pushes the Git inventory.
 - If Check_MK is unavailable, no new canonical topology is published.
 - The fixed Ansible facts job uses `ansible.builtin.setup` in check mode. It does
-  not accept arbitrary modules, shell commands or extra variables.
+  not accept arbitrary modules, shell commands or user-supplied extra variables.
+- `topology.ansible_config_path` selects the repository `ansible.cfg` explicitly.
+  The SSH key remains configured by `private_key_file` in that file.
+- When `topology.ansible_vault_vars_path` and
+  `topology.ansible_vault_password_file` are configured, the fixed facts
+  playbook loads the vaulted variables file. SSH can therefore try the key and
+  then `ansible_password` from Vault when password authentication is needed.
 
 ## First run after deployment
 
@@ -36,11 +42,14 @@ Verify the code and installed commands:
 docker exec nerdush-ai python3 -c \
   'import nerdush; print(nerdush.__version__)'
 docker exec nerdush-ai ansible-inventory --version
+docker exec nerdush-ai sshpass -V
 docker exec nerdush-ai dot -V
 ```
 
 If the playbook repository is mounted elsewhere, change
-`topology.ansible_inventory_baseline` in the deployed `config.yml`. If the
+`topology.ansible_inventory_baseline`, `topology.ansible_config_path`,
+`topology.ansible_vault_vars_path` and
+`topology.ansible_vault_password_file` in the deployed `config.yml`. If the
 NVDCT file is mounted elsewhere, change `topology.nvdct_path`.
 
 ## Run discovery manually
@@ -118,7 +127,9 @@ Run a playbook manually:
 ```bash
 docker exec -it nerdush-ai ansible-playbook \
   -i /tmp/ansible-hosts \
-  /opt/nerdush/playbooks/example.yml \
+  -e @/opt/nerdush/bot/recipes/vars/secrets.yml \
+  --vault-password-file /opt/nerdush/bot/recipes/files/vault_pass.txt \
+  /opt/nerdush/bot/recipes/playbooks/ntp_reset.yml \
   --limit node3
 ```
 
