@@ -223,7 +223,7 @@ class DiscoveryOrchestrator:
 
             nmap: dict[str, Any] | None = None
             try:
-                stage = "deep" if mode == "full" else "fast"
+                # The fast scan is sufficient for endpoint and service discovery.\n                # Detailed facts come from SNMP, Check_MK Agent, SSH and NETCONF.\n                stage = "fast"
                 record["steps"]["network"] = {"state": "running", "stage": stage}
                 await self._checkpoint(selected_run_id, record)
                 logger.info(
