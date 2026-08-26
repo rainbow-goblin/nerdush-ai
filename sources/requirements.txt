@@ -11,4 +11,5 @@ PyYAML>=6.0,<7
 redis[hiredis]>=6.0,<7
 ansible-core>=2.18,<3
 ansible-runner>=2.4,<3
+pysnmp>=7.1.29,<8
 yappi>=1.7.6,<2

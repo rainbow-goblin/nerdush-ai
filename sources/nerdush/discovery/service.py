@@ -323,12 +323,12 @@ class DiscoveryOrchestrator:
                         concurrency=self.settings.service_probe_concurrency,
                         timeout_seconds=self.settings.service_probe_timeout_seconds,
                         snmp_enabled=self.settings.snmp_probe_enabled,
-                        snmp_binary=self.settings.snmp_binary,
                         snmp_community=self.settings.snmp_community,
+                        snmp_version=self.settings.snmp_version,
+                        snmp_port=self.settings.snmp_port,
                         checkmk_agent_enabled=(
                             self.settings.checkmk_agent_probe_enabled
                         ),
-                        curl_binary=self.settings.checkmk_agent_curl_binary,
                         checkmk_agent_port=self.settings.checkmk_agent_port,
                         checkmk_agent_max_bytes=(
                             self.settings.checkmk_agent_max_bytes

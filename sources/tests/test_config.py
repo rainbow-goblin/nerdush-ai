@@ -123,6 +123,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.topology.service_probes_enabled is True
     assert settings.topology.snmp_probe_enabled is True
     assert settings.topology.snmp_community == "public"
+    assert settings.topology.snmp_version == "2c"
+    assert settings.topology.snmp_port == 161
     assert settings.topology.checkmk_agent_probe_enabled is True
     assert settings.topology.checkmk_agent_port == 6556
 
@@ -200,4 +202,4 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.30.36"
+    assert __version__ == "0.7.30.37"

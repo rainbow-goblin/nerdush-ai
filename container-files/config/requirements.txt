@@ -14,3 +14,4 @@ numpy
 yappi
 ansible-core>=2.19,<3
 ansible-runner
+pysnmp>=7.1.29,<8

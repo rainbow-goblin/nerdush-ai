@@ -216,10 +216,10 @@ class TopologySettings(BaseModel):
     service_probe_concurrency: int = Field(default=32, ge=1, le=256)
     service_probe_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     snmp_probe_enabled: bool = True
-    snmp_binary: str = "snmpget"
     snmp_community: str = "public"
+    snmp_version: Literal["1", "2c"] = "2c"
+    snmp_port: int = Field(default=161, ge=1, le=65_535)
     checkmk_agent_probe_enabled: bool = True
-    checkmk_agent_curl_binary: str = "curl"
     checkmk_agent_port: int = Field(default=6556, ge=1, le=65_535)
     checkmk_agent_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
     ansible_facts_enabled: bool = True
@@ -256,13 +256,6 @@ class TopologySettings(BaseModel):
             raise ValueError("topology.discovery_log_path cannot be empty")
         if self.snmp_probe_enabled and not self.snmp_community:
             raise ValueError("topology.snmp_community cannot be empty")
-        if self.snmp_probe_enabled and not self.snmp_binary.strip():
-            raise ValueError("topology.snmp_binary cannot be empty")
-        if (
-            self.checkmk_agent_probe_enabled
-            and not self.checkmk_agent_curl_binary.strip()
-        ):
-            raise ValueError("topology.checkmk_agent_curl_binary cannot be empty")
         return self
 
 

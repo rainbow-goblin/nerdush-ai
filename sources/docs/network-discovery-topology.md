@@ -41,9 +41,10 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - Every real Check_MK/nmap target is independently probed with SNMP v2c and
   Check_MK Agent, regardless of OS or device type. SNMP reads `sysDescr.0` and
   `sysObjectID.0`; the default community is configurable as
-  `topology.snmp_community` and defaults to `public`. The agent probe uses curl
-  against `telnet://ADDRESS:6556`. Only availability, byte count, section names
-  and AgentOS are retained; raw agent output is not stored.
+  `topology.snmp_community` and defaults to `public`. SNMP uses the asynchronous
+  PySNMP API. The agent probe opens a native asyncio TCP connection to port 6556.
+  No `snmpget` or `curl` subprocesses are created. Only availability, byte count,
+  section names and AgentOS are retained; raw agent output is not stored.
 - `topology.ansible_config_path` selects the repository `ansible.cfg` explicitly.
   The SSH key remains configured by `private_key_file` in that file.
 - When `topology.ansible_vault_vars_path` and
@@ -70,8 +71,7 @@ docker exec nerdush-ai python3 -c \
 docker exec nerdush-ai ansible-inventory --version
 docker exec nerdush-ai ansible-config dump --only-changed
 docker exec nerdush-ai dot -V
-docker exec nerdush-ai snmpget --version
-docker exec nerdush-ai curl --version
+docker exec nerdush-ai python3 -c 'import pysnmp; print(pysnmp.__version__)'
 ```
 
 If the playbook repository is mounted elsewhere, change

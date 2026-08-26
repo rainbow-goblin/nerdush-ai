@@ -12,6 +12,7 @@ from nerdush.discovery.inventory import (
     write_validated_inventory,
 )
 from nerdush.discovery.probes import (
+    _probe_checkmk_agent,
     parse_checkmk_agent_output,
     probe_targets_from_graph,
 )
@@ -286,6 +287,36 @@ def test_checkmk_agent_parser_keeps_metadata_not_raw_output():
     assert parsed["agent_os"] == "linux"
     assert parsed["sections"] == ["check_mk", "df"]
     assert "output" not in parsed
+
+
+def test_checkmk_agent_probe_uses_native_asyncio_tcp():
+    async def scenario():
+        import asyncio
+
+        async def handler(_reader, writer):
+            writer.write(b"<<<check_mk>>>\nAgentOS: linux\n<<<df>>>\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            return await _probe_checkmk_agent(
+                "127.0.0.1",
+                port=port,
+                timeout_seconds=1,
+                max_bytes=65_536,
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    import asyncio
+
+    result = asyncio.run(scenario())
+    assert result["available"] is True
+    assert result["agent_os"] == "linux"
+    assert result["tcp_response"] is True
 
 
 def test_graph_attaches_snmp_and_checkmk_probe_results():

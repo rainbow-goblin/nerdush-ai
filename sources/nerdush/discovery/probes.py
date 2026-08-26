@@ -7,10 +7,23 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from pysnmp.hlapi.v3arch.asyncio import (
+    CommunityData,
+    ContextData,
+    ObjectIdentity,
+    ObjectType,
+    SnmpEngine,
+    Udp6TransportTarget,
+    UdpTransportTarget,
+    get_cmd,
+)
+
 logger = logging.getLogger(__name__)
 
 SECTION_RE = re.compile(r"^<<<([^>]+)>>>")
 AGENT_OS_RE = re.compile(r"^(?:AgentOS|OS)\s*:\s*(.+)$", re.IGNORECASE)
+SYS_DESCR_OID = "1.3.6.1.2.1.1.1.0"
+SYS_OBJECT_ID_OID = "1.3.6.1.2.1.1.2.0"
 
 
 def _ip(value: Any) -> str | None:
@@ -67,100 +80,108 @@ def parse_checkmk_agent_output(output: bytes, max_bytes: int) -> dict[str, Any]:
     }
 
 
-async def _run_command(
-    args: list[str], *, timeout_seconds: float
-) -> tuple[int | None, bytes, bytes, str | None]:
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError:
-        return None, b"", b"", "executable_not_found"
-    try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=timeout_seconds
-        )
-    except TimeoutError:
-        process.kill()
-        await process.communicate()
-        return None, b"", b"", "timeout"
-    return process.returncode, stdout, stderr, None
+def _pretty(value: Any) -> str:
+    pretty_print = getattr(value, "prettyPrint", None)
+    return str(pretty_print() if callable(pretty_print) else value)
 
 
 async def _probe_snmp(
     address: str,
     *,
-    binary: str,
+    engine: SnmpEngine,
     community: str,
+    version: str,
+    port: int,
     timeout_seconds: float,
 ) -> dict[str, Any]:
-    returncode, stdout, stderr, error = await _run_command(
-        [
-            binary,
-            "-v2c",
-            "-c",
-            community,
-            "-t",
-            str(timeout_seconds),
-            "-r",
-            "0",
-            "-Oqv",
-            address,
-            ".1.3.6.1.2.1.1.1.0",
-            ".1.3.6.1.2.1.1.2.0",
-        ],
-        timeout_seconds=timeout_seconds + 1.0,
-    )
-    lines = [
-        line.strip().strip('"')
-        for line in stdout.decode("utf-8", errors="replace").splitlines()
-        if line.strip()
-    ]
-    result: dict[str, Any] = {
-        "available": returncode == 0 and bool(lines),
-        "version": "2c",
-    }
-    if result["available"]:
-        result["sys_description"] = lines[0][:1000]
-        result["sys_object_id"] = lines[1][:256] if len(lines) > 1 else None
-    else:
-        detail = error or stderr.decode("utf-8", errors="replace").strip()
-        result["error"] = (detail or f"exit_{returncode}")[:200]
-    return result
+    result: dict[str, Any] = {"available": False, "version": version, "port": port}
+    try:
+        target_class = (
+            Udp6TransportTarget if ipaddress.ip_address(address).version == 6
+            else UdpTransportTarget
+        )
+        target = await target_class.create(
+            (address, int(port)), timeout=timeout_seconds, retries=0
+        )
+        error_indication, error_status, error_index, var_binds = await asyncio.wait_for(
+            get_cmd(
+                engine,
+                CommunityData(community, mpModel=0 if version == "1" else 1),
+                target,
+                ContextData(),
+                ObjectType(ObjectIdentity(SYS_DESCR_OID)),
+                ObjectType(ObjectIdentity(SYS_OBJECT_ID_OID)),
+                lookupMib=False,
+            ),
+            timeout=timeout_seconds + 1.0,
+        )
+        if error_indication:
+            result["error"] = _pretty(error_indication)[:200]
+            return result
+        if error_status:
+            detail = _pretty(error_status)
+            if error_index:
+                detail = f"{detail} at index {int(error_index)}"
+            result["error"] = detail[:200]
+            return result
+        values = [_pretty(var_bind[1]) for var_bind in var_binds]
+        if not values:
+            result["error"] = "empty_response"
+            return result
+        result["available"] = True
+        result["sys_description"] = values[0][:1000]
+        result["sys_object_id"] = values[1][:256] if len(values) > 1 else None
+        return result
+    except TimeoutError:
+        result["error"] = "timeout"
+        return result
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return result
 
 
 async def _probe_checkmk_agent(
     address: str,
     *,
-    curl_binary: str,
     port: int,
     timeout_seconds: float,
     max_bytes: int,
 ) -> dict[str, Any]:
-    host = f"[{address}]" if ":" in address else address
-    returncode, stdout, stderr, error = await _run_command(
-        [
-            curl_binary,
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            str(timeout_seconds),
-            "--max-time",
-            str(timeout_seconds),
-            f"telnet://{host}:{int(port)}",
-        ],
-        timeout_seconds=timeout_seconds + 1.0,
-    )
-    result = parse_checkmk_agent_output(stdout, max_bytes)
+    output = bytearray()
+    connected = False
+
+    async def exchange() -> None:
+        nonlocal connected
+        reader, writer = await asyncio.open_connection(address, int(port))
+        connected = True
+        try:
+            while len(output) <= max_bytes:
+                chunk = await reader.read(min(16_384, max_bytes + 1 - len(output)))
+                if not chunk:
+                    break
+                output.extend(chunk)
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+
+    error: str | None = None
+    try:
+        await asyncio.wait_for(exchange(), timeout=timeout_seconds)
+    except TimeoutError:
+        error = "timeout"
+    except OSError as exc:
+        error = f"{type(exc).__name__}: {exc}"[:200]
+
+    result = parse_checkmk_agent_output(bytes(output), max_bytes)
     result["port"] = int(port)
-    result["tcp_response"] = bool(stdout)
-    if returncode != 0 or not result["available"]:
-        detail = error or stderr.decode("utf-8", errors="replace").strip()
-        result["error"] = (
-            detail or ("invalid_agent_output" if stdout else f"exit_{returncode}")
-        )[:200]
+    result["tcp_response"] = connected and bool(output)
+    if not result["available"]:
+        result["error"] = error or (
+            "invalid_agent_output" if output else "empty_response"
+        )
     return result
 
 
@@ -170,27 +191,30 @@ async def probe_graph_hosts(
     concurrency: int,
     timeout_seconds: float,
     snmp_enabled: bool,
-    snmp_binary: str,
     snmp_community: str,
+    snmp_version: str,
+    snmp_port: int,
     checkmk_agent_enabled: bool,
-    curl_binary: str,
     checkmk_agent_port: int,
     checkmk_agent_max_bytes: int,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     targets = probe_targets_from_graph(graph)
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
+    snmp_engine = SnmpEngine() if snmp_enabled else None
 
     async def probe_one(name: str, address: str) -> tuple[str, dict[str, Any]]:
         async with semaphore:
             result: dict[str, Any] = {"address": address}
             calls = []
             call_names = []
-            if snmp_enabled:
+            if snmp_engine is not None:
                 calls.append(
                     _probe_snmp(
                         address,
-                        binary=snmp_binary,
+                        engine=snmp_engine,
                         community=snmp_community,
+                        version=snmp_version,
+                        port=snmp_port,
                         timeout_seconds=timeout_seconds,
                     )
                 )
@@ -199,7 +223,6 @@ async def probe_graph_hosts(
                 calls.append(
                     _probe_checkmk_agent(
                         address,
-                        curl_binary=curl_binary,
                         port=checkmk_agent_port,
                         timeout_seconds=timeout_seconds,
                         max_bytes=checkmk_agent_max_bytes,
@@ -210,9 +233,14 @@ async def probe_graph_hosts(
             result.update(dict(zip(call_names, values, strict=True)))
             return name, result
 
-    rows = await asyncio.gather(
-        *(probe_one(name, address) for name, address in targets.items())
-    )
+    try:
+        rows = await asyncio.gather(
+            *(probe_one(name, address) for name, address in targets.items())
+        )
+    finally:
+        if snmp_engine is not None:
+            snmp_engine.close_dispatcher()
+
     results = dict(rows)
     snmp_ok = sum(
         1 for item in results.values() if item.get("snmp", {}).get("available")
@@ -237,6 +265,7 @@ async def probe_graph_hosts(
     )
     return results, {
         "state": "completed",
+        "backend": "python-asyncio",
         "targets": len(targets),
         "snmp_ok": snmp_ok,
         "checkmk_agent_ok": agent_ok,

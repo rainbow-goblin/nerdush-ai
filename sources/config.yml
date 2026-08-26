@@ -102,10 +102,10 @@ topology:
   service_probe_concurrency: 32
   service_probe_timeout_seconds: 5
   snmp_probe_enabled: true
-  snmp_binary: snmpget
   snmp_community: public
+  snmp_version: 2c
+  snmp_port: 161
   checkmk_agent_probe_enabled: true
-  checkmk_agent_curl_binary: curl
   checkmk_agent_port: 6556
   checkmk_agent_max_bytes: 65536
   ansible_facts_enabled: true
