@@ -209,6 +209,9 @@ class TopologySettings(BaseModel):
     ansible_ssh_password_mechanism: Literal[
         "ssh_askpass", "sshpass", "disable"
     ] = "ssh_askpass"
+    discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
+    discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
+    discovery_log_path: str = "/proc/1/fd/1"
     ansible_facts_enabled: bool = True
     ansible_facts_timeout_seconds: int = Field(default=1800, ge=30, le=7200)
     ansible_forks: int = Field(default=10, ge=1, le=100)
@@ -231,6 +234,16 @@ class TopologySettings(BaseModel):
                 "topology.ansible_vault_vars_path and "
                 "topology.ansible_vault_password_file must be configured together"
             )
+        if (
+            self.discovery_heartbeat_ttl_seconds
+            >= self.discovery_lock_ttl_seconds
+        ):
+            raise ValueError(
+                "topology.discovery_heartbeat_ttl_seconds must be smaller than "
+                "topology.discovery_lock_ttl_seconds"
+            )
+        if not self.discovery_log_path.strip():
+            raise ValueError("topology.discovery_log_path cannot be empty")
         return self
 
 

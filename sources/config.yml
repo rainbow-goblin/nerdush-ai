@@ -95,6 +95,9 @@ topology:
   ansible_vault_vars_path: /opt/nerdush/bot/recipes/vars/secrets.yml
   ansible_vault_password_file: /opt/nerdush/bot/recipes/files/vault_pass.txt
   ansible_ssh_password_mechanism: ssh_askpass
+  discovery_lock_ttl_seconds: 7200
+  discovery_heartbeat_ttl_seconds: 90
+  discovery_log_path: /proc/1/fd/1
   ansible_facts_enabled: true
   ansible_facts_timeout_seconds: 1800
   ansible_forks: 10

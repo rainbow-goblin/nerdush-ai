@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 class DiscoveryOrchestrator:
     LOCK_KEY_SUFFIX = "discovery:active"
+    HEARTBEAT_KEY_SUFFIX = "discovery:heartbeat"
 
     def __init__(
         self,
@@ -42,7 +43,96 @@ class DiscoveryOrchestrator:
 
     @property
     def lock_key(self) -> str:
-        return f"{self.settings.redis_prefix}:discovery:active"
+        return f"{self.settings.redis_prefix}:{self.LOCK_KEY_SUFFIX}"
+
+    @property
+    def heartbeat_key(self) -> str:
+        return f"{self.settings.redis_prefix}:{self.HEARTBEAT_KEY_SUFFIX}"
+
+    async def acquire_run_lock(self, run_id: str) -> list[str]:
+        """Acquire the discovery lock, removing only non-live incomplete runs."""
+        selected = str(run_id)
+        active = await self.redis.get(self.lock_key)
+        if active == selected:
+            await self.redis.set(
+                self.heartbeat_key,
+                selected,
+                ex=self.settings.discovery_heartbeat_ttl_seconds,
+            )
+            return []
+
+        if active:
+            heartbeat = await self.redis.get(self.heartbeat_key)
+            if heartbeat == active:
+                raise RuntimeError(f"another discovery run is active: {active}")
+            logger.warning(
+                "DISCOVERY_STALE_LOCK run_id=%s reason=heartbeat_missing", active
+            )
+            if await self.redis.get(self.lock_key) == active:
+                await self.redis.delete(self.lock_key, self.heartbeat_key)
+
+        removed = await self.repository.cleanup_incomplete_runs()
+        if removed:
+            logger.warning(
+                "DISCOVERY_STALE_RUNS_CLEANED run_ids=%s", ",".join(removed)
+            )
+
+        acquired = await self.redis.set(
+            self.lock_key,
+            selected,
+            nx=True,
+            ex=self.settings.discovery_lock_ttl_seconds,
+        )
+        if not acquired:
+            active = await self.redis.get(self.lock_key)
+            raise RuntimeError(f"another discovery run is active: {active}")
+        await self.redis.set(
+            self.heartbeat_key,
+            selected,
+            ex=self.settings.discovery_heartbeat_ttl_seconds,
+        )
+        return removed
+
+    async def release_run_lock(self, run_id: str) -> None:
+        selected = str(run_id)
+        if await self.redis.get(self.lock_key) == selected:
+            await self.redis.delete(self.lock_key)
+        if await self.redis.get(self.heartbeat_key) == selected:
+            await self.redis.delete(self.heartbeat_key)
+
+    async def _maintain_heartbeat(
+        self, run_id: str, stop: asyncio.Event
+    ) -> None:
+        interval = max(1, self.settings.discovery_heartbeat_ttl_seconds // 3)
+        while not stop.is_set():
+            try:
+                await self.redis.set(
+                    self.heartbeat_key,
+                    run_id,
+                    ex=self.settings.discovery_heartbeat_ttl_seconds,
+                )
+            except Exception:
+                logger.exception(
+                    "DISCOVERY_HEARTBEAT_FAILED run_id=%s", run_id
+                )
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval)
+            except TimeoutError:
+                pass
+
+    async def _checkpoint(
+        self, run_id: str, record: dict[str, Any]
+    ) -> None:
+        await self.repository.save_run(run_id, record)
+        logger.info(
+            "DISCOVERY_STATUS run_id=%s state=%s steps=%s",
+            run_id,
+            record.get("state"),
+            ",".join(
+                f"{name}:{value.get('state')}"
+                for name, value in record.get("steps", {}).items()
+            ),
+        )
 
     async def run(
         self,
@@ -54,13 +144,7 @@ class DiscoveryOrchestrator:
         if mode not in {"quick", "full"}:
             raise ValueError("discovery mode must be quick or full")
         selected_run_id = run_id or str(uuid.uuid4())
-        existing_lock = await self.redis.get(self.lock_key)
-        acquired = existing_lock == selected_run_id or await self.redis.set(
-            self.lock_key, selected_run_id, nx=True, ex=7200
-        )
-        if not acquired:
-            active = await self.redis.get(self.lock_key)
-            raise RuntimeError(f"another discovery run is active: {active}")
+        stale_runs_cleaned = await self.acquire_run_lock(selected_run_id)
         record: dict[str, Any] = {
             "run_id": selected_run_id,
             "mode": mode,
@@ -72,9 +156,25 @@ class DiscoveryOrchestrator:
             "steps": {},
             "errors": [],
         }
-        await self.repository.save_run(selected_run_id, record)
+        heartbeat_stop = asyncio.Event()
+        heartbeat_task = asyncio.create_task(
+            self._maintain_heartbeat(selected_run_id, heartbeat_stop)
+        )
         try:
+            await self._checkpoint(selected_run_id, record)
+            logger.info(
+                "DISCOVERY_RUN_START run_id=%s mode=%s force=%s stale_runs_cleaned=%s",
+                selected_run_id,
+                mode,
+                force,
+                ",".join(stale_runs_cleaned) or "none",
+            )
             try:
+                record["steps"]["checkmk"] = {"state": "running"}
+                await self._checkpoint(selected_run_id, record)
+                logger.info(
+                    "DISCOVERY_STEP_START run_id=%s step=checkmk", selected_run_id
+                )
                 checkmk = await self.topology.inventory_snapshot()
                 await self.repository.save_observation(
                     selected_run_id, "checkmk", checkmk
@@ -103,16 +203,32 @@ class DiscoveryOrchestrator:
                     "hosts": len(checkmk.get("hosts", [])),
                     "services": len(checkmk.get("services", [])),
                 }
+                await self._checkpoint(selected_run_id, record)
+                logger.info(
+                    "DISCOVERY_STEP_COMPLETED run_id=%s step=checkmk",
+                    selected_run_id,
+                )
             except Exception as exc:
                 # No new topology is published without the authoritative source.
                 record["steps"]["checkmk"] = {"state": "failed"}
                 record["errors"].append(_error("checkmk", exc))
                 record["state"] = "failed"
+                await self._checkpoint(selected_run_id, record)
+                logger.exception(
+                    "DISCOVERY_STEP_FAILED run_id=%s step=checkmk", selected_run_id
+                )
                 return record
 
             nmap: dict[str, Any] | None = None
             try:
                 stage = "deep" if mode == "full" else "fast"
+                record["steps"]["network"] = {"state": "running", "stage": stage}
+                await self._checkpoint(selected_run_id, record)
+                logger.info(
+                    "DISCOVERY_STEP_START run_id=%s step=network stage=%s",
+                    selected_run_id,
+                    stage,
+                )
                 nmap = await self.network.discover_nmap(
                     stage=stage, force_refresh=force
                 )
@@ -126,9 +242,18 @@ class DiscoveryOrchestrator:
                         for item in nmap.get("networks", [])
                     ),
                 }
+                await self._checkpoint(selected_run_id, record)
+                logger.info(
+                    "DISCOVERY_STEP_COMPLETED run_id=%s step=network",
+                    selected_run_id,
+                )
             except Exception as exc:
                 record["steps"]["network"] = {"state": "failed"}
                 record["errors"].append(_error("network", exc))
+                await self._checkpoint(selected_run_id, record)
+                logger.exception(
+                    "DISCOVERY_STEP_FAILED run_id=%s step=network", selected_run_id
+                )
 
             nvdct = None
             nvdct_path = Path(self.settings.nvdct_path).expanduser()
@@ -200,6 +325,12 @@ class DiscoveryOrchestrator:
             facts: dict[str, dict[str, Any]] = {}
             if mode == "full" and self.settings.ansible_facts_enabled:
                 try:
+                    record["steps"]["ansible_facts"] = {"state": "running"}
+                    await self._checkpoint(selected_run_id, record)
+                    logger.info(
+                        "DISCOVERY_STEP_START run_id=%s step=ansible_facts",
+                        selected_run_id,
+                    )
                     facts, fact_status = await asyncio.to_thread(
                         _collect_ansible_facts,
                         self.settings.runtime_inventory_path,
@@ -216,9 +347,20 @@ class DiscoveryOrchestrator:
                         {"hosts": _safe_fact_observation(facts)},
                     )
                     record["steps"]["ansible_facts"] = fact_status
+                    await self._checkpoint(selected_run_id, record)
+                    logger.info(
+                        "DISCOVERY_STEP_COMPLETED run_id=%s step=ansible_facts state=%s",
+                        selected_run_id,
+                        fact_status.get("state"),
+                    )
                 except Exception as exc:
                     record["steps"]["ansible_facts"] = {"state": "failed"}
                     record["errors"].append(_error("ansible_facts", exc))
+                    await self._checkpoint(selected_run_id, record)
+                    logger.exception(
+                        "DISCOVERY_STEP_FAILED run_id=%s step=ansible_facts",
+                        selected_run_id,
+                    )
             else:
                 record["steps"]["ansible_facts"] = {
                     "state": "skipped",
@@ -234,6 +376,11 @@ class DiscoveryOrchestrator:
                 ansible_facts=facts,
                 source_status=source_status,
             )
+            record["steps"]["publish"] = {"state": "running"}
+            await self._checkpoint(selected_run_id, record)
+            logger.info(
+                "DISCOVERY_STEP_START run_id=%s step=publish", selected_run_id
+            )
             generation = await self.repository.publish(graph)
             # Rebuild the single runtime file with the final generation marker.
             inventory_content = render_inventory(graph, baseline, disabled)
@@ -246,17 +393,33 @@ class DiscoveryOrchestrator:
             )
             record["generation"] = generation
             record["summary"] = graph.get("summary", {})
+            record["steps"]["publish"] = {
+                "state": "completed",
+                "generation": generation,
+            }
             record["state"] = "partial" if record["errors"] else "completed"
+            await self._checkpoint(selected_run_id, record)
+            logger.info(
+                "DISCOVERY_RUN_COMPLETED run_id=%s state=%s generation=%s",
+                selected_run_id,
+                record["state"],
+                generation,
+            )
             return record
         except Exception as exc:
             record["errors"].append(_error("pipeline", exc))
             record["state"] = "failed"
+            await self._checkpoint(selected_run_id, record)
+            logger.exception(
+                "DISCOVERY_RUN_FAILED run_id=%s", selected_run_id
+            )
             return record
         finally:
+            heartbeat_stop.set()
+            await heartbeat_task
             record["finished_at"] = _utc_now()
-            await self.repository.save_run(selected_run_id, record)
-            if await self.redis.get(self.lock_key) == selected_run_id:
-                await self.redis.delete(self.lock_key)
+            await self._checkpoint(selected_run_id, record)
+            await self.release_run_lock(selected_run_id)
 
     async def inventory_build(self, *, force: bool = False) -> dict[str, Any]:
         graph = await self.repository.get_graph()

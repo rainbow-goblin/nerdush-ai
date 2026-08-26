@@ -159,3 +159,50 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     assert facts["node3"]["ansible_hostname"] == "node3"
     assert status["vault_password_fallback"] is True
     assert status["ssh_password_mechanism"] == "ssh_askpass"
+
+
+class _MemoryRedis:
+    def __init__(self):
+        self.values: dict[str, str] = {}
+
+    async def set(self, key, value, **_kwargs):
+        self.values[str(key)] = str(value)
+        return True
+
+    async def get(self, key):
+        return self.values.get(str(key))
+
+    async def delete(self, *keys):
+        for key in keys:
+            self.values.pop(str(key), None)
+
+    async def scan_iter(self, match):
+        import fnmatch
+
+        for key in tuple(self.values):
+            if fnmatch.fnmatch(key, match):
+                yield key
+
+
+def test_cleanup_incomplete_runs_removes_observations_only_for_abandoned_runs():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(redis, TopologySettings())
+        await repository.save_run("abandoned", {"state": "running"})
+        await repository.save_observation("abandoned", "nmap", {"networks": []})
+        await repository.save_run("completed", {"state": "completed"})
+        await repository.save_observation("completed", "nmap", {"networks": []})
+        removed = await repository.cleanup_incomplete_runs()
+        return redis, removed
+
+    import asyncio
+
+    redis, removed = asyncio.run(scenario())
+    assert removed == ["abandoned"]
+    assert "nerdush:topology:v1:run:abandoned" not in redis.values
+    assert "nerdush:topology:v1:observation:abandoned:nmap" not in redis.values
+    assert "nerdush:topology:v1:run:completed" in redis.values
+    assert "nerdush:topology:v1:observation:completed:nmap" in redis.values

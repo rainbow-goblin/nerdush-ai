@@ -36,6 +36,12 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - `topology.ansible_ssh_password_mechanism` controls how the native OpenSSH
   connection receives that password. The default is `ssh_askpass`, available
   in `ansible-core` 2.19 and newer; no `sshpass` package is required.
+- Before each new run, Nerdush removes only abandoned `queued`/`running`
+  discovery records and their observations. A heartbeat prevents cleanup of a
+  live worker. The configured lock, heartbeat and log settings are
+  `topology.discovery_lock_ttl_seconds`,
+  `topology.discovery_heartbeat_ttl_seconds` and
+  `topology.discovery_log_path`.
 
 ## First run after deployment
 
@@ -85,7 +91,9 @@ For foreground execution and complete output:
 docker exec -it nerdush-ai python3 -m nerdush.discovery run --mode full --wait
 ```
 
-Only one discovery run can be active. A second start reports the active run ID.
+Only one discovery run can be active. A stale lock left by a restart or crashed
+worker is detected by its expired heartbeat, then its incomplete run records and
+observations are removed before the new run is queued.
 
 ## Inspect progress and results
 
@@ -100,6 +108,13 @@ docker exec nerdush-ai python3 -m nerdush.discovery diff --previous
 ```
 
 Run state is one of `queued`, `running`, `completed`, `partial`, or `failed`.
+`status.steps` is updated when Check_MK, network discovery, Ansible facts and
+publishing start or complete. Follow worker lifecycle and stage events with:
+
+```bash
+docker logs -f nerdush-ai | grep DISCOVERY
+```
+
 `partial` means the authoritative graph was published but one enrichment source
 failed for some or all hosts; inspect `errors` and per-step status.
 

@@ -333,6 +333,41 @@ class TopologyRepository:
             ex=self.settings.generation_ttl_seconds,
         )
 
+    async def delete_run_artifacts(self, run_id: str) -> None:
+        """Delete one incomplete run and all source observations it produced."""
+        selected = str(run_id).strip()
+        if not selected:
+            return
+        keys = [self._key("run", selected)]
+        async for key in self.redis.scan_iter(
+            match=self._key("observation", selected, "*")
+        ):
+            keys.append(str(key))
+        if await self.redis.get(self._key("run", "latest")) == selected:
+            keys.append(self._key("run", "latest"))
+        await self.redis.delete(*keys)
+
+    async def cleanup_incomplete_runs(self) -> list[str]:
+        """Remove abandoned queued/running runs and their observations."""
+        incomplete = {"queued", "running"}
+        removed: list[str] = []
+        async for key in self.redis.scan_iter(match=self._key("run", "*")):
+            run_id = str(key).rsplit(":", 1)[-1]
+            if run_id == "latest":
+                continue
+            raw = await self.redis.get(str(key))
+            if not raw:
+                continue
+            try:
+                record = json.loads(raw)
+            except json.JSONDecodeError:
+                record = {}
+            if str(record.get("state", "")).lower() not in incomplete:
+                continue
+            await self.delete_run_artifacts(run_id)
+            removed.append(run_id)
+        return sorted(removed)
+
     async def save_state_overlay(self, value: Mapping[str, Any]) -> None:
         """Store volatile monitoring state outside the structural graph."""
         await self.redis.set(
