@@ -294,6 +294,27 @@ def test_juniper_with_open_netconf_uses_read_only_key_account():
     assert "ansible_user=nerdush-netconf" in content
 
 
+def test_openshift_production_worker_uses_core_with_sudo():
+    node = {
+        "id": "host:worker3-prod",
+        "type": "host",
+        "name": "worker3-prod",
+        "sources": ["checkmk_livestatus"],
+        "attributes": {
+            "address": "192.0.2.3",
+            "probes": {
+                "checkmk_agent": {"available": True, "agent_os": "linux"}
+            },
+        },
+    }
+    content = render_inventory({"generation": "test", "nodes": [node]}, {}, set())
+    assert "worker3-prod" in content
+    assert "ansible_user=core" in content
+    assert "ansible_become=true" in content
+    assert "ansible_become_method=sudo" in content
+    assert "ansible_become_user=root" in content
+
+
 def test_probe_targets_include_all_real_network_hosts():
     graph = {
         "nodes": [
