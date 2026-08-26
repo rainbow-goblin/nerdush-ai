@@ -45,6 +45,8 @@ Neither is treated as proof of causality or included in blast-radius traversal.
   PySNMP API. The agent probe opens a native asyncio TCP connection to port 6556.
   No `snmpget` or `curl` subprocesses are created. Only availability, byte count,
   section names and AgentOS are retained; raw agent output is not stored.
+  The container still includes the Net-SNMP CLI and curl for manual diagnostics;
+  their presence does not change the native Python probe backend.
 - `topology.ansible_config_path` selects the repository `ansible.cfg` explicitly.
   The SSH key remains configured by `private_key_file` in that file.
 - When `topology.ansible_vault_vars_path` and
@@ -72,6 +74,8 @@ docker exec nerdush-ai ansible-inventory --version
 docker exec nerdush-ai ansible-config dump --only-changed
 docker exec nerdush-ai dot -V
 docker exec nerdush-ai python3 -c 'import pysnmp; print(pysnmp.__version__)'
+docker exec nerdush-ai snmpget --version
+docker exec nerdush-ai curl --version
 ```
 
 If the playbook repository is mounted elsewhere, change
