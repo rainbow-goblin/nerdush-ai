@@ -208,6 +208,7 @@ class DiscoveryOrchestrator:
                         self.settings.ansible_config_path,
                         self.settings.ansible_vault_vars_path,
                         self.settings.ansible_vault_password_file,
+                        self.settings.ansible_ssh_password_mechanism,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
@@ -292,6 +293,7 @@ def _collect_ansible_facts(
     ansible_config_path: str | None = None,
     ansible_vault_vars_path: str | None = None,
     ansible_vault_password_file: str | None = None,
+    ansible_ssh_password_mechanism: str = "ssh_askpass",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     try:
         import ansible_runner  # type: ignore
@@ -360,7 +362,10 @@ def _collect_ansible_facts(
             encoding="utf-8",
         )
 
-        envvars = {"ANSIBLE_NOCOLOR": "1"}
+        envvars = {
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_SSH_PASSWORD_MECHANISM": ansible_ssh_password_mechanism,
+        }
         if ansible_config_path:
             envvars["ANSIBLE_CONFIG"] = ansible_config_path
         if ansible_vault_password_file:
@@ -385,6 +390,7 @@ def _collect_ansible_facts(
         "check_mode": True,
         "fixed_module": "ansible.builtin.setup",
         "ansible_configured": bool(ansible_config_path),
+        "ssh_password_mechanism": ansible_ssh_password_mechanism,
         "vault_password_fallback": bool(
             ansible_vault_vars_path and ansible_vault_password_file
         ),

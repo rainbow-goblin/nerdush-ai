@@ -94,6 +94,7 @@ topology:
   ansible_config_path: /opt/nerdush/bot/recipes/ansible.cfg
   ansible_vault_vars_path: /opt/nerdush/bot/recipes/vars/secrets.yml
   ansible_vault_password_file: /opt/nerdush/bot/recipes/files/vault_pass.txt
+  ansible_ssh_password_mechanism: ssh_askpass
   ansible_facts_enabled: true
   ansible_facts_timeout_seconds: 1800
   ansible_forks: 10

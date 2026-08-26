@@ -145,14 +145,17 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
             str(ansible_config),
             str(vault_vars),
             str(vault_password),
+            "ssh_askpass",
         )
 
     assert captured["envvars"]["ANSIBLE_CONFIG"] == str(ansible_config)
     assert captured["envvars"]["ANSIBLE_VAULT_PASSWORD_FILE"] == str(
         vault_password
     )
+    assert captured["envvars"]["ANSIBLE_SSH_PASSWORD_MECHANISM"] == "ssh_askpass"
     assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
     assert "module" not in captured
     assert captured["playbook"] == "nerdush_facts.yml"
     assert facts["node3"]["ansible_hostname"] == "node3"
     assert status["vault_password_fallback"] is True
+    assert status["ssh_password_mechanism"] == "ssh_askpass"

@@ -33,6 +33,9 @@ Neither is treated as proof of causality or included in blast-radius traversal.
   `topology.ansible_vault_password_file` are configured, the fixed facts
   playbook loads the vaulted variables file. SSH can therefore try the key and
   then `ansible_password` from Vault when password authentication is needed.
+- `topology.ansible_ssh_password_mechanism` controls how the native OpenSSH
+  connection receives that password. The default is `ssh_askpass`, available
+  in `ansible-core` 2.19 and newer; no `sshpass` package is required.
 
 ## First run after deployment
 
@@ -42,14 +45,15 @@ Verify the code and installed commands:
 docker exec nerdush-ai python3 -c \
   'import nerdush; print(nerdush.__version__)'
 docker exec nerdush-ai ansible-inventory --version
-docker exec nerdush-ai sshpass -V
+docker exec nerdush-ai ansible-config dump --only-changed
 docker exec nerdush-ai dot -V
 ```
 
 If the playbook repository is mounted elsewhere, change
 `topology.ansible_inventory_baseline`, `topology.ansible_config_path`,
 `topology.ansible_vault_vars_path` and
-`topology.ansible_vault_password_file` in the deployed `config.yml`. If the
+`topology.ansible_vault_password_file` and
+`topology.ansible_ssh_password_mechanism` in the deployed `config.yml`. If the
 NVDCT file is mounted elsewhere, change `topology.nvdct_path`.
 
 ## Run discovery manually

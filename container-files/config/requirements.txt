@@ -12,5 +12,5 @@ langchain-ollama
 langgraph-checkpoint-redis
 numpy
 yappi
-ansible
+ansible-core>=2.19,<3
 ansible-runner

@@ -206,6 +206,9 @@ class TopologySettings(BaseModel):
     ansible_config_path: str | None = None
     ansible_vault_vars_path: str | None = None
     ansible_vault_password_file: str | None = None
+    ansible_ssh_password_mechanism: Literal[
+        "ssh_askpass", "sshpass", "disable"
+    ] = "ssh_askpass"
     ansible_facts_enabled: bool = True
     ansible_facts_timeout_seconds: int = Field(default=1800, ge=30, le=7200)
     ansible_forks: int = Field(default=10, ge=1, le=100)
