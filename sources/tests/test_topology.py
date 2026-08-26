@@ -89,7 +89,8 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     assert "node3 ansible_host=192.0.2.3" in content
     assert "ansible_python_interpreter=/opt/python3" in content
     assert "old-switch" not in content
-    assert "nerdush_unaccounted=false" in content
+    assert "nerdush_criticality" not in content
+    assert "nerdush_unaccounted" not in content
 
 
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):

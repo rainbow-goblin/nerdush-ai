@@ -20,8 +20,10 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - Git baseline inventory: `/opt/nerdush/bot/recipes/hosts` (configurable).
 - Generated runtime inventory: exactly `/tmp/ansible-hosts`.
 - Temporary write: `/tmp/.ansible-hosts.new`.
-- The generated file is mode `0600`, contains no password/token/vault variables,
-  is validated by `ansible-inventory --list`, and is then atomically replaced.
+- The generated file is mode `0600`, contains no password/token/vault variables
+  or Nerdush topology metadata. Host lines contain only allow-listed Ansible
+  connection variables, are validated by `ansible-inventory --list`, and are
+  then atomically replaced.
 - Git remains pull-only on the monitoring server; discovery never changes or
   pushes the Git inventory.
 - If Check_MK is unavailable, no new canonical topology is published.

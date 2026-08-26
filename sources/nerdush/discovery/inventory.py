@@ -145,7 +145,7 @@ def render_inventory(
             rendered = " ".join(
                 f"{key}={shlex.quote(str(value))}"
                 for key, value in sorted(variables.items())
-                if not SECRET_RE.search(key)
+                if key in SAFE_VARIABLES and not SECRET_RE.search(key)
             )
             lines.append(f"{name} {rendered}".rstrip())
         lines.append("")
