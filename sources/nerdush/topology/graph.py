@@ -475,12 +475,30 @@ def build_canonical_graph(
                 "probes": {
                     key: dict(value)
                     for key, value in probe.items()
-                    if key in {"snmp", "checkmk_agent"}
+                    if key in {"snmp", "checkmk_agent", "netconf"}
                     and isinstance(value, Mapping)
                 }
             },
             source="service_probes",
         )
+        netconf = probe.get("netconf")
+        if isinstance(netconf, Mapping) and netconf.get("available"):
+            number = int(netconf.get("port") or 830)
+            sid = stable_id("endpoint", hid, "tcp", number)
+            builder.node(
+                sid,
+                "service",
+                "netconf-ssh",
+                attributes={
+                    "service_kind": "network_endpoint",
+                    "protocol": "tcp",
+                    "port": number,
+                },
+                source="service_probes",
+            )
+            builder.edge(
+                "runs_on", sid, hid, source="service_probes", confidence=1.0
+            )
 
     # Merge the trusted Git inventory, retaining only non-secret variables.
     names, ips, macs = _identity_index(builder.nodes)
