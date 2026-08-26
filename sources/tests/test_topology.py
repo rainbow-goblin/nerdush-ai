@@ -1,6 +1,10 @@
+import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.discovery.inventory import (
     parse_inventory_baseline,
     render_inventory,
@@ -103,3 +107,52 @@ def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
     assert target.read_text(encoding="utf-8").startswith("[production]")
     assert target.stat().st_mode & 0o777 == 0o600
     target.unlink(missing_ok=True)
+
+
+def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
+    ansible_config = tmp_path / "ansible.cfg"
+    vault_vars = tmp_path / "secrets.yml"
+    vault_password = tmp_path / "vault_pass.txt"
+    ansible_config.write_text("[defaults]\nremote_user=root\n", encoding="utf-8")
+    vault_vars.write_text("encrypted-placeholder\n", encoding="utf-8")
+    vault_password.write_text("password-placeholder\n", encoding="utf-8")
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        captured["playbook_content"] = json.loads(
+            (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
+                encoding="utf-8"
+            )
+        )
+        kwargs["event_handler"](
+            {
+                "event": "runner_on_ok",
+                "event_data": {
+                    "host": "node3",
+                    "res": {"ansible_facts": {"ansible_hostname": "node3"}},
+                },
+            }
+        )
+        return SimpleNamespace(status="successful", rc=0)
+
+    fake_module = SimpleNamespace(run=fake_run)
+    with patch.dict(sys.modules, {"ansible_runner": fake_module}):
+        facts, status = _collect_ansible_facts(
+            "/tmp/ansible-hosts",
+            60,
+            10,
+            str(ansible_config),
+            str(vault_vars),
+            str(vault_password),
+        )
+
+    assert captured["envvars"]["ANSIBLE_CONFIG"] == str(ansible_config)
+    assert captured["envvars"]["ANSIBLE_VAULT_PASSWORD_FILE"] == str(
+        vault_password
+    )
+    assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
+    assert "module" not in captured
+    assert captured["playbook"] == "nerdush_facts.yml"
+    assert facts["node3"]["ansible_hostname"] == "node3"
+    assert status["vault_password_fallback"] is True
