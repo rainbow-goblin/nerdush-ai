@@ -223,8 +223,10 @@ class DiscoveryOrchestrator:
 
             nmap: dict[str, Any] | None = None
             try:
-                # The fast scan is sufficient for endpoint and service discovery.
-                # Detailed facts come from SNMP, Check_MK Agent, SSH and NETCONF.
+                # The fast scan is sufficient for endpoint/service discovery.
+                # Detailed host facts come from SNMP, Check_MK Agent, SSH and
+                # Juniper NETCONF; full mode must not launch the expensive
+                # nmap deep scan.
                 stage = "fast"
                 record["steps"]["network"] = {"state": "running", "stage": stage}
                 await self._checkpoint(selected_run_id, record)
@@ -336,6 +338,8 @@ class DiscoveryOrchestrator:
                         checkmk_agent_max_bytes=(
                             self.settings.checkmk_agent_max_bytes
                         ),
+                        netconf_enabled=self.settings.juniper_netconf_enabled,
+                        netconf_port=self.settings.juniper_netconf_port,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
