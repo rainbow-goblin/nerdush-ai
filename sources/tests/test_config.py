@@ -120,6 +120,11 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.telegram.reply_file_threshold_chars == 4096
     assert settings.agent.tool_result_encoding == "compact"
     assert settings.network_discovery.enabled is True
+    assert settings.topology.service_probes_enabled is True
+    assert settings.topology.snmp_probe_enabled is True
+    assert settings.topology.snmp_community == "public"
+    assert settings.topology.checkmk_agent_probe_enabled is True
+    assert settings.topology.checkmk_agent_port == 6556
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
@@ -195,4 +200,4 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.30.18.0"
+    assert __version__ == "0.7.30.36"

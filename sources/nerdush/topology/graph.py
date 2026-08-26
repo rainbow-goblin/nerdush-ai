@@ -322,6 +322,7 @@ def build_canonical_graph(
     nvdct: Mapping[str, Any] | None = None,
     inventory_hosts: Mapping[str, Mapping[str, Any]] | None = None,
     ansible_facts: Mapping[str, Mapping[str, Any]] | None = None,
+    service_probes: Mapping[str, Mapping[str, Any]] | None = None,
     source_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile a source-attributed graph with Check_MK as authority."""
@@ -458,6 +459,29 @@ def build_canonical_graph(
             )
             builder.edge("runs_on", sid, hid, source="nmap", confidence=0.9)
 
+    names, ips, macs = _identity_index(builder.nodes)
+    for probe_name, probe in (service_probes or {}).items():
+        address = _ip(probe.get("address"))
+        hid = names.get(str(probe_name).lower()) or (
+            ips.get(address) if address else None
+        )
+        if not hid:
+            continue
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={
+                "probes": {
+                    key: dict(value)
+                    for key, value in probe.items()
+                    if key in {"snmp", "checkmk_agent"}
+                    and isinstance(value, Mapping)
+                }
+            },
+            source="service_probes",
+        )
+
     # Merge the trusted Git inventory, retaining only non-secret variables.
     names, ips, macs = _identity_index(builder.nodes)
     for inventory_name, variables in (inventory_hosts or {}).items():
@@ -525,6 +549,7 @@ def build_canonical_graph(
             builder.nodes[hid]["name"],
             attributes={
                 "facts": {
+                    "system": facts.get("ansible_system"),
                     "fqdn": facts.get("ansible_fqdn"),
                     "distribution": facts.get("ansible_distribution"),
                     "distribution_version": facts.get("ansible_distribution_version"),

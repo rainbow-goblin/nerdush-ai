@@ -2,9 +2,9 @@
 
 Nerdush builds one enriched infrastructure graph from several read-only sources.
 Check_MK is authoritative for canonical host names, monitored services and the
-`production`/`unmonitored` criticality. fping/nmap, NVDCT/LLDP, the Git Ansible
-inventory and safe Ansible facts enrich those hosts with IP, MAC, ports,
-interfaces, OS/hardware and structural links.
+`production`/`unmonitored` criticality. fping/nmap, SNMP, Check_MK Agent probes,
+NVDCT/LLDP, the Git Ansible inventory and safe Ansible facts enrich those hosts
+with IP, MAC, ports, interfaces, OS/hardware and structural links.
 
 A host found outside Check_MK is retained and marked:
 
@@ -33,6 +33,17 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 - If Check_MK is unavailable, no new canonical topology is published.
 - The fixed Ansible facts job uses `ansible.builtin.setup` in check mode. It does
   not accept arbitrary modules, shell commands or user-supplied extra variables.
+  The runtime inventory and facts job contain only hosts explicitly identified
+  as Linux by Check_MK labels/groups, nmap OS data or `AgentOS: linux` from a
+  valid Check_MK Agent response. Windows, FreeBSD, Junos, storage, printers,
+  management controllers and unknown device types remain in topology but are
+  not sent to the Linux `setup` module.
+- Every real Check_MK/nmap target is independently probed with SNMP v2c and
+  Check_MK Agent, regardless of OS or device type. SNMP reads `sysDescr.0` and
+  `sysObjectID.0`; the default community is configurable as
+  `topology.snmp_community` and defaults to `public`. The agent probe uses curl
+  against `telnet://ADDRESS:6556`. Only availability, byte count, section names
+  and AgentOS are retained; raw agent output is not stored.
 - `topology.ansible_config_path` selects the repository `ansible.cfg` explicitly.
   The SSH key remains configured by `private_key_file` in that file.
 - When `topology.ansible_vault_vars_path` and
@@ -59,6 +70,8 @@ docker exec nerdush-ai python3 -c \
 docker exec nerdush-ai ansible-inventory --version
 docker exec nerdush-ai ansible-config dump --only-changed
 docker exec nerdush-ai dot -V
+docker exec nerdush-ai snmpget --version
+docker exec nerdush-ai curl --version
 ```
 
 If the playbook repository is mounted elsewhere, change

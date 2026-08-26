@@ -82,6 +82,58 @@ def _is_connectable_target(value: str) -> bool:
     return str(value).strip() not in {"", "0.0.0.0", "::"}
 
 
+def _contains_linux(value: Any) -> bool:
+    normalized = str(value or "").strip().lower()
+    return bool(re.search(r"(^|[^a-z0-9])linux([^a-z0-9]|$)", normalized))
+
+
+def is_linux_host(node: Mapping[str, Any]) -> bool:
+    """Return true only when a topology source explicitly identifies Linux."""
+    attrs = node.get("attributes", {})
+    if not isinstance(attrs, Mapping):
+        return False
+
+    labels = attrs.get("checkmk_labels", {})
+    if isinstance(labels, Mapping):
+        for key, value in labels.items():
+            normalized_key = str(key).strip().lower()
+            if normalized_key in {
+                "cmk/os_type",
+                "cmk/os_family",
+                "cmk/os_platform",
+                "cmk/os_name",
+                "cmk/agent_os",
+            } and _contains_linux(value):
+                return True
+
+    groups = attrs.get("checkmk_groups", [])
+    if isinstance(groups, list) and any(_contains_linux(item) for item in groups):
+        return True
+
+    nmap = attrs.get("nmap", {})
+    if isinstance(nmap, Mapping):
+        os_data = nmap.get("os", {})
+        if isinstance(os_data, Mapping):
+            if _contains_linux(os_data.get("name")):
+                return True
+            classes = os_data.get("classes", [])
+            if isinstance(classes, list):
+                for item in classes:
+                    if isinstance(item, Mapping) and _contains_linux(
+                        item.get("osfamily")
+                    ):
+                        return True
+
+    probes = attrs.get("probes", {})
+    if isinstance(probes, Mapping):
+        agent = probes.get("checkmk_agent", {})
+        if isinstance(agent, Mapping) and _contains_linux(agent.get("agent_os")):
+            return True
+
+    facts = attrs.get("facts", {})
+    return isinstance(facts, Mapping) and _contains_linux(facts.get("system"))
+
+
 def inventory_hosts_from_graph(
     graph: Mapping[str, Any],
     baseline: Mapping[str, Mapping[str, str]],
@@ -98,6 +150,8 @@ def inventory_hosts_from_graph(
             continue
         sources = {str(source) for source in node.get("sources", [])}
         if not sources.intersection({"checkmk_livestatus", "nmap"}):
+            continue
+        if not is_linux_host(node):
             continue
         attrs = node.get("attributes", {})
         name = _safe_host_name(str(node.get("name") or node.get("id")))

@@ -6,9 +6,14 @@ from unittest.mock import patch
 
 from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.discovery.inventory import (
+    is_linux_host,
     parse_inventory_baseline,
     render_inventory,
     write_validated_inventory,
+)
+from nerdush.discovery.probes import (
+    parse_checkmk_agent_output,
+    probe_targets_from_graph,
 )
 from nerdush.topology.graph import build_canonical_graph
 
@@ -113,6 +118,7 @@ def test_inventory_excludes_logical_hosts_without_connectable_addresses():
                 "attributes": {
                     "address": "192.0.2.3",
                     "criticality": "production",
+                    "checkmk_groups": ["linux"],
                 },
             },
         ],
@@ -149,6 +155,7 @@ def test_inventory_excludes_baseline_only_hosts_without_live_evidence():
                 "attributes": {
                     "address": "192.0.2.3",
                     "criticality": "production",
+                    "checkmk_groups": ["linux"],
                 },
             },
         ],
@@ -166,6 +173,140 @@ def test_inventory_excludes_baseline_only_hosts_without_live_evidence():
     )
     assert "winitu" not in content
     assert "node3 ansible_host=192.0.2.3" in content
+
+
+def test_inventory_contains_only_explicit_linux_hosts():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "type": "host",
+                "name": "linux-node",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.10",
+                    "checkmk_labels": {"cmk/os_type": "linux"},
+                },
+            },
+            {
+                "type": "host",
+                "name": "windows-node",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.11",
+                    "checkmk_labels": {"cmk/os_type": "windows"},
+                },
+            },
+            {
+                "type": "host",
+                "name": "junos-node",
+                "sources": ["checkmk_livestatus", "nmap"],
+                "attributes": {
+                    "address": "192.0.2.12",
+                    "checkmk_labels": {"cmk/device_type": "switch"},
+                    "nmap": {"os": {"name": "Juniper JUNOS"}},
+                },
+            },
+            {
+                "type": "host",
+                "name": "freebsd-node",
+                "sources": ["nmap"],
+                "attributes": {
+                    "address": "192.0.2.13",
+                    "nmap": {"os": {"classes": [{"osfamily": "FreeBSD"}]}},
+                },
+            },
+        ],
+    }
+    content = render_inventory(graph, {}, set())
+    assert "linux-node ansible_host=192.0.2.10" in content
+    assert "windows-node" not in content
+    assert "junos-node" not in content
+    assert "freebsd-node" not in content
+
+
+def test_checkmk_agent_linux_evidence_allows_ansible_inventory():
+    node = {
+        "type": "host",
+        "name": "agent-linux",
+        "sources": ["checkmk_livestatus", "service_probes"],
+        "attributes": {
+            "address": "192.0.2.20",
+            "probes": {
+                "checkmk_agent": {"available": True, "agent_os": "linux"}
+            },
+        },
+    }
+    assert is_linux_host(node) is True
+    content = render_inventory({"generation": "test", "nodes": [node]}, {}, set())
+    assert "agent-linux ansible_host=192.0.2.20" in content
+
+
+def test_probe_targets_include_all_real_network_hosts():
+    graph = {
+        "nodes": [
+            {
+                "type": "host",
+                "name": "windows-node",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {"address": "192.0.2.30"},
+            },
+            {
+                "type": "host",
+                "name": "switch",
+                "sources": ["nmap"],
+                "attributes": {"address": "192.0.2.31"},
+            },
+            {
+                "type": "host",
+                "name": "logical",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {"address": "0.0.0.0"},
+            },
+            {
+                "type": "host",
+                "name": "baseline-only",
+                "sources": ["ansible_inventory"],
+                "attributes": {"address": "192.0.2.32"},
+            },
+        ]
+    }
+    assert probe_targets_from_graph(graph) == {
+        "windows-node": "192.0.2.30",
+        "switch": "192.0.2.31",
+    }
+
+
+def test_checkmk_agent_parser_keeps_metadata_not_raw_output():
+    parsed = parse_checkmk_agent_output(
+        b"<<<check_mk>>>\nVersion: 2.3.0\nAgentOS: linux\n<<<df>>>\n/dev/sda1\n",
+        65_536,
+    )
+    assert parsed["available"] is True
+    assert parsed["agent_os"] == "linux"
+    assert parsed["sections"] == ["check_mk", "df"]
+    assert "output" not in parsed
+
+
+def test_graph_attaches_snmp_and_checkmk_probe_results():
+    graph = build_canonical_graph(
+        checkmk=_checkmk(),
+        service_probes={
+            "node3": {
+                "address": "192.0.2.3",
+                "snmp": {"available": True, "sys_description": "Linux node3"},
+                "checkmk_agent": {
+                    "available": True,
+                    "agent_os": "linux",
+                    "sections": ["check_mk"],
+                },
+            }
+        },
+    )
+    node = next(item for item in graph["nodes"] if item["id"] == "host:node3")
+    assert node["attributes"]["probes"]["snmp"]["available"] is True
+    assert node["attributes"]["probes"]["checkmk_agent"]["agent_os"] == "linux"
+    assert "service_probes" in node["sources"]
 
 
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):

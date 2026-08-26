@@ -18,6 +18,7 @@ from .inventory import (
     render_inventory,
     write_validated_inventory,
 )
+from .probes import probe_graph_hosts
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +309,64 @@ class DiscoveryOrchestrator:
                 inventory_hosts=baseline,
                 source_status=source_status,
             )
+            service_probes: dict[str, dict[str, Any]] = {}
+            if self.settings.service_probes_enabled:
+                try:
+                    record["steps"]["service_probes"] = {"state": "running"}
+                    await self._checkpoint(selected_run_id, record)
+                    logger.info(
+                        "DISCOVERY_STEP_START run_id=%s step=service_probes",
+                        selected_run_id,
+                    )
+                    service_probes, probe_status = await probe_graph_hosts(
+                        preliminary,
+                        concurrency=self.settings.service_probe_concurrency,
+                        timeout_seconds=self.settings.service_probe_timeout_seconds,
+                        snmp_enabled=self.settings.snmp_probe_enabled,
+                        snmp_binary=self.settings.snmp_binary,
+                        snmp_community=self.settings.snmp_community,
+                        checkmk_agent_enabled=(
+                            self.settings.checkmk_agent_probe_enabled
+                        ),
+                        curl_binary=self.settings.checkmk_agent_curl_binary,
+                        checkmk_agent_port=self.settings.checkmk_agent_port,
+                        checkmk_agent_max_bytes=(
+                            self.settings.checkmk_agent_max_bytes
+                        ),
+                    )
+                    await self.repository.save_observation(
+                        selected_run_id,
+                        "service_probes",
+                        {"hosts": service_probes},
+                    )
+                    record["steps"]["service_probes"] = probe_status
+                    await self._checkpoint(selected_run_id, record)
+                    logger.info(
+                        "DISCOVERY_STEP_COMPLETED run_id=%s step=service_probes",
+                        selected_run_id,
+                    )
+                except Exception as exc:
+                    record["steps"]["service_probes"] = {"state": "failed"}
+                    record["errors"].append(_error("service_probes", exc))
+                    await self._checkpoint(selected_run_id, record)
+                    logger.exception(
+                        "DISCOVERY_STEP_FAILED run_id=%s step=service_probes",
+                        selected_run_id,
+                    )
+            else:
+                record["steps"]["service_probes"] = {
+                    "state": "skipped",
+                    "reason": "disabled",
+                }
+            source_status["service_probes"] = record["steps"]["service_probes"]
+            preliminary = build_canonical_graph(
+                checkmk=checkmk,
+                nmap=nmap,
+                nvdct=nvdct,
+                inventory_hosts=baseline,
+                service_probes=service_probes,
+                source_status=source_status,
+            )
             facts: dict[str, dict[str, Any]] = {}
             if mode == "full" and self.settings.ansible_facts_enabled:
                 inventory_content = render_inventory(preliminary, baseline, disabled)
@@ -375,6 +434,7 @@ class DiscoveryOrchestrator:
                 nvdct=nvdct,
                 inventory_hosts=baseline,
                 ansible_facts=facts,
+                service_probes=service_probes,
                 source_status=source_status,
             )
             inventory_content = render_inventory(graph, baseline, disabled)
