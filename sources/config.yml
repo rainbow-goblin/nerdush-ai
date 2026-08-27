@@ -129,6 +129,15 @@ topology:
   linux_ssh_connect_timeout_seconds: 5
   linux_ssh_max_output_bytes: 1048576
   linux_inventory_resolve_timeout_seconds: 15
+  # Hosts placed in the Git inventory [pfsense] group are collected over
+  # direct read-only OpenSSH from /cf/conf/config.xml. Raw XML is never stored.
+  pfsense_config_enabled: true
+  pfsense_config_tools_enabled: true
+  pfsense_config_timeout_seconds: 30
+  pfsense_config_max_bytes: 4194304
+  pfsense_config_concurrency: 2
+  pfsense_config_min_interval_seconds: 30
+  pfsense_config_lock_ttl_seconds: 45
   network_probe_tools_enabled: true
   network_probe_cache_ttl_seconds: 15
   network_probe_min_interval_seconds: 2

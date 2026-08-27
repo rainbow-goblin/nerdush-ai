@@ -39,7 +39,9 @@ def _platform(node: Mapping[str, Any]) -> dict[str, Any]:
     evidence = " ".join(
         (system, distribution, label_family, agent_os, description)
     ).lower()
-    if "junos" in evidence or system.lower().startswith("junos-"):
+    if "pfsense" in evidence:
+        family, kind = "pfsense", "network_security_device"
+    elif "junos" in evidence or system.lower().startswith("junos-"):
         family, kind = "junos", "network_device"
     elif "windows" in evidence:
         family, kind = "windows", "windows_host"
@@ -94,7 +96,34 @@ def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
             "tool": "get_host_context",
             "arguments": {"host": host},
         }
-    if family == "junos":
+    if family == "pfsense":
+        common.update(
+            {
+                "configuration": {
+                    "status": "available",
+                    "tool": "get_pfsense_config",
+                    "arguments": {"host": host, "section": "summary"},
+                    "sections": [
+                        "system",
+                        "interfaces",
+                        "gateways",
+                        "static_routes",
+                        "virtual_ips",
+                        "high_availability",
+                        "dns",
+                        "ntp",
+                        "haproxy",
+                        "firewall",
+                        "nat",
+                        "aliases",
+                        "packages",
+                        "certificates",
+                        "dependencies",
+                    ],
+                }
+            }
+        )
+    elif family == "junos":
         common.update(
             {
                 "system": {

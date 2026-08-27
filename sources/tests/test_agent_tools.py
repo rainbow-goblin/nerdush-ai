@@ -162,6 +162,35 @@ def test_agent_exposes_cached_read_only_linux_tools() -> None:
     linux_proc.query.assert_awaited_once_with("node1", "pressure", force_refresh=False)
 
 
+def test_agent_exposes_normalized_pfsense_config_tool() -> None:
+    pfsense = SimpleNamespace(
+        query=AsyncMock(
+            return_value={
+                "host": "pf01",
+                "section": "haproxy",
+                "cache_hit": True,
+                "data": {"frontends": []},
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        pfsense_config=pfsense,
+    )
+    config = next(item for item in tools if item.name == "get_pfsense_config")
+    payload = asyncio.run(
+        config.ainvoke({"host": "pf01", "section": "haproxy", "selector": "api"})
+    )
+
+    assert json.loads(payload)["section"] == "haproxy"
+    pfsense.query.assert_awaited_once_with(
+        "pf01", "haproxy", selector="api", force_refresh=False
+    )
+
+
 def test_agent_exposes_bounded_network_probe_tool() -> None:
     network_probes = SimpleNamespace(
         query=AsyncMock(

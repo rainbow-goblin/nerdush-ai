@@ -38,14 +38,22 @@ class SSHCommandResult:
 
 def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
     """Read exact connection candidates only from the generated linux group."""
+    return inventory_ssh_targets(path, {"linux"})
+
+
+def inventory_ssh_targets(
+    path: str | Path, group_names: set[str] | frozenset[str]
+) -> list[LinuxTarget]:
+    """Read exact connection candidates from allow-listed inventory groups."""
     targets: list[LinuxTarget] = []
     in_group = False
+    selected_groups = {str(item).strip() for item in group_names}
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith(("#", ";")):
             continue
         if line.startswith("[") and line.endswith("]"):
-            in_group = line[1:-1].strip() == "linux"
+            in_group = line[1:-1].strip() in selected_groups
             continue
         if not in_group:
             continue
@@ -66,17 +74,19 @@ def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
     return targets
 
 
-def resolve_linux_target(
+def resolve_inventory_ssh_target(
     path: str | Path,
     host: str,
     *,
     settings: TopologySettings,
+    group_names: set[str] | frozenset[str],
+    default_user: str,
 ) -> LinuxTarget | None:
-    """Resolve one exact Linux host and its existing Ansible connection policy."""
+    """Resolve one exact host from explicitly allow-listed inventory groups."""
     needle = str(host).strip().lower()
     matches = [
         target
-        for target in inventory_linux_targets(path)
+        for target in inventory_ssh_targets(path, group_names)
         if needle in {target.name.lower(), target.host.lower()}
     ]
     if len(matches) != 1:
@@ -84,43 +94,54 @@ def resolve_linux_target(
     inventory_target = matches[0]
     resolved = _resolved_inventory_variables(inventory_target.name, settings)
     defaults = _ansible_config_defaults(settings.ansible_config_path)
-
-    user = str(
-        resolved.get("ansible_user")
-        or resolved.get("ansible_ssh_user")
-        or inventory_target.user
-        or defaults.get("remote_user")
-        or settings.linux_ssh_default_user
-    ).strip()
-    key_file = str(
-        resolved.get("ansible_private_key_file")
-        or inventory_target.private_key_file
-        or defaults.get("private_key_file")
-        or ""
-    ).strip()
-    password = str(
-        resolved.get("ansible_password") or resolved.get("ansible_ssh_pass") or ""
-    )
-    common_args = " ".join(
-        item
-        for item in (
-            settings.linux_ssh_common_args.strip(),
-            inventory_target.ssh_common_args,
-            str(resolved.get("ansible_ssh_common_args") or "").strip(),
-        )
-        if item
-    )
     target = LinuxTarget(
         name=inventory_target.name,
         host=str(resolved.get("ansible_host") or inventory_target.host).strip(),
-        user=user,
+        user=str(
+            resolved.get("ansible_user")
+            or resolved.get("ansible_ssh_user")
+            or inventory_target.user
+            or defaults.get("remote_user")
+            or default_user
+        ).strip(),
         port=_port(resolved.get("ansible_port") or inventory_target.port),
-        private_key_file=key_file,
-        password=password,
-        ssh_common_args=common_args,
+        private_key_file=str(
+            resolved.get("ansible_private_key_file")
+            or inventory_target.private_key_file
+            or defaults.get("private_key_file")
+            or ""
+        ).strip(),
+        password=str(
+            resolved.get("ansible_password") or resolved.get("ansible_ssh_pass") or ""
+        ),
+        ssh_common_args=" ".join(
+            item
+            for item in (
+                settings.linux_ssh_common_args.strip(),
+                inventory_target.ssh_common_args,
+                str(resolved.get("ansible_ssh_common_args") or "").strip(),
+            )
+            if item
+        ),
     )
     _validate_target(target)
     return target
+
+
+def resolve_linux_target(
+    path: str | Path,
+    host: str,
+    *,
+    settings: TopologySettings,
+) -> LinuxTarget | None:
+    """Resolve one exact Linux host and its existing Ansible connection policy."""
+    return resolve_inventory_ssh_target(
+        path,
+        host,
+        settings=settings,
+        group_names={"linux"},
+        default_user=settings.linux_ssh_default_user,
+    )
 
 
 def execute_ssh_command(

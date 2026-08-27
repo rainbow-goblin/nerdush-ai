@@ -10,6 +10,7 @@ from nerdush.config import Settings
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
+from nerdush.discovery.pfsense_config import PfSenseConfigService
 from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
@@ -40,6 +41,7 @@ class Container:
     juniper_netconf: JuniperNetconfService | None
     linux_proc: LinuxProcService | None
     network_probes: NetworkProbeService | None
+    pfsense_config: PfSenseConfigService | None
     models: ModelRegistry
     embeddings: EmbeddingRegistry
     profiler: ProfilerService
@@ -121,6 +123,12 @@ def build_container(settings: Settings) -> Container:
         if settings.topology.network_probe_tools_enabled
         else None
     )
+    pfsense_config = (
+        PfSenseConfigService(redis.runtime, settings.topology)
+        if settings.topology.pfsense_config_enabled
+        and settings.topology.pfsense_config_tools_enabled
+        else None
+    )
     tools = build_agent_tools(
         topology,
         incidents,
@@ -131,6 +139,7 @@ def build_container(settings: Settings) -> Container:
         juniper_netconf=juniper_netconf,
         linux_proc=linux_proc,
         network_probes=network_probes,
+        pfsense_config=pfsense_config,
         tool_logging=settings.logging.tools,
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,
@@ -168,6 +177,7 @@ def build_container(settings: Settings) -> Container:
         juniper_netconf=juniper_netconf,
         linux_proc=linux_proc,
         network_probes=network_probes,
+        pfsense_config=pfsense_config,
         models=models,
         embeddings=embeddings,
         profiler=profiler,

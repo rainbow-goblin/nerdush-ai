@@ -20,6 +20,7 @@ from .inventory import (
     write_validated_inventory,
 )
 from .netconf_openssh import collect_inventory_juniper_facts
+from .pfsense_config import PfSenseConfigService
 from .probes import probe_graph_hosts
 
 logger = logging.getLogger(__name__)
@@ -365,33 +366,70 @@ class DiscoveryOrchestrator:
                 service_probes=service_probes,
                 source_status=source_status,
             )
+            inventory_content = render_inventory(
+                preliminary,
+                baseline,
+                disabled,
+                juniper_netconf_enabled=self.settings.juniper_netconf_enabled,
+                juniper_netconf_user=self.settings.juniper_netconf_user,
+                juniper_netconf_port=self.settings.juniper_netconf_port,
+                juniper_netconf_private_key_file=(
+                    self.settings.juniper_netconf_private_key_file
+                ),
+            )
+            await asyncio.to_thread(
+                write_validated_inventory,
+                inventory_content,
+                output_path=self.settings.runtime_inventory_path,
+                lock_path=self.settings.inventory_lock_path,
+                ansible_inventory_binary=self.settings.ansible_inventory_binary,
+            )
+            record["steps"]["inventory"] = {
+                "state": "completed",
+                "phase": "pre_facts",
+                "path": self.settings.runtime_inventory_path,
+                "generation": preliminary["generation"],
+            }
+            await self._checkpoint(selected_run_id, record)
+
+            pfsense_configs: dict[str, dict[str, Any]] = {}
+            if mode == "full" and self.settings.pfsense_config_enabled:
+                try:
+                    record["steps"]["pfsense_config"] = {"state": "running"}
+                    await self._checkpoint(selected_run_id, record)
+                    collector = PfSenseConfigService(self.redis, self.settings)
+                    pfsense_configs, pfsense_status = await collector.collect_all(
+                        force_refresh=force
+                    )
+                    await self.repository.save_observation(
+                        selected_run_id,
+                        "pfsense_config",
+                        {
+                            "hosts": {
+                                name: {
+                                    "source": value.get("source", {}),
+                                    "summary": value.get("summary", {}),
+                                }
+                                for name, value in pfsense_configs.items()
+                            }
+                        },
+                    )
+                    record["steps"]["pfsense_config"] = pfsense_status
+                except Exception as exc:
+                    record["steps"]["pfsense_config"] = {"state": "failed"}
+                    record["errors"].append(_error("pfsense_config", exc))
+                    logger.exception(
+                        "DISCOVERY_STEP_FAILED run_id=%s step=pfsense_config",
+                        selected_run_id,
+                    )
+            else:
+                record["steps"]["pfsense_config"] = {
+                    "state": "skipped",
+                    "reason": "quick_mode_or_disabled",
+                }
+            source_status["pfsense_config"] = record["steps"]["pfsense_config"]
             facts: dict[str, dict[str, Any]] = {}
             if mode == "full" and self.settings.ansible_facts_enabled:
-                inventory_content = render_inventory(
-                    preliminary,
-                    baseline,
-                    disabled,
-                    juniper_netconf_enabled=self.settings.juniper_netconf_enabled,
-                    juniper_netconf_user=self.settings.juniper_netconf_user,
-                    juniper_netconf_port=self.settings.juniper_netconf_port,
-                    juniper_netconf_private_key_file=(
-                        self.settings.juniper_netconf_private_key_file
-                    ),
-                )
-                await asyncio.to_thread(
-                    write_validated_inventory,
-                    inventory_content,
-                    output_path=self.settings.runtime_inventory_path,
-                    lock_path=self.settings.inventory_lock_path,
-                    ansible_inventory_binary=self.settings.ansible_inventory_binary,
-                )
-                record["steps"]["inventory"] = {
-                    "state": "completed",
-                    "phase": "pre_facts",
-                    "path": self.settings.runtime_inventory_path,
-                    "generation": preliminary["generation"],
-                }
-                await self._checkpoint(selected_run_id, record)
                 try:
                     record["steps"]["ansible_facts"] = {"state": "running"}
                     await self._checkpoint(selected_run_id, record)
@@ -461,6 +499,7 @@ class DiscoveryOrchestrator:
                 inventory_hosts=baseline,
                 ansible_facts=facts,
                 service_probes=service_probes,
+                pfsense_configs=pfsense_configs,
                 source_status=source_status,
             )
             inventory_content = render_inventory(

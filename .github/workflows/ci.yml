@@ -33,10 +33,12 @@ jobs:
           ruff check sources/nerdush/discovery/linux_proc_tools.py
           ruff check sources/nerdush/discovery/linux_openssh.py
           ruff check sources/nerdush/discovery/network_probe_tools.py
+          ruff check sources/nerdush/discovery/pfsense_config.py
           ruff check sources/tests/test_topology_export.py
           ruff check sources/tests/test_linux_proc_tools.py
           ruff check sources/tests/test_linux_openssh.py
           ruff check sources/tests/test_network_probe_tools.py
+          ruff check sources/tests/test_pfsense_config.py
       - name: Test
         working-directory: sources
         run: |
@@ -46,6 +48,8 @@ jobs:
             tests/test_linux_proc_tools.py \
             tests/test_linux_openssh.py \
             tests/test_network_probe_tools.py \
+            tests/test_pfsense_config.py \
             tests/test_agent_tools.py::test_agent_exposes_cached_read_only_linux_tools \
             tests/test_agent_tools.py::test_agent_exposes_bounded_network_probe_tool \
+            tests/test_agent_tools.py::test_agent_exposes_normalized_pfsense_config_tool \
             tests/test_config.py::test_runtime_version_marker_matches_release_metadata

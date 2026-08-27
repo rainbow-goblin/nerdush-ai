@@ -26,6 +26,7 @@ SAFE_VARIABLES = {
     "ansible_become",
     "ansible_become_method",
     "ansible_become_user",
+    "nerdush_platform",
 }
 
 OPENSHIFT_PROD_RE = re.compile(r"^worker[0-9]+-prod$", re.IGNORECASE)
@@ -91,6 +92,8 @@ def parse_inventory_baseline(
             key, value = token.split("=", 1)
             if _is_safe_variable(key, value):
                 variables[key] = value
+        if group.strip().lower() == "pfsense":
+            variables["nerdush_platform"] = "pfsense"
         if commented:
             disabled.add(name)
             continue
@@ -331,6 +334,13 @@ def render_inventory(
         if juniper_netconf_enabled and juniper_netconf_private_key_file
         else {}
     )
+    pfsense_hosts = {
+        name: dict(variables)
+        for name, variables in baseline.items()
+        if name not in disabled
+        and str(variables.get("nerdush_platform") or "").lower() == "pfsense"
+        and _is_connectable_target(variables.get("ansible_host") or name)
+    }
     groups: dict[str, list[tuple[str, dict[str, str]]]] = {
         "production": [],
         "unmonitored": [],
@@ -367,6 +377,15 @@ def render_inventory(
         )
         lines.append(f"{name} {rendered}".rstrip())
     lines.append("")
+    lines.append("[pfsense]")
+    for name, variables in sorted(pfsense_hosts.items()):
+        rendered = " ".join(
+            f"{key}={shlex.quote(str(value))}"
+            for key, value in sorted(variables.items())
+            if _is_safe_variable(key, value)
+        )
+        lines.append(f"{name} {rendered}".rstrip())
+    lines.append("")
     lines.extend(
         [
             "[linux:children]",
@@ -376,6 +395,7 @@ def render_inventory(
             "[all:children]",
             "linux",
             "juniper_netconf",
+            "pfsense",
             "",
         ]
     )
