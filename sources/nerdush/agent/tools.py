@@ -19,6 +19,7 @@ from nerdush.config import (
 )
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
+from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
@@ -323,6 +324,7 @@ def build_agent_tools(
     topology_repository: TopologyRepository | None = None,
     juniper_netconf: JuniperNetconfService | None = None,
     linux_proc: LinuxProcService | None = None,
+    network_probes: NetworkProbeService | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -944,12 +946,14 @@ def build_agent_tools(
         async def get_linux_interfaces(
             host: str,
             interface: str = "",
+            detail: bool = False,
             force_refresh: bool = False,
         ) -> str:
-            """Get bounded read-only Linux interface state and counters. Empty interface returns all discovered interfaces; otherwise supply one exact interface. Arbitrary paths and commands are not accepted."""
+            """Get bounded read-only Linux interface state and counters through direct OpenSSH. Set detail=true only with one exact interface to include fixed ip/ethtool diagnostics. Arbitrary paths and commands are not accepted."""
+            operation = "link" if detail else "network"
             arguments = {
                 "host": host,
-                "operation": "network",
+                "operation": operation,
                 "selector": interface,
             }
             return await _execute_tool(
@@ -957,7 +961,7 @@ def build_agent_tools(
                 arguments,
                 lambda: linux_proc.query(
                     host,
-                    "network",
+                    operation,
                     selector=interface,
                     force_refresh=force_refresh,
                 ),
@@ -999,15 +1003,72 @@ def build_agent_tools(
         @tool
         async def get_linux_diagnostics(
             host: str,
-            diagnostic: Literal["cpu", "memory", "pressure", "cgroups"],
+            diagnostic: Literal[
+                "cpu",
+                "memory",
+                "pressure",
+                "cgroups",
+                "network_stack",
+                "sockets",
+                "firewall",
+                "conntrack",
+                "services",
+                "timers",
+                "virtualization",
+                "lldp",
+                "checkmk_agent",
+            ],
             force_refresh: bool = False,
         ) -> str:
-            """Run one allow-listed read-only Linux diagnostic from /proc and /sys: CPU counters/interrupts, memory/vmstat, PSI pressure, or cgroup v2 limits and membership. No process environment, arbitrary PID, path or shell access is exposed."""
+            """Run one fixed read-only Linux diagnostic through direct OpenSSH. Profiles cover kernel pressure/resources, network stack, sockets, firewall, conntrack, services/timers, virtualization, LLDP and Check_MK agent. No arbitrary PID, path, command, packet capture or privilege escalation is exposed."""
             arguments = {"host": host, "operation": diagnostic}
             return await _execute_tool(
                 "get_linux_diagnostics",
                 arguments,
                 lambda: linux_proc.query(host, diagnostic, force_refresh=force_refresh),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+    if network_probes is not None:
+
+        @tool
+        async def run_network_probe(
+            target: str,
+            probe: Literal["ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"],
+            source: str = "monitoring",
+            port: int = 0,
+            path: str = "/",
+            scheme: Literal["http", "https"] = "https",
+            count: int = 4,
+            force_refresh: bool = False,
+        ) -> str:
+            """Run one cached bounded network-path probe from monitoring or an exact Linux inventory host. Targets must remain inside configured discovery networks/DNS suffixes and TCP ports are allow-listed. Rate limits apply even with force_refresh."""
+            arguments = {
+                "target": target,
+                "probe": probe,
+                "source": source,
+                "port": port,
+                "path": path,
+                "scheme": scheme,
+                "count": count,
+            }
+            return await _execute_tool(
+                "run_network_probe",
+                arguments,
+                lambda: network_probes.query(
+                    target,
+                    probe,
+                    source=source,
+                    port=port,
+                    path=path,
+                    scheme=scheme,
+                    count=count,
+                    force_refresh=force_refresh,
+                ),
                 tool_logging,
                 tool_result_encoding,
                 cache_enabled=tool_cache.enabled,
@@ -1062,6 +1123,8 @@ def build_agent_tools(
                 get_linux_diagnostics,
             ]
         )
+    if network_probes is not None:
+        result.append(run_network_probe)
 
     delegation = delegation or DelegationSettings()
     if enable_model_consultation and delegation.enabled:
