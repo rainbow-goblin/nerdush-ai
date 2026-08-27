@@ -30,7 +30,9 @@ jobs:
         run: |
           ruff check sources/nerdush/topology/export.py
           ruff check sources/nerdush/topology/__main__.py
+          ruff check sources/nerdush/discovery/linux_proc_tools.py
           ruff check sources/tests/test_topology_export.py
+          ruff check sources/tests/test_linux_proc_tools.py
       - name: Test
         working-directory: sources
         run: |
