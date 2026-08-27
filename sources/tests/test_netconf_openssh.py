@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-
 from nerdush.discovery.netconf_openssh import (
     NetconfRpcError,
     NetconfTarget,
