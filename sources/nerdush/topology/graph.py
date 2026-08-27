@@ -323,6 +323,7 @@ def build_canonical_graph(
     inventory_hosts: Mapping[str, Mapping[str, Any]] | None = None,
     ansible_facts: Mapping[str, Mapping[str, Any]] | None = None,
     service_probes: Mapping[str, Mapping[str, Any]] | None = None,
+    pfsense_configs: Mapping[str, Mapping[str, Any]] | None = None,
     source_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile a source-attributed graph with Check_MK as authority."""
@@ -637,6 +638,176 @@ def build_canonical_graph(
                 },
                 confidence=0.9,
             )
+
+    # pfSense configuration is retained as a normalized document outside the
+    # graph.  The canonical graph receives only the operationally meaningful
+    # control-plane projection and a bookmark to the section tool.
+    names, ips, _ = _identity_index(builder.nodes)
+    for config_name, config in (pfsense_configs or {}).items():
+        system = config.get("system", {})
+        configured_name = str(system.get("hostname") or config_name)
+        hid = names.get(str(config_name).lower()) or names.get(configured_name.lower())
+        if not hid:
+            hid = host_id(configured_name)
+            builder.node(
+                hid,
+                "host",
+                configured_name,
+                attributes={"criticality": "production", "unaccounted": False},
+                aliases=[config_name],
+                source="pfsense_config",
+            )
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={
+                "facts": {
+                    "system": "FreeBSD",
+                    "distribution": "pfSense",
+                    "fqdn": ".".join(
+                        part for part in (configured_name, system.get("domain")) if part
+                    ),
+                },
+                "pfsense": {
+                    "summary": config.get("summary", {}),
+                    "config_sha256": config.get("source", {}).get("config_sha256"),
+                    "high_availability": config.get("high_availability", {}),
+                    "detail_tool": {
+                        "tool": "get_pfsense_config",
+                        "arguments": {"host": config_name, "section": "summary"},
+                        "sections": sorted(
+                            key for key in config if key not in {"schema", "source"}
+                        ),
+                    },
+                },
+            },
+            aliases=[config_name, configured_name],
+            source="pfsense_config",
+        )
+
+        dns_id = stable_id("service", hid, "dns")
+        builder.node(
+            dns_id,
+            "service",
+            f"DNS resolver on {configured_name}",
+            attributes={
+                "service_kind": "dns_resolver",
+                "host_records": len(config.get("dns", {}).get("host_records", [])),
+                "domain_overrides": len(
+                    config.get("dns", {}).get("domain_overrides", [])
+                ),
+            },
+            source="pfsense_config",
+        )
+        builder.edge("runs_on", dns_id, hid, source="pfsense_config")
+
+        vip_ids: dict[str, str] = {}
+        for vip in config.get("virtual_ips", []):
+            address = _ip(vip.get("address"))
+            if not address:
+                continue
+            vip_id = stable_id("vip", address)
+            vip_ids[address] = vip_id
+            builder.node(
+                vip_id,
+                "service",
+                address,
+                attributes={
+                    "service_kind": "virtual_ip",
+                    "address": address,
+                    "mode": vip.get("mode"),
+                    "interface": vip.get("interface"),
+                    "description": vip.get("description"),
+                },
+                aliases=[address],
+                source="pfsense_config",
+            )
+            builder.edge("hosted_on", vip_id, hid, source="pfsense_config")
+
+        pool_ids: dict[str, str] = {}
+        for pool in config.get("haproxy", {}).get("pools", []):
+            pool_name = str(pool.get("name") or "")
+            if not pool_name:
+                continue
+            pool_id = stable_id("service", hid, "haproxy-pool", pool_name)
+            pool_ids[pool_name] = pool_id
+            builder.node(
+                pool_id,
+                "service",
+                pool_name,
+                attributes={
+                    "service_kind": "haproxy_pool",
+                    "balance": pool.get("balance"),
+                    "health_check": pool.get("health_check"),
+                    "server_count": len(pool.get("servers", [])),
+                },
+                source="pfsense_config",
+            )
+            builder.edge("runs_on", pool_id, hid, source="pfsense_config")
+            for server in pool.get("servers", []):
+                address = _ip(server.get("address"))
+                target_id = ips.get(address) if address else None
+                if not target_id:
+                    identity = address or str(server.get("name") or "")
+                    if not identity:
+                        continue
+                    target_id = stable_id("external", "haproxy-endpoint", identity)
+                    builder.node(
+                        target_id,
+                        "external",
+                        str(server.get("name") or identity),
+                        attributes={"address": address},
+                        aliases=[address, server.get("name")],
+                        source="pfsense_config",
+                        confidence=0.9,
+                    )
+                builder.edge(
+                    "depends_on",
+                    pool_id,
+                    target_id,
+                    source="pfsense_config",
+                    attributes={
+                        "port": server.get("port"),
+                        "configured_status": server.get("status"),
+                        "runtime_health": "unknown",
+                    },
+                )
+
+        for frontend in config.get("haproxy", {}).get("frontends", []):
+            if str(frontend.get("status") or "active") != "active":
+                continue
+            frontend_name = str(frontend.get("name") or "")
+            if not frontend_name:
+                continue
+            frontend_id = stable_id("service", hid, "haproxy-frontend", frontend_name)
+            builder.node(
+                frontend_id,
+                "service",
+                frontend_name,
+                attributes={
+                    "service_kind": "haproxy_frontend",
+                    "mode": frontend.get("mode"),
+                    "listeners": frontend.get("listeners", []),
+                },
+                source="pfsense_config",
+            )
+            builder.edge("runs_on", frontend_id, hid, source="pfsense_config")
+            pool_id = pool_ids.get(str(frontend.get("default_pool") or ""))
+            if pool_id:
+                builder.edge(
+                    "depends_on", frontend_id, pool_id, source="pfsense_config"
+                )
+            for listener in frontend.get("listeners", []):
+                address = _ip(listener.get("address"))
+                if address and address in vip_ids:
+                    builder.edge(
+                        "depends_on",
+                        frontend_id,
+                        vip_ids[address],
+                        source="pfsense_config",
+                        attributes={"port": listener.get("port")},
+                    )
 
     if nvdct and isinstance(nvdct.get("objects"), Mapping):
         names, ips, macs = _identity_index(builder.nodes)
