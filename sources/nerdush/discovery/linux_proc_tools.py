@@ -6,7 +6,6 @@ import json
 import math
 import re
 import shlex
-import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -15,6 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from nerdush.config import TopologySettings
+from nerdush.discovery.linux_openssh import (
+    LinuxTarget,
+    execute_ssh_command,
+    inventory_linux_targets,
+    resolve_linux_target,
+)
 
 LINUX_OPERATIONS = frozenset(
     {
@@ -26,12 +31,23 @@ LINUX_OPERATIONS = frozenset(
         "network",
         "storage",
         "cgroups",
+        "link",
+        "network_stack",
+        "sockets",
+        "firewall",
+        "conntrack",
+        "services",
+        "timers",
+        "virtualization",
+        "lldp",
+        "checkmk_agent",
     }
 )
 STABLE_OPERATIONS = frozenset({"hardware"})
 _INTERFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
 _DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _FILE_MARKER_RE = re.compile(r"^@@NERDUSH_FILE:(/.+)@@$")
+_COMMAND_MARKER_RE = re.compile(r"^@@NERDUSH_COMMAND:([a-z0-9_-]+)@@$")
 _UNAVAILABLE = "@@NERDUSH_UNAVAILABLE@@"
 _RELEASE_LOCK = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -42,12 +58,6 @@ return 0
 
 
 @dataclass(frozen=True)
-class LinuxTarget:
-    name: str
-    host: str
-
-
-@dataclass(frozen=True)
 class LinuxProbe:
     operation: str
     selector: str
@@ -55,7 +65,7 @@ class LinuxProbe:
 
 
 class LinuxProcService:
-    """Cached and rate-limited read-only Linux diagnostics over Ansible SSH."""
+    """Cached and rate-limited fixed Linux diagnostics over direct OpenSSH."""
 
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
@@ -79,9 +89,10 @@ class LinuxProcService:
         )
         try:
             target = await asyncio.to_thread(
-                target_from_inventory,
+                resolve_linux_target,
                 self.settings.runtime_inventory_path,
                 host,
+                settings=self.settings,
             )
         except OSError as exc:
             return {
@@ -162,13 +173,13 @@ class LinuxProcService:
 
             session_attempted = True
             async with self._semaphore:
-                stdout = await asyncio.to_thread(
+                command_result = await asyncio.to_thread(
                     execute_linux_probe,
                     target,
                     probe,
                     settings=self.settings,
                 )
-            files = parse_probe_output(stdout)
+            files = parse_probe_output(command_result)
             data = normalise_probe_data(selected_operation, files)
             data = _bound_data(
                 data,
@@ -178,7 +189,7 @@ class LinuxProcService:
             result = {
                 "host": target.name,
                 "address": target.host,
-                "source": "ansible-raw-proc-sys",
+                "source": "openssh-fixed-readonly",
                 "operation": selected_operation,
                 "selector": probe.selector or None,
                 "collected_at": datetime.fromtimestamp(
@@ -239,36 +250,6 @@ class LinuxProcService:
         return None
 
 
-def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
-    """Read exact hosts only from the generated ``linux`` inventory group."""
-    targets: list[LinuxTarget] = []
-    in_group = False
-    for raw in Path(path).read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("#", ";")):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            in_group = line[1:-1].strip() == "linux"
-            continue
-        if not in_group:
-            continue
-        tokens = shlex.split(line, comments=True)
-        if not tokens:
-            continue
-        variables: dict[str, str] = {}
-        for token in tokens[1:]:
-            if "=" in token:
-                key, value = token.split("=", 1)
-                variables[key] = value
-        targets.append(
-            LinuxTarget(
-                name=tokens[0],
-                host=variables.get("ansible_host", tokens[0]).strip(),
-            )
-        )
-    return targets
-
-
 def target_from_inventory(path: str | Path, host: str) -> LinuxTarget | None:
     needle = str(host).strip().lower()
     matches = [
@@ -289,9 +270,11 @@ def build_linux_probe(
     if selected_operation not in LINUX_OPERATIONS:
         raise ValueError(f"unsupported read-only Linux operation: {operation}")
     selected = str(selector).strip()
-    if selected_operation == "network" and selected:
+    if selected_operation in {"network", "link"} and selected:
         if not _INTERFACE_RE.fullmatch(selected):
             raise ValueError("network selector must be one exact interface")
+    elif selected_operation == "link" and not selected:
+        raise ValueError("link requires one exact interface")
     elif selected_operation == "storage" and selected:
         if not _DEVICE_RE.fullmatch(selected):
             raise ValueError("storage selector must be one exact block device")
@@ -313,6 +296,8 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
         'emit(){ p="$1"; printf \'@@NERDUSH_FILE:%s@@\\n\' "$p"; '
         f'if [ -r "$p" ]; then head -c {limit} "$p"; printf \'\\n\'; '
         f"else printf '{_UNAVAILABLE}\\n'; fi; }}; "
+        'run(){ n="$1"; shift; printf \'@@NERDUSH_COMMAND:%s@@\\n\' "$n"; '
+        f"\"$@\" 2>&1 | head -c {limit}; printf '\\n'; }}; "
     )
     constants: dict[str, tuple[str, ...]] = {
         "system": (
@@ -384,6 +369,86 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
             + 'tx_packets tx_errors tx_dropped; do emit "$d/statistics/$n"; done; '
             + "done;"
         )
+    if operation == "link":
+        interface = shlex.quote(selector)
+        return (
+            prefix
+            + f"run ip_link ip -details -statistics link show dev {interface}; "
+            + f"run ethtool ethtool {interface}; "
+            + f"run ethtool_stats ethtool -S {interface};"
+        )
+    commands: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+        "network_stack": (
+            ("addresses", ("ip", "-details", "address", "show")),
+            ("routes", ("ip", "route", "show", "table", "all")),
+            ("neighbors", ("ip", "neighbor", "show")),
+            ("bridge_links", ("bridge", "-details", "link", "show")),
+            ("bridge_vlans", ("bridge", "vlan", "show")),
+        ),
+        "sockets": (
+            ("socket_summary", ("ss", "-H", "-s")),
+            ("listening_sockets", ("ss", "-H", "-lntup")),
+        ),
+        "firewall": (
+            ("nft_ruleset", ("nft", "list", "ruleset")),
+            ("iptables", ("iptables-save",)),
+            ("ip6tables", ("ip6tables-save",)),
+        ),
+        "conntrack": (("conntrack_stats", ("conntrack", "-S")),),
+        "services": (
+            ("failed_units", ("systemctl", "--failed", "--no-pager", "--plain")),
+            (
+                "checkmk_units",
+                (
+                    "systemctl",
+                    "status",
+                    "check-mk-agent.socket",
+                    "check-mk-agent-async.service",
+                    "--no-pager",
+                    "--plain",
+                ),
+            ),
+        ),
+        "timers": (("timers", ("systemctl", "list-timers", "--all", "--no-pager")),),
+        "virtualization": (
+            ("virt", ("systemd-detect-virt",)),
+            ("bridge_links", ("bridge", "-details", "link", "show")),
+            ("bridge_vlans", ("bridge", "vlan", "show")),
+        ),
+        "lldp": (("lldp_neighbors", ("lldpcli", "show", "neighbors", "-f", "json")),),
+        "checkmk_agent": (
+            (
+                "checkmk_units",
+                (
+                    "systemctl",
+                    "status",
+                    "check-mk-agent.socket",
+                    "check-mk-agent-async.service",
+                    "--no-pager",
+                    "--plain",
+                ),
+            ),
+            ("checkmk_socket", ("ss", "-H", "-lnt", "sport", "=", ":6556")),
+        ),
+    }
+    if operation in commands:
+        script = prefix
+        if operation == "conntrack":
+            script += "emit /proc/sys/net/netfilter/nf_conntrack_count; emit /proc/sys/net/netfilter/nf_conntrack_max; "
+        if operation == "virtualization":
+            script += (
+                'c=0; for p in /proc/net/bonding/*; do [ -f "$p" ] || continue; '
+                'c=$((c + 1)); [ "$c" -le 32 ] || break; emit "$p"; done; '
+            )
+        for name, argv in commands[operation]:
+            script += (
+                "run "
+                + shlex.quote(name)
+                + " "
+                + " ".join(shlex.quote(value) for value in argv)
+                + "; "
+            )
+        return script
     root = shlex.quote(f"/sys/block/{selector}") if selector else "/sys/block/*"
     return (
         prefix
@@ -403,95 +468,14 @@ def execute_linux_probe(
     *,
     settings: TopologySettings,
 ) -> str:
-    """Execute one internally built read-only probe through ansible-runner."""
-    try:
-        import ansible_runner  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError("ansible-runner is not installed") from exc
-
-    configured_files = {
-        "ansible_config_path": settings.ansible_config_path,
-        "ansible_vault_vars_path": settings.ansible_vault_vars_path,
-        "ansible_vault_password_file": settings.ansible_vault_password_file,
-    }
-    for name, value in configured_files.items():
-        if value and not Path(value).is_file():
-            raise RuntimeError(f"configured {name} does not exist: {value}")
-
-    stdout = ""
-    failure = ""
-
-    def event_handler(event: dict[str, Any]) -> bool:
-        nonlocal stdout, failure
-        data = event.get("event_data", {})
-        if str(data.get("host", "")) != target.name:
-            return True
-        result = data.get("res", {})
-        if event.get("event") == "runner_on_ok" and isinstance(result, dict):
-            stdout = str(result.get("stdout") or "")
-        elif event.get("event") in {"runner_on_failed", "runner_on_unreachable"}:
-            failure = str(result.get("msg") or result.get("stderr") or "")[:500]
-        return True
-
-    with tempfile.TemporaryDirectory(prefix="nerdush-linux-proc-") as private_data_dir:
-        project_dir = Path(private_data_dir) / "project"
-        project_dir.mkdir(mode=0o700)
-        playbook_name = "linux_proc_readonly.yml"
-        playbook: list[dict[str, Any]] = [
-            {
-                "name": "Collect bounded read-only proc and sys diagnostics",
-                "hosts": target.name,
-                "gather_facts": False,
-                "tasks": [
-                    {
-                        "name": "Read allow-listed kernel files",
-                        "ansible.builtin.raw": probe.command,
-                        "changed_when": False,
-                        "check_mode": False,
-                        "become": False,
-                    }
-                ],
-            }
-        ]
-        if settings.ansible_vault_vars_path:
-            playbook[0]["vars_files"] = [settings.ansible_vault_vars_path]
-        (project_dir / playbook_name).write_text(
-            json.dumps(playbook, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        envvars = {
-            "ANSIBLE_NOCOLOR": "1",
-            "ANSIBLE_SSH_PASSWORD_MECHANISM": (settings.ansible_ssh_password_mechanism),
-        }
-        if settings.ansible_config_path:
-            envvars["ANSIBLE_CONFIG"] = settings.ansible_config_path
-        if settings.ansible_vault_password_file:
-            envvars["ANSIBLE_VAULT_PASSWORD_FILE"] = (
-                settings.ansible_vault_password_file
-            )
-        cmdline = "--forks 1"
-        if settings.ansible_ssh_common_args.strip():
-            cmdline += " --ssh-common-args " + shlex.quote(
-                settings.ansible_ssh_common_args
-            )
-        result = ansible_runner.run(
-            private_data_dir=private_data_dir,
-            project_dir=str(project_dir),
-            inventory=settings.runtime_inventory_path,
-            playbook=playbook_name,
-            cmdline=cmdline,
-            quiet=True,
-            json_mode=True,
-            suppress_ansible_output=True,
-            event_handler=event_handler,
-            envvars=envvars,
-            timeout=math.ceil(settings.linux_proc_tool_timeout_seconds),
-        )
-    if result.status != "successful" or result.rc != 0 or failure:
-        raise RuntimeError(failure or f"ansible-runner exited {result.rc}")
-    if not stdout:
+    """Execute one internally built fixed probe through direct OpenSSH."""
+    result = execute_ssh_command(target, probe.command, settings=settings)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "OpenSSH failed").strip()[:500]
+        raise RuntimeError(detail)
+    if not result.stdout:
         raise RuntimeError("Linux probe returned no data")
-    return stdout
+    return result.stdout
 
 
 def parse_probe_output(stdout: str) -> dict[str, str | None]:
@@ -507,9 +491,12 @@ def parse_probe_output(stdout: str) -> dict[str, str | None]:
 
     for line in str(stdout).replace("\r\n", "\n").split("\n"):
         marker = _FILE_MARKER_RE.fullmatch(line.strip())
-        if marker:
+        command_marker = _COMMAND_MARKER_RE.fullmatch(line.strip())
+        if marker or command_marker:
             flush()
-            current = marker.group(1)
+            current = (
+                marker.group(1) if marker else f"command:{command_marker.group(1)}"
+            )
             content = []
         elif current:
             content.append(line)
@@ -623,7 +610,7 @@ def normalise_probe_data(
             "devices": devices,
             "mounts": _parse_mounts(available.get("/proc/mounts")),
         }
-    else:
+    elif operation == "cgroups":
         data = {
             "membership": {
                 path: _lines(value, 128)
@@ -635,6 +622,15 @@ def normalise_probe_data(
                 for path, value in available.items()
                 if path.startswith("/sys/fs/cgroup/")
             },
+        }
+    else:
+        data = {
+            "sections": {
+                path.removeprefix("command:"): _lines(value, 512)
+                if path.startswith("command:")
+                else _lines(value, 256)
+                for path, value in available.items()
+            }
         }
     if missing:
         data["unavailable"] = missing
