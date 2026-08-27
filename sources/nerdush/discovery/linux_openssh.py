@@ -1,0 +1,380 @@
+from __future__ import annotations
+
+import configparser
+import json
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from nerdush.config import TopologySettings
+
+_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}$")
+
+
+@dataclass(frozen=True)
+class LinuxTarget:
+    name: str
+    host: str
+    user: str = ""
+    port: int = 22
+    private_key_file: str = ""
+    password: str = ""
+    ssh_common_args: str = ""
+
+
+@dataclass(frozen=True)
+class SSHCommandResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    truncated: bool = False
+
+
+def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
+    """Read exact connection candidates only from the generated linux group."""
+    targets: list[LinuxTarget] = []
+    in_group = False
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_group = line[1:-1].strip() == "linux"
+            continue
+        if not in_group:
+            continue
+        tokens = shlex.split(line, comments=True)
+        if not tokens:
+            continue
+        variables = _tokens_to_variables(tokens[1:])
+        targets.append(
+            LinuxTarget(
+                name=tokens[0],
+                host=variables.get("ansible_host", tokens[0]).strip(),
+                user=variables.get("ansible_user", "").strip(),
+                port=_port(variables.get("ansible_port", "22")),
+                private_key_file=variables.get("ansible_private_key_file", "").strip(),
+                ssh_common_args=variables.get("ansible_ssh_common_args", "").strip(),
+            )
+        )
+    return targets
+
+
+def resolve_linux_target(
+    path: str | Path,
+    host: str,
+    *,
+    settings: TopologySettings,
+) -> LinuxTarget | None:
+    """Resolve one exact Linux host and its existing Ansible connection policy."""
+    needle = str(host).strip().lower()
+    matches = [
+        target
+        for target in inventory_linux_targets(path)
+        if needle in {target.name.lower(), target.host.lower()}
+    ]
+    if len(matches) != 1:
+        return None
+    inventory_target = matches[0]
+    resolved = _resolved_inventory_variables(inventory_target.name, settings)
+    defaults = _ansible_config_defaults(settings.ansible_config_path)
+
+    user = str(
+        resolved.get("ansible_user")
+        or resolved.get("ansible_ssh_user")
+        or inventory_target.user
+        or defaults.get("remote_user")
+        or settings.linux_ssh_default_user
+    ).strip()
+    key_file = str(
+        resolved.get("ansible_private_key_file")
+        or inventory_target.private_key_file
+        or defaults.get("private_key_file")
+        or ""
+    ).strip()
+    password = str(
+        resolved.get("ansible_password") or resolved.get("ansible_ssh_pass") or ""
+    )
+    common_args = " ".join(
+        item
+        for item in (
+            settings.linux_ssh_common_args.strip(),
+            inventory_target.ssh_common_args,
+            str(resolved.get("ansible_ssh_common_args") or "").strip(),
+        )
+        if item
+    )
+    target = LinuxTarget(
+        name=inventory_target.name,
+        host=str(resolved.get("ansible_host") or inventory_target.host).strip(),
+        user=user,
+        port=_port(resolved.get("ansible_port") or inventory_target.port),
+        private_key_file=key_file,
+        password=password,
+        ssh_common_args=common_args,
+    )
+    _validate_target(target)
+    return target
+
+
+def execute_ssh_command(
+    target: LinuxTarget,
+    command: str,
+    *,
+    settings: TopologySettings,
+    timeout_seconds: float | None = None,
+    max_output_bytes: int | None = None,
+) -> SSHCommandResult:
+    """Execute one caller-built fixed command through the system OpenSSH binary."""
+    _validate_target(target)
+    selected_timeout = float(
+        timeout_seconds or settings.linux_proc_tool_timeout_seconds
+    )
+    selected_limit = int(max_output_bytes or settings.linux_ssh_max_output_bytes)
+    ssh_command = _ssh_command(target, settings=settings)
+    ssh_command.extend([f"{target.user}@{target.host}", command])
+
+    environment = os.environ.copy()
+    environment["LC_ALL"] = "C"
+    try:
+        if target.password:
+            with tempfile.TemporaryDirectory(
+                prefix="nerdush-ssh-askpass-"
+            ) as private_dir:
+                _configure_askpass(Path(private_dir), target.password, environment)
+                completed = _run_ssh(
+                    ssh_command,
+                    environment=environment,
+                    timeout_seconds=selected_timeout,
+                )
+        else:
+            completed = _run_ssh(
+                ssh_command,
+                environment=environment,
+                timeout_seconds=selected_timeout,
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"OpenSSH Linux diagnostic timed out after {selected_timeout:g}s"
+        ) from exc
+
+    stdout, stdout_truncated = _bounded_text(completed.stdout, selected_limit)
+    stderr, stderr_truncated = _bounded_text(
+        completed.stderr, min(selected_limit, 8192)
+    )
+    return SSHCommandResult(
+        returncode=int(completed.returncode),
+        stdout=stdout,
+        stderr=stderr,
+        truncated=stdout_truncated or stderr_truncated,
+    )
+
+
+def execute_local_command(
+    command: str,
+    *,
+    timeout_seconds: float,
+    max_output_bytes: int,
+) -> SSHCommandResult:
+    """Execute one internally constructed bounded probe in the Nerdush container."""
+    try:
+        completed = subprocess.run(
+            ["/bin/sh", "-c", command],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=float(timeout_seconds),
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"local network probe timed out after {timeout_seconds:g}s"
+        ) from exc
+    stdout, stdout_truncated = _bounded_text(completed.stdout, max_output_bytes)
+    stderr, stderr_truncated = _bounded_text(
+        completed.stderr, min(max_output_bytes, 8192)
+    )
+    return SSHCommandResult(
+        returncode=int(completed.returncode),
+        stdout=stdout,
+        stderr=stderr,
+        truncated=stdout_truncated or stderr_truncated,
+    )
+
+
+def _resolved_inventory_variables(
+    host: str, settings: TopologySettings
+) -> dict[str, Any]:
+    command = [
+        settings.ansible_inventory_binary,
+        "-i",
+        settings.runtime_inventory_path,
+        "--host",
+        host,
+    ]
+    if settings.ansible_vault_vars_path:
+        command.extend(["--extra-vars", f"@{settings.ansible_vault_vars_path}"])
+    if settings.ansible_vault_password_file:
+        command.extend(["--vault-password-file", settings.ansible_vault_password_file])
+    environment = os.environ.copy()
+    environment["ANSIBLE_NOCOLOR"] = "1"
+    if settings.ansible_config_path:
+        environment["ANSIBLE_CONFIG"] = settings.ansible_config_path
+    try:
+        completed = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=float(settings.linux_inventory_resolve_timeout_seconds),
+            env=environment,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if completed.returncode != 0:
+        return {}
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _ansible_config_defaults(path: str | None) -> dict[str, str]:
+    if not path or not Path(path).is_file():
+        return {}
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(path, encoding="utf-8")
+    except (configparser.Error, OSError):
+        return {}
+    if not parser.has_section("defaults"):
+        return {}
+    return {
+        key: parser.get("defaults", key, fallback="").strip()
+        for key in ("remote_user", "private_key_file")
+    }
+
+
+def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str]:
+    command = [
+        settings.linux_ssh_binary,
+        "-T",
+        "-o",
+        f"ConnectTimeout={max(1, int(settings.linux_ssh_connect_timeout_seconds))}",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=1",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+    ]
+    if target.password:
+        command.extend(
+            [
+                "-o",
+                "BatchMode=no",
+                "-o",
+                "PreferredAuthentications=publickey,keyboard-interactive,password",
+            ]
+        )
+    else:
+        command.extend(
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "PreferredAuthentications=publickey",
+            ]
+        )
+    if target.private_key_file:
+        command.extend(["-o", "IdentitiesOnly=yes", "-i", target.private_key_file])
+    command.extend(["-p", str(target.port)])
+    if target.ssh_common_args:
+        command.extend(shlex.split(target.ssh_common_args))
+    return command
+
+
+def _run_ssh(
+    command: list[str], *, environment: dict[str, str], timeout_seconds: float
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=float(timeout_seconds),
+        env=environment,
+    )
+
+
+def _configure_askpass(
+    directory: Path, password: str, environment: dict[str, str]
+) -> None:
+    password_file = directory / "password"
+    helper = directory / "askpass"
+    password_file.write_text(password, encoding="utf-8")
+    helper.write_text(
+        '#!/bin/sh\nexec /bin/cat "$NERDUSH_SSH_PASSWORD_FILE"\n',
+        encoding="utf-8",
+    )
+    password_file.chmod(0o600)
+    helper.chmod(0o700)
+    environment.update(
+        {
+            "DISPLAY": "nerdush-askpass",
+            "SSH_ASKPASS": str(helper),
+            "SSH_ASKPASS_REQUIRE": "force",
+            "NERDUSH_SSH_PASSWORD_FILE": str(password_file),
+        }
+    )
+
+
+def _tokens_to_variables(tokens: list[str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for token in tokens:
+        if "=" in token:
+            key, value = token.split("=", 1)
+            result[key] = value
+    return result
+
+
+def _port(value: Any) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return 22
+    return port if 1 <= port <= 65_535 else 22
+
+
+def _validate_target(target: LinuxTarget) -> None:
+    if not _USER_RE.fullmatch(target.user):
+        raise ValueError(f"invalid SSH user for Linux host {target.name}")
+    if not _HOST_RE.fullmatch(target.host) or target.host.startswith("-"):
+        raise ValueError(f"invalid SSH address for Linux host {target.name}")
+    if target.private_key_file and not Path(target.private_key_file).is_file():
+        raise RuntimeError(
+            f"configured private key does not exist: {target.private_key_file}"
+        )
+
+
+def _bounded_text(value: str, max_bytes: int) -> tuple[str, bool]:
+    encoded = str(value or "").encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return encoded.decode("utf-8", errors="replace"), False
+    return encoded[:max_bytes].decode("utf-8", errors="replace"), True
