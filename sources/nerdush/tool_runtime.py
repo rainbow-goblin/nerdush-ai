@@ -285,6 +285,9 @@ _SAFE_LOG_ARGUMENTS = {
     "group",
     "group_kind",
     "profile",
+    "operation",
+    "selector",
+    "table",
 }
 
 

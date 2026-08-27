@@ -127,6 +127,37 @@ def test_agent_exposes_cached_read_only_junos_tools() -> None:
     )
 
 
+def test_junos_operational_failure_does_not_abort_agent_tool_loop() -> None:
+    netconf = SimpleNamespace(query=AsyncMock(side_effect=RuntimeError("device failed")))
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        juniper_netconf=netconf,
+    )
+    diagnostic = next(item for item in tools if item.name == "get_junos_diagnostics")
+
+    payload = asyncio.run(
+        diagnostic.ainvoke(
+            {
+                "host": "qfx01",
+                "diagnostic": "environment",
+                "selector": "",
+                "table": "inet.0",
+            }
+        )
+    )
+    result = json.loads(payload)
+
+    assert result == {
+        "error": "tool_execution_failed",
+        "tool": "get_junos_diagnostics",
+        "error_type": "RuntimeError",
+        "retryable": False,
+    }
+
+
 def test_agent_exposes_cached_read_only_linux_tools() -> None:
     linux_proc = SimpleNamespace(
         query=AsyncMock(

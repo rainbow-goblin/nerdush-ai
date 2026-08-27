@@ -236,7 +236,7 @@ async def _execute_tool(
 
     try:
         result = await operation()
-    except Exception:
+    except Exception as exc:
         if settings.enabled:
             logger.exception(
                 "TOOL_ERROR %s",
@@ -251,7 +251,15 @@ async def _execute_tool(
                     }
                 ),
             )
-        raise
+        # Tool failures are evidence failures, not model failures. Returning a
+        # bounded envelope keeps the current agent turn alive and prevents each
+        # fallback model from repeating the same failing operation.
+        result = {
+            "error": "tool_execution_failed",
+            "tool": name,
+            "error_type": type(exc).__name__,
+            "retryable": False,
+        }
 
     serialized = serialize_tool_result(result, mode=result_encoding)
     payload = serialized.payload

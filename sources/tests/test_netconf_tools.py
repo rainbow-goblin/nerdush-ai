@@ -58,8 +58,29 @@ class FakeRedis:
 
 def test_diagnostic_requests_are_read_only_and_bounded():
     route = build_diagnostic_request("route", selector="192.0.2.1/32", table="inet.0")
-    assert "<get-route-information>" in route.body
-    assert "192.0.2.1/32" in route.body
+    assert route.body == (
+        "<get-route-information><destination>192.0.2.1/32</destination>"
+        "</get-route-information>"
+    )
+    non_default_route = build_diagnostic_request(
+        "route", selector="2001:db8::1/128", table="inet6.0"
+    )
+    assert "<table>inet6.0</table>" in non_default_route.body
+    assert "<detail/>" not in non_default_route.body
+    assert (
+        build_diagnostic_request("storage").body
+        == "<get-system-storage/>"
+    )
+    assert build_diagnostic_request(
+        "interface_optics", selector="xe-0/0/1"
+    ).body == (
+        "<get-interface-optics-diagnostics-information>"
+        "<interface-name>xe-0/0/1</interface-name>"
+        "</get-interface-optics-diagnostics-information>"
+    )
+    assert "<brief/>" not in build_diagnostic_request(
+        "mac_table", selector="00:11:22:33:44:55"
+    ).body
     config = build_diagnostic_request("config", selector="interfaces")
     assert 'database="committed"' in config.body
     assert "<interfaces/>" in config.body
@@ -118,6 +139,63 @@ def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
         assert json.dumps(second["data"])
 
     asyncio.run(run())
+
+
+def test_rpc_error_is_returned_as_structured_uncached_evidence():
+    async def run():
+        settings = TopologySettings(
+            runtime_inventory_path="/tmp/ansible-hosts",
+            juniper_netconf_tool_min_interval_seconds=0.5,
+        )
+        redis = FakeRedis()
+        service = JuniperNetconfService(redis, settings)
+        target = NetconfTarget(
+            "qfx01", "192.0.2.10", "nerdush-netconf", 830, "/keys/id_rsa"
+        )
+        reply = ET.fromstring(
+            '<rpc-reply message-id="nerdush-tool-storage">'
+            "<rpc-error><error-type>protocol</error-type>"
+            "<error-tag>unknown-element</error-tag>"
+            "<error-severity>error</error-severity>"
+            "<error-message>syntax error</error-message>"
+            "<error-info><bad-element>bad-rpc</bad-element></error-info>"
+            "</rpc-error></rpc-reply>"
+        )
+        with (
+            patch(
+                "nerdush.discovery.netconf_tools.target_from_inventory",
+                return_value=target,
+            ),
+            patch(
+                "nerdush.discovery.netconf_tools.execute_netconf_requests",
+                return_value={"nerdush-tool-storage": reply},
+            ),
+        ):
+            result = await service.query("qfx01", "storage")
+
+        assert result["error"] == "netconf_rpc_error"
+        assert result["operation"] == "storage"
+        assert result["rpc_error"] == {
+            "type": "protocol",
+            "tag": "unknown-element",
+            "severity": "error",
+            "message": "syntax error",
+            "info": {"bad-element": "bad-rpc"},
+        }
+        assert result["retryable"] is False
+        assert not any(":cache:" in key for key in redis.values)
+
+    asyncio.run(run())
+
+
+def test_invalid_selector_is_a_structured_error():
+    settings = TopologySettings(runtime_inventory_path="/tmp/ansible-hosts")
+    service = JuniperNetconfService(FakeRedis(), settings)
+    result = asyncio.run(service.query("qfx01", "route", selector=""))
+
+    assert result["error"] == "invalid_netconf_query"
+    assert result["operation"] == "route"
+    assert result["retryable"] is False
 
 
 def test_singleflight_coalesces_concurrent_identical_queries():

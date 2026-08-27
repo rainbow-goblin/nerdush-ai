@@ -1,11 +1,16 @@
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from nerdush.discovery.netconf_openssh import (
+    NetconfRpcError,
     NetconfTarget,
     collect_juniper_facts,
     inventory_netconf_targets,
+    xml_reply_data,
 )
 
 
@@ -114,3 +119,28 @@ def test_collect_juniper_facts_uses_openssh_and_parses_bounded_facts():
     assert facts["ansible_net_neighbors"][0]["remote_system"] == "qfx02"
     assert facts["ansible_net_uptime"]["uptime"] == "26 days"
     assert "ansible_net_discovery_warnings" not in facts
+
+
+def test_xml_reply_data_preserves_rpc_error_diagnostics():
+    reply = ET.fromstring(
+        '<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">'
+        "<rpc-error><error-type>protocol</error-type>"
+        "<error-tag>unknown-element</error-tag>"
+        "<error-severity>error</error-severity>"
+        "<error-path>/rpc/get-system-storage</error-path>"
+        "<error-message>syntax error</error-message>"
+        "<error-info><bad-element>get-system-storage</bad-element></error-info>"
+        "</rpc-error></rpc-reply>"
+    )
+
+    with pytest.raises(NetconfRpcError) as raised:
+        xml_reply_data(reply)
+
+    assert raised.value.details == {
+        "type": "protocol",
+        "tag": "unknown-element",
+        "severity": "error",
+        "path": "/rpc/get-system-storage",
+        "message": "syntax error",
+        "info": {"bad-element": "get-system-storage"},
+    }

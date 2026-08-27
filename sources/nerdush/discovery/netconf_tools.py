@@ -14,6 +14,7 @@ from typing import Any
 from nerdush.config import TopologySettings
 
 from .netconf_openssh import (
+    NetconfRpcError,
     NetconfRequest,
     execute_netconf_requests,
     target_from_inventory,
@@ -97,11 +98,20 @@ class JuniperNetconfService:
         force_refresh: bool = False,
     ) -> dict[str, Any]:
         selected_operation = str(operation).strip().lower()
-        request = build_diagnostic_request(
-            selected_operation,
-            selector=selector,
-            table=table,
-        )
+        try:
+            request = build_diagnostic_request(
+                selected_operation,
+                selector=selector,
+                table=table,
+            )
+        except ValueError as exc:
+            return {
+                "error": "invalid_netconf_query",
+                "host": host,
+                "operation": selected_operation,
+                "detail": str(exc)[:300],
+                "retryable": False,
+            }
         try:
             target = await asyncio.to_thread(
                 target_from_inventory,
@@ -186,19 +196,42 @@ class JuniperNetconfService:
                     "force_refresh_bypasses_rate_limit": False,
                 }
             session_attempted = True
-            async with self._semaphore:
-                replies = await asyncio.to_thread(
-                    execute_netconf_requests,
-                    target,
-                    (request,),
-                    ssh_binary=self.settings.juniper_netconf_ssh_binary,
-                    ssh_common_args=self.settings.juniper_netconf_ssh_common_args,
-                    timeout_seconds=self.settings.juniper_netconf_timeout_seconds,
-                )
-            reply = replies.get(request.message_id)
-            if reply is None:
-                raise RuntimeError(f"{request.message_id} reply was not received")
-            data = _redact(xml_reply_data(reply))
+            try:
+                async with self._semaphore:
+                    replies = await asyncio.to_thread(
+                        execute_netconf_requests,
+                        target,
+                        (request,),
+                        ssh_binary=self.settings.juniper_netconf_ssh_binary,
+                        ssh_common_args=self.settings.juniper_netconf_ssh_common_args,
+                        timeout_seconds=self.settings.juniper_netconf_timeout_seconds,
+                    )
+                reply = replies.get(request.message_id)
+                if reply is None:
+                    raise RuntimeError(f"{request.message_id} reply was not received")
+                data = _redact(xml_reply_data(reply))
+            except NetconfRpcError as exc:
+                return {
+                    "error": "netconf_rpc_error",
+                    "host": target.name,
+                    "address": target.host,
+                    "operation": selected_operation,
+                    "rpc": request.body.split(">", 1)[0].lstrip("<"),
+                    "selector": selector or None,
+                    "rpc_error": _redact(exc.details),
+                    "retryable": False,
+                }
+            except (OSError, RuntimeError) as exc:
+                return {
+                    "error": "netconf_transport_error",
+                    "host": target.name,
+                    "address": target.host,
+                    "operation": selected_operation,
+                    "rpc": request.body.split(">", 1)[0].lstrip("<"),
+                    "selector": selector or None,
+                    "detail": str(exc)[:300],
+                    "retryable": True,
+                }
             data = _bound_data(
                 data,
                 max_chars=self.settings.juniper_netconf_tool_max_result_chars,
@@ -348,11 +381,15 @@ def build_diagnostic_request(
             ipaddress.ip_network(_required_selector(selected, operation), strict=False)
         )
         selected_table = _validated_table(table)
-        body = (
-            "<get-route-information><detail/>"
-            f"<destination>{destination}</destination>"
+        table_filter = (
             f"<table>{_xml_text(selected_table)}</table>"
-            "</get-route-information>"
+            if selected_table != "inet.0"
+            else ""
+        )
+        body = (
+            "<get-route-information>"
+            f"<destination>{destination}</destination>"
+            f"{table_filter}</get-route-information>"
         )
     elif operation == "arp":
         address = str(ipaddress.ip_address(_required_selector(selected, operation)))
@@ -366,7 +403,7 @@ def build_diagnostic_request(
         if not _MAC_RE.fullmatch(mac):
             raise ValueError("mac_table selector must be one exact MAC address")
         body = (
-            "<get-ethernet-switching-table-information><brief/>"
+            "<get-ethernet-switching-table-information>"
             f"<mac-address>{_xml_text(mac.lower())}</mac-address>"
             "</get-ethernet-switching-table-information>"
         )

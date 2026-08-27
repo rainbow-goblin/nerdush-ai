@@ -44,6 +44,15 @@ class NetconfRequest:
     body: str
 
 
+class NetconfRpcError(RuntimeError):
+    """A device returned a standards-based ``rpc-error`` reply."""
+
+    def __init__(self, details: dict[str, Any]) -> None:
+        self.details = details
+        message = str(details.get("message") or details.get("tag") or "unknown error")
+        super().__init__(f"NETCONF RPC error: {message}")
+
+
 DISCOVERY_REQUESTS = (
     NetconfRequest("nerdush-system-information", "<get-system-information/>"),
     NetconfRequest("nerdush-chassis-inventory", "<get-chassis-inventory/>"),
@@ -270,9 +279,9 @@ def collect_inventory_juniper_facts(
 
 def xml_reply_data(reply: ET.Element) -> Any:
     """Convert the payload of an RPC reply to JSON-compatible bounded data."""
-    error = _rpc_error(reply)
-    if error:
-        raise RuntimeError(f"NETCONF RPC error: {error}")
+    error = _rpc_error_details(reply)
+    if error is not None:
+        raise NetconfRpcError(error)
     children = [child for child in reply if _root_name(child) != "rpc-error"]
     if not children:
         return {}
@@ -494,7 +503,34 @@ def _element_data(element: ET.Element, *, depth: int) -> Any:
 
 
 def _rpc_error(reply: ET.Element) -> str | None:
-    return _first_text(reply, "error-message")
+    details = _rpc_error_details(reply)
+    if details is None:
+        return None
+    return str(details.get("message") or details.get("tag") or "unknown error")
+
+
+def _rpc_error_details(reply: ET.Element) -> dict[str, Any] | None:
+    error = next(_elements(reply, "rpc-error"), None)
+    if error is None:
+        return None
+    details: dict[str, Any] = {}
+    for xml_name, result_name in (
+        ("error-type", "type"),
+        ("error-tag", "tag"),
+        ("error-severity", "severity"),
+        ("error-path", "path"),
+        ("error-message", "message"),
+    ):
+        value = _direct_text(error, xml_name)
+        if value:
+            details[result_name] = value[:500]
+    info = next(
+        (child for child in error if _root_name(child) == "error-info"),
+        None,
+    )
+    if info is not None:
+        details["info"] = _element_data(info, depth=0)
+    return details or {"message": "unspecified NETCONF RPC error"}
 
 
 def _root_name(element: ET.Element) -> str:

@@ -66,12 +66,18 @@ def test_loggable_arguments_keep_operational_values_but_redact_freeform_content(
     args = {
         "host": "gpu-dm3",
         "limit": 50,
+        "operation": "route",
+        "selector": "192.0.2.1/32",
+        "table": "inet.0",
         "query": "sensitive free-form text",
         "evidence": "large evidence payload",
     }
     logged = loggable_arguments(args, content_enabled=False)
     assert logged["host"] == "gpu-dm3"
     assert logged["limit"] == 50
+    assert logged["operation"] == "route"
+    assert logged["selector"] == "192.0.2.1/32"
+    assert logged["table"] == "inet.0"
     assert logged["query"] == "<redacted>"
     assert logged["evidence"] == "<redacted>"
 
