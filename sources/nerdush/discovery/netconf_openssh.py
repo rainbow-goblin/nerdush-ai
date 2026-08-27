@@ -266,7 +266,7 @@ def collect_inventory_juniper_facts(
             target = futures[future]
             try:
                 facts[target.name] = future.result()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate one failed target
                 failures.append(
                     {
                         "host": target.name,
