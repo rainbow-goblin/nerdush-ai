@@ -10,16 +10,6 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
-from nerdush.checkmk import TopologyService
-from nerdush.config import (
-    DelegationSettings,
-    ToolCacheSettings,
-    ToolLoggingSettings,
-    ToolResultEncoding,
-)
-from nerdush.memory import IncidentMemory
-from nerdush.models import ModelRegistry
-from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
     argument_fingerprint,
@@ -35,6 +25,18 @@ from nerdush.tool_runtime import (
     remember_entry,
 )
 from nerdush.tool_serialization import serialize_tool_result
+
+from nerdush.checkmk import TopologyService
+from nerdush.config import (
+    DelegationSettings,
+    ToolCacheSettings,
+    ToolLoggingSettings,
+    ToolResultEncoding,
+)
+from nerdush.discovery.netconf_tools import JuniperNetconfService
+from nerdush.memory import IncidentMemory
+from nerdush.models import ModelRegistry
+from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository
 
 from .delegation import (
@@ -319,6 +321,7 @@ def build_agent_tools(
     enable_model_consultation: bool,
     network_discovery: NetworkDiscoveryService | None = None,
     topology_repository: TopologyRepository | None = None,
+    juniper_netconf: JuniperNetconfService | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -619,7 +622,9 @@ def build_agent_tools(
             return await _execute_tool(
                 "search_topology_assets",
                 arguments,
-                lambda: topology_repository.search(query, node_types=types, limit=bounded),
+                lambda: topology_repository.search(
+                    query, node_types=types, limit=bounded
+                ),
                 tool_logging,
                 tool_result_encoding,
             )
@@ -638,7 +643,9 @@ def build_agent_tools(
                 node = await topology_repository.resolve_asset(asset)
                 if not node:
                     return {"error": "asset_not_found_or_ambiguous", "query": asset}
-                allowed = [item.strip() for item in relations.split(",") if item.strip()]
+                allowed = [
+                    item.strip() for item in relations.split(",") if item.strip()
+                ]
                 return await topology_repository.get_subgraph(
                     str(node["id"]), depth=bounded_depth, relations=allowed
                 )
@@ -697,6 +704,163 @@ def build_agent_tools(
                 tool_result_encoding,
             )
 
+    if juniper_netconf is not None:
+
+        @tool
+        async def get_junos_system(host: str, force_refresh: bool = False) -> str:
+            """Get read-only live Junos system identity/version information for one exact generated-inventory host. Results are Redis-cached across requests. force_refresh bypasses data cache but never the per-device safety cooldown."""
+            arguments = {"host": host, "operation": "system"}
+            return await _execute_tool(
+                "get_junos_system",
+                arguments,
+                lambda: juniper_netconf.query(
+                    host, "system", force_refresh=force_refresh
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_junos_chassis(host: str, force_refresh: bool = False) -> str:
+            """Get read-only Junos chassis hardware inventory, including installed components and serial numbers. Uses a long-lived Redis cache; force_refresh cannot bypass the device cooldown."""
+            arguments = {"host": host, "operation": "chassis"}
+            return await _execute_tool(
+                "get_junos_chassis",
+                arguments,
+                lambda: juniper_netconf.query(
+                    host, "chassis", force_refresh=force_refresh
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_junos_interfaces(
+            host: str,
+            interface: str = "",
+            detail: bool = False,
+            force_refresh: bool = False,
+        ) -> str:
+            """Get read-only Junos interface state. Empty interface returns a bounded terse overview. detail=true requires one exact interface and returns its detailed state. Results are cached and rate-limited per device."""
+            if detail and not interface.strip():
+                return _json({"error": "detail_requires_exact_interface", "host": host})
+            operation = "interface_detail" if detail else "interfaces"
+            arguments = {
+                "host": host,
+                "operation": operation,
+                "selector": interface,
+            }
+            return await _execute_tool(
+                "get_junos_interfaces",
+                arguments,
+                lambda: juniper_netconf.query(
+                    host,
+                    operation,
+                    selector=interface,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_junos_diagnostics(
+            host: str,
+            diagnostic: Literal[
+                "alarms",
+                "environment",
+                "routing_engine",
+                "storage",
+                "interface_optics",
+                "lldp",
+                "lacp",
+                "bgp_summary",
+                "bgp_neighbor",
+                "ospf_neighbors",
+                "isis_adjacencies",
+                "route",
+                "route_summary",
+                "arp",
+                "mac_table",
+                "vlans",
+            ],
+            selector: str = "",
+            table: str = "inet.0",
+            force_refresh: bool = False,
+        ) -> str:
+            """Run one allow-listed read-only Junos diagnostic. Health operations cover alarms, chassis environment, routing-engine load/memory and storage. Protocol operations cover LLDP, LACP, BGP, OSPF, IS-IS, route summary and VLANs. selector is an exact interface for optics/LACP/optional LLDP, neighbor IP for BGP, destination prefix for route, IP for ARP, or exact MAC for mac_table. Large unfiltered route, ARP and MAC tables are prohibited. Redis cache, single-flight and per-device cooldown always apply."""
+            arguments = {
+                "host": host,
+                "operation": diagnostic,
+                "selector": selector,
+                "table": table,
+            }
+            return await _execute_tool(
+                "get_junos_diagnostics",
+                arguments,
+                lambda: juniper_netconf.query(
+                    host,
+                    diagnostic,
+                    selector=selector,
+                    table=table,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_junos_committed_config(
+            host: str,
+            hierarchy: Literal[
+                "chassis",
+                "ethernet-switching-options",
+                "interfaces",
+                "policy-options",
+                "protocols",
+                "routing-instances",
+                "routing-options",
+                "snmp",
+                "switch-options",
+                "system",
+                "vlans",
+            ],
+            force_refresh: bool = False,
+        ) -> str:
+            """Get one allow-listed hierarchy from the committed Junos configuration in display-set form. Candidate configuration and write operations are inaccessible. Credentials, communities and key material are redacted before caching or model exposure."""
+            arguments = {
+                "host": host,
+                "operation": "config",
+                "selector": hierarchy,
+            }
+            return await _execute_tool(
+                "get_junos_committed_config",
+                arguments,
+                lambda: juniper_netconf.query(
+                    host,
+                    "config",
+                    selector=hierarchy,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
     result = [
         get_monitoring_summary,
         get_critical_services,
@@ -721,6 +885,16 @@ def build_agent_tools(
                 get_topology_blast_radius,
                 get_unaccounted_hosts,
                 get_topology_changes,
+            ]
+        )
+    if juniper_netconf is not None:
+        result.extend(
+            [
+                get_junos_system,
+                get_junos_chassis,
+                get_junos_interfaces,
+                get_junos_diagnostics,
+                get_junos_committed_config,
             ]
         )
 
@@ -808,11 +982,7 @@ def build_agent_tools(
                     ) -> bool:
                         required_host = str(required_arguments.get("host", "")).strip()
                         state = current_tool_state()
-                        entries = (
-                            state.entries.values()
-                            if state is not None
-                            else ()
-                        )
+                        entries = state.entries.values() if state is not None else ()
                         return any(
                             entry.name == name
                             and entry.visible_to_model
