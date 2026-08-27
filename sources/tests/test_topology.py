@@ -172,6 +172,14 @@ def test_reachability_parent_is_not_causal():
     assert parent["attributes"]["causal_evidence"] is False
 
 
+def test_checkmk_service_catalog_is_not_duplicated_in_structural_graph():
+    graph = build_canonical_graph(checkmk=_checkmk())
+
+    assert not any(node["type"] == "service" for node in graph["nodes"])
+    assert not any(edge["relation"] == "runs_on" for edge in graph["edges"])
+    assert graph["summary"]["services"] == 0
+
+
 def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
     checkmk = {
         "hosts": [
@@ -228,6 +236,19 @@ def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
     assert (
         qfx["attributes"]["facts"]["chassis_inventory"][0]["serial_number"] == "AB123"
     )
+    assert "interfaces" not in qfx["attributes"]["facts"]
+    assert "lldp_neighbors" not in qfx["attributes"]["facts"]
+    assert qfx["attributes"]["inventory_counts"] == {
+        "interfaces": 1,
+        "lldp_neighbors": 1,
+        "chassis_components": 1,
+    }
+    summary = compact_host_node(qfx)
+    assert summary["inventory_counts"] == {
+        "interfaces": 1,
+        "lldp_neighbors": 1,
+        "chassis_components": 1,
+    }
     interface = next(node for node in graph["nodes"] if node["type"] == "interface")
     assert interface["sources"] == ["openssh_netconf"]
     assert interface["attributes"]["addresses"][0]["prefix_length"] == 31
@@ -714,17 +735,44 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
 class _MemoryRedis:
     def __init__(self):
         self.values: dict[str, str] = {}
+        self.lists: dict[str, list[str]] = {}
+        self.expirations: dict[str, int | None] = {}
 
-    async def set(self, key, value, **_kwargs):
+    async def set(self, key, value, **kwargs):
         self.values[str(key)] = str(value)
+        self.expirations[str(key)] = kwargs.get("ex")
         return True
 
     async def get(self, key):
         return self.values.get(str(key))
 
     async def delete(self, *keys):
+        removed = 0
         for key in keys:
-            self.values.pop(str(key), None)
+            selected = str(key)
+            if selected in self.values:
+                removed += 1
+                self.values.pop(selected)
+            self.lists.pop(selected, None)
+            self.expirations.pop(selected, None)
+        return removed
+
+    async def lrange(self, key, start, end):
+        values = self.lists.get(str(key), [])
+        return values[start:] if end == -1 else values[start : end + 1]
+
+    async def ttl(self, key):
+        selected = str(key)
+        if selected not in self.values:
+            return -2
+        return self.expirations.get(selected) or -1
+
+    async def expire(self, key, seconds):
+        selected = str(key)
+        if selected not in self.values:
+            return False
+        self.expirations[selected] = int(seconds)
+        return True
 
     async def scan_iter(self, match):
         import fnmatch
@@ -732,6 +780,79 @@ class _MemoryRedis:
         for key in tuple(self.values):
             if fnmatch.fnmatch(key, match):
                 yield key
+
+
+def test_cleanup_unretained_generations_deletes_complete_orphaned_namespaces():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        prefix = "nerdush:topology:v1"
+        redis.values[f"{prefix}:current"] = "current-gen"
+        redis.lists[f"{prefix}:generations"] = ["current-gen", "previous-gen"]
+        for generation in ("current-gen", "previous-gen", "stale-gen"):
+            redis.values[f"{prefix}:generation:{generation}:graph"] = "{}"
+            redis.values[f"{prefix}:generation:{generation}:node:host:test"] = "{}"
+            redis.values[f"{prefix}:generation:{generation}:adj:host:test:runs_on"] = (
+                "edge:test|service:test|out"
+            )
+        repository = TopologyRepository(redis, TopologySettings())
+        removed = await repository.cleanup_unretained_generations()
+        return redis, removed
+
+    import asyncio
+
+    redis, removed = asyncio.run(scenario())
+    assert removed == ["stale-gen"]
+    assert not any(":generation:stale-gen:" in key for key in redis.values)
+    assert any(":generation:current-gen:" in key for key in redis.values)
+    assert any(":generation:previous-gen:" in key for key in redis.values)
+
+
+def test_source_observations_use_short_independent_ttl():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(
+            redis,
+            TopologySettings(
+                generation_ttl_seconds=2_592_000,
+                observation_ttl_seconds=259_200,
+            ),
+        )
+        await repository.save_observation("run-1", "nmap", {"networks": []})
+        return redis
+
+    import asyncio
+
+    redis = asyncio.run(scenario())
+    key = "nerdush:topology:v1:observation:run-1:nmap"
+    assert redis.expirations[key] == 259_200
+
+
+def test_legacy_observation_ttl_is_capped_on_publish_cleanup():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        key = "nerdush:topology:v1:observation:old-run:nmap"
+        redis.values[key] = "{}"
+        redis.expirations[key] = 2_592_000
+        repository = TopologyRepository(
+            redis, TopologySettings(observation_ttl_seconds=259_200)
+        )
+        updated = await repository.enforce_observation_ttl()
+        return redis, key, updated
+
+    import asyncio
+
+    redis, key, updated = asyncio.run(scenario())
+    assert updated == 1
+    assert redis.expirations[key] == 259_200
 
 
 def test_cleanup_incomplete_runs_removes_observations_only_for_abandoned_runs():
