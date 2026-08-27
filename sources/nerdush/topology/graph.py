@@ -26,10 +26,6 @@ def host_id(name: str) -> str:
     return f"host:{name}"
 
 
-def service_id(host: str, service: str) -> str:
-    return stable_id("service", host, service)
-
-
 def _list(value: Any) -> list[str]:
     if isinstance(value, list):
         return [str(item) for item in value if item not in (None, "")]
@@ -373,31 +369,6 @@ def build_canonical_graph(
                 attributes={"causal_evidence": False},
             )
 
-    for row in checkmk.get("services", []):
-        owner = str(row.get("host_name") or "").strip()
-        description = str(row.get("description") or "").strip()
-        if not owner or not description:
-            continue
-        hid = host_id(owner)
-        if hid not in builder.nodes:
-            builder.node(hid, "host", owner, source="checkmk_livestatus")
-        sid = service_id(owner, description)
-        builder.node(
-            sid,
-            "service",
-            description,
-            attributes={
-                "service_kind": "monitored_check",
-                "host_name": owner,
-                "display_name": row.get("display_name") or description,
-                "check_command": row.get("check_command"),
-                "groups": _list(row.get("groups")),
-                "labels": _labels(row.get("labels")),
-            },
-            source="checkmk_livestatus",
-        )
-        builder.edge("runs_on", sid, hid, source="checkmk_livestatus")
-
     names, ips, macs = _identity_index(builder.nodes)
     for network_id, ip, row in _nmap_rows(nmap):
         hid = ips.get(ip)
@@ -601,14 +572,19 @@ def build_canonical_graph(
                     "virtualization_type": facts.get("ansible_virtualization_type"),
                     "processor_vcpus": facts.get("ansible_processor_vcpus"),
                     "memory_mb": facts.get("ansible_memtotal_mb"),
-                    "interfaces": interfaces,
                     "chassis_inventory": facts.get("ansible_net_chassis_inventory", []),
-                    "lldp_neighbors": facts.get("ansible_net_neighbors", []),
                     "uptime": facts.get("ansible_net_uptime"),
                     "collector_warnings": facts.get(
                         "ansible_net_discovery_warnings", []
                     ),
-                }
+                },
+                "inventory_counts": {
+                    "interfaces": len(interfaces),
+                    "lldp_neighbors": len(facts.get("ansible_net_neighbors", [])),
+                    "chassis_components": len(
+                        facts.get("ansible_net_chassis_inventory", [])
+                    ),
+                },
             },
             aliases=[facts.get("ansible_hostname"), facts.get("ansible_fqdn")],
             source=fact_source,
