@@ -39,4 +39,6 @@ jobs:
           python -m pytest -q \
             tests/test_topology_export.py \
             tests/test_topology.py \
+            tests/test_linux_proc_tools.py \
+            tests/test_agent_tools.py::test_agent_exposes_cached_read_only_linux_tools \
             tests/test_config.py::test_runtime_version_marker_matches_release_metadata
