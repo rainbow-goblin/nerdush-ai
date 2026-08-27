@@ -197,6 +197,7 @@ class TopologySettings(BaseModel):
     enabled: bool = True
     redis_prefix: str = "nerdush:topology:v1"
     generation_ttl_seconds: int = Field(default=2_592_000, ge=3600)
+    observation_ttl_seconds: int = Field(default=259_200, ge=3600)
     retained_generations: int = Field(default=3, ge=1, le=20)
     nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"

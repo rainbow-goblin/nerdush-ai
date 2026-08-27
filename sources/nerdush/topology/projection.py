@@ -142,6 +142,7 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
 
     attributes = _mapping(node.get("attributes"))
     facts = _mapping(attributes.get("facts"))
+    inventory_counts = _mapping(attributes.get("inventory_counts"))
     platform = _platform(node)
     warnings = _items(facts.get("collector_warnings"))
     conflicts = _mapping(facts.get("_conflicts"))
@@ -180,9 +181,18 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
             "virtualization_type": _present(facts.get("virtualization_type")),
         },
         "inventory_counts": {
-            "interfaces": len(_items(facts.get("interfaces"))),
-            "chassis_components": len(_items(facts.get("chassis_inventory"))),
-            "lldp_neighbors": len(_items(facts.get("lldp_neighbors"))),
+            "interfaces": int(
+                inventory_counts.get("interfaces")
+                or len(_items(facts.get("interfaces")))
+            ),
+            "chassis_components": int(
+                inventory_counts.get("chassis_components")
+                or len(_items(facts.get("chassis_inventory")))
+            ),
+            "lldp_neighbors": int(
+                inventory_counts.get("lldp_neighbors")
+                or len(_items(facts.get("lldp_neighbors")))
+            ),
         },
         "capabilities": _capabilities(node),
         "collection": {

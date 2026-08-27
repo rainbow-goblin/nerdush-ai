@@ -26,6 +26,66 @@ class TopologyRepository:
     def _key(self, *parts: str) -> str:
         return ":".join((self.prefix, *parts))
 
+    async def delete_generation_artifacts(self, generation: str) -> int:
+        """Delete every Redis key owned by one immutable graph generation."""
+
+        selected = str(generation).strip()
+        if not selected:
+            return 0
+        removed = 0
+        batch: list[str] = []
+        async for key in self.redis.scan_iter(
+            match=self._key("generation", selected, "*")
+        ):
+            batch.append(str(key))
+            if len(batch) >= 500:
+                removed += int(await self.redis.delete(*batch) or 0)
+                batch.clear()
+        if batch:
+            removed += int(await self.redis.delete(*batch) or 0)
+        return removed
+
+    async def cleanup_unretained_generations(self) -> list[str]:
+        """Delete generations trimmed from the retained-generation index."""
+
+        retained = {
+            str(item)
+            for item in await self.redis.lrange(self._key("generations"), 0, -1)
+        }
+        current = await self.redis.get(self._key("current"))
+        if current:
+            retained.add(str(current))
+
+        prefix = self._key("generation") + ":"
+        suffix = ":graph"
+        stale: set[str] = set()
+        async for key in self.redis.scan_iter(
+            match=self._key("generation", "*", "graph")
+        ):
+            value = str(key)
+            if value.startswith(prefix) and value.endswith(suffix):
+                generation = value[len(prefix) : -len(suffix)]
+                if generation and generation not in retained:
+                    stale.add(generation)
+        for generation in sorted(stale):
+            await self.delete_generation_artifacts(generation)
+        return sorted(stale)
+
+    async def enforce_observation_ttl(self) -> int:
+        """Cap legacy and new raw observations at the configured short TTL."""
+
+        maximum = self.settings.observation_ttl_seconds
+        updated = 0
+        async for key in self.redis.scan_iter(match=self._key("observation", "*")):
+            selected = str(key)
+            remaining = int(await self.redis.ttl(selected))
+            if remaining == -2:
+                continue
+            if remaining < 0 or remaining > maximum:
+                await self.redis.expire(selected, maximum)
+                updated += 1
+        return updated
+
     async def publish(self, graph: Mapping[str, Any]) -> str:
         generation = str(graph.get("generation") or "").strip()
         if not generation:
@@ -92,6 +152,8 @@ class TopologyRepository:
         pipe.ltrim(self._key("generations"), 0, self.settings.retained_generations - 1)
         pipe.set(self._key("current"), generation)
         await pipe.execute()
+        await self.cleanup_unretained_generations()
+        await self.enforce_observation_ttl()
         return generation
 
     async def current_generation(self) -> str | None:
@@ -401,7 +463,7 @@ class TopologyRepository:
         await self.redis.set(
             self._key("observation", run_id, source),
             json.dumps(dict(value), ensure_ascii=False, default=str),
-            ex=self.settings.generation_ttl_seconds,
+            ex=self.settings.observation_ttl_seconds,
         )
 
     async def delete_run_artifacts(self, run_id: str) -> None:

@@ -85,6 +85,7 @@ topology:
   enabled: true
   redis_prefix: nerdush:topology:v1
   generation_ttl_seconds: 2592000
+  observation_ttl_seconds: 259200
   retained_generations: 3
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts

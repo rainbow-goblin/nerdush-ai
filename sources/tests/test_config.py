@@ -202,4 +202,12 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.32"
+    assert __version__ == "0.7.33"
+
+
+def test_topology_observations_have_shorter_retention_than_graphs() -> None:
+    from nerdush.config import TopologySettings
+
+    settings = TopologySettings()
+    assert settings.observation_ttl_seconds == 259_200
+    assert settings.observation_ttl_seconds < settings.generation_ttl_seconds
