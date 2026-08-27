@@ -1,0 +1,238 @@
+import asyncio
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from nerdush.config import TopologySettings
+from nerdush.discovery.linux_proc_tools import (
+    LinuxProcService,
+    LinuxTarget,
+    build_linux_probe,
+    execute_linux_probe,
+    inventory_linux_targets,
+    normalise_probe_data,
+    parse_probe_output,
+)
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def _get(self, key):
+        item = self.values.get(key)
+        if item is None:
+            return None
+        value, expires = item
+        if expires is not None and expires <= time.monotonic():
+            self.values.pop(key, None)
+            return None
+        return value
+
+    async def get(self, key):
+        return self._get(key)
+
+    async def set(self, key, value, *, nx=False, ex=None, px=None):
+        if nx and self._get(key) is not None:
+            return False
+        ttl = float(ex) if ex is not None else (float(px) / 1000 if px else None)
+        expires = time.monotonic() + ttl if ttl is not None else None
+        self.values[key] = (value, expires)
+        return True
+
+    async def pttl(self, key):
+        item = self.values.get(key)
+        if item is None or self._get(key) is None:
+            return -2
+        expires = item[1]
+        if expires is None:
+            return -1
+        return max(0, int((expires - time.monotonic()) * 1000))
+
+    async def eval(self, _script, _count, key, token):
+        if self._get(key) == token:
+            self.values.pop(key, None)
+            return 1
+        return 0
+
+
+def test_linux_probes_are_fixed_read_only_and_validate_selectors():
+    system = build_linux_probe("system")
+    assert "/proc/uptime" in system.command
+    assert "/proc/sys/kernel/hostname" in system.command
+    assert "/proc/cmdline" not in system.command
+    assert "/proc/sys/kernel/hostname" in system.command
+    assert ">" not in system.command
+
+    network = build_linux_probe("network", selector="enp1s0.100")
+    assert "/sys/class/net/enp1s0.100" in network.command
+    storage = build_linux_probe("storage", selector="nvme0n1")
+    assert "/sys/block/nvme0n1" in storage.command
+
+    with pytest.raises(ValueError):
+        build_linux_probe("network", selector="eth0;reboot")
+    with pytest.raises(ValueError):
+        build_linux_probe("storage", selector="../../sda")
+    with pytest.raises(ValueError):
+        build_linux_probe("system", selector="/proc/1/environ")
+    with pytest.raises(ValueError):
+        build_linux_probe("shell")
+
+
+def test_inventory_targets_are_restricted_to_linux_group(tmp_path):
+    inventory = tmp_path / "hosts"
+    inventory.write_text(
+        """
+[linux]
+node1 ansible_host=192.0.2.10 ansible_user=root
+node2 ansible_host=192.0.2.11
+
+[juniper_netconf]
+qfx01 ansible_host=192.0.2.20
+""".strip(),
+        encoding="utf-8",
+    )
+
+    assert inventory_linux_targets(inventory) == [
+        LinuxTarget("node1", "192.0.2.10"),
+        LinuxTarget("node2", "192.0.2.11"),
+    ]
+
+
+def test_probe_output_is_parsed_and_normalised():
+    files = parse_probe_output(
+        """
+@@NERDUSH_FILE:/proc/uptime@@
+123.5 10.0
+@@NERDUSH_FILE:/proc/loadavg@@
+0.10 0.20 0.30 1/100 42
+@@NERDUSH_FILE:/proc/sys/kernel/hostname@@
+node1
+@@NERDUSH_FILE:/proc/sys/kernel/osrelease@@
+6.8.0
+@@NERDUSH_FILE:/proc/version@@
+Linux version 6.8.0
+@@NERDUSH_FILE:/proc/sys/kernel/random/boot_id@@
+boot-id
+@@NERDUSH_FILE:/proc/1/cgroup@@
+0::/system.slice
+""".strip()
+    )
+    result = normalise_probe_data("system", files)
+    assert result["hostname"] == "node1"
+    assert result["uptime_seconds"] == 123.5
+    assert result["load_average"] == {"1m": 0.1, "5m": 0.2, "15m": 0.3}
+
+
+def test_transport_uses_one_non_changing_raw_task_without_become():
+    captured = {}
+
+    def run(**kwargs):
+        playbook = json.loads(
+            (Path(kwargs["project_dir"]) / "linux_proc_readonly.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        captured["playbook"] = playbook
+        kwargs["event_handler"](
+            {
+                "event": "runner_on_ok",
+                "event_data": {
+                    "host": "node1",
+                    "res": {"stdout": "@@NERDUSH_FILE:/proc/uptime@@\n1 2\n"},
+                },
+            }
+        )
+        return SimpleNamespace(status="successful", rc=0)
+
+    fake_runner = SimpleNamespace(run=run)
+    with patch.dict(sys.modules, {"ansible_runner": fake_runner}):
+        output = execute_linux_probe(
+            LinuxTarget("node1", "192.0.2.10"),
+            build_linux_probe("system"),
+            settings=TopologySettings(),
+        )
+
+    task = captured["playbook"][0]["tasks"][0]
+    assert output.startswith("@@NERDUSH_FILE:/proc/uptime@@")
+    assert captured["playbook"][0]["gather_facts"] is False
+    assert task["changed_when"] is False
+    assert task["check_mode"] is False
+    assert task["become"] is False
+    assert task["ansible.builtin.raw"].startswith("LC_ALL=C")
+
+
+def test_redis_cache_and_cooldown_prevent_repeated_linux_queries():
+    async def run():
+        settings = TopologySettings(linux_proc_tool_min_interval_seconds=10)
+        service = LinuxProcService(FakeRedis(), settings)
+        target = LinuxTarget("node1", "192.0.2.10")
+        output = (
+            "@@NERDUSH_FILE:/proc/uptime@@\n123.5 10.0\n"
+            "@@NERDUSH_FILE:/proc/loadavg@@\n0.1 0.2 0.3 1/100 42\n"
+        )
+        with (
+            patch(
+                "nerdush.discovery.linux_proc_tools.target_from_inventory",
+                return_value=target,
+            ),
+            patch(
+                "nerdush.discovery.linux_proc_tools.execute_linux_probe",
+                return_value=output,
+            ) as execute,
+        ):
+            first = await service.query("node1", "system")
+            second = await service.query("node1", "system")
+            forced = await service.query("node1", "system", force_refresh=True)
+
+        assert first["cache_hit"] is False
+        assert second["cache_hit"] is True
+        assert forced["error"] == "linux_rate_limited"
+        assert execute.call_count == 1
+
+    asyncio.run(run())
+
+
+def test_singleflight_coalesces_concurrent_identical_linux_queries():
+    async def run():
+        settings = TopologySettings(
+            linux_proc_tool_singleflight_wait_seconds=2,
+            linux_proc_tool_min_interval_seconds=0.5,
+        )
+        service = LinuxProcService(FakeRedis(), settings)
+        target = LinuxTarget("node1", "192.0.2.10")
+        started = threading.Event()
+        release = threading.Event()
+
+        def execute(*_args, **_kwargs):
+            started.set()
+            assert release.wait(1)
+            return "@@NERDUSH_FILE:/proc/uptime@@\n123.5 10.0\n"
+
+        with (
+            patch(
+                "nerdush.discovery.linux_proc_tools.target_from_inventory",
+                return_value=target,
+            ),
+            patch(
+                "nerdush.discovery.linux_proc_tools.execute_linux_probe",
+                side_effect=execute,
+            ) as execute_mock,
+        ):
+            first_task = asyncio.create_task(service.query("node1", "system"))
+            assert await asyncio.to_thread(started.wait, 1)
+            second_task = asyncio.create_task(service.query("node1", "system"))
+            await asyncio.sleep(0.05)
+            release.set()
+            first, second = await asyncio.gather(first_task, second_task)
+
+        assert first["cache_hit"] is False
+        assert second["cache_hit"] is True
+        assert execute_mock.call_count == 1
+
+    asyncio.run(run())

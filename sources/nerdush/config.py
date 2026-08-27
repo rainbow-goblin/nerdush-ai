@@ -241,6 +241,18 @@ class TopologySettings(BaseModel):
     juniper_netconf_tool_max_result_chars: int = Field(
         default=20_000, ge=1000, le=200_000
     )
+    linux_proc_tools_enabled: bool = True
+    linux_proc_tool_cache_ttl_seconds: int = Field(default=60, ge=15, le=3600)
+    linux_proc_tool_stable_cache_ttl_seconds: int = Field(default=600, ge=60, le=86_400)
+    linux_proc_tool_min_interval_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
+    linux_proc_tool_global_concurrency: int = Field(default=4, ge=1, le=32)
+    linux_proc_tool_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    linux_proc_tool_lock_ttl_seconds: int = Field(default=30, ge=5, le=300)
+    linux_proc_tool_singleflight_wait_seconds: float = Field(
+        default=5.0, ge=0.2, le=30.0
+    )
+    linux_proc_tool_max_file_bytes: int = Field(default=32_768, ge=1024, le=262_144)
+    linux_proc_tool_max_result_chars: int = Field(default=20_000, ge=1000, le=200_000)
     discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
     discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
     discovery_log_path: str = "/proc/1/fd/1"
@@ -307,6 +319,23 @@ class TopologySettings(BaseModel):
                     "topology.juniper_netconf_tool_lock_ttl_seconds must exceed "
                     "juniper_netconf_timeout_seconds"
                 )
+        if (
+            self.linux_proc_tool_cache_ttl_seconds
+            > self.linux_proc_tool_stable_cache_ttl_seconds
+        ):
+            raise ValueError(
+                "topology.linux_proc_tool_cache_ttl_seconds cannot exceed "
+                "stable cache TTL"
+            )
+        if (
+            self.linux_proc_tools_enabled
+            and self.linux_proc_tool_lock_ttl_seconds
+            <= self.linux_proc_tool_timeout_seconds
+        ):
+            raise ValueError(
+                "topology.linux_proc_tool_lock_ttl_seconds must exceed "
+                "linux_proc_tool_timeout_seconds"
+            )
         return self
 
 

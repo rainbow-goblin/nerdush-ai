@@ -113,6 +113,16 @@ topology:
   juniper_netconf_tool_lock_ttl_seconds: 45
   juniper_netconf_tool_singleflight_wait_seconds: 5
   juniper_netconf_tool_max_result_chars: 20000
+  linux_proc_tools_enabled: true
+  linux_proc_tool_cache_ttl_seconds: 60
+  linux_proc_tool_stable_cache_ttl_seconds: 600
+  linux_proc_tool_min_interval_seconds: 5
+  linux_proc_tool_global_concurrency: 4
+  linux_proc_tool_timeout_seconds: 20
+  linux_proc_tool_lock_ttl_seconds: 30
+  linux_proc_tool_singleflight_wait_seconds: 5
+  linux_proc_tool_max_file_bytes: 32768
+  linux_proc_tool_max_result_chars: 20000
   discovery_lock_ttl_seconds: 7200
   discovery_heartbeat_ttl_seconds: 90
   discovery_log_path: /proc/1/fd/1

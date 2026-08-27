@@ -4,14 +4,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from nerdush.agent.delegation import delegation_baseline_arguments
+from nerdush.agent.tools import build_agent_tools
+from nerdush.config import DelegationLevelSettings, DelegationSettings
 from nerdush.tool_runtime import (
     remember_entry,
     tool_call_origin,
     tool_request_scope,
 )
-
-from nerdush.agent.tools import build_agent_tools
-from nerdush.config import DelegationLevelSettings, DelegationSettings
 
 
 def test_agent_exposes_typed_checkmk_tools() -> None:
@@ -71,9 +70,7 @@ def test_future_host_detail_tool_is_a_structured_placeholder() -> None:
     )
     detail = next(item for item in tools if item.name == "get_host_details")
 
-    payload = asyncio.run(
-        detail.ainvoke({"host": "win1", "section": "interfaces"})
-    )
+    payload = asyncio.run(detail.ainvoke({"host": "win1", "section": "interfaces"}))
     result = json.loads(payload)
 
     assert result["status"] == "not_implemented"
@@ -128,6 +125,41 @@ def test_agent_exposes_cached_read_only_junos_tools() -> None:
         table="inet.0",
         force_refresh=False,
     )
+
+
+def test_agent_exposes_cached_read_only_linux_tools() -> None:
+    linux_proc = SimpleNamespace(
+        query=AsyncMock(
+            return_value={
+                "host": "node1",
+                "operation": "pressure",
+                "cache_hit": False,
+                "data": {"cpu": {"some": {"avg10": 0.1}}},
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        linux_proc=linux_proc,
+    )
+    names = {item.name for item in tools}
+    assert {
+        "get_linux_system",
+        "get_linux_hardware",
+        "get_linux_interfaces",
+        "get_linux_storage",
+        "get_linux_diagnostics",
+    }.issubset(names)
+
+    diagnostic = next(item for item in tools if item.name == "get_linux_diagnostics")
+    payload = asyncio.run(
+        diagnostic.ainvoke({"host": "node1", "diagnostic": "pressure"})
+    )
+    assert json.loads(payload)["operation"] == "pressure"
+    linux_proc.query.assert_awaited_once_with("node1", "pressure", force_refresh=False)
 
 
 def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:

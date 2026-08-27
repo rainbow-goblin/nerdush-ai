@@ -10,6 +10,18 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
+from nerdush.checkmk import TopologyService
+from nerdush.config import (
+    DelegationSettings,
+    ToolCacheSettings,
+    ToolLoggingSettings,
+    ToolResultEncoding,
+)
+from nerdush.discovery.linux_proc_tools import LinuxProcService
+from nerdush.discovery.netconf_tools import JuniperNetconfService
+from nerdush.memory import IncidentMemory
+from nerdush.models import ModelRegistry
+from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
     argument_fingerprint,
@@ -25,18 +37,6 @@ from nerdush.tool_runtime import (
     remember_entry,
 )
 from nerdush.tool_serialization import serialize_tool_result
-
-from nerdush.checkmk import TopologyService
-from nerdush.config import (
-    DelegationSettings,
-    ToolCacheSettings,
-    ToolLoggingSettings,
-    ToolResultEncoding,
-)
-from nerdush.discovery.netconf_tools import JuniperNetconfService
-from nerdush.memory import IncidentMemory
-from nerdush.models import ModelRegistry
-from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository
 
 from .delegation import (
@@ -322,6 +322,7 @@ def build_agent_tools(
     network_discovery: NetworkDiscoveryService | None = None,
     topology_repository: TopologyRepository | None = None,
     juniper_netconf: JuniperNetconfService | None = None,
+    linux_proc: LinuxProcService | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -907,6 +908,113 @@ def build_agent_tools(
                 force_refresh=force_refresh,
             )
 
+    if linux_proc is not None:
+
+        @tool
+        async def get_linux_system(host: str, force_refresh: bool = False) -> str:
+            """Get bounded read-only Linux identity, kernel, uptime, load and boot information from allow-listed /proc and /sys files. The exact generated-inventory host is required. Redis cache, single-flight and per-host cooldown always apply."""
+            arguments = {"host": host, "operation": "system"}
+            return await _execute_tool(
+                "get_linux_system",
+                arguments,
+                lambda: linux_proc.query(host, "system", force_refresh=force_refresh),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_linux_hardware(host: str, force_refresh: bool = False) -> str:
+            """Get bounded read-only Linux DMI and CPU hardware identity from fixed /sys and /proc files. Results use a longer Redis cache because hardware identity is stable."""
+            arguments = {"host": host, "operation": "hardware"}
+            return await _execute_tool(
+                "get_linux_hardware",
+                arguments,
+                lambda: linux_proc.query(host, "hardware", force_refresh=force_refresh),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_linux_interfaces(
+            host: str,
+            interface: str = "",
+            force_refresh: bool = False,
+        ) -> str:
+            """Get bounded read-only Linux interface state and counters. Empty interface returns all discovered interfaces; otherwise supply one exact interface. Arbitrary paths and commands are not accepted."""
+            arguments = {
+                "host": host,
+                "operation": "network",
+                "selector": interface,
+            }
+            return await _execute_tool(
+                "get_linux_interfaces",
+                arguments,
+                lambda: linux_proc.query(
+                    host,
+                    "network",
+                    selector=interface,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_linux_storage(
+            host: str,
+            device: str = "",
+            force_refresh: bool = False,
+        ) -> str:
+            """Get bounded read-only Linux block-device identity, geometry, counters and mounts. Empty device returns all block devices; otherwise supply one exact kernel device name."""
+            arguments = {
+                "host": host,
+                "operation": "storage",
+                "selector": device,
+            }
+            return await _execute_tool(
+                "get_linux_storage",
+                arguments,
+                lambda: linux_proc.query(
+                    host,
+                    "storage",
+                    selector=device,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
+        async def get_linux_diagnostics(
+            host: str,
+            diagnostic: Literal["cpu", "memory", "pressure", "cgroups"],
+            force_refresh: bool = False,
+        ) -> str:
+            """Run one allow-listed read-only Linux diagnostic from /proc and /sys: CPU counters/interrupts, memory/vmstat, PSI pressure, or cgroup v2 limits and membership. No process environment, arbitrary PID, path or shell access is exposed."""
+            arguments = {"host": host, "operation": diagnostic}
+            return await _execute_tool(
+                "get_linux_diagnostics",
+                arguments,
+                lambda: linux_proc.query(host, diagnostic, force_refresh=force_refresh),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
     result = [
         get_monitoring_summary,
         get_critical_services,
@@ -942,6 +1050,16 @@ def build_agent_tools(
                 get_junos_interfaces,
                 get_junos_diagnostics,
                 get_junos_committed_config,
+            ]
+        )
+    if linux_proc is not None:
+        result.extend(
+            [
+                get_linux_system,
+                get_linux_hardware,
+                get_linux_interfaces,
+                get_linux_storage,
+                get_linux_diagnostics,
             ]
         )
 

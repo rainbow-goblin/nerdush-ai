@@ -112,6 +112,34 @@ def test_compact_graph_keeps_canonical_edges_and_marks_future_host_provider():
     }
 
 
+def test_compact_linux_host_points_to_read_only_diagnostic_tools():
+    summary = compact_host_node(
+        {
+            "id": "host:node1",
+            "type": "host",
+            "name": "node1",
+            "attributes": {
+                "checkmk_labels": {"cmk/os_type": "linux"},
+                "probes": {"checkmk_agent": {"available": True, "port": 6556}},
+            },
+            "sources": ["checkmk_livestatus", "service_probes"],
+            "evidence": [],
+        }
+    )
+
+    details = summary["detail_tools"]
+    assert details["system"]["tool"] == "get_linux_system"
+    assert details["hardware"]["tool"] == "get_linux_hardware"
+    assert details["interfaces"]["tool"] == "get_linux_interfaces"
+    assert details["storage"]["tool"] == "get_linux_storage"
+    assert details["diagnostics"]["diagnostics"] == [
+        "cpu",
+        "memory",
+        "pressure",
+        "cgroups",
+    ]
+
+
 def _checkmk():
     return {
         "hosts": [

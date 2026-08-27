@@ -119,6 +119,37 @@ def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
                 },
             }
         )
+    elif family == "linux":
+        common.update(
+            {
+                "system": {
+                    "status": "available",
+                    "tool": "get_linux_system",
+                    "arguments": {"host": host},
+                },
+                "hardware": {
+                    "status": "available",
+                    "tool": "get_linux_hardware",
+                    "arguments": {"host": host},
+                },
+                "interfaces": {
+                    "status": "available",
+                    "tool": "get_linux_interfaces",
+                    "arguments": {"host": host},
+                },
+                "storage": {
+                    "status": "available",
+                    "tool": "get_linux_storage",
+                    "arguments": {"host": host},
+                },
+                "diagnostics": {
+                    "status": "available",
+                    "tool": "get_linux_diagnostics",
+                    "arguments": {"host": host, "diagnostic": "pressure"},
+                    "diagnostics": ["cpu", "memory", "pressure", "cgroups"],
+                },
+            }
+        )
     else:
         common["platform_details"] = {
             "status": "planned",
