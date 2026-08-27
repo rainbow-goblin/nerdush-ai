@@ -76,9 +76,7 @@ class DiscoveryOrchestrator:
 
         removed = await self.repository.cleanup_incomplete_runs()
         if removed:
-            logger.warning(
-                "DISCOVERY_STALE_RUNS_CLEANED run_ids=%s", ",".join(removed)
-            )
+            logger.warning("DISCOVERY_STALE_RUNS_CLEANED run_ids=%s", ",".join(removed))
 
         acquired = await self.redis.set(
             self.lock_key,
@@ -103,9 +101,7 @@ class DiscoveryOrchestrator:
         if await self.redis.get(self.heartbeat_key) == selected:
             await self.redis.delete(self.heartbeat_key)
 
-    async def _maintain_heartbeat(
-        self, run_id: str, stop: asyncio.Event
-    ) -> None:
+    async def _maintain_heartbeat(self, run_id: str, stop: asyncio.Event) -> None:
         interval = max(1, self.settings.discovery_heartbeat_ttl_seconds // 3)
         while not stop.is_set():
             try:
@@ -115,17 +111,13 @@ class DiscoveryOrchestrator:
                     ex=self.settings.discovery_heartbeat_ttl_seconds,
                 )
             except Exception:
-                logger.exception(
-                    "DISCOVERY_HEARTBEAT_FAILED run_id=%s", run_id
-                )
+                logger.exception("DISCOVERY_HEARTBEAT_FAILED run_id=%s", run_id)
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)
             except TimeoutError:
                 pass
 
-    async def _checkpoint(
-        self, run_id: str, record: dict[str, Any]
-    ) -> None:
+    async def _checkpoint(self, run_id: str, record: dict[str, Any]) -> None:
         await self.repository.save_run(run_id, record)
         logger.info(
             "DISCOVERY_STATUS run_id=%s state=%s steps=%s",
@@ -336,9 +328,7 @@ class DiscoveryOrchestrator:
                             self.settings.checkmk_agent_probe_enabled
                         ),
                         checkmk_agent_port=self.settings.checkmk_agent_port,
-                        checkmk_agent_max_bytes=(
-                            self.settings.checkmk_agent_max_bytes
-                        ),
+                        checkmk_agent_max_bytes=(self.settings.checkmk_agent_max_bytes),
                         netconf_enabled=self.settings.juniper_netconf_enabled,
                         netconf_port=self.settings.juniper_netconf_port,
                     )
@@ -422,6 +412,7 @@ class DiscoveryOrchestrator:
                         self.settings.juniper_netconf_ssh_binary,
                         self.settings.juniper_netconf_ssh_common_args,
                         self.settings.juniper_netconf_timeout_seconds,
+                        self.settings.juniper_netconf_discovery_concurrency,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
@@ -450,6 +441,19 @@ class DiscoveryOrchestrator:
                 }
 
             source_status["ansible_facts"] = record["steps"]["ansible_facts"]
+            fact_step = record["steps"]["ansible_facts"]
+            source_status["openssh_netconf"] = {
+                "state": fact_step.get("state", "skipped"),
+                "backend": fact_step.get("junos_backend", "openssh-netconf"),
+                "hosts_targeted": fact_step.get("junos_hosts_targeted", 0),
+                "hosts_ok": fact_step.get("junos_hosts_ok", 0),
+                "failures": fact_step.get("junos_failures", 0),
+                "collectors": [
+                    item
+                    for item in fact_step.get("fixed_collectors", [])
+                    if str(item).startswith("openssh-netconf:")
+                ],
+            }
             graph = build_canonical_graph(
                 checkmk=checkmk,
                 nmap=nmap,
@@ -486,9 +490,7 @@ class DiscoveryOrchestrator:
             await self._checkpoint(selected_run_id, record)
             record["steps"]["publish"] = {"state": "running"}
             await self._checkpoint(selected_run_id, record)
-            logger.info(
-                "DISCOVERY_STEP_START run_id=%s step=publish", selected_run_id
-            )
+            logger.info("DISCOVERY_STEP_START run_id=%s step=publish", selected_run_id)
             generation = await self.repository.publish(graph)
             record["generation"] = generation
             record["summary"] = graph.get("summary", {})
@@ -509,9 +511,7 @@ class DiscoveryOrchestrator:
             record["errors"].append(_error("pipeline", exc))
             record["state"] = "failed"
             await self._checkpoint(selected_run_id, record)
-            logger.exception(
-                "DISCOVERY_RUN_FAILED run_id=%s", selected_run_id
-            )
+            logger.exception("DISCOVERY_RUN_FAILED run_id=%s", selected_run_id)
             return record
         finally:
             heartbeat_stop.set()
@@ -568,10 +568,9 @@ def _collect_ansible_facts(
     ansible_ssh_password_mechanism: str = "ssh_askpass",
     ansible_ssh_common_args: str = "",
     juniper_netconf_ssh_binary: str = "ssh",
-    juniper_netconf_ssh_common_args: str = (
-        "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
-    ),
+    juniper_netconf_ssh_common_args: str = ("-o PubkeyAcceptedAlgorithms=+ssh-rsa"),
     juniper_netconf_timeout_seconds: float = 30.0,
+    juniper_netconf_discovery_concurrency: int = 4,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     try:
         import ansible_runner  # type: ignore
@@ -672,7 +671,7 @@ def _collect_ansible_facts(
         ssh_binary=juniper_netconf_ssh_binary,
         ssh_common_args=juniper_netconf_ssh_common_args,
         timeout_seconds=juniper_netconf_timeout_seconds,
-        forks=forks,
+        forks=juniper_netconf_discovery_concurrency,
     )
     facts.update(junos_facts)
     failures.extend(junos_failures)
@@ -688,6 +687,10 @@ def _collect_ansible_facts(
         "fixed_collectors": [
             "ansible.builtin.setup",
             "openssh-netconf:get-system-information",
+            "openssh-netconf:get-chassis-inventory",
+            "openssh-netconf:get-interface-information:terse",
+            "openssh-netconf:get-lldp-neighbors-information",
+            "openssh-netconf:get-system-uptime-information",
         ],
         "ansible_configured": bool(ansible_config_path),
         "ssh_password_mechanism": ansible_ssh_password_mechanism,
@@ -743,6 +746,10 @@ def _safe_fact_observation(
         "ansible_net_system",
         "ansible_net_version",
         "ansible_net_image",
+        "ansible_net_chassis_inventory",
+        "ansible_net_neighbors",
+        "ansible_net_uptime",
+        "ansible_net_discovery_warnings",
     }
     result: dict[str, dict[str, Any]] = {}
     for host, values in facts.items():
