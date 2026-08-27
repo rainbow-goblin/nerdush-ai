@@ -123,6 +123,28 @@ topology:
   linux_proc_tool_singleflight_wait_seconds: 5
   linux_proc_tool_max_file_bytes: 32768
   linux_proc_tool_max_result_chars: 20000
+  linux_ssh_binary: ssh
+  linux_ssh_default_user: root
+  linux_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+  linux_ssh_connect_timeout_seconds: 5
+  linux_ssh_max_output_bytes: 1048576
+  linux_inventory_resolve_timeout_seconds: 15
+  network_probe_tools_enabled: true
+  network_probe_cache_ttl_seconds: 15
+  network_probe_min_interval_seconds: 2
+  network_probe_global_concurrency: 8
+  network_probe_timeout_seconds: 15
+  network_probe_lock_ttl_seconds: 25
+  network_probe_singleflight_wait_seconds: 3
+  network_probe_max_result_chars: 12000
+  network_probe_max_count: 10
+  network_probe_max_hops: 30
+  network_probe_allowed_ports: [22, 53, 80, 443, 830, 6556]
+  network_probe_allowed_dns_suffixes:
+    - evogrid.internal
+    - evogene.secure
+    - ocp4.internal
+    - evogene.host
   discovery_lock_ttl_seconds: 7200
   discovery_heartbeat_ttl_seconds: 90
   discovery_log_path: /proc/1/fd/1
