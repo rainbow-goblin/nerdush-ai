@@ -6,7 +6,6 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 import pytest
-
 from nerdush.config import TopologySettings
 from nerdush.discovery.netconf_openssh import NetconfTarget
 from nerdush.discovery.netconf_tools import (
