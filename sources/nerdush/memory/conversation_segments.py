@@ -752,24 +752,25 @@ class ConversationSegmentStore:
         except Exception:
             logger.exception("Segment vector retrieval failed; falling back to text")
         text_filter = _text_search_filter(query_text)
-        try:
-            text_result = await self.redis.ft(self._index_name()).search(
-                Query(f"{base} {text_filter}")
-                .paging(0, candidate_limit)
-                .dialect(2)
-                .return_fields("passport_json")
-            )
-            for rank, doc in enumerate(text_result.docs):
-                item = SegmentPassport.model_validate_json(
-                    self._text(doc.passport_json)
+        if text_filter:
+            try:
+                text_result = await self.redis.ft(self._index_name()).search(
+                    Query(f"{base} {text_filter}")
+                    .paging(0, candidate_limit)
+                    .dialect(2)
+                    .return_fields("passport_json")
                 )
-                current = candidates.get(item.chunk_id, (item, 0.0))[1]
-                text_score = self.settings.score_weights.text * (
-                    1.0 - rank / max(1, candidate_limit)
-                )
-                candidates[item.chunk_id] = (item, current + text_score)
-        except Exception:
-            logger.exception("Segment text retrieval failed")
+                for rank, doc in enumerate(text_result.docs):
+                    item = SegmentPassport.model_validate_json(
+                        self._text(doc.passport_json)
+                    )
+                    current = candidates.get(item.chunk_id, (item, 0.0))[1]
+                    text_score = self.settings.score_weights.text * (
+                        1.0 - rank / max(1, candidate_limit)
+                    )
+                    candidates[item.chunk_id] = (item, current + text_score)
+            except Exception:
+                logger.exception("Segment text retrieval failed")
         if not candidates:
             # An empty query still supports exact scope/time + recency retrieval.
             recent = await self.redis.ft(self._index_name()).search(
@@ -1027,22 +1028,23 @@ class SessionPassportStore:
         except Exception:
             logger.exception("Session passport vector retrieval failed; falling back to text")
         text_filter = _text_search_filter(query_text)
-        try:
-            text_result = await self.redis.ft(self._index_name()).search(
-                Query(f"{base} {text_filter}")
-                .paging(0, candidate_limit)
-                .dialect(2)
-                .return_fields("passport_json")
-            )
-            for rank, doc in enumerate(text_result.docs):
-                item = SessionPassport.model_validate_json(self._text(doc.passport_json))
-                current = candidates.get(item.session_id, (item, 0.0))[1]
-                text_score = self.options.score_weights.text * (
-                    1.0 - rank / max(1, candidate_limit)
+        if text_filter:
+            try:
+                text_result = await self.redis.ft(self._index_name()).search(
+                    Query(f"{base} {text_filter}")
+                    .paging(0, candidate_limit)
+                    .dialect(2)
+                    .return_fields("passport_json")
                 )
-                candidates[item.session_id] = (item, current + text_score)
-        except Exception:
-            logger.exception("Session passport text retrieval failed")
+                for rank, doc in enumerate(text_result.docs):
+                    item = SessionPassport.model_validate_json(self._text(doc.passport_json))
+                    current = candidates.get(item.session_id, (item, 0.0))[1]
+                    text_score = self.options.score_weights.text * (
+                        1.0 - rank / max(1, candidate_limit)
+                    )
+                    candidates[item.session_id] = (item, current + text_score)
+            except Exception:
+                logger.exception("Session passport text retrieval failed")
         if not candidates:
             recent = await self.redis.ft(self._index_name()).search(
                 Query(base)
@@ -1167,15 +1169,23 @@ def _tag(value: str) -> str:
 def _text_query(value: str) -> str:
     # TEXT queries use plain lexical tokens. TAG escaping is deliberately not
     # reused here: punctuation-heavy escaping creates invalid RediSearch
-    # expressions for numeric IDs and UUIDs.
-    words = re.findall(r"[\w]+", value, flags=re.UNICODE)[:16]
+    # expressions for numeric IDs and UUIDs. Purely numeric tokens are
+    # intentionally omitted: user/chat IDs are already represented by scoped
+    # TAG filters and should not enter lexical ranking.
+    words = [
+        word
+        for word in re.findall(r"[\w]+", value, flags=re.UNICODE)
+        if not word.isdecimal()
+    ][:16]
     return "|".join(words)
 
 
 def _text_search_filter(value: str) -> str:
     terms = _text_query(value)
     if not terms:
-        return "*"
+        # A wildcard cannot be combined with the scope filters in ``base``;
+        # callers skip the TEXT request and use vector/recency search instead.
+        return ""
     fields = (
         "title",
         "summary",
