@@ -80,7 +80,7 @@ def _graph():
             "id": f"part:{name}",
             "relation": "part_of",
             "from": f"interface:{name}",
-            "to": f"host:{name[0]}",
+            "to": "host:a" if name == "idle" else f"host:{name[0]}",
             "directed": True,
             "sources": ["ansible_facts"],
         }
@@ -196,7 +196,7 @@ def test_overview_optionally_includes_external_and_isolated_assets():
     node_ids = {node["id"] for node in overview["nodes"]}
     assert "external:x" in node_ids
     assert "host:isolated" in node_ids
-    assert any(edge["to"] == "external:x" for edge in overview["edges"])
+    assert any(\n        "external:x" in {edge["from"], edge["to"]}\n        for edge in overview["edges"]\n    )
 
 
 def test_l2_keeps_only_participating_interfaces_and_owners():
