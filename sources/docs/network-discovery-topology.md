@@ -1,8 +1,8 @@
 # Network discovery, topology and runtime Ansible inventory
 
 Nerdush builds one enriched infrastructure graph from several read-only sources.
-Check_MK is authoritative for canonical host names, monitored services and the
-`production`/`unmonitored` criticality. fping/nmap, SNMP, Check_MK Agent probes,
+Check_MK is authoritative for canonical host names, live monitoring tools and
+the `production`/`unmonitored` criticality. fping/nmap, SNMP, Check_MK Agent probes,
 NVDCT/LLDP, the Git Ansible inventory and safe Ansible facts enrich those hosts
 with IP, MAC, ports, interfaces, OS/hardware and structural links.
 
@@ -69,8 +69,10 @@ Neither is treated as proof of causality or included in blast-radius traversal.
   `get-interface-information`, `get-lldp-neighbors-information` and
   `get-system-uptime-information`. The canonical graph retains system/model/
   version/serial identity, bounded hardware inventory, physical and logical
-  interfaces, addresses, link state, LLDP neighbors and uptime. LLDP links are
-  published as non-causal `connected_to` evidence. Raw XML is not persisted.
+  interfaces, addresses, link state, LLDP neighbors and uptime. Interfaces are
+  normalized as dedicated nodes and LLDP links as non-causal `connected_to`
+  edges; their full arrays are not duplicated inside host facts. Raw XML is not
+  persisted.
   `topology.juniper_netconf_discovery_concurrency` separately caps simultaneous
   device sessions; its default is four. `topology.juniper_netconf_ssh_common_args`
   enables legacy `ssh-rsa` user-key signatures for old Junos releases, while
@@ -245,22 +247,31 @@ docker cp nerdush-ai:/tmp/topology.json ./topology.json
 docker cp nerdush-ai:/tmp/topology-network.svg ./topology-network.svg
 ```
 
-The full graph is intentionally exported as JSON. Use filtered SVG views because
-a single diagram containing every monitored service is generally unreadable.
+The full structural graph is intentionally exported as JSON. Check_MK checks are
+not duplicated as topology nodes because their only relationship was
+`runs_on`; current service state and metrics remain available through the live
+Check_MK tools. Discovered network endpoints remain topology service nodes.
+Use filtered SVG views for human-readable diagrams.
 
 ## Redis layout and tool access
 
 The current generation pointer and versioned graph live under
 `nerdush:topology:v1:*`. Each generation has a complete graph document,
 individual node/edge documents, and relation-specific adjacency sets. The
-pointer changes only after a complete graph validates and is stored.
+pointer changes only after a complete graph validates and is stored. After
+publication, every generation outside `retained_generations` is deleted with
+all node, edge and adjacency keys; trimming the generation list no longer leaves
+orphaned data until the TTL expires. Source observations use the independent
+`observation_ttl_seconds` setting (72 hours by default), while retained graphs
+keep the longer `generation_ttl_seconds` safety TTL.
 
 The agent receives bounded tools for asset lookup/search, subgraphs, explicit
 causal blast radius, unaccounted hosts and generation differences. It does not
 receive arbitrary Redis commands. Starting expensive discovery is intentionally
 kept out of ordinary LLM tools and requires an explicit administrator command.
 Host lookup, search and subgraph results use the same compact `host-summary/v1`
-projection as the CLI. The complete versioned graph remains unchanged in Redis.
+projection as the CLI. The complete retained structural graph remains available
+in Redis and through the administrative `--raw` CLI views.
 
 Compact summaries for Linux, Windows, FreeBSD and unknown platforms contain a
 planned `get_host_details(host, section)` bookmark. The tool is currently an
