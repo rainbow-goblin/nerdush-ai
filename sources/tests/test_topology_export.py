@@ -196,7 +196,10 @@ def test_overview_optionally_includes_external_and_isolated_assets():
     node_ids = {node["id"] for node in overview["nodes"]}
     assert "external:x" in node_ids
     assert "host:isolated" in node_ids
-    assert any(\n        "external:x" in {edge["from"], edge["to"]}\n        for edge in overview["edges"]\n    )
+    assert any(
+        "external:x" in {edge["from"], edge["to"]}
+        for edge in overview["edges"]
+    )
 
 
 def test_l2_keeps_only_participating_interfaces_and_owners():
