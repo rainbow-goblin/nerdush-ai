@@ -257,21 +257,24 @@ class TopologySettings(BaseModel):
     linux_ssh_default_user: str = "root"
     linux_ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
     linux_ssh_connect_timeout_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
-    linux_ssh_max_output_bytes: int = Field(
-        default=1_048_576, ge=16_384, le=8_388_608
-    )
+    linux_ssh_max_output_bytes: int = Field(default=1_048_576, ge=16_384, le=8_388_608)
     linux_inventory_resolve_timeout_seconds: float = Field(
         default=15.0, ge=1.0, le=120.0
     )
+    pfsense_config_enabled: bool = True
+    pfsense_config_tools_enabled: bool = True
+    pfsense_config_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+    pfsense_config_max_bytes: int = Field(default=4_194_304, ge=65_536, le=16_777_216)
+    pfsense_config_concurrency: int = Field(default=2, ge=1, le=8)
+    pfsense_config_min_interval_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+    pfsense_config_lock_ttl_seconds: int = Field(default=45, ge=5, le=300)
     network_probe_tools_enabled: bool = True
     network_probe_cache_ttl_seconds: int = Field(default=15, ge=5, le=600)
     network_probe_min_interval_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
     network_probe_global_concurrency: int = Field(default=8, ge=1, le=32)
     network_probe_timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
     network_probe_lock_ttl_seconds: int = Field(default=25, ge=5, le=120)
-    network_probe_singleflight_wait_seconds: float = Field(
-        default=3.0, ge=0.2, le=30.0
-    )
+    network_probe_singleflight_wait_seconds: float = Field(default=3.0, ge=0.2, le=30.0)
     network_probe_max_result_chars: int = Field(default=12_000, ge=1000, le=50_000)
     network_probe_max_count: int = Field(default=10, ge=1, le=20)
     network_probe_max_hops: int = Field(default=30, ge=1, le=64)
@@ -366,11 +369,22 @@ class TopologySettings(BaseModel):
             raise ValueError("topology.linux_ssh_binary cannot be empty")
         if not self.linux_ssh_default_user.strip():
             raise ValueError("topology.linux_ssh_default_user cannot be empty")
+        if (
+            self.pfsense_config_enabled
+            and self.pfsense_config_lock_ttl_seconds
+            <= self.pfsense_config_timeout_seconds
+        ):
+            raise ValueError(
+                "topology.pfsense_config_lock_ttl_seconds must exceed "
+                "pfsense_config_timeout_seconds"
+            )
         invalid_ports = [
             port for port in self.network_probe_allowed_ports if not 1 <= port <= 65_535
         ]
         if invalid_ports:
-            raise ValueError("topology.network_probe_allowed_ports contains invalid ports")
+            raise ValueError(
+                "topology.network_probe_allowed_ports contains invalid ports"
+            )
         self.network_probe_allowed_ports = sorted(set(self.network_probe_allowed_ports))
         self.network_probe_allowed_dns_suffixes = sorted(
             {
