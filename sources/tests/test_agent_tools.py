@@ -162,6 +162,41 @@ def test_agent_exposes_cached_read_only_linux_tools() -> None:
     linux_proc.query.assert_awaited_once_with("node1", "pressure", force_refresh=False)
 
 
+def test_agent_exposes_bounded_network_probe_tool() -> None:
+    network_probes = SimpleNamespace(
+        query=AsyncMock(
+            return_value={
+                "source": "monitoring",
+                "target": "192.0.2.10",
+                "probe": "ping",
+                "success": True,
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        network_probes=network_probes,
+    )
+    network_probe = next(item for item in tools if item.name == "run_network_probe")
+    payload = asyncio.run(
+        network_probe.ainvoke({"target": "192.0.2.10", "probe": "ping"})
+    )
+    assert json.loads(payload)["success"] is True
+    network_probes.query.assert_awaited_once_with(
+        "192.0.2.10",
+        "ping",
+        source="monitoring",
+        port=0,
+        path="/",
+        scheme="https",
+        count=4,
+        force_refresh=False,
+    )
+
+
 def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:
     topology = SimpleNamespace(
         host_context=AsyncMock(return_value={"host": "node3", "state": "UP"})
