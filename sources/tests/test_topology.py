@@ -17,6 +17,99 @@ from nerdush.discovery.probes import (
 )
 from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.topology.graph import build_canonical_graph
+from nerdush.topology.projection import compact_graph, compact_host_node
+
+
+def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
+    node = {
+        "id": "host:qfx01",
+        "type": "host",
+        "name": "qfx01",
+        "aliases": ["qfx01", "192.0.2.10"],
+        "attributes": {
+            "address": "192.0.2.10",
+            "criticality": "production",
+            "unaccounted": False,
+            "facts": {
+                "system": "junos-qfx",
+                "distribution": "Junos",
+                "distribution_version": "15.1X53",
+                "model": "qfx5110-48s-4c",
+                "serial_number": "AB123",
+                "interfaces": [{"name": f"xe-0/0/{index}"} for index in range(48)],
+                "chassis_inventory": [{"name": "Chassis"}],
+                "lldp_neighbors": [{"remote_system": "qfx02"}],
+                "collector_warnings": [],
+            },
+            "probes": {
+                "snmp": {"available": True, "port": 161},
+                "netconf": {"available": True, "port": 830},
+            },
+        },
+        "sources": ["checkmk_livestatus", "openssh_netconf"],
+        "evidence": [
+            {"source": "openssh_netconf", "observed_at": "2026-08-27T00:00:00Z"}
+        ],
+    }
+
+    summary = compact_host_node(node)
+
+    assert summary["schema"] == "host-summary/v1"
+    assert summary["platform"]["family"] == "junos"
+    assert summary["identity"]["model"] == "qfx5110-48s-4c"
+    assert summary["inventory_counts"] == {
+        "interfaces": 48,
+        "chassis_components": 1,
+        "lldp_neighbors": 1,
+    }
+    assert "facts" not in summary
+    assert "interfaces" not in summary
+    assert summary["detail_tools"]["interfaces"]["tool"] == "get_junos_interfaces"
+    assert len(node["attributes"]["facts"]["interfaces"]) == 48
+
+
+def test_compact_graph_keeps_canonical_edges_and_marks_future_host_provider():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "id": "host:win1",
+                "type": "host",
+                "name": "win1",
+                "aliases": ["win1"],
+                "attributes": {
+                    "checkmk_labels": {"cmk/os_type": "windows"},
+                    "probes": {
+                        "checkmk_agent": {"available": True, "port": 6556}
+                    },
+                },
+                "sources": ["checkmk_livestatus", "service_probes"],
+                "evidence": [],
+            },
+            {"id": "service:cpu", "type": "service", "name": "CPU"},
+        ],
+        "edges": [
+            {
+                "id": "edge:cpu",
+                "relation": "runs_on",
+                "from": "service:cpu",
+                "to": "host:win1",
+            }
+        ],
+    }
+
+    projected = compact_graph(graph)
+
+    assert projected["view"] == "compact"
+    assert projected["edges"] == graph["edges"]
+    host = projected["nodes"][0]
+    assert host["platform"]["family"] == "windows"
+    bookmark = host["detail_tools"]["platform_details"]
+    assert bookmark["status"] == "planned"
+    assert bookmark["tool"] == "get_host_details"
+    assert graph["nodes"][0]["attributes"]["checkmk_labels"] == {
+        "cmk/os_type": "windows"
+    }
 
 
 def _checkmk():

@@ -601,12 +601,12 @@ def build_agent_tools(
 
         @tool
         async def get_topology_asset(query: str) -> str:
-            """Resolve one host, service, interface or external asset from the current canonical topology. Use exact names, aliases, IP addresses or canonical IDs. Returns no result when the name is ambiguous."""
+            """Resolve one host, service, interface or external asset from the current topology. Host results use the normalized compact summary and point to detail tools instead of embedding large raw inventories. Use exact names, aliases, IP addresses or canonical IDs. Returns no result when the name is ambiguous."""
             arguments = {"query": query}
             return await _execute_tool(
                 "get_topology_asset",
                 arguments,
-                lambda: topology_repository.resolve_asset(query),
+                lambda: topology_repository.resolve_asset_compact(query),
                 tool_logging,
                 tool_result_encoding,
             )
@@ -615,14 +615,14 @@ def build_agent_tools(
         async def search_topology_assets(
             query: str, node_type: str = "", limit: int = 20
         ) -> str:
-            """Search the compiled infrastructure topology by name, alias, IP or ID. node_type may be host, service, interface, external, group or storage_endpoint."""
+            """Search the compiled infrastructure topology by name, alias, IP or ID. Host matches use the normalized compact summary. node_type may be host, service, interface, external, group or storage_endpoint."""
             bounded = max(1, min(int(limit), 100))
             arguments = {"query": query, "node_type": node_type, "limit": bounded}
             types = [node_type] if node_type else []
             return await _execute_tool(
                 "search_topology_assets",
                 arguments,
-                lambda: topology_repository.search(
+                lambda: topology_repository.search_compact(
                     query, node_types=types, limit=bounded
                 ),
                 tool_logging,
@@ -635,7 +635,7 @@ def build_agent_tools(
             depth: int = 1,
             relations: str = "",
         ) -> str:
-            """Get a bounded neighborhood around one topology asset. relations is an optional comma-separated allow-list. LLDP connected_to and Check_MK reachability_parent are structural, not causal evidence."""
+            """Get a bounded compact neighborhood around one topology asset. Host nodes contain summaries and detail-tool bookmarks, not raw interface or LLDP arrays. relations is an optional comma-separated allow-list. LLDP connected_to and Check_MK reachability_parent are structural, not causal evidence."""
             bounded_depth = max(1, min(int(depth), 3))
             arguments = {"asset": asset, "depth": bounded_depth, "relations": relations}
 
@@ -646,7 +646,7 @@ def build_agent_tools(
                 allowed = [
                     item.strip() for item in relations.split(",") if item.strip()
                 ]
-                return await topology_repository.get_subgraph(
+                return await topology_repository.get_subgraph_compact(
                     str(node["id"]), depth=bounded_depth, relations=allowed
                 )
 
@@ -668,7 +668,7 @@ def build_agent_tools(
                 node = await topology_repository.resolve_asset(asset)
                 if not node:
                     return {"error": "asset_not_found_or_ambiguous", "query": asset}
-                return await topology_repository.get_blast_radius(
+                return await topology_repository.get_blast_radius_compact(
                     str(node["id"]), depth=bounded_depth
                 )
 
@@ -682,15 +682,61 @@ def build_agent_tools(
 
         @tool
         async def get_unaccounted_hosts(limit: int = 100) -> str:
-            """List hosts discovered by network, LLDP or Ansible sources but absent from Check_MK. They are classified unmonitored and require separate review."""
+            """List compact host summaries discovered by network, LLDP or Ansible sources but absent from Check_MK. They are classified unmonitored and require separate review."""
             bounded = max(1, min(int(limit), 500))
             arguments = {"limit": bounded}
             return await _execute_tool(
                 "get_unaccounted_hosts",
                 arguments,
-                lambda: topology_repository.get_unaccounted(bounded),
+                lambda: topology_repository.get_unaccounted_compact(bounded),
                 tool_logging,
                 tool_result_encoding,
+            )
+
+        @tool
+        async def get_host_details(
+            host: str,
+            section: Literal[
+                "system",
+                "hardware",
+                "interfaces",
+                "storage",
+                "services",
+                "processes",
+                "events",
+            ],
+        ) -> str:
+            """Reserved read-only detail provider for Linux, Windows, FreeBSD and otherwise unsupported hosts. This is intentionally a typed placeholder: it returns a not_implemented reminder until a cached platform collector is added. Junos compact summaries point to the existing get_junos_* tools instead."""
+            arguments = {"host": host, "section": section}
+
+            async def operation() -> object:
+                node = await topology_repository.resolve_asset_compact(host)
+                if not node or node.get("type") != "host":
+                    return {
+                        "status": "not_found",
+                        "host": host,
+                        "section": section,
+                    }
+                family = str(node.get("platform", {}).get("family") or "unknown")
+                return {
+                    "status": "not_implemented",
+                    "tool": "get_host_details",
+                    "host": node.get("name"),
+                    "platform_family": family,
+                    "section": section,
+                    "message": (
+                        "Reserved bookmark only: implement the cached read-only "
+                        f"{family} provider for section '{section}'."
+                    ),
+                }
+
+            return await _execute_tool(
+                "get_host_details",
+                arguments,
+                operation,
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=False,
             )
 
         @tool
@@ -699,7 +745,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_topology_changes",
                 {},
-                topology_repository.diff_previous,
+                topology_repository.diff_previous_compact,
                 tool_logging,
                 tool_result_encoding,
             )
@@ -885,6 +931,7 @@ def build_agent_tools(
                 get_topology_blast_radius,
                 get_unaccounted_hosts,
                 get_topology_changes,
+                get_host_details,
             ]
         )
     if juniper_netconf is not None:

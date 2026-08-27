@@ -147,9 +147,22 @@ docker exec nerdush-ai python3 -m nerdush.discovery status
 docker exec nerdush-ai python3 -m nerdush.discovery status --run-id RUN_ID
 docker exec nerdush-ai python3 -m nerdush.discovery results --run-id latest
 docker exec nerdush-ai python3 -m nerdush.discovery errors --run-id latest
+docker exec nerdush-ai python3 -m nerdush.discovery hosts
 docker exec nerdush-ai python3 -m nerdush.discovery hosts --unaccounted
 docker exec nerdush-ai python3 -m nerdush.discovery host node3
 docker exec nerdush-ai python3 -m nerdush.discovery diff --previous
+```
+
+`hosts` returns every host (up to the explicit 500-host safety bound) as a
+normalized `host-summary/v1`. `host NAME` returns a compact one-hop graph.
+Large interface, chassis, LLDP, probe-error and conflict branches remain in the
+canonical graph and are replaced in these views by counts and typed detail-tool
+bookmarks. Administrators can inspect the unprojected records with `--raw`:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.discovery hosts --raw
+docker exec nerdush-ai python3 -m nerdush.discovery host node3 --raw
+docker exec nerdush-ai python3 -m nerdush.discovery diff --previous --raw
 ```
 
 Run state is one of `queued`, `running`, `completed`, `partial`, or `failed`.
@@ -246,6 +259,16 @@ The agent receives bounded tools for asset lookup/search, subgraphs, explicit
 causal blast radius, unaccounted hosts and generation differences. It does not
 receive arbitrary Redis commands. Starting expensive discovery is intentionally
 kept out of ordinary LLM tools and requires an explicit administrator command.
+Host lookup, search and subgraph results use the same compact `host-summary/v1`
+projection as the CLI. The complete versioned graph remains unchanged in Redis.
+
+Compact summaries for Linux, Windows, FreeBSD and unknown platforms contain a
+planned `get_host_details(host, section)` bookmark. The tool is currently an
+intentional structured stub and returns `status=not_implemented`; supported
+sections are `system`, `hardware`, `interfaces`, `storage`, `services`,
+`processes`, and `events`. This reserves one normalized contract without
+pretending that platform collectors already exist. Junos summaries point to the
+implemented read-only tools below.
 
 ### Read-only Junos diagnostic tools
 

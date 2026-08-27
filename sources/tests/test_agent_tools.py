@@ -51,6 +51,37 @@ def test_agent_exposes_network_discovery_when_configured() -> None:
     assert "discover_network_hosts" in names
 
 
+def test_future_host_detail_tool_is_a_structured_placeholder() -> None:
+    repository = SimpleNamespace(
+        resolve_asset_compact=AsyncMock(
+            return_value={
+                "id": "host:win1",
+                "type": "host",
+                "name": "win1",
+                "platform": {"family": "windows"},
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+    )
+    detail = next(item for item in tools if item.name == "get_host_details")
+
+    payload = asyncio.run(
+        detail.ainvoke({"host": "win1", "section": "interfaces"})
+    )
+    result = json.loads(payload)
+
+    assert result["status"] == "not_implemented"
+    assert result["platform_family"] == "windows"
+    assert result["section"] == "interfaces"
+    assert "implement" in result["message"]
+
+
 def test_agent_exposes_cached_read_only_junos_tools() -> None:
     netconf = SimpleNamespace(
         query=AsyncMock(

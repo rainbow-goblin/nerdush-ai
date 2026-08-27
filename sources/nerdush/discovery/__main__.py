@@ -38,12 +38,16 @@ def _parser() -> argparse.ArgumentParser:
     results.add_argument("--run-id", default="latest")
     hosts = sub.add_parser("hosts")
     hosts.add_argument("--unaccounted", action="store_true")
-    hosts.add_argument("--limit", type=int, default=100)
+    hosts.add_argument("--limit", type=int, default=500)
+    hosts.add_argument("--raw", action="store_true")
     host = sub.add_parser("host")
     host.add_argument("name")
+    host.add_argument("--raw", action="store_true")
     errors = sub.add_parser("errors")
     errors.add_argument("--run-id", default="latest")
-    sub.add_parser("diff").add_argument("--previous", action="store_true")
+    diff = sub.add_parser("diff")
+    diff.add_argument("--previous", action="store_true")
+    diff.add_argument("--raw", action="store_true")
     return parser
 
 
@@ -159,20 +163,35 @@ async def _main(args: argparse.Namespace) -> int:
             }
         elif args.command == "hosts":
             if args.unaccounted:
-                value = await repository.get_unaccounted(args.limit)
+                value = (
+                    await repository.get_unaccounted(args.limit)
+                    if args.raw
+                    else await repository.get_unaccounted_compact(args.limit)
+                )
             else:
-                value = await repository.search(
-                    "", node_types=["host"], limit=args.limit
+                value = await repository.list_hosts(
+                    args.limit,
+                    compact=not args.raw,
                 )
         elif args.command == "host":
             node = await repository.resolve_asset(args.name)
             value = (
-                await repository.get_subgraph(str(node["id"]), depth=1)
+                (
+                    await repository.get_subgraph(str(node["id"]), depth=1)
+                    if args.raw
+                    else await repository.get_subgraph_compact(
+                        str(node["id"]), depth=1
+                    )
+                )
                 if node
                 else {"error": "host_not_found", "query": args.name}
             )
         elif args.command == "diff":
-            value = await repository.diff_previous()
+            value = (
+                await repository.diff_previous()
+                if args.raw
+                else await repository.diff_previous_compact()
+            )
         else:
             raise RuntimeError("unsupported command")
         print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
