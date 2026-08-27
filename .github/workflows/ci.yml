@@ -33,4 +33,4 @@ jobs:
           ruff check sources/tests/test_topology_export.py
       - name: Test
         working-directory: sources
-        run: pytest -q
+        run: python -m pytest -q
