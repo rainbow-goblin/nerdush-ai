@@ -202,7 +202,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.35"
+    assert __version__ == "0.7.36"
 
 
 def test_topology_observations_have_shorter_retention_than_graphs() -> None:
