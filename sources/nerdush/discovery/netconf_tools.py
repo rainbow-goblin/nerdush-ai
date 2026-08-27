@@ -14,8 +14,8 @@ from typing import Any
 from nerdush.config import TopologySettings
 
 from .netconf_openssh import (
-    NetconfRpcError,
     NetconfRequest,
+    NetconfRpcError,
     execute_netconf_requests,
     target_from_inventory,
     xml_reply_data,
