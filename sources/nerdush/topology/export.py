@@ -489,10 +489,14 @@ def render_dot(graph: Mapping[str, Any]) -> str:
             }
         )
         + "];",
-        '  node [shape="box", style="rounded,filled", fontname="Arial", '
-        'fontsize="10", margin="0.08,0.05", color="#7f8c9a"];',
-        '  edge [fontname="Arial", fontsize="8", arrowsize="0.65", '
-        'color="#8a9099"];',
+        (
+            '  node [shape="box", style="rounded,filled", fontname="Arial", '
+            'fontsize="10", margin="0.08,0.05", color="#7f8c9a"];'
+        ),
+        (
+            '  edge [fontname="Arial", fontsize="8", arrowsize="0.65", '
+            'color="#8a9099"];'
+        ),
     ]
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     ungrouped: list[Mapping[str, Any]] = []
