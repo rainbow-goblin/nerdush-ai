@@ -274,11 +274,64 @@ projection as the CLI. The complete retained structural graph remains available
 in Redis and through the administrative `--raw` CLI views.
 
 Compact summaries contain tool bookmarks instead of duplicating volatile detail
-inside the structural graph. Linux and Junos bookmarks point to implemented
-read-only tools. Windows, FreeBSD and unknown platforms still use the planned
+inside the structural graph. Linux, Junos and inventory-marked pfSense
+bookmarks point to implemented read-only tools. Windows, other FreeBSD and
+unknown platforms still use the planned
 `get_host_details(host, section)` structured stub, which returns
 `status=not_implemented`. This reserves one normalized contract without
 pretending that every platform collector already exists.
+
+### pfSense configuration and control-plane dependencies
+
+Put each managed firewall in the authoritative Git inventory under an explicit
+`[pfsense]` group. Connection variables follow the same Ansible inventory and
+Vault policy as Linux tools, but collection itself uses the system OpenSSH
+binary directly:
+
+```ini
+[pfsense]
+pf01 ansible_host=192.168.75.251 ansible_user=root ansible_private_key_file=/opt/nerdush/bot/recipes/ssh_keys/id_rsa
+pf02 ansible_host=192.168.75.235 ansible_user=root ansible_private_key_file=/opt/nerdush/bot/recipes/ssh_keys/id_rsa
+```
+
+During full discovery Nerdush runs only the fixed read-only command
+`/bin/cat /cf/conf/config.xml`. The XML is capped at 4 MiB and hashed before
+parsing. If the SHA-256 digest did not change, the existing normalized snapshot
+is reused. Raw XML is never stored or exposed to the model. Passwords, private
+keys, certificate bodies, pre-shared secrets and HA sync credentials are not
+selected by the parser.
+
+The normalized `pfsense-config/v1` document retains interfaces, gateways,
+static routes, CARP VIPs, HA peers, Unbound records and forwards, NTP sources,
+HAProxy frontends/pools/backends/resolvers, firewall/NAT summaries and rules,
+aliases, package metadata and certificate references. The canonical graph gets
+only a compact control-plane projection: pfSense host, DNS service, CARP VIPs,
+active HAProxy frontends, pools and their backend dependencies. Large rule and
+DNS-record lists remain outside the graph and are fetched selectively with:
+
+```text
+get_pfsense_config(host="pf01", section="haproxy")
+get_pfsense_config(host="pf01", section="dns", selector="apps.evo")
+get_pfsense_config(host="pf01", section="firewall", selector="6443")
+```
+
+Configured state is not presented as runtime health. HAProxy backend status,
+CARP ownership, gateway latency and DNS/NTP runtime probes remain separate live
+evidence sources.
+
+```yaml
+topology:
+  pfsense_config_enabled: true
+  pfsense_config_tools_enabled: true
+  pfsense_config_timeout_seconds: 30
+  pfsense_config_max_bytes: 4194304
+  pfsense_config_concurrency: 2
+  pfsense_config_min_interval_seconds: 30
+  pfsense_config_lock_ttl_seconds: 45
+```
+
+The per-address lock and cooldown apply even to forced refreshes. The lock TTL
+must exceed the SSH timeout.
 
 ### Read-only Linux `/proc` and `/sys` diagnostic tools
 
