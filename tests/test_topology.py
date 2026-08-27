@@ -1,0 +1,879 @@
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from nerdush.discovery.inventory import (
+    is_linux_host,
+    parse_inventory_baseline,
+    render_inventory,
+    write_validated_inventory,
+)
+from nerdush.discovery.probes import (
+    _probe_checkmk_agent,
+    parse_checkmk_agent_output,
+    probe_targets_from_graph,
+)
+from nerdush.discovery.service import _collect_ansible_facts
+from nerdush.topology.graph import build_canonical_graph
+from nerdush.topology.projection import compact_graph, compact_host_node
+
+
+def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
+    node = {
+        "id": "host:qfx01",
+        "type": "host",
+        "name": "qfx01",
+        "aliases": ["qfx01", "192.0.2.10"],
+        "attributes": {
+            "address": "192.0.2.10",
+            "criticality": "production",
+            "unaccounted": False,
+            "facts": {
+                "system": "junos-qfx",
+                "distribution": "Junos",
+                "distribution_version": "15.1X53",
+                "model": "qfx5110-48s-4c",
+                "serial_number": "AB123",
+                "interfaces": [{"name": f"xe-0/0/{index}"} for index in range(48)],
+                "chassis_inventory": [{"name": "Chassis"}],
+                "lldp_neighbors": [{"remote_system": "qfx02"}],
+                "collector_warnings": [],
+            },
+            "probes": {
+                "snmp": {"available": True, "port": 161},
+                "netconf": {"available": True, "port": 830},
+            },
+        },
+        "sources": ["checkmk_livestatus", "openssh_netconf"],
+        "evidence": [
+            {"source": "openssh_netconf", "observed_at": "2026-08-27T00:00:00Z"}
+        ],
+    }
+
+    summary = compact_host_node(node)
+
+    assert summary["schema"] == "host-summary/v1"
+    assert summary["platform"]["family"] == "junos"
+    assert summary["identity"]["model"] == "qfx5110-48s-4c"
+    assert summary["inventory_counts"] == {
+        "interfaces": 48,
+        "chassis_components": 1,
+        "lldp_neighbors": 1,
+    }
+    assert "facts" not in summary
+    assert "interfaces" not in summary
+    assert summary["detail_tools"]["interfaces"]["tool"] == "get_junos_interfaces"
+    assert len(node["attributes"]["facts"]["interfaces"]) == 48
+
+
+def test_compact_graph_keeps_canonical_edges_and_marks_future_host_provider():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "id": "host:win1",
+                "type": "host",
+                "name": "win1",
+                "aliases": ["win1"],
+                "attributes": {
+                    "checkmk_labels": {"cmk/os_type": "windows"},
+                    "probes": {
+                        "checkmk_agent": {"available": True, "port": 6556}
+                    },
+                },
+                "sources": ["checkmk_livestatus", "service_probes"],
+                "evidence": [],
+            },
+            {"id": "service:cpu", "type": "service", "name": "CPU"},
+        ],
+        "edges": [
+            {
+                "id": "edge:cpu",
+                "relation": "runs_on",
+                "from": "service:cpu",
+                "to": "host:win1",
+            }
+        ],
+    }
+
+    projected = compact_graph(graph)
+
+    assert projected["view"] == "compact"
+    assert projected["edges"] == graph["edges"]
+    host = projected["nodes"][0]
+    assert host["platform"]["family"] == "windows"
+    bookmark = host["detail_tools"]["platform_details"]
+    assert bookmark["status"] == "planned"
+    assert bookmark["tool"] == "get_host_details"
+    assert graph["nodes"][0]["attributes"]["checkmk_labels"] == {
+        "cmk/os_type": "windows"
+    }
+
+
+def _checkmk():
+    return {
+        "hosts": [
+            {
+                "name": "node3",
+                "display_name": "ceph-node3",
+                "address": "192.0.2.3",
+                "parents": ["switch1"],
+                "groups": ["linux"],
+                "labels": {"criticality": "production"},
+                "state": 0,
+                "hard_state": 0,
+            }
+        ],
+        "services": [
+            {
+                "host_name": "node3",
+                "description": "Filesystem /",
+                "state": 0,
+                "hard_state": 0,
+                "groups": [],
+                "labels": {},
+                "check_command": "check_mk",
+            }
+        ],
+    }
+
+
+def test_checkmk_is_authoritative_and_unknown_nmap_host_is_unaccounted():
+    graph = build_canonical_graph(
+        checkmk=_checkmk(),
+        nmap={
+            "networks": [
+                {
+                    "network_id": "test",
+                    "hosts": [
+                        {"ip": "192.0.2.3", "hostname": "wrong-name", "ports": []},
+                        {"ip": "192.0.2.44", "hostname": "new-host", "ports": []},
+                    ],
+                }
+            ]
+        },
+    )
+    by_id = {node["id"]: node for node in graph["nodes"]}
+    assert by_id["host:node3"]["name"] == "node3"
+    assert by_id["host:node3"]["attributes"]["criticality"] == "production"
+    unknown = by_id["host:unaccounted:192.0.2.44"]
+    assert unknown["attributes"]["criticality"] == "unmonitored"
+    assert unknown["attributes"]["unaccounted"] is True
+
+
+def test_reachability_parent_is_not_causal():
+    graph = build_canonical_graph(checkmk=_checkmk())
+    parent = next(
+        edge for edge in graph["edges"] if edge["relation"] == "reachability_parent"
+    )
+    assert parent["causal"] is False
+    assert parent["attributes"]["causal_evidence"] is False
+
+
+def test_checkmk_service_catalog_is_not_duplicated_in_structural_graph():
+    graph = build_canonical_graph(checkmk=_checkmk())
+
+    assert not any(node["type"] == "service" for node in graph["nodes"])
+    assert not any(edge["relation"] == "runs_on" for edge in graph["edges"])
+    assert graph["summary"]["services"] == 0
+
+
+def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
+    checkmk = {
+        "hosts": [
+            {
+                "name": "qfx01",
+                "address": "192.0.2.10",
+                "groups": [],
+                "labels": {},
+            },
+            {
+                "name": "qfx02",
+                "address": "192.0.2.11",
+                "groups": [],
+                "labels": {},
+            },
+        ],
+        "services": [],
+    }
+    graph = build_canonical_graph(
+        checkmk=checkmk,
+        ansible_facts={
+            "qfx01": {
+                "ansible_net_system": "Junos",
+                "ansible_net_hostname": "qfx01",
+                "ansible_net_model": "qfx5110-48s-4c",
+                "ansible_net_chassis_inventory": [
+                    {"name": "Chassis", "serial_number": "AB123"}
+                ],
+                "ansible_interfaces": ["xe-0/0/0"],
+                "ansible_xe_0/0/0": {
+                    "active": True,
+                    "oper_status": "up",
+                    "addresses": [
+                        {
+                            "family": "ipv4",
+                            "address": "198.51.100.1",
+                            "prefix_length": 31,
+                        }
+                    ],
+                },
+                "ansible_net_neighbors": [
+                    {
+                        "local_interface": "xe-0/0/0",
+                        "remote_system": "qfx02",
+                        "remote_port_id": "xe-0/0/1",
+                    }
+                ],
+            }
+        },
+    )
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    qfx = nodes["host:qfx01"]
+    assert qfx["attributes"]["facts"]["model"] == "qfx5110-48s-4c"
+    assert (
+        qfx["attributes"]["facts"]["chassis_inventory"][0]["serial_number"] == "AB123"
+    )
+    assert "interfaces" not in qfx["attributes"]["facts"]
+    assert "lldp_neighbors" not in qfx["attributes"]["facts"]
+    assert qfx["attributes"]["inventory_counts"] == {
+        "interfaces": 1,
+        "lldp_neighbors": 1,
+        "chassis_components": 1,
+    }
+    summary = compact_host_node(qfx)
+    assert summary["inventory_counts"] == {
+        "interfaces": 1,
+        "lldp_neighbors": 1,
+        "chassis_components": 1,
+    }
+    interface = next(node for node in graph["nodes"] if node["type"] == "interface")
+    assert interface["sources"] == ["openssh_netconf"]
+    assert interface["attributes"]["addresses"][0]["prefix_length"] == 31
+    link = next(
+        edge
+        for edge in graph["edges"]
+        if edge["relation"] == "connected_to" and edge["to"] == "host:qfx02"
+    )
+    assert link["from"] == interface["id"]
+    assert link["sources"] == ["openssh_netconf"]
+
+
+def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
+    baseline_path = tmp_path / "hosts"
+    baseline_path.write_text(
+        "[all]\n"
+        "node3 ansible_host=192.0.2.3 ansible_python_interpreter=/opt/python3\n"
+        "#old-switch ansible_host=192.0.2.9 ansible_connection=disabled\n",
+        encoding="utf-8",
+    )
+    baseline, disabled = parse_inventory_baseline(baseline_path)
+    graph = build_canonical_graph(checkmk=_checkmk(), inventory_hosts=baseline)
+    content = render_inventory(graph, baseline, disabled)
+    assert "[production]" in content
+    assert "[unmonitored]" in content
+    assert "node3 ansible_host=192.0.2.3" in content
+    assert "ansible_python_interpreter=/opt/python3" in content
+    assert "old-switch" not in content
+    assert "nerdush_criticality" not in content
+    assert "nerdush_unaccounted" not in content
+
+
+def test_inventory_excludes_logical_hosts_without_connectable_addresses():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "type": "host",
+                "name": "operations-backup",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "0.0.0.0",
+                    "criticality": "production",
+                },
+            },
+            {
+                "type": "host",
+                "name": "node3",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.3",
+                    "criticality": "production",
+                    "checkmk_groups": ["linux"],
+                },
+            },
+        ],
+    }
+    content = render_inventory(
+        graph,
+        {
+            "operations-backup": {"ansible_host": "0.0.0.0"},
+            "node3": {"ansible_host": "192.0.2.3"},
+        },
+        set(),
+    )
+    assert "operations-backup" not in content
+    assert "node3 ansible_host=192.0.2.3" in content
+
+
+def test_inventory_excludes_baseline_only_hosts_without_live_evidence():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "type": "host",
+                "name": "winitu",
+                "sources": ["ansible_inventory"],
+                "attributes": {
+                    "address": "192.0.2.166",
+                    "criticality": "unmonitored",
+                },
+            },
+            {
+                "type": "host",
+                "name": "node3",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.3",
+                    "criticality": "production",
+                    "checkmk_groups": ["linux"],
+                },
+            },
+        ],
+    }
+    content = render_inventory(
+        graph,
+        {
+            "winitu": {
+                "ansible_host": "192.0.2.166",
+                "ansible_python_interpreter": "/opt/python3.9/bin/python3.9",
+            },
+            "node3": {"ansible_host": "192.0.2.3"},
+        },
+        set(),
+    )
+    assert "winitu" not in content
+    assert "node3 ansible_host=192.0.2.3" in content
+
+
+def test_inventory_contains_only_explicit_linux_hosts():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "type": "host",
+                "name": "linux-node",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.10",
+                    "checkmk_labels": {"cmk/os_type": "linux"},
+                },
+            },
+            {
+                "type": "host",
+                "name": "windows-node",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {
+                    "address": "192.0.2.11",
+                    "checkmk_labels": {"cmk/os_type": "windows"},
+                },
+            },
+            {
+                "type": "host",
+                "name": "junos-node",
+                "sources": ["checkmk_livestatus", "nmap"],
+                "attributes": {
+                    "address": "192.0.2.12",
+                    "checkmk_labels": {"cmk/device_type": "switch"},
+                    "nmap": {"os": {"name": "Juniper JUNOS"}},
+                },
+            },
+            {
+                "type": "host",
+                "name": "freebsd-node",
+                "sources": ["nmap"],
+                "attributes": {
+                    "address": "192.0.2.13",
+                    "nmap": {"os": {"classes": [{"osfamily": "FreeBSD"}]}},
+                },
+            },
+        ],
+    }
+    content = render_inventory(graph, {}, set())
+    assert "linux-node ansible_host=192.0.2.10" in content
+    assert "windows-node" not in content
+    assert "junos-node" not in content
+    assert "freebsd-node" not in content
+
+
+def test_checkmk_agent_linux_evidence_allows_ansible_inventory():
+    node = {
+        "type": "host",
+        "name": "agent-linux",
+        "sources": ["checkmk_livestatus", "service_probes"],
+        "attributes": {
+            "address": "192.0.2.20",
+            "probes": {"checkmk_agent": {"available": True, "agent_os": "linux"}},
+        },
+    }
+    assert is_linux_host(node) is True
+    content = render_inventory({"generation": "test", "nodes": [node]}, {}, set())
+    assert "agent-linux ansible_host=192.0.2.20" in content
+
+
+def test_juniper_with_open_netconf_uses_read_only_key_account():
+    graph = {
+        "generation": "test",
+        "nodes": [
+            {
+                "id": "host:junos-310",
+                "type": "host",
+                "name": "junos-310",
+                "sources": ["checkmk_livestatus", "nmap"],
+                "attributes": {
+                    "address": "192.0.2.243",
+                    "nmap": {"os": {"name": "Juniper JUNOS"}},
+                },
+            },
+            {
+                "id": "endpoint:netconf",
+                "type": "service",
+                "name": "netconf-ssh",
+                "attributes": {
+                    "service_kind": "network_endpoint",
+                    "protocol": "tcp",
+                    "port": 830,
+                },
+            },
+        ],
+        "edges": [
+            {
+                "relation": "runs_on",
+                "from": "endpoint:netconf",
+                "to": "host:junos-310",
+            }
+        ],
+    }
+    content = render_inventory(
+        graph,
+        {},
+        set(),
+        juniper_netconf_enabled=True,
+        juniper_netconf_user="nerdush-netconf",
+        juniper_netconf_port=830,
+        juniper_netconf_private_key_file="/opt/nerdush/keys/id_rsa",
+    )
+    assert "[juniper_netconf]" in content
+    assert "junos-310 ansible_host=192.0.2.243" in content
+    assert "ansible_host=192.0.2.243" in content
+    assert "ansible_connection" not in content
+    assert "ansible_network_os" not in content
+    assert "ansible_port=830" in content
+    assert "ansible_private_key_file=/opt/nerdush/keys/id_rsa" in content
+    assert "ansible_user=nerdush-netconf" in content
+
+
+def test_openshift_production_worker_uses_core_with_sudo():
+    node = {
+        "id": "host:worker3-prod",
+        "type": "host",
+        "name": "worker3-prod",
+        "sources": ["checkmk_livestatus"],
+        "attributes": {
+            "address": "192.0.2.3",
+            "probes": {"checkmk_agent": {"available": True, "agent_os": "linux"}},
+        },
+    }
+    content = render_inventory({"generation": "test", "nodes": [node]}, {}, set())
+    assert "worker3-prod" in content
+    assert "ansible_user=core" in content
+    assert "ansible_become=true" in content
+    assert "ansible_become_method=sudo" in content
+    assert "ansible_become_user=root" in content
+
+
+def test_probe_targets_include_all_real_network_hosts():
+    graph = {
+        "nodes": [
+            {
+                "type": "host",
+                "name": "windows-node",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {"address": "192.0.2.30"},
+            },
+            {
+                "type": "host",
+                "name": "switch",
+                "sources": ["nmap"],
+                "attributes": {"address": "192.0.2.31"},
+            },
+            {
+                "type": "host",
+                "name": "logical",
+                "sources": ["checkmk_livestatus"],
+                "attributes": {"address": "0.0.0.0"},
+            },
+            {
+                "type": "host",
+                "name": "baseline-only",
+                "sources": ["ansible_inventory"],
+                "attributes": {"address": "192.0.2.32"},
+            },
+        ]
+    }
+    assert probe_targets_from_graph(graph) == {
+        "windows-node": "192.0.2.30",
+        "switch": "192.0.2.31",
+    }
+
+
+def test_checkmk_agent_parser_keeps_metadata_not_raw_output():
+    parsed = parse_checkmk_agent_output(
+        b"<<<check_mk>>>\nVersion: 2.3.0\nAgentOS: linux\n<<<df>>>\n/dev/sda1\n",
+        65_536,
+    )
+    assert parsed["available"] is True
+    assert parsed["agent_os"] == "linux"
+    assert parsed["sections"] == ["check_mk", "df"]
+    assert "output" not in parsed
+
+
+def test_checkmk_agent_probe_uses_native_asyncio_tcp():
+    async def scenario():
+        import asyncio
+
+        async def handler(_reader, writer):
+            writer.write(b"<<<check_mk>>>\nAgentOS: linux\n<<<df>>>\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            return await _probe_checkmk_agent(
+                "127.0.0.1",
+                port=port,
+                timeout_seconds=1,
+                max_bytes=65_536,
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    import asyncio
+
+    result = asyncio.run(scenario())
+    assert result["available"] is True
+    assert result["agent_os"] == "linux"
+    assert result["tcp_response"] is True
+
+
+def test_graph_attaches_snmp_and_checkmk_probe_results():
+    graph = build_canonical_graph(
+        checkmk=_checkmk(),
+        service_probes={
+            "node3": {
+                "address": "192.0.2.3",
+                "snmp": {"available": True, "sys_description": "Linux node3"},
+                "checkmk_agent": {
+                    "available": True,
+                    "agent_os": "linux",
+                    "sections": ["check_mk"],
+                },
+            }
+        },
+    )
+    node = next(item for item in graph["nodes"] if item["id"] == "host:node3")
+    assert node["attributes"]["probes"]["snmp"]["available"] is True
+    assert node["attributes"]["probes"]["checkmk_agent"]["agent_os"] == "linux"
+    assert "service_probes" in node["sources"]
+
+
+def test_netconf_tcp_probe_creates_inventory_endpoint():
+    checkmk = {
+        "hosts": [
+            {
+                "name": "junos-310",
+                "address": "192.0.2.249",
+                "groups": ["Network_Devices"],
+                "labels": {"cmk/device_type": "switch"},
+            }
+        ],
+        "services": [],
+    }
+    graph = build_canonical_graph(
+        checkmk=checkmk,
+        service_probes={
+            "junos-310": {
+                "address": "192.0.2.249",
+                "snmp": {
+                    "available": True,
+                    "sys_description": "Juniper Networks JUNOS",
+                    "sys_object_id": "1.3.6.1.4.1.2636.1",
+                },
+                "netconf": {"available": True, "port": 830},
+            }
+        },
+    )
+    content = render_inventory(
+        graph,
+        {},
+        set(),
+        juniper_netconf_enabled=True,
+        juniper_netconf_user="nerdush-netconf",
+        juniper_netconf_port=830,
+        juniper_netconf_private_key_file="/opt/nerdush/keys/id_rsa",
+    )
+    assert "junos-310" in content
+    assert "ansible_host=192.0.2.249" in content
+    assert "ansible_connection" not in content
+    assert "ansible_network_os" not in content
+
+
+def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
+    target = Path("/tmp/ansible-hosts")
+    temporary = Path("/tmp/.ansible-hosts.new")
+    target.unlink(missing_ok=True)
+    temporary.unlink(missing_ok=True)
+    completed = type("Completed", (), {"returncode": 0, "stderr": ""})()
+    with patch("nerdush.discovery.inventory.subprocess.run", return_value=completed):
+        written = write_validated_inventory(
+            "[production]\nnode3 ansible_host=192.0.2.3\n",
+            lock_path=tmp_path / "lock",
+        )
+    assert written == target
+    assert target.read_text(encoding="utf-8").startswith("[production]")
+    assert target.stat().st_mode & 0o777 == 0o600
+    target.unlink(missing_ok=True)
+
+
+def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
+    ansible_config = tmp_path / "ansible.cfg"
+    vault_vars = tmp_path / "secrets.yml"
+    vault_password = tmp_path / "vault_pass.txt"
+    ansible_config.write_text("[defaults]\nremote_user=root\n", encoding="utf-8")
+    vault_vars.write_text("encrypted-placeholder\n", encoding="utf-8")
+    vault_password.write_text("password-placeholder\n", encoding="utf-8")
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        captured["playbook_content"] = json.loads(
+            (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
+                encoding="utf-8"
+            )
+        )
+        kwargs["event_handler"](
+            {
+                "event": "runner_on_ok",
+                "event_data": {
+                    "host": "node3",
+                    "res": {"ansible_facts": {"ansible_hostname": "node3"}},
+                },
+            }
+        )
+        return SimpleNamespace(status="successful", rc=0)
+
+    fake_module = SimpleNamespace(run=fake_run)
+    with (
+        patch.dict(sys.modules, {"ansible_runner": fake_module}),
+        patch(
+            "nerdush.discovery.service.collect_inventory_juniper_facts",
+            return_value=(
+                {"junos-310": {"ansible_net_hostname": "junos-310"}},
+                [],
+            ),
+        ) as junos_collect,
+    ):
+        facts, status = _collect_ansible_facts(
+            "/tmp/ansible-hosts",
+            60,
+            10,
+            str(ansible_config),
+            str(vault_vars),
+            str(vault_password),
+            "ssh_askpass",
+            "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+            "ssh",
+            "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+            30,
+        )
+
+    assert captured["envvars"]["ANSIBLE_CONFIG"] == str(ansible_config)
+    assert captured["envvars"]["ANSIBLE_VAULT_PASSWORD_FILE"] == str(vault_password)
+    assert captured["envvars"]["ANSIBLE_SSH_PASSWORD_MECHANISM"] == "ssh_askpass"
+    assert "--ssh-common-args" in captured["cmdline"]
+    assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
+    assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
+    assert captured["playbook_content"][0]["hosts"] == "linux"
+    assert len(captured["playbook_content"]) == 1
+    assert "module" not in captured
+    assert captured["playbook"] == "nerdush_facts.yml"
+    assert facts["node3"]["ansible_hostname"] == "node3"
+    assert facts["junos-310"]["ansible_net_hostname"] == "junos-310"
+    assert status["vault_password_fallback"] is True
+    assert status["ssh_password_mechanism"] == "ssh_askpass"
+    assert status["ssh_common_args"] == "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    assert status["fixed_modules"] == ["ansible.builtin.setup"]
+    assert "openssh-netconf:get-system-information" in status["fixed_collectors"]
+    assert status["backend"] == "hybrid"
+    assert status["linux_backend"] == "ansible-runner"
+    assert status["junos_backend"] == "openssh-netconf"
+    assert status["junos_hosts_targeted"] == 1
+    assert status["junos_hosts_ok"] == 1
+    junos_collect.assert_called_once_with(
+        "/tmp/ansible-hosts",
+        ssh_binary="ssh",
+        ssh_common_args="-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+        timeout_seconds=30,
+        forks=4,
+    )
+
+
+class _MemoryRedis:
+    def __init__(self):
+        self.values: dict[str, str] = {}
+        self.lists: dict[str, list[str]] = {}
+        self.expirations: dict[str, int | None] = {}
+
+    async def set(self, key, value, **kwargs):
+        self.values[str(key)] = str(value)
+        self.expirations[str(key)] = kwargs.get("ex")
+        return True
+
+    async def get(self, key):
+        return self.values.get(str(key))
+
+    async def delete(self, *keys):
+        removed = 0
+        for key in keys:
+            selected = str(key)
+            if selected in self.values:
+                removed += 1
+                self.values.pop(selected)
+            self.lists.pop(selected, None)
+            self.expirations.pop(selected, None)
+        return removed
+
+    async def lrange(self, key, start, end):
+        values = self.lists.get(str(key), [])
+        return values[start:] if end == -1 else values[start : end + 1]
+
+    async def ttl(self, key):
+        selected = str(key)
+        if selected not in self.values:
+            return -2
+        return self.expirations.get(selected) or -1
+
+    async def expire(self, key, seconds):
+        selected = str(key)
+        if selected not in self.values:
+            return False
+        self.expirations[selected] = int(seconds)
+        return True
+
+    async def scan_iter(self, match):
+        import fnmatch
+
+        for key in tuple(self.values):
+            if fnmatch.fnmatch(key, match):
+                yield key
+
+
+def test_cleanup_unretained_generations_deletes_complete_orphaned_namespaces():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        prefix = "nerdush:topology:v1"
+        redis.values[f"{prefix}:current"] = "current-gen"
+        redis.lists[f"{prefix}:generations"] = ["current-gen", "previous-gen"]
+        for generation in ("current-gen", "previous-gen", "stale-gen"):
+            redis.values[f"{prefix}:generation:{generation}:graph"] = "{}"
+            redis.values[f"{prefix}:generation:{generation}:node:host:test"] = "{}"
+            redis.values[f"{prefix}:generation:{generation}:adj:host:test:runs_on"] = (
+                "edge:test|service:test|out"
+            )
+        repository = TopologyRepository(redis, TopologySettings())
+        removed = await repository.cleanup_unretained_generations()
+        return redis, removed
+
+    import asyncio
+
+    redis, removed = asyncio.run(scenario())
+    assert removed == ["stale-gen"]
+    assert not any(":generation:stale-gen:" in key for key in redis.values)
+    assert any(":generation:current-gen:" in key for key in redis.values)
+    assert any(":generation:previous-gen:" in key for key in redis.values)
+
+
+def test_source_observations_use_short_independent_ttl():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(
+            redis,
+            TopologySettings(
+                generation_ttl_seconds=2_592_000,
+                observation_ttl_seconds=259_200,
+            ),
+        )
+        await repository.save_observation("run-1", "nmap", {"networks": []})
+        return redis
+
+    import asyncio
+
+    redis = asyncio.run(scenario())
+    key = "nerdush:topology:v1:observation:run-1:nmap"
+    assert redis.expirations[key] == 259_200
+
+
+def test_legacy_observation_ttl_is_capped_on_publish_cleanup():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        key = "nerdush:topology:v1:observation:old-run:nmap"
+        redis.values[key] = "{}"
+        redis.expirations[key] = 2_592_000
+        repository = TopologyRepository(
+            redis, TopologySettings(observation_ttl_seconds=259_200)
+        )
+        updated = await repository.enforce_observation_ttl()
+        return redis, key, updated
+
+    import asyncio
+
+    redis, key, updated = asyncio.run(scenario())
+    assert updated == 1
+    assert redis.expirations[key] == 259_200
+
+
+def test_cleanup_incomplete_runs_removes_observations_only_for_abandoned_runs():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(redis, TopologySettings())
+        await repository.save_run("abandoned", {"state": "running"})
+        await repository.save_observation("abandoned", "nmap", {"networks": []})
+        await repository.save_run("completed", {"state": "completed"})
+        await repository.save_observation("completed", "nmap", {"networks": []})
+        removed = await repository.cleanup_incomplete_runs()
+        return redis, removed
+
+    import asyncio
+
+    redis, removed = asyncio.run(scenario())
+    assert removed == ["abandoned"]
+    assert "nerdush:topology:v1:run:abandoned" not in redis.values
+    assert "nerdush:topology:v1:observation:abandoned:nmap" not in redis.values
+    assert "nerdush:topology:v1:run:completed" in redis.values
+    assert "nerdush:topology:v1:observation:completed:nmap" in redis.values
