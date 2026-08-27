@@ -103,6 +103,15 @@ topology:
   juniper_netconf_ssh_binary: ssh
   juniper_netconf_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
   juniper_netconf_timeout_seconds: 30
+  juniper_netconf_discovery_concurrency: 4
+  juniper_netconf_tools_enabled: true
+  juniper_netconf_tool_dynamic_cache_ttl_seconds: 120
+  juniper_netconf_tool_stable_cache_ttl_seconds: 3600
+  juniper_netconf_tool_min_interval_seconds: 2
+  juniper_netconf_tool_global_concurrency: 4
+  juniper_netconf_tool_lock_ttl_seconds: 45
+  juniper_netconf_tool_singleflight_wait_seconds: 5
+  juniper_netconf_tool_max_result_chars: 20000
   discovery_lock_ttl_seconds: 7200
   discovery_heartbeat_ttl_seconds: 90
   discovery_log_path: /proc/1/fd/1
