@@ -63,9 +63,16 @@ Neither is treated as proof of causality or included in blast-radius traversal.
   `ansible_host`, the configurable `topology.juniper_netconf_user` (default
   `nerdush-netconf`), and the key at
   `topology.juniper_netconf_private_key_file`. Linux facts remain limited to
-  the `linux` inventory group. Junos facts use the system OpenSSH binary with
-  the NETCONF subsystem and a fixed read-only `get-system-information` RPC;
-  raw XML is not persisted. `topology.juniper_netconf_ssh_common_args`
+  the `linux` inventory group. Junos discovery uses the system OpenSSH binary
+  and sends five fixed read-only RPCs in one NETCONF session per device:
+  `get-system-information`, `get-chassis-inventory`, terse
+  `get-interface-information`, `get-lldp-neighbors-information` and
+  `get-system-uptime-information`. The canonical graph retains system/model/
+  version/serial identity, bounded hardware inventory, physical and logical
+  interfaces, addresses, link state, LLDP neighbors and uptime. LLDP links are
+  published as non-causal `connected_to` evidence. Raw XML is not persisted.
+  `topology.juniper_netconf_discovery_concurrency` separately caps simultaneous
+  device sessions; its default is four. `topology.juniper_netconf_ssh_common_args`
   enables legacy `ssh-rsa` user-key signatures for old Junos releases, while
   `topology.juniper_netconf_timeout_seconds` bounds each device session.
   Full-run status reports the hybrid backend plus separate
@@ -239,3 +246,51 @@ The agent receives bounded tools for asset lookup/search, subgraphs, explicit
 causal blast radius, unaccounted hosts and generation differences. It does not
 receive arbitrary Redis commands. Starting expensive discovery is intentionally
 kept out of ordinary LLM tools and requires an explicit administrator command.
+
+### Read-only Junos diagnostic tools
+
+When `topology.juniper_netconf_tools_enabled` is true, the agent also receives:
+
+- `get_junos_system` — system identity and Junos version;
+- `get_junos_chassis` — detailed hardware inventory;
+- `get_junos_interfaces` — bounded terse interface overview or one exact
+  interface in detail;
+- `get_junos_diagnostics` — alarms, chassis environment, Routing Engine health,
+  storage, interface optics, LLDP, LACP, BGP, OSPF, IS-IS, route summary,
+  VLANs, one route/prefix, one ARP entry or one MAC entry;
+- `get_junos_committed_config` — one allow-listed top-level hierarchy from the
+  committed configuration, with credential-like values redacted.
+
+The service deliberately has no arbitrary RPC/CLI passthrough. Candidate
+configuration, edit, load, commit, clear, request and restart operations cannot
+be constructed by these tools. Route, ARP and MAC queries require exact bounded
+selectors so a model cannot accidentally request a complete large table.
+
+Tool results are cached across chats and workers under
+`nerdush:topology:v1:netconf-tools:v1:*`. Stable data (`system`, `chassis` and
+committed configuration) defaults to a 3600-second TTL; dynamic diagnostics
+default to 120 seconds. An identical concurrent request is coalesced by a
+single-flight lock. A distributed per-address lock, a two-second minimum
+interval between device sessions and a global concurrency limit of four protect
+the switches even when multiple agent requests arrive simultaneously.
+`force_refresh=true` bypasses only the data cache; it never bypasses the host
+lock or cooldown. Results are bounded to 20,000 serialized characters before
+being returned to the model.
+
+The safety controls are configurable:
+
+```yaml
+topology:
+  juniper_netconf_discovery_concurrency: 4
+  juniper_netconf_tools_enabled: true
+  juniper_netconf_tool_dynamic_cache_ttl_seconds: 120
+  juniper_netconf_tool_stable_cache_ttl_seconds: 3600
+  juniper_netconf_tool_min_interval_seconds: 2
+  juniper_netconf_tool_global_concurrency: 4
+  juniper_netconf_tool_lock_ttl_seconds: 45
+  juniper_netconf_tool_singleflight_wait_seconds: 5
+  juniper_netconf_tool_max_result_chars: 20000
+```
+
+The lock TTL must be greater than `juniper_netconf_timeout_seconds`, preventing
+a lock from expiring while its SSH/NETCONF process is still active.
