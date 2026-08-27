@@ -312,13 +312,57 @@ Host lookup, search and subgraph results use the same compact `host-summary/v1`
 projection as the CLI. The complete retained structural graph remains available
 in Redis and through the administrative `--raw` CLI views.
 
-Compact summaries for Linux, Windows, FreeBSD and unknown platforms contain a
-planned `get_host_details(host, section)` bookmark. The tool is currently an
-intentional structured stub and returns `status=not_implemented`; supported
-sections are `system`, `hardware`, `interfaces`, `storage`, `services`,
-`processes`, and `events`. This reserves one normalized contract without
-pretending that platform collectors already exist. Junos summaries point to the
-implemented read-only tools below.
+Compact summaries contain tool bookmarks instead of duplicating volatile detail
+inside the structural graph. Linux and Junos bookmarks point to implemented
+read-only tools. Windows, FreeBSD and unknown platforms still use the planned
+`get_host_details(host, section)` structured stub, which returns
+`status=not_implemented`. This reserves one normalized contract without
+pretending that every platform collector already exists.
+
+### Read-only Linux `/proc` and `/sys` diagnostic tools
+
+When `topology.linux_proc_tools_enabled` is true, the agent receives:
+
+- `get_linux_system` — hostname, kernel, uptime, load and boot identity;
+- `get_linux_hardware` — DMI identity and CPU model/count;
+- `get_linux_interfaces` — all interfaces or one exact interface, including
+  carrier state and bounded counters;
+- `get_linux_storage` — all block devices or one exact device, including
+  identity, geometry, counters and mounts;
+- `get_linux_diagnostics` — one of CPU, memory, PSI pressure or cgroup
+  diagnostics.
+
+The collector uses the generated `linux` Ansible inventory group and a fixed
+`ansible.builtin.raw` playbook, so it also works on hosts whose remote Python is
+missing or too old. The remote task is explicitly non-changing, without
+privilege escalation, and reads only internally allow-listed files. The model
+cannot supply a shell command or arbitrary path. In particular, process
+environments, arbitrary PID trees, `/proc/cmdline`, `/proc/sys` writes and sysfs
+writes are not exposed.
+
+Dynamic results default to a 60-second Redis TTL; hardware uses 600 seconds.
+Identical concurrent requests are coalesced, only four hosts may be queried at
+once, and each address has a five-second minimum interval between sessions.
+Each file is capped at 32 KiB and the normalized response at 20,000 serialized
+characters. `force_refresh=true` bypasses the data cache only, never locks or
+cooldown.
+
+```yaml
+topology:
+  linux_proc_tools_enabled: true
+  linux_proc_tool_cache_ttl_seconds: 60
+  linux_proc_tool_stable_cache_ttl_seconds: 600
+  linux_proc_tool_min_interval_seconds: 5
+  linux_proc_tool_global_concurrency: 4
+  linux_proc_tool_timeout_seconds: 20
+  linux_proc_tool_lock_ttl_seconds: 30
+  linux_proc_tool_singleflight_wait_seconds: 5
+  linux_proc_tool_max_file_bytes: 32768
+  linux_proc_tool_max_result_chars: 20000
+```
+
+The lock TTL must exceed `linux_proc_tool_timeout_seconds` so a second worker
+cannot start while the first SSH task may still be running.
 
 ### Read-only Junos diagnostic tools
 
