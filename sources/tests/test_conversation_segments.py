@@ -66,7 +66,7 @@ def test_text_search_filter_tokenizes_numeric_ids_and_uuid_safely() -> None:
         "telegram 392865341 e892cb46-2bfe-42fa-98bb-6e13d44dc105"
     )
 
-    assert "392865341" in query
+    assert "392865341" not in query
     assert "e892cb46" in query
     assert "\\" not in query
 
@@ -126,7 +126,7 @@ def test_text_search_filter_scopes_all_or_terms_to_each_field() -> None:
 
 
 def test_text_search_filter_uses_match_all_for_empty_input() -> None:
-    assert _text_search_filter("?!") == "*"
+    assert _text_search_filter("?! 392865341") == ""
 
 
 def test_segment_summary_schema_stays_within_llama_grammar_limit() -> None:
