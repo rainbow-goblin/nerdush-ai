@@ -4,7 +4,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.discovery.inventory import (
     is_linux_host,
     parse_inventory_baseline,
@@ -16,6 +15,7 @@ from nerdush.discovery.probes import (
     parse_checkmk_agent_output,
     probe_targets_from_graph,
 )
+from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.topology.graph import build_canonical_graph
 
 
@@ -77,6 +77,74 @@ def test_reachability_parent_is_not_causal():
     )
     assert parent["causal"] is False
     assert parent["attributes"]["causal_evidence"] is False
+
+
+def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
+    checkmk = {
+        "hosts": [
+            {
+                "name": "qfx01",
+                "address": "192.0.2.10",
+                "groups": [],
+                "labels": {},
+            },
+            {
+                "name": "qfx02",
+                "address": "192.0.2.11",
+                "groups": [],
+                "labels": {},
+            },
+        ],
+        "services": [],
+    }
+    graph = build_canonical_graph(
+        checkmk=checkmk,
+        ansible_facts={
+            "qfx01": {
+                "ansible_net_system": "Junos",
+                "ansible_net_hostname": "qfx01",
+                "ansible_net_model": "qfx5110-48s-4c",
+                "ansible_net_chassis_inventory": [
+                    {"name": "Chassis", "serial_number": "AB123"}
+                ],
+                "ansible_interfaces": ["xe-0/0/0"],
+                "ansible_xe_0/0/0": {
+                    "active": True,
+                    "oper_status": "up",
+                    "addresses": [
+                        {
+                            "family": "ipv4",
+                            "address": "198.51.100.1",
+                            "prefix_length": 31,
+                        }
+                    ],
+                },
+                "ansible_net_neighbors": [
+                    {
+                        "local_interface": "xe-0/0/0",
+                        "remote_system": "qfx02",
+                        "remote_port_id": "xe-0/0/1",
+                    }
+                ],
+            }
+        },
+    )
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    qfx = nodes["host:qfx01"]
+    assert qfx["attributes"]["facts"]["model"] == "qfx5110-48s-4c"
+    assert (
+        qfx["attributes"]["facts"]["chassis_inventory"][0]["serial_number"] == "AB123"
+    )
+    interface = next(node for node in graph["nodes"] if node["type"] == "interface")
+    assert interface["sources"] == ["openssh_netconf"]
+    assert interface["attributes"]["addresses"][0]["prefix_length"] == 31
+    link = next(
+        edge
+        for edge in graph["edges"]
+        if edge["relation"] == "connected_to" and edge["to"] == "host:qfx02"
+    )
+    assert link["from"] == interface["id"]
+    assert link["sources"] == ["openssh_netconf"]
 
 
 def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
@@ -233,9 +301,7 @@ def test_checkmk_agent_linux_evidence_allows_ansible_inventory():
         "sources": ["checkmk_livestatus", "service_probes"],
         "attributes": {
             "address": "192.0.2.20",
-            "probes": {
-                "checkmk_agent": {"available": True, "agent_os": "linux"}
-            },
+            "probes": {"checkmk_agent": {"available": True, "agent_os": "linux"}},
         },
     }
     assert is_linux_host(node) is True
@@ -303,9 +369,7 @@ def test_openshift_production_worker_uses_core_with_sudo():
         "sources": ["checkmk_livestatus"],
         "attributes": {
             "address": "192.0.2.3",
-            "probes": {
-                "checkmk_agent": {"available": True, "agent_os": "linux"}
-            },
+            "probes": {"checkmk_agent": {"available": True, "agent_os": "linux"}},
         },
     }
     content = render_inventory({"generation": "test", "nodes": [node]}, {}, set())
@@ -524,9 +588,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
         )
 
     assert captured["envvars"]["ANSIBLE_CONFIG"] == str(ansible_config)
-    assert captured["envvars"]["ANSIBLE_VAULT_PASSWORD_FILE"] == str(
-        vault_password
-    )
+    assert captured["envvars"]["ANSIBLE_VAULT_PASSWORD_FILE"] == str(vault_password)
     assert captured["envvars"]["ANSIBLE_SSH_PASSWORD_MECHANISM"] == "ssh_askpass"
     assert "--ssh-common-args" in captured["cmdline"]
     assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
@@ -552,7 +614,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
         ssh_binary="ssh",
         ssh_common_args="-o PubkeyAcceptedAlgorithms=+ssh-rsa",
         timeout_seconds=30,
-        forks=10,
+        forks=4,
     )
 
 

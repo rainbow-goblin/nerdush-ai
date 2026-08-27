@@ -206,9 +206,9 @@ class TopologySettings(BaseModel):
     ansible_config_path: str | None = None
     ansible_vault_vars_path: str | None = None
     ansible_vault_password_file: str | None = None
-    ansible_ssh_password_mechanism: Literal[
-        "ssh_askpass", "sshpass", "disable"
-    ] = "ssh_askpass"
+    ansible_ssh_password_mechanism: Literal["ssh_askpass", "sshpass", "disable"] = (
+        "ssh_askpass"
+    )
     # Legacy Junos/OpenSSH devices may require the SHA-1 RSA signature
     # algorithm even when the host key itself negotiates modern algorithms.
     ansible_ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
@@ -217,15 +217,28 @@ class TopologySettings(BaseModel):
         default="nerdush-netconf", min_length=1, max_length=64
     )
     juniper_netconf_port: int = Field(default=830, ge=1, le=65_535)
-    juniper_netconf_private_key_file: str = (
-        "/opt/nerdush/bot/recipes/ssh_keys/id_rsa"
-    )
+    juniper_netconf_private_key_file: str = "/opt/nerdush/bot/recipes/ssh_keys/id_rsa"
     juniper_netconf_ssh_binary: str = "ssh"
-    juniper_netconf_ssh_common_args: str = (
-        "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    juniper_netconf_ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    juniper_netconf_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
+    juniper_netconf_discovery_concurrency: int = Field(default=4, ge=1, le=32)
+    juniper_netconf_tools_enabled: bool = True
+    juniper_netconf_tool_dynamic_cache_ttl_seconds: int = Field(
+        default=120, ge=15, le=3600
     )
-    juniper_netconf_timeout_seconds: float = Field(
-        default=30.0, ge=1.0, le=300.0
+    juniper_netconf_tool_stable_cache_ttl_seconds: int = Field(
+        default=3600, ge=60, le=86_400
+    )
+    juniper_netconf_tool_min_interval_seconds: float = Field(
+        default=2.0, ge=0.5, le=60.0
+    )
+    juniper_netconf_tool_global_concurrency: int = Field(default=4, ge=1, le=32)
+    juniper_netconf_tool_lock_ttl_seconds: int = Field(default=45, ge=5, le=300)
+    juniper_netconf_tool_singleflight_wait_seconds: float = Field(
+        default=5.0, ge=0.2, le=30.0
+    )
+    juniper_netconf_tool_max_result_chars: int = Field(
+        default=20_000, ge=1000, le=200_000
     )
     discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
     discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
@@ -255,17 +268,12 @@ class TopologySettings(BaseModel):
             raise ValueError(
                 "topology.runtime_inventory_path must be /tmp/ansible-hosts"
             )
-        if bool(self.ansible_vault_vars_path) != bool(
-            self.ansible_vault_password_file
-        ):
+        if bool(self.ansible_vault_vars_path) != bool(self.ansible_vault_password_file):
             raise ValueError(
                 "topology.ansible_vault_vars_path and "
                 "topology.ansible_vault_password_file must be configured together"
             )
-        if (
-            self.discovery_heartbeat_ttl_seconds
-            >= self.discovery_lock_ttl_seconds
-        ):
+        if self.discovery_heartbeat_ttl_seconds >= self.discovery_lock_ttl_seconds:
             raise ValueError(
                 "topology.discovery_heartbeat_ttl_seconds must be smaller than "
                 "topology.discovery_lock_ttl_seconds"
@@ -280,6 +288,23 @@ class TopologySettings(BaseModel):
             if not Path(self.juniper_netconf_private_key_file).is_absolute():
                 raise ValueError(
                     "topology.juniper_netconf_private_key_file must be absolute"
+                )
+            if (
+                self.juniper_netconf_tool_dynamic_cache_ttl_seconds
+                > self.juniper_netconf_tool_stable_cache_ttl_seconds
+            ):
+                raise ValueError(
+                    "topology.juniper_netconf_tool_dynamic_cache_ttl_seconds "
+                    "cannot exceed stable cache TTL"
+                )
+            if (
+                self.juniper_netconf_tools_enabled
+                and self.juniper_netconf_tool_lock_ttl_seconds
+                <= self.juniper_netconf_timeout_seconds
+            ):
+                raise ValueError(
+                    "topology.juniper_netconf_tool_lock_ttl_seconds must exceed "
+                    "juniper_netconf_timeout_seconds"
                 )
         return self
 

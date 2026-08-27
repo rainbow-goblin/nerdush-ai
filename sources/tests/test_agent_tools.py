@@ -4,13 +4,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from nerdush.agent.delegation import delegation_baseline_arguments
-from nerdush.agent.tools import build_agent_tools
-from nerdush.config import DelegationLevelSettings, DelegationSettings
 from nerdush.tool_runtime import (
     remember_entry,
     tool_call_origin,
     tool_request_scope,
 )
+
+from nerdush.agent.tools import build_agent_tools
+from nerdush.config import DelegationLevelSettings, DelegationSettings
 
 
 def test_agent_exposes_typed_checkmk_tools() -> None:
@@ -50,6 +51,54 @@ def test_agent_exposes_network_discovery_when_configured() -> None:
     assert "discover_network_hosts" in names
 
 
+def test_agent_exposes_cached_read_only_junos_tools() -> None:
+    netconf = SimpleNamespace(
+        query=AsyncMock(
+            return_value={
+                "host": "qfx01",
+                "operation": "environment",
+                "cache_hit": False,
+                "data": {"environment-information": {}},
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        juniper_netconf=netconf,
+    )
+    names = {item.name for item in tools}
+    assert {
+        "get_junos_system",
+        "get_junos_chassis",
+        "get_junos_interfaces",
+        "get_junos_diagnostics",
+        "get_junos_committed_config",
+    }.issubset(names)
+
+    diagnostic = next(item for item in tools if item.name == "get_junos_diagnostics")
+    payload = asyncio.run(
+        diagnostic.ainvoke(
+            {
+                "host": "qfx01",
+                "diagnostic": "environment",
+                "selector": "",
+                "table": "inet.0",
+            }
+        )
+    )
+    assert json.loads(payload)["operation"] == "environment"
+    netconf.query.assert_awaited_once_with(
+        "qfx01",
+        "environment",
+        selector="",
+        table="inet.0",
+        force_refresh=False,
+    )
+
+
 def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:
     topology = SimpleNamespace(
         host_context=AsyncMock(return_value={"host": "node3", "state": "UP"})
@@ -60,9 +109,7 @@ def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:
         models=object(),
         enable_model_consultation=False,
     )
-    get_host_context = next(
-        item for item in tools if item.name == "get_host_context"
-    )
+    get_host_context = next(item for item in tools if item.name == "get_host_context")
 
     with tool_request_scope("request-runtime-evidence") as state:
         with tool_call_origin("runtime-evidence"):

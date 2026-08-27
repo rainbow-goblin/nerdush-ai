@@ -3,14 +3,17 @@ from __future__ import annotations
 import shlex
 import subprocess
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
 NETCONF_DELIMITER = "]]>]]>"
 NETCONF_BASE_NAMESPACE = "urn:ietf:params:xml:ns:netconf:base:1.0"
+MAX_DISCOVERY_INTERFACES = 1024
+MAX_DISCOVERY_COMPONENTS = 512
+MAX_DISCOVERY_NEIGHBORS = 1024
 
 CLIENT_HELLO = (
     f'<hello xmlns="{NETCONF_BASE_NAMESPACE}">'
@@ -18,11 +21,6 @@ CLIENT_HELLO = (
     f"<capability>{NETCONF_BASE_NAMESPACE}</capability>"
     "</capabilities>"
     "</hello>"
-)
-SYSTEM_INFORMATION_RPC = (
-    f'<rpc xmlns="{NETCONF_BASE_NAMESPACE}" message-id="nerdush-system-information">'
-    "<get-system-information/>"
-    "</rpc>"
 )
 CLOSE_SESSION_RPC = (
     f'<rpc xmlns="{NETCONF_BASE_NAMESPACE}" message-id="nerdush-close">'
@@ -38,6 +36,30 @@ class NetconfTarget:
     user: str
     port: int
     private_key_file: str
+
+
+@dataclass(frozen=True)
+class NetconfRequest:
+    message_id: str
+    body: str
+
+
+DISCOVERY_REQUESTS = (
+    NetconfRequest("nerdush-system-information", "<get-system-information/>"),
+    NetconfRequest("nerdush-chassis-inventory", "<get-chassis-inventory/>"),
+    NetconfRequest(
+        "nerdush-interface-information",
+        "<get-interface-information><terse/></get-interface-information>",
+    ),
+    NetconfRequest(
+        "nerdush-lldp-neighbors",
+        "<get-lldp-neighbors-information/>",
+    ),
+    NetconfRequest(
+        "nerdush-system-uptime",
+        "<get-system-uptime-information/>",
+    ),
+)
 
 
 def inventory_netconf_targets(path: str | Path) -> list[NetconfTarget]:
@@ -78,35 +100,43 @@ def inventory_netconf_targets(path: str | Path) -> list[NetconfTarget]:
     return targets
 
 
-def collect_juniper_facts(
+def target_from_inventory(path: str | Path, host: str) -> NetconfTarget | None:
+    needle = str(host).strip().lower()
+    matches = [
+        target
+        for target in inventory_netconf_targets(path)
+        if needle in {target.name.lower(), target.host.lower()}
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def execute_netconf_requests(
     target: NetconfTarget,
+    requests: Iterable[NetconfRequest],
     *,
     ssh_binary: str = "ssh",
     ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
     timeout_seconds: float = 30.0,
-) -> dict[str, Any]:
-    """Collect bounded, read-only Junos facts through OpenSSH NETCONF."""
-    command = [
-        ssh_binary,
-        "-T",
-        "-s",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "IdentitiesOnly=yes",
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        *shlex.split(ssh_common_args),
-        "-i",
-        target.private_key_file,
-        "-p",
-        str(target.port),
-        f"{target.user}@{target.host}",
-        "netconf",
-    ]
-    payload = NETCONF_DELIMITER.join(
-        (CLIENT_HELLO, SYSTEM_INFORMATION_RPC, CLOSE_SESSION_RPC, "")
+) -> dict[str, ET.Element]:
+    """Execute a bounded set of caller-built read-only RPCs in one session."""
+    selected = tuple(requests)
+    if not selected:
+        raise ValueError("at least one NETCONF request is required")
+    if len({item.message_id for item in selected}) != len(selected):
+        raise ValueError("NETCONF message IDs must be unique")
+    command = _ssh_command(
+        target,
+        ssh_binary=ssh_binary,
+        ssh_common_args=ssh_common_args,
     )
+    rpc_frames = [
+        (
+            f'<rpc xmlns="{NETCONF_BASE_NAMESPACE}" '
+            f'message-id="{_xml_text(item.message_id)}">{item.body}</rpc>'
+        )
+        for item in selected
+    ]
+    payload = NETCONF_DELIMITER.join((CLIENT_HELLO, *rpc_frames, CLOSE_SESSION_RPC, ""))
     try:
         completed = subprocess.run(
             command,
@@ -126,37 +156,77 @@ def collect_juniper_facts(
         raise RuntimeError(detail[:500])
 
     messages = _netconf_messages(completed.stdout)
-    server_hello = next(
-        (item for item in messages if _root_name(item) == "hello"), None
-    )
-    if server_hello is None:
+    if not any(_root_name(item) == "hello" for item in messages):
         raise RuntimeError("NETCONF server hello was not received")
-    reply = next(
-        (
-            item
-            for item in messages
-            if _root_name(item) == "rpc-reply"
-            and item.attrib.get("message-id") == "nerdush-system-information"
-        ),
-        None,
-    )
-    if reply is None:
-        raise RuntimeError("get-system-information reply was not received")
-    rpc_error = _first_text(reply, "error-message")
-    if rpc_error:
-        raise RuntimeError(f"NETCONF RPC error: {rpc_error}")
-
     return {
+        str(item.attrib.get("message-id")): item
+        for item in messages
+        if _root_name(item) == "rpc-reply" and item.attrib.get("message-id")
+    }
+
+
+def collect_juniper_facts(
+    target: NetconfTarget,
+    *,
+    ssh_binary: str = "ssh",
+    ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
+    timeout_seconds: float = 30.0,
+) -> dict[str, Any]:
+    """Collect stable, bounded Junos discovery facts in one NETCONF session."""
+    replies = execute_netconf_requests(
+        target,
+        DISCOVERY_REQUESTS,
+        ssh_binary=ssh_binary,
+        ssh_common_args=ssh_common_args,
+        timeout_seconds=timeout_seconds,
+    )
+    system = _required_reply(replies, "nerdush-system-information")
+    facts: dict[str, Any] = {
         key: value
         for key, value in {
-            "ansible_net_hostname": _first_text(reply, "host-name"),
-            "ansible_net_model": _first_text(reply, "hardware-model"),
-            "ansible_net_serialnum": _first_text(reply, "serial-number"),
-            "ansible_net_system": _first_text(reply, "os-name") or "Junos",
-            "ansible_net_version": _first_text(reply, "os-version"),
+            "ansible_net_hostname": _first_text(system, "host-name"),
+            "ansible_net_model": _first_text(system, "hardware-model"),
+            "ansible_net_serialnum": _first_text(system, "serial-number"),
+            "ansible_net_system": _first_text(system, "os-name") or "Junos",
+            "ansible_net_version": _first_text(system, "os-version"),
         }.items()
         if value
     }
+    errors: list[dict[str, str]] = []
+
+    chassis = _optional_reply(replies, "nerdush-chassis-inventory", errors)
+    if chassis is not None:
+        components = _parse_chassis_inventory(chassis)
+        if components:
+            facts["ansible_net_chassis_inventory"] = components
+
+    interfaces_reply = _optional_reply(replies, "nerdush-interface-information", errors)
+    if interfaces_reply is not None:
+        facts.update(_parse_interfaces(interfaces_reply))
+
+    lldp = _optional_reply(replies, "nerdush-lldp-neighbors", errors)
+    if lldp is not None:
+        neighbors = _parse_lldp_neighbors(lldp)
+        if neighbors:
+            facts["ansible_net_neighbors"] = neighbors
+
+    uptime = _optional_reply(replies, "nerdush-system-uptime", errors)
+    if uptime is not None:
+        uptime_facts = {
+            key: value
+            for key, value in {
+                "current_time": _first_text(uptime, "current-time"),
+                "system_booted_time": _first_text(uptime, "system-booted-time"),
+                "uptime": _first_text(uptime, "up-time"),
+            }.items()
+            if value
+        }
+        if uptime_facts:
+            facts["ansible_net_uptime"] = uptime_facts
+
+    if errors:
+        facts["ansible_net_discovery_warnings"] = errors
+    return facts
 
 
 def collect_inventory_juniper_facts(
@@ -165,7 +235,7 @@ def collect_inventory_juniper_facts(
     ssh_binary: str = "ssh",
     ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa",
     timeout_seconds: float = 30.0,
-    forks: int = 10,
+    forks: int = 4,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, str]]]:
     targets = inventory_netconf_targets(inventory_path)
     facts: dict[str, dict[str, Any]] = {}
@@ -198,16 +268,199 @@ def collect_inventory_juniper_facts(
     return facts, sorted(failures, key=lambda item: item["host"])
 
 
+def xml_reply_data(reply: ET.Element) -> Any:
+    """Convert the payload of an RPC reply to JSON-compatible bounded data."""
+    error = _rpc_error(reply)
+    if error:
+        raise RuntimeError(f"NETCONF RPC error: {error}")
+    children = [child for child in reply if _root_name(child) != "rpc-error"]
+    if not children:
+        return {}
+    if len(children) == 1:
+        return {_root_name(children[0]): _element_data(children[0], depth=0)}
+    return {
+        _root_name(child): _element_data(child, depth=0) for child in children[:256]
+    }
+
+
+def _ssh_command(
+    target: NetconfTarget,
+    *,
+    ssh_binary: str,
+    ssh_common_args: str,
+) -> list[str]:
+    return [
+        ssh_binary,
+        "-T",
+        "-s",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        *shlex.split(ssh_common_args),
+        "-i",
+        target.private_key_file,
+        "-p",
+        str(target.port),
+        f"{target.user}@{target.host}",
+        "netconf",
+    ]
+
+
+def _required_reply(replies: Mapping[str, ET.Element], message_id: str) -> ET.Element:
+    reply = replies.get(message_id)
+    if reply is None:
+        raise RuntimeError(f"{message_id} reply was not received")
+    error = _rpc_error(reply)
+    if error:
+        raise RuntimeError(f"NETCONF RPC error: {error}")
+    return reply
+
+
+def _optional_reply(
+    replies: Mapping[str, ET.Element],
+    message_id: str,
+    errors: list[dict[str, str]],
+) -> ET.Element | None:
+    reply = replies.get(message_id)
+    if reply is None:
+        errors.append({"rpc": message_id, "error": "reply_not_received"})
+        return None
+    error = _rpc_error(reply)
+    if error:
+        errors.append({"rpc": message_id, "error": error[:300]})
+        return None
+    return reply
+
+
+def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
+    result: list[dict[str, str]] = []
+    for item in _elements(reply, "chassis", "chassis-module", "chassis-sub-module"):
+        selected = {
+            key: value
+            for key, value in {
+                "name": _direct_text(item, "name"),
+                "description": _direct_text(item, "description"),
+                "serial_number": _direct_text(item, "serial-number"),
+                "part_number": _direct_text(item, "part-number"),
+                "model_number": _direct_text(item, "model-number"),
+                "version": _direct_text(item, "version"),
+            }.items()
+            if value
+        }
+        if selected:
+            result.append(selected)
+            if len(result) >= MAX_DISCOVERY_COMPONENTS:
+                break
+    return result
+
+
+def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
+    names: list[str] = []
+    facts: dict[str, Any] = {}
+    for physical in _elements(reply, "physical-interface"):
+        if len(names) >= MAX_DISCOVERY_INTERFACES:
+            break
+        _add_interface_fact(names, facts, physical)
+        for logical in _direct_children(physical, "logical-interface"):
+            if len(names) >= MAX_DISCOVERY_INTERFACES:
+                break
+            _add_interface_fact(names, facts, logical, parent=physical)
+    if names:
+        facts["ansible_interfaces"] = names
+    return facts
+
+
+def _add_interface_fact(
+    names: list[str],
+    facts: dict[str, Any],
+    item: ET.Element,
+    *,
+    parent: ET.Element | None = None,
+) -> None:
+    name = _direct_text(item, "name")
+    if not name or name in names:
+        return
+    oper_status = _direct_text(item, "oper-status")
+    admin_status = _direct_text(item, "admin-status")
+    source = parent if parent is not None else item
+    data: dict[str, Any] = {
+        "active": oper_status == "up",
+        "admin_status": admin_status,
+        "oper_status": oper_status,
+        "description": _direct_text(item, "description")
+        or _direct_text(source, "description"),
+        "macaddress": _direct_text(source, "current-physical-address")
+        or _direct_text(source, "hardware-physical-address"),
+        "mtu": _integer(_direct_text(source, "mtu")),
+        "speed": _direct_text(source, "speed"),
+        "link_type": _direct_text(source, "link-level-type"),
+        "parent": _direct_text(parent, "name") if parent is not None else None,
+    }
+    addresses: list[dict[str, Any]] = []
+    for candidate in _elements(item, "ifa-local"):
+        raw = (candidate.text or "").strip()
+        if not raw:
+            continue
+        address, _, prefix = raw.partition("/")
+        family = "ipv6" if ":" in address else "ipv4"
+        entry: dict[str, Any] = {"address": address, "family": family}
+        if prefix.isdigit():
+            entry["prefix_length"] = int(prefix)
+        if entry not in addresses:
+            addresses.append(entry)
+    if addresses:
+        data["addresses"] = addresses[:64]
+        for family in ("ipv4", "ipv6"):
+            first = next(
+                (entry for entry in addresses if entry["family"] == family),
+                None,
+            )
+            if first is not None:
+                data[family] = {
+                    key: value for key, value in first.items() if key != "family"
+                }
+    names.append(name)
+    facts[f"ansible_{name.replace('-', '_')}"] = {
+        key: value for key, value in data.items() if value is not None
+    }
+
+
+def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
+    result: list[dict[str, str]] = []
+    for item in _elements(reply, "lldp-neighbor-information"):
+        selected = {
+            key: value
+            for key, value in {
+                "local_interface": _first_text(item, "lldp-local-interface"),
+                "parent_interface": _first_text(
+                    item, "lldp-local-parent-interface-name"
+                ),
+                "remote_system": _first_text(item, "lldp-remote-system-name"),
+                "remote_chassis_id": _first_text(item, "lldp-remote-chassis-id"),
+                "remote_port_id": _first_text(item, "lldp-remote-port-id"),
+                "remote_port_description": _first_text(
+                    item, "lldp-remote-port-description"
+                ),
+            }.items()
+            if value
+        }
+        if selected:
+            result.append(selected)
+            if len(result) >= MAX_DISCOVERY_NEIGHBORS:
+                break
+    return result
+
+
 def _netconf_messages(output: str) -> list[ET.Element]:
     messages: list[ET.Element] = []
     for frame in output.split(NETCONF_DELIMITER):
         fragment = frame.strip()
         starts = [
             position
-            for position in (
-                fragment.find("<hello"),
-                fragment.find("<rpc-reply"),
-            )
+            for position in (fragment.find("<hello"), fragment.find("<rpc-reply"))
             if position >= 0
         ]
         if not starts:
@@ -219,8 +472,53 @@ def _netconf_messages(output: str) -> list[ET.Element]:
     return messages
 
 
+def _element_data(element: ET.Element, *, depth: int) -> Any:
+    if depth >= 12:
+        return "<max-depth>"
+    children = list(element)[:2048]
+    text = (element.text or "").strip()
+    if not children:
+        return text[:4096]
+    grouped: dict[str, list[Any]] = {}
+    for child in children:
+        grouped.setdefault(_root_name(child), []).append(
+            _element_data(child, depth=depth + 1)
+        )
+    result: dict[str, Any] = {
+        key: values[0] if len(values) == 1 else values
+        for key, values in grouped.items()
+    }
+    if text:
+        result["_text"] = text[:4096]
+    return result
+
+
+def _rpc_error(reply: ET.Element) -> str | None:
+    return _first_text(reply, "error-message")
+
+
 def _root_name(element: ET.Element) -> str:
     return element.tag.rsplit("}", 1)[-1]
+
+
+def _elements(element: ET.Element, *local_names: str) -> Iterable[ET.Element]:
+    allowed = set(local_names)
+    return (item for item in element.iter() if _root_name(item) in allowed)
+
+
+def _direct_children(element: ET.Element, local_name: str) -> list[ET.Element]:
+    return [child for child in element if _root_name(child) == local_name]
+
+
+def _direct_text(element: ET.Element | None, local_name: str) -> str | None:
+    if element is None:
+        return None
+    for child in element:
+        if _root_name(child) == local_name and child.text:
+            value = child.text.strip()
+            if value:
+                return value
+    return None
 
 
 def _first_text(element: ET.Element, local_name: str) -> str | None:
@@ -230,3 +528,21 @@ def _first_text(element: ET.Element, local_name: str) -> str | None:
             if value:
                 return value
     return None
+
+
+def _integer(value: str | None) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def _xml_text(value: str) -> str:
+    return (
+        str(value)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&apos;")
+    )
