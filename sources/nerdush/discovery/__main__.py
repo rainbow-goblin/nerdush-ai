@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import logging
 import subprocess
 import sys
 import uuid
@@ -15,8 +14,6 @@ from nerdush.config import load_settings
 from nerdush.discovery.service import DiscoveryOrchestrator
 from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository
-
-logger = logging.getLogger(__name__)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -38,12 +35,16 @@ def _parser() -> argparse.ArgumentParser:
     results.add_argument("--run-id", default="latest")
     hosts = sub.add_parser("hosts")
     hosts.add_argument("--unaccounted", action="store_true")
-    hosts.add_argument("--limit", type=int, default=100)
+    hosts.add_argument("--limit", type=int, default=500)
+    hosts.add_argument("--raw", action="store_true")
     host = sub.add_parser("host")
     host.add_argument("name")
+    host.add_argument("--raw", action="store_true")
     errors = sub.add_parser("errors")
     errors.add_argument("--run-id", default="latest")
-    sub.add_parser("diff").add_argument("--previous", action="store_true")
+    diff = sub.add_parser("diff")
+    diff.add_argument("--previous", action="store_true")
+    diff.add_argument("--raw", action="store_true")
     return parser
 
 
@@ -78,7 +79,12 @@ async def _main(args: argparse.Namespace) -> int:
     try:
         if args.command == "run" and not args.wait:
             run_id = str(uuid.uuid4())
-            stale_runs_cleaned = await orchestrator.acquire_run_lock(run_id)
+            acquired = await runtime.set(
+                orchestrator.lock_key, run_id, nx=True, ex=7200
+            )
+            if not acquired:
+                active = await runtime.get(orchestrator.lock_key)
+                raise RuntimeError(f"another discovery run is active: {active}")
             await repository.save_run(
                 run_id,
                 {
@@ -89,7 +95,7 @@ async def _main(args: argparse.Namespace) -> int:
                     "started_at": None,
                     "finished_at": None,
                     "generation": None,
-                    "steps": {"worker": {"state": "queued"}},
+                    "steps": {},
                     "errors": [],
                 },
             )
@@ -105,41 +111,19 @@ async def _main(args: argparse.Namespace) -> int:
             ]
             if args.force:
                 command.append("--force")
-            log_stream = open(
-                orchestrator.settings.discovery_log_path,
-                "a",
-                encoding="utf-8",
-                buffering=1,
-            )
             try:
                 subprocess.Popen(
                     command,
                     stdin=subprocess.DEVNULL,
-                    stdout=log_stream,
-                    stderr=log_stream,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
             except Exception:
-                await orchestrator.release_run_lock(run_id)
+                if await runtime.get(orchestrator.lock_key) == run_id:
+                    await runtime.delete(orchestrator.lock_key)
                 raise
-            finally:
-                log_stream.close()
-            logger.info(
-                "DISCOVERY_WORKER_QUEUED run_id=%s mode=%s stale_runs_cleaned=%s",
-                run_id,
-                args.mode,
-                ",".join(stale_runs_cleaned) or "none",
-            )
-            print(
-                json.dumps(
-                    {
-                        "run_id": run_id,
-                        "state": "queued",
-                        "stale_runs_cleaned": stale_runs_cleaned,
-                    },
-                    ensure_ascii=False,
-                )
-            )
+            print(json.dumps({"run_id": run_id, "state": "queued"}, ensure_ascii=False))
             return 0
         if args.command in {"run", "_worker"}:
             value = await orchestrator.run(
@@ -159,20 +143,35 @@ async def _main(args: argparse.Namespace) -> int:
             }
         elif args.command == "hosts":
             if args.unaccounted:
-                value = await repository.get_unaccounted(args.limit)
+                value = (
+                    await repository.get_unaccounted(args.limit)
+                    if args.raw
+                    else await repository.get_unaccounted_compact(args.limit)
+                )
             else:
-                value = await repository.search(
-                    "", node_types=["host"], limit=args.limit
+                value = await repository.list_hosts(
+                    args.limit,
+                    compact=not args.raw,
                 )
         elif args.command == "host":
             node = await repository.resolve_asset(args.name)
             value = (
-                await repository.get_subgraph(str(node["id"]), depth=1)
+                (
+                    await repository.get_subgraph(str(node["id"]), depth=1)
+                    if args.raw
+                    else await repository.get_subgraph_compact(
+                        str(node["id"]), depth=1
+                    )
+                )
                 if node
                 else {"error": "host_not_found", "query": args.name}
             )
         elif args.command == "diff":
-            value = await repository.diff_previous()
+            value = (
+                await repository.diff_previous()
+                if args.raw
+                else await repository.diff_previous_compact()
+            )
         else:
             raise RuntimeError("unsupported command")
         print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
@@ -182,10 +181,6 @@ async def _main(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
     raise SystemExit(asyncio.run(_main(_parser().parse_args())))
 
 
