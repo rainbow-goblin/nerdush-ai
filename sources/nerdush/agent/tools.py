@@ -20,6 +20,7 @@ from nerdush.config import (
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
+from nerdush.discovery.pfsense_config import PfSenseConfigService
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
@@ -325,6 +326,7 @@ def build_agent_tools(
     juniper_netconf: JuniperNetconfService | None = None,
     linux_proc: LinuxProcService | None = None,
     network_probes: NetworkProbeService | None = None,
+    pfsense_config: PfSenseConfigService | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -1033,6 +1035,50 @@ def build_agent_tools(
                 force_refresh=force_refresh,
             )
 
+    if pfsense_config is not None:
+
+        @tool
+        async def get_pfsense_config(
+            host: str,
+            section: Literal[
+                "summary",
+                "system",
+                "interfaces",
+                "gateways",
+                "static_routes",
+                "virtual_ips",
+                "high_availability",
+                "dns",
+                "ntp",
+                "haproxy",
+                "firewall",
+                "nat",
+                "aliases",
+                "packages",
+                "certificates",
+                "dependencies",
+            ],
+            selector: str = "",
+            force_refresh: bool = False,
+        ) -> str:
+            """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
+            arguments = {"host": host, "section": section, "selector": selector}
+            return await _execute_tool(
+                "get_pfsense_config",
+                arguments,
+                lambda: pfsense_config.query(
+                    host,
+                    section,
+                    selector=selector,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
     if network_probes is not None:
 
         @tool
@@ -1123,6 +1169,8 @@ def build_agent_tools(
                 get_linux_diagnostics,
             ]
         )
+    if pfsense_config is not None:
+        result.append(get_pfsense_config)
     if network_probes is not None:
         result.append(run_network_probe)
 
