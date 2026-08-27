@@ -7,6 +7,8 @@ from typing import Any
 
 from nerdush.config import TopologySettings
 
+from .projection import compact_diff, compact_graph, compact_node
+
 
 class TopologyRepository:
     """Versioned Redis topology with bounded graph queries.
@@ -141,6 +143,12 @@ class TopologyRepository:
         matches = exact or partial
         return matches[0] if len(matches) == 1 else None
 
+    async def resolve_asset_compact(
+        self, query: str, generation: str = "current"
+    ) -> dict[str, Any] | None:
+        node = await self.resolve_asset(query, generation)
+        return compact_node(node) if node else None
+
     async def search(
         self,
         query: str,
@@ -172,6 +180,38 @@ class TopologyRepository:
                     break
         return matches
 
+    async def search_compact(
+        self,
+        query: str,
+        *,
+        node_types: Iterable[str] = (),
+        limit: int = 20,
+        generation: str = "current",
+    ) -> list[dict[str, Any]]:
+        nodes = await self.search(
+            query,
+            node_types=node_types,
+            limit=limit,
+            generation=generation,
+        )
+        return [compact_node(node) for node in nodes]
+
+    async def list_hosts(
+        self,
+        limit: int = 500,
+        *,
+        compact: bool = True,
+        generation: str = "current",
+    ) -> list[dict[str, Any]]:
+        graph = await self.get_graph(generation)
+        if not graph:
+            return []
+        bounded = max(1, min(int(limit), 500))
+        hosts = [
+            node for node in graph.get("nodes", []) if node.get("type") == "host"
+        ][:bounded]
+        return [compact_node(node) for node in hosts] if compact else hosts
+
     async def get_unaccounted(self, limit: int = 100) -> list[dict[str, Any]]:
         graph = await self.get_graph()
         if not graph:
@@ -183,6 +223,11 @@ class TopologyRepository:
             if node.get("type") == "host"
             and bool(node.get("attributes", {}).get("unaccounted"))
         ][:bounded]
+
+    async def get_unaccounted_compact(
+        self, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        return [compact_node(node) for node in await self.get_unaccounted(limit)]
 
     async def get_neighbors(
         self,
@@ -270,12 +315,35 @@ class TopologyRepository:
             "truncated": len(visited) >= max_nodes or len(selected_edges) >= max_edges,
         }
 
+    async def get_subgraph_compact(
+        self,
+        node_id: str,
+        *,
+        depth: int = 1,
+        relations: Iterable[str] = (),
+        causal_only: bool = False,
+        reverse: bool = False,
+    ) -> dict[str, Any]:
+        graph = await self.get_subgraph(
+            node_id,
+            depth=depth,
+            relations=relations,
+            causal_only=causal_only,
+            reverse=reverse,
+        )
+        return compact_graph(graph)
+
     async def get_blast_radius(self, node_id: str, depth: int = 3) -> dict[str, Any]:
         # Reverse traversal over explicit causal relations only. Check_MK parents
         # and LLDP links are deliberately not proof of causality.
         return await self.get_subgraph(
             node_id, depth=depth, causal_only=True, reverse=True
         )
+
+    async def get_blast_radius_compact(
+        self, node_id: str, depth: int = 3
+    ) -> dict[str, Any]:
+        return compact_graph(await self.get_blast_radius(node_id, depth))
 
     async def diff_previous(self) -> dict[str, Any]:
         generations = await self.redis.lrange(self._key("generations"), 0, 1)
@@ -310,6 +378,9 @@ class TopologyRepository:
                 for key in sorted(previous_edges.keys() - current_edges.keys())
             ],
         }
+
+    async def diff_previous_compact(self) -> dict[str, Any]:
+        return compact_diff(await self.diff_previous())
 
     async def save_run(self, run_id: str, value: Mapping[str, Any]) -> None:
         await self.redis.set(
