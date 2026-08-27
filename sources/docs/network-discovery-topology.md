@@ -220,77 +220,38 @@ not continue when generation or validation fails.
 
 ## Export JSON and SVG
 
-The canonical JSON remains lossless and is not affected by visualization
-projections:
+Complete canonical JSON:
 
 ```bash
 docker exec nerdush-ai python3 -m nerdush.topology export \
   --format json --output /tmp/topology.json
 ```
 
-SVG defaults to a human-readable host-level overview. Interfaces are collapsed
-into their owners, parallel physical links are aggregated, unrelated services
-are omitted, and hosts are grouped by configured discovery network:
+Readable filtered SVG views:
 
 ```bash
 docker exec nerdush-ai python3 -m nerdush.topology export \
-  --format svg --output /tmp/topology-overview.svg
-```
-
-The default overview hides unresolved LLDP objects and hosts without topology
-links. They can be requested explicitly:
-
-```bash
-docker exec nerdush-ai python3 -m nerdush.topology export \
-  --format svg --view overview \
-  --include-external --include-isolated \
-  --output /tmp/topology-overview-all.svg
-```
-
-Use the L2 view for port-level auditing. It retains only interfaces that
-participate in an LLDP link and their owner hosts; unrelated interfaces and
-network endpoint services are not rendered:
-
-```bash
-docker exec nerdush-ai python3 -m nerdush.topology export \
-  --format svg --view l2 --output /tmp/topology-l2.svg
-```
-
-`--view network` remains a compatibility alias for `--view l2`. L2 includes
-unresolved external assets by default; add `--exclude-external` to hide them.
-
-A host detail view is bounded by hop depth and includes participating ports,
-direct LLDP neighbors and Check_MK reachability parents:
-
-```bash
-docker exec nerdush-ai python3 -m nerdush.topology export \
-  --format svg --host node3 --depth 1 --output /tmp/topology-node3.svg
-```
-
-Existing specialist projections remain available:
-
-```bash
+  --format svg --view network --output /tmp/topology-network.svg
 docker exec nerdush-ai python3 -m nerdush.topology export \
   --format svg --view dependencies --output /tmp/topology-dependencies.svg
 docker exec nerdush-ai python3 -m nerdush.topology export \
   --format svg --view unaccounted --output /tmp/topology-unaccounted.svg
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --host node3 --depth 2 --output /tmp/topology-node3.svg
 ```
-
-The complete graph can still be rendered for debugging with `--view all`, but
-it is intentionally not the SVG default because thousands of interface and
-endpoint nodes do not form a readable human diagram.
 
 Copy files from the container:
 
 ```bash
 docker cp nerdush-ai:/tmp/topology.json ./topology.json
-docker cp nerdush-ai:/tmp/topology-overview.svg ./topology-overview.svg
+docker cp nerdush-ai:/tmp/topology-network.svg ./topology-network.svg
 ```
 
-Check_MK checks are not duplicated as topology nodes because their only
-relationship was `runs_on`; current service state and metrics remain available
-through the live Check_MK tools. Discovered network endpoints remain in the
-canonical graph and are available through JSON and tools.
+The full structural graph is intentionally exported as JSON. Check_MK checks are
+not duplicated as topology nodes because their only relationship was
+`runs_on`; current service state and metrics remain available through the live
+Check_MK tools. Discovered network endpoints remain topology service nodes.
+Use filtered SVG views for human-readable diagrams.
 
 ## Redis layout and tool access
 
@@ -329,16 +290,17 @@ When `topology.linux_proc_tools_enabled` is true, the agent receives:
   carrier state and bounded counters;
 - `get_linux_storage` — all block devices or one exact device, including
   identity, geometry, counters and mounts;
-- `get_linux_diagnostics` — one of CPU, memory, PSI pressure or cgroup
-  diagnostics.
+- `get_linux_diagnostics` — one fixed CPU, memory, PSI, cgroup, network-stack,
+  socket, firewall, conntrack, service/timer, virtualization, LLDP, or Check_MK
+  agent profile.
 
-The collector uses the generated `linux` Ansible inventory group and a fixed
-`ansible.builtin.raw` playbook, so it also works on hosts whose remote Python is
-missing or too old. The remote task is explicitly non-changing, without
-privilege escalation, and reads only internally allow-listed files. The model
-cannot supply a shell command or arbitrary path. In particular, process
-environments, arbitrary PID trees, `/proc/cmdline`, `/proc/sys` writes and sysfs
-writes are not exposed.
+The collector uses direct system OpenSSH and does not require Python on the
+target. The generated Ansible inventory and Vault are consulted locally only
+to resolve the existing host/user/key/password policy. Remote execution does
+not use ansible-runner. Every profile is internally constructed, read-only and
+without privilege escalation. The model cannot supply a shell command or
+arbitrary path. Process environments, arbitrary PID trees, `/proc/cmdline`,
+`/proc/sys` writes and sysfs writes are not exposed.
 
 Dynamic results default to a 60-second Redis TTL; hardware uses 600 seconds.
 Identical concurrent requests are coalesced, only four hosts may be queried at
@@ -359,7 +321,22 @@ topology:
   linux_proc_tool_singleflight_wait_seconds: 5
   linux_proc_tool_max_file_bytes: 32768
   linux_proc_tool_max_result_chars: 20000
+  linux_ssh_binary: ssh
+  linux_ssh_connect_timeout_seconds: 5
+  linux_ssh_max_output_bytes: 1048576
 ```
+
+Linux diagnostics use the system OpenSSH client directly. `ansible-inventory`
+is used locally only to resolve the existing generated-inventory host variables,
+Vault password and key policy; Ansible does not execute the diagnostic command.
+The remote command is selected from a fixed allow-list and never accepts an
+arbitrary shell command, path, PID, or privilege escalation request.
+
+Available dynamic profiles include `network_stack`, `sockets`, `firewall`,
+`conntrack`, `services`, `timers`, `virtualization`, `lldp`, and
+`checkmk_agent`. Detailed interface inspection uses one exact interface and the
+fixed `ip`/`ethtool` profiles. Missing programs or permissions remain visible
+inside the returned section instead of triggering `sudo`.
 
 The lock TTL must exceed `linux_proc_tool_timeout_seconds` so a second worker
 cannot start while the first SSH task may still be running.
@@ -411,3 +388,30 @@ topology:
 
 The lock TTL must be greater than `juniper_netconf_timeout_seconds`, preventing
 a lock from expiring while its SSH/NETCONF process is still active.
+### Bounded network path probes
+
+When `topology.network_probe_tools_enabled` is true, `run_network_probe`
+provides `ping`, `mtr`, `tracepath`, `tcp`, `http`, `tls`, and `dns` profiles.
+The source is either `monitoring` (the Nerdush container) or one exact Linux
+inventory host reached through direct OpenSSH. A target IP must belong to a
+configured `network_discovery.networks` CIDR. Hostnames must be exact inventory
+names or use an allowed DNS suffix, and every resolved address must remain in a
+configured CIDR. TCP ports are restricted by
+`topology.network_probe_allowed_ports`.
+
+Results have a short Redis TTL. Single-flight, a per-route cooldown and global
+concurrency limit protect both the source host and target; `force_refresh` does
+not bypass those controls. These tools do not perform packet capture or retain
+incident history.
+
+```yaml
+topology:
+  network_probe_tools_enabled: true
+  network_probe_cache_ttl_seconds: 15
+  network_probe_min_interval_seconds: 2
+  network_probe_global_concurrency: 8
+  network_probe_timeout_seconds: 15
+  network_probe_lock_ttl_seconds: 25
+  network_probe_allowed_ports: [22, 53, 80, 443, 830, 6556]
+  network_probe_allowed_dns_suffixes: [evogrid.internal, evogene.secure]
+```

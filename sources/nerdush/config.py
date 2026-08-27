@@ -253,6 +253,32 @@ class TopologySettings(BaseModel):
     )
     linux_proc_tool_max_file_bytes: int = Field(default=32_768, ge=1024, le=262_144)
     linux_proc_tool_max_result_chars: int = Field(default=20_000, ge=1000, le=200_000)
+    linux_ssh_binary: str = "ssh"
+    linux_ssh_default_user: str = "root"
+    linux_ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
+    linux_ssh_connect_timeout_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
+    linux_ssh_max_output_bytes: int = Field(
+        default=1_048_576, ge=16_384, le=8_388_608
+    )
+    linux_inventory_resolve_timeout_seconds: float = Field(
+        default=15.0, ge=1.0, le=120.0
+    )
+    network_probe_tools_enabled: bool = True
+    network_probe_cache_ttl_seconds: int = Field(default=15, ge=5, le=600)
+    network_probe_min_interval_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
+    network_probe_global_concurrency: int = Field(default=8, ge=1, le=32)
+    network_probe_timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
+    network_probe_lock_ttl_seconds: int = Field(default=25, ge=5, le=120)
+    network_probe_singleflight_wait_seconds: float = Field(
+        default=3.0, ge=0.2, le=30.0
+    )
+    network_probe_max_result_chars: int = Field(default=12_000, ge=1000, le=50_000)
+    network_probe_max_count: int = Field(default=10, ge=1, le=20)
+    network_probe_max_hops: int = Field(default=30, ge=1, le=64)
+    network_probe_allowed_ports: list[int] = Field(
+        default_factory=lambda: [22, 53, 80, 443, 830, 6556]
+    )
+    network_probe_allowed_dns_suffixes: list[str] = Field(default_factory=list)
     discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
     discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
     discovery_log_path: str = "/proc/1/fd/1"
@@ -335,6 +361,32 @@ class TopologySettings(BaseModel):
             raise ValueError(
                 "topology.linux_proc_tool_lock_ttl_seconds must exceed "
                 "linux_proc_tool_timeout_seconds"
+            )
+        if not self.linux_ssh_binary.strip():
+            raise ValueError("topology.linux_ssh_binary cannot be empty")
+        if not self.linux_ssh_default_user.strip():
+            raise ValueError("topology.linux_ssh_default_user cannot be empty")
+        invalid_ports = [
+            port for port in self.network_probe_allowed_ports if not 1 <= port <= 65_535
+        ]
+        if invalid_ports:
+            raise ValueError("topology.network_probe_allowed_ports contains invalid ports")
+        self.network_probe_allowed_ports = sorted(set(self.network_probe_allowed_ports))
+        self.network_probe_allowed_dns_suffixes = sorted(
+            {
+                suffix.strip().lower().lstrip(".")
+                for suffix in self.network_probe_allowed_dns_suffixes
+                if suffix.strip()
+            }
+        )
+        if (
+            self.network_probe_tools_enabled
+            and self.network_probe_lock_ttl_seconds
+            <= self.network_probe_timeout_seconds
+        ):
+            raise ValueError(
+                "topology.network_probe_lock_ttl_seconds must exceed "
+                "network_probe_timeout_seconds"
             )
         return self
 

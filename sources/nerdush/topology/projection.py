@@ -146,7 +146,30 @@ def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
                     "status": "available",
                     "tool": "get_linux_diagnostics",
                     "arguments": {"host": host, "diagnostic": "pressure"},
-                    "diagnostics": ["cpu", "memory", "pressure", "cgroups"],
+                    "diagnostics": [
+                        "cpu",
+                        "memory",
+                        "pressure",
+                        "cgroups",
+                        "network_stack",
+                        "sockets",
+                        "firewall",
+                        "conntrack",
+                        "services",
+                        "timers",
+                        "virtualization",
+                        "lldp",
+                        "checkmk_agent",
+                    ],
+                },
+                "path_probe": {
+                    "status": "available",
+                    "tool": "run_network_probe",
+                    "arguments": {
+                        "source": "monitoring",
+                        "target": host,
+                        "probe": "ping",
+                    },
                 },
             }
         )

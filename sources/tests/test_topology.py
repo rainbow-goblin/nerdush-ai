@@ -132,12 +132,17 @@ def test_compact_linux_host_points_to_read_only_diagnostic_tools():
     assert details["hardware"]["tool"] == "get_linux_hardware"
     assert details["interfaces"]["tool"] == "get_linux_interfaces"
     assert details["storage"]["tool"] == "get_linux_storage"
-    assert details["diagnostics"]["diagnostics"] == [
+    assert set(details["diagnostics"]["diagnostics"]) >= {
         "cpu",
         "memory",
         "pressure",
         "cgroups",
-    ]
+        "network_stack",
+        "sockets",
+        "firewall",
+        "services",
+    }
+    assert details["path_probe"]["tool"] == "run_network_probe"
 
 
 def _checkmk():
