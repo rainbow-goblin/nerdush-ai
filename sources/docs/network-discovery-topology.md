@@ -220,38 +220,77 @@ not continue when generation or validation fails.
 
 ## Export JSON and SVG
 
-Complete canonical JSON:
+The canonical JSON remains lossless and is not affected by visualization
+projections:
 
 ```bash
 docker exec nerdush-ai python3 -m nerdush.topology export \
   --format json --output /tmp/topology.json
 ```
 
-Readable filtered SVG views:
+SVG defaults to a human-readable host-level overview. Interfaces are collapsed
+into their owners, parallel physical links are aggregated, unrelated services
+are omitted, and hosts are grouped by configured discovery network:
 
 ```bash
 docker exec nerdush-ai python3 -m nerdush.topology export \
-  --format svg --view network --output /tmp/topology-network.svg
+  --format svg --output /tmp/topology-overview.svg
+```
+
+The default overview hides unresolved LLDP objects and hosts without topology
+links. They can be requested explicitly:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --view overview \
+  --include-external --include-isolated \
+  --output /tmp/topology-overview-all.svg
+```
+
+Use the L2 view for port-level auditing. It retains only interfaces that
+participate in an LLDP link and their owner hosts; unrelated interfaces and
+network endpoint services are not rendered:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --view l2 --output /tmp/topology-l2.svg
+```
+
+`--view network` remains a compatibility alias for `--view l2`. L2 includes
+unresolved external assets by default; add `--exclude-external` to hide them.
+
+A host detail view is bounded by hop depth and includes participating ports,
+direct LLDP neighbors and Check_MK reachability parents:
+
+```bash
+docker exec nerdush-ai python3 -m nerdush.topology export \
+  --format svg --host node3 --depth 1 --output /tmp/topology-node3.svg
+```
+
+Existing specialist projections remain available:
+
+```bash
 docker exec nerdush-ai python3 -m nerdush.topology export \
   --format svg --view dependencies --output /tmp/topology-dependencies.svg
 docker exec nerdush-ai python3 -m nerdush.topology export \
   --format svg --view unaccounted --output /tmp/topology-unaccounted.svg
-docker exec nerdush-ai python3 -m nerdush.topology export \
-  --format svg --host node3 --depth 2 --output /tmp/topology-node3.svg
 ```
+
+The complete graph can still be rendered for debugging with `--view all`, but
+it is intentionally not the SVG default because thousands of interface and
+endpoint nodes do not form a readable human diagram.
 
 Copy files from the container:
 
 ```bash
 docker cp nerdush-ai:/tmp/topology.json ./topology.json
-docker cp nerdush-ai:/tmp/topology-network.svg ./topology-network.svg
+docker cp nerdush-ai:/tmp/topology-overview.svg ./topology-overview.svg
 ```
 
-The full structural graph is intentionally exported as JSON. Check_MK checks are
-not duplicated as topology nodes because their only relationship was
-`runs_on`; current service state and metrics remain available through the live
-Check_MK tools. Discovered network endpoints remain topology service nodes.
-Use filtered SVG views for human-readable diagrams.
+Check_MK checks are not duplicated as topology nodes because their only
+relationship was `runs_on`; current service state and metrics remain available
+through the live Check_MK tools. Discovered network endpoints remain in the
+canonical graph and are available through JSON and tools.
 
 ## Redis layout and tool access
 
