@@ -162,6 +162,10 @@ class GraphBuilder:
         attributes: Mapping[str, Any] | None = None,
         confidence: float = 1.0,
     ) -> None:
+        # LLDP chassis aliases can collapse both endpoints to the same canonical
+        # host. Such a self-loop is identity evidence, not a physical link.
+        if relation == "connected_to" and source_id == target_id:
+            return
         edge_id = stable_id("edge", relation, source_id, target_id, attributes or {})
         item = self.edges.setdefault(
             edge_id,
@@ -179,13 +183,13 @@ class GraphBuilder:
         )
         if source not in item["sources"]:
             item["sources"].append(source)
-        item["evidence"].append(
-            {
-                "source": source,
-                "observed_at": self.generated_at,
-                "confidence": round(float(confidence), 3),
-            }
-        )
+        evidence = {
+            "source": source,
+            "observed_at": self.generated_at,
+            "confidence": round(float(confidence), 3),
+        }
+        if evidence not in item["evidence"]:
+            item["evidence"].append(evidence)
 
     def graph(self) -> dict[str, Any]:
         nodes = [self.nodes[key] for key in sorted(self.nodes)]
@@ -496,9 +500,7 @@ def build_canonical_graph(
                 },
                 source="service_probes",
             )
-            builder.edge(
-                "runs_on", sid, hid, source="service_probes", confidence=1.0
-            )
+            builder.edge("runs_on", sid, hid, source="service_probes", confidence=1.0)
 
     # Merge the trusted Git inventory, retaining only non-secret variables.
     names, ips, macs = _identity_index(builder.nodes)
@@ -537,6 +539,9 @@ def build_canonical_graph(
         )
         if not hid:
             continue
+        fact_source = (
+            "openssh_netconf" if facts.get("ansible_net_system") else "ansible_facts"
+        )
         interfaces: list[dict[str, Any]] = []
         for iface in facts.get("ansible_interfaces", []):
             data = facts.get(f"ansible_{str(iface).replace('-', '_')}", {})
@@ -549,17 +554,29 @@ def build_canonical_graph(
                 "name": iface,
                 "mac": _mac(data.get("macaddress")),
                 "ipv4": _ip(ipv4.get("address")) if isinstance(ipv4, Mapping) else None,
+                "ipv6": (
+                    _ip(data.get("ipv6", {}).get("address"))
+                    if isinstance(data.get("ipv6"), Mapping)
+                    else None
+                ),
+                "addresses": data.get("addresses", []),
                 "active": data.get("active"),
+                "admin_status": data.get("admin_status"),
+                "oper_status": data.get("oper_status"),
                 "mtu": data.get("mtu"),
+                "speed": data.get("speed"),
+                "description": data.get("description"),
+                "parent": data.get("parent"),
+                "link_type": data.get("link_type"),
             }
             builder.node(
                 iface_id,
                 "interface",
                 str(iface),
                 attributes=attrs,
-                source="ansible_facts",
+                source=fact_source,
             )
-            builder.edge("part_of", iface_id, hid, source="ansible_facts")
+            builder.edge("part_of", iface_id, hid, source=fact_source)
             interfaces.append(attrs)
         builder.node(
             hid,
@@ -573,9 +590,7 @@ def build_canonical_graph(
                     or facts.get("ansible_net_hostname"),
                     "distribution": facts.get("ansible_distribution")
                     or ("Junos" if facts.get("ansible_net_system") else None),
-                    "distribution_version": facts.get(
-                        "ansible_distribution_version"
-                    )
+                    "distribution_version": facts.get("ansible_distribution_version")
                     or facts.get("ansible_net_version"),
                     "kernel": facts.get("ansible_kernel"),
                     "architecture": facts.get("ansible_architecture"),
@@ -587,11 +602,65 @@ def build_canonical_graph(
                     "processor_vcpus": facts.get("ansible_processor_vcpus"),
                     "memory_mb": facts.get("ansible_memtotal_mb"),
                     "interfaces": interfaces,
+                    "chassis_inventory": facts.get("ansible_net_chassis_inventory", []),
+                    "lldp_neighbors": facts.get("ansible_net_neighbors", []),
+                    "uptime": facts.get("ansible_net_uptime"),
+                    "collector_warnings": facts.get(
+                        "ansible_net_discovery_warnings", []
+                    ),
                 }
             },
             aliases=[facts.get("ansible_hostname"), facts.get("ansible_fqdn")],
-            source="ansible_facts",
+            source=fact_source,
         )
+
+        # NETCONF LLDP evidence augments the canonical topology even when NVDCT
+        # does not yet know the link. Unknown peers stay external and therefore
+        # do not inflate the unaccounted-host count.
+        names, _, macs = _identity_index(builder.nodes)
+        interface_ids = {
+            str(item.get("name")): stable_id("interface", hid, item.get("name"))
+            for item in interfaces
+            if item.get("name")
+        }
+        for neighbor in facts.get("ansible_net_neighbors", []):
+            if not isinstance(neighbor, Mapping):
+                continue
+            remote_name = str(neighbor.get("remote_system") or "").strip()
+            remote_chassis = _mac(neighbor.get("remote_chassis_id"))
+            remote_id = names.get(remote_name.lower()) if remote_name else None
+            if not remote_id and remote_chassis:
+                remote_id = macs.get(remote_chassis)
+            if not remote_id:
+                identity = remote_chassis or remote_name
+                if not identity:
+                    continue
+                remote_id = stable_id("external", "netconf-lldp", identity.lower())
+                builder.node(
+                    remote_id,
+                    "external",
+                    remote_name or remote_chassis or "unknown-lldp-peer",
+                    attributes={"lldp_chassis_id": remote_chassis},
+                    aliases=[remote_name, remote_chassis],
+                    source=fact_source,
+                    confidence=0.85,
+                )
+            local_interface = str(neighbor.get("local_interface") or "").strip()
+            source_id = interface_ids.get(local_interface, hid)
+            builder.edge(
+                "connected_to",
+                source_id,
+                remote_id,
+                source=fact_source,
+                directed=False,
+                attributes={
+                    "local_interface": local_interface or None,
+                    "remote_port": neighbor.get("remote_port_id"),
+                    "remote_port_description": neighbor.get("remote_port_description"),
+                    "causal_evidence": False,
+                },
+                confidence=0.9,
+            )
 
     if nvdct and isinstance(nvdct.get("objects"), Mapping):
         names, ips, macs = _identity_index(builder.nodes)
