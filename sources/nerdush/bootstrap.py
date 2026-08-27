@@ -7,6 +7,7 @@ from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.agent.tools import build_agent_tools
 from nerdush.checkmk import LivestatusClient, TopologyService
 from nerdush.config import Settings
+from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
@@ -34,6 +35,7 @@ class Container:
     topology: TopologyService
     network_discovery: NetworkDiscoveryService
     topology_repository: TopologyRepository
+    juniper_netconf: JuniperNetconfService | None
     models: ModelRegistry
     embeddings: EmbeddingRegistry
     profiler: ProfilerService
@@ -81,9 +83,7 @@ def build_container(settings: Settings) -> Container:
     segment_manager = ConversationSegmentManager(
         sessions=sessions,
         store=conversation_segments,
-        summarizer=SegmentSummarizer(
-            models, settings.agent.conversation_segments
-        ),
+        summarizer=SegmentSummarizer(models, settings.agent.conversation_segments),
         settings=settings.agent.conversation_segments,
         lifecycle=settings.session_lifecycle,
         session_passport_store=session_passports,
@@ -99,6 +99,12 @@ def build_container(settings: Settings) -> Container:
         redis.runtime, settings.network_discovery
     )
     topology_repository = TopologyRepository(redis.runtime, settings.topology)
+    juniper_netconf = (
+        JuniperNetconfService(redis.runtime, settings.topology)
+        if settings.topology.juniper_netconf_enabled
+        and settings.topology.juniper_netconf_tools_enabled
+        else None
+    )
     tools = build_agent_tools(
         topology,
         incidents,
@@ -106,6 +112,7 @@ def build_container(settings: Settings) -> Container:
         enable_model_consultation=settings.agent.enable_model_consultation,
         network_discovery=network_discovery,
         topology_repository=topology_repository,
+        juniper_netconf=juniper_netconf,
         tool_logging=settings.logging.tools,
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,
@@ -140,6 +147,7 @@ def build_container(settings: Settings) -> Container:
         topology=topology,
         network_discovery=network_discovery,
         topology_repository=topology_repository,
+        juniper_netconf=juniper_netconf,
         models=models,
         embeddings=embeddings,
         profiler=profiler,
