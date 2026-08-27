@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 import uuid
@@ -14,6 +15,8 @@ from nerdush.config import load_settings
 from nerdush.discovery.service import DiscoveryOrchestrator
 from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository
+
+logger = logging.getLogger(__name__)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -79,12 +82,7 @@ async def _main(args: argparse.Namespace) -> int:
     try:
         if args.command == "run" and not args.wait:
             run_id = str(uuid.uuid4())
-            acquired = await runtime.set(
-                orchestrator.lock_key, run_id, nx=True, ex=7200
-            )
-            if not acquired:
-                active = await runtime.get(orchestrator.lock_key)
-                raise RuntimeError(f"another discovery run is active: {active}")
+            stale_runs_cleaned = await orchestrator.acquire_run_lock(run_id)
             await repository.save_run(
                 run_id,
                 {
@@ -95,7 +93,7 @@ async def _main(args: argparse.Namespace) -> int:
                     "started_at": None,
                     "finished_at": None,
                     "generation": None,
-                    "steps": {},
+                    "steps": {"worker": {"state": "queued"}},
                     "errors": [],
                 },
             )
@@ -111,19 +109,41 @@ async def _main(args: argparse.Namespace) -> int:
             ]
             if args.force:
                 command.append("--force")
+            log_stream = open(
+                orchestrator.settings.discovery_log_path,
+                "a",
+                encoding="utf-8",
+                buffering=1,
+            )
             try:
                 subprocess.Popen(
                     command,
                     stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stdout=log_stream,
+                    stderr=log_stream,
                     start_new_session=True,
                 )
             except Exception:
-                if await runtime.get(orchestrator.lock_key) == run_id:
-                    await runtime.delete(orchestrator.lock_key)
+                await orchestrator.release_run_lock(run_id)
                 raise
-            print(json.dumps({"run_id": run_id, "state": "queued"}, ensure_ascii=False))
+            finally:
+                log_stream.close()
+            logger.info(
+                "DISCOVERY_WORKER_QUEUED run_id=%s mode=%s stale_runs_cleaned=%s",
+                run_id,
+                args.mode,
+                ",".join(stale_runs_cleaned) or "none",
+            )
+            print(
+                json.dumps(
+                    {
+                        "run_id": run_id,
+                        "state": "queued",
+                        "stale_runs_cleaned": stale_runs_cleaned,
+                    },
+                    ensure_ascii=False,
+                )
+            )
             return 0
         if args.command in {"run", "_worker"}:
             value = await orchestrator.run(
@@ -181,6 +201,10 @@ async def _main(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     raise SystemExit(asyncio.run(_main(_parser().parse_args())))
 
 
