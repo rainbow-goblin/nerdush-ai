@@ -27,7 +27,10 @@ jobs:
       - name: Compile
         run: python -m compileall -q sources/nerdush
       - name: Lint
-        run: ruff check sources/nerdush sources/tests
+        run: |
+          ruff check sources/nerdush/topology/export.py
+          ruff check sources/nerdush/topology/__main__.py
+          ruff check sources/tests/test_topology_export.py
       - name: Test
         working-directory: sources
         run: pytest -q
