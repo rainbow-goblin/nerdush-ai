@@ -79,9 +79,7 @@ def test_compact_graph_keeps_canonical_edges_and_marks_future_host_provider():
                 "aliases": ["win1"],
                 "attributes": {
                     "checkmk_labels": {"cmk/os_type": "windows"},
-                    "probes": {
-                        "checkmk_agent": {"available": True, "port": 6556}
-                    },
+                    "probes": {"checkmk_agent": {"available": True, "port": 6556}},
                 },
                 "sources": ["checkmk_livestatus", "service_probes"],
                 "evidence": [],
@@ -312,6 +310,26 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     assert "old-switch" not in content
     assert "nerdush_criticality" not in content
     assert "nerdush_unaccounted" not in content
+
+
+def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
+    baseline_path = tmp_path / "hosts"
+    baseline_path.write_text(
+        "[pfsense]\n"
+        "pf01 ansible_host=192.0.2.10 ansible_user=root "
+        "ansible_private_key_file=/keys/pf01\n",
+        encoding="utf-8",
+    )
+    baseline, disabled = parse_inventory_baseline(baseline_path)
+    graph = build_canonical_graph(
+        checkmk={"hosts": [], "services": []}, inventory_hosts=baseline
+    )
+    content = render_inventory(graph, baseline, disabled)
+
+    assert baseline["pf01"]["nerdush_platform"] == "pfsense"
+    assert "[pfsense]\npf01 ansible_host=192.0.2.10" in content
+    assert "ansible_private_key_file=/keys/pf01" in content
+    assert "[all:children]\nlinux\njuniper_netconf\npfsense" in content
 
 
 def test_inventory_excludes_logical_hosts_without_connectable_addresses():
