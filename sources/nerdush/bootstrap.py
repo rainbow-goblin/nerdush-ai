@@ -7,6 +7,7 @@ from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.agent.tools import build_agent_tools
 from nerdush.checkmk import LivestatusClient, TopologyService
 from nerdush.config import Settings
+from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.memory import (
     ConversationSegmentManager,
@@ -36,6 +37,7 @@ class Container:
     network_discovery: NetworkDiscoveryService
     topology_repository: TopologyRepository
     juniper_netconf: JuniperNetconfService | None
+    linux_proc: LinuxProcService | None
     models: ModelRegistry
     embeddings: EmbeddingRegistry
     profiler: ProfilerService
@@ -105,6 +107,11 @@ def build_container(settings: Settings) -> Container:
         and settings.topology.juniper_netconf_tools_enabled
         else None
     )
+    linux_proc = (
+        LinuxProcService(redis.runtime, settings.topology)
+        if settings.topology.linux_proc_tools_enabled
+        else None
+    )
     tools = build_agent_tools(
         topology,
         incidents,
@@ -113,6 +120,7 @@ def build_container(settings: Settings) -> Container:
         network_discovery=network_discovery,
         topology_repository=topology_repository,
         juniper_netconf=juniper_netconf,
+        linux_proc=linux_proc,
         tool_logging=settings.logging.tools,
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,
@@ -148,6 +156,7 @@ def build_container(settings: Settings) -> Container:
         network_discovery=network_discovery,
         topology_repository=topology_repository,
         juniper_netconf=juniper_netconf,
+        linux_proc=linux_proc,
         models=models,
         embeddings=embeddings,
         profiler=profiler,
