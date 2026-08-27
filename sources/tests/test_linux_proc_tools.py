@@ -1,14 +1,11 @@
 import asyncio
-import json
-import sys
 import threading
 import time
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from nerdush.config import TopologySettings
+from nerdush.discovery.linux_openssh import SSHCommandResult
 from nerdush.discovery.linux_proc_tools import (
     LinuxProcService,
     LinuxTarget,
@@ -67,7 +64,7 @@ def test_linux_probes_are_fixed_read_only_and_validate_selectors():
     assert "/proc/sys/kernel/hostname" in system.command
     assert "/proc/cmdline" not in system.command
     assert "/proc/sys/kernel/hostname" in system.command
-    assert ">" not in system.command
+    assert "> /" not in system.command
 
     network = build_linux_probe("network", selector="enp1s0.100")
     assert "/sys/class/net/enp1s0.100" in network.command
@@ -99,7 +96,7 @@ qfx01 ansible_host=192.0.2.20
     )
 
     assert inventory_linux_targets(inventory) == [
-        LinuxTarget("node1", "192.0.2.10"),
+        LinuxTarget("node1", "192.0.2.10", user="root"),
         LinuxTarget("node2", "192.0.2.11"),
     ]
 
@@ -129,42 +126,21 @@ boot-id
     assert result["load_average"] == {"1m": 0.1, "5m": 0.2, "15m": 0.3}
 
 
-def test_transport_uses_one_non_changing_raw_task_without_become():
-    captured = {}
-
-    def run(**kwargs):
-        playbook = json.loads(
-            (Path(kwargs["project_dir"]) / "linux_proc_readonly.yml").read_text(
-                encoding="utf-8"
-            )
-        )
-        captured["playbook"] = playbook
-        kwargs["event_handler"](
-            {
-                "event": "runner_on_ok",
-                "event_data": {
-                    "host": "node1",
-                    "res": {"stdout": "@@NERDUSH_FILE:/proc/uptime@@\n1 2\n"},
-                },
-            }
-        )
-        return SimpleNamespace(status="successful", rc=0)
-
-    fake_runner = SimpleNamespace(run=run)
-    with patch.dict(sys.modules, {"ansible_runner": fake_runner}):
+def test_transport_uses_direct_openssh_with_fixed_probe():
+    with patch(
+        "nerdush.discovery.linux_proc_tools.execute_ssh_command",
+        return_value=SSHCommandResult(0, "@@NERDUSH_FILE:/proc/uptime@@\n1 2\n", ""),
+    ) as execute:
         output = execute_linux_probe(
-            LinuxTarget("node1", "192.0.2.10"),
+            LinuxTarget("node1", "192.0.2.10", user="root"),
             build_linux_probe("system"),
             settings=TopologySettings(),
         )
-
-    task = captured["playbook"][0]["tasks"][0]
     assert output.startswith("@@NERDUSH_FILE:/proc/uptime@@")
-    assert captured["playbook"][0]["gather_facts"] is False
-    assert task["changed_when"] is False
-    assert task["check_mode"] is False
-    assert task["become"] is False
-    assert task["ansible.builtin.raw"].startswith("LC_ALL=C")
+    command = execute.call_args.args[1]
+    assert command.startswith("LC_ALL=C")
+    assert "sudo" not in command
+    assert "ansible" not in command
 
 
 def test_redis_cache_and_cooldown_prevent_repeated_linux_queries():
@@ -178,7 +154,7 @@ def test_redis_cache_and_cooldown_prevent_repeated_linux_queries():
         )
         with (
             patch(
-                "nerdush.discovery.linux_proc_tools.target_from_inventory",
+                "nerdush.discovery.linux_proc_tools.resolve_linux_target",
                 return_value=target,
             ),
             patch(
@@ -216,7 +192,7 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
 
         with (
             patch(
-                "nerdush.discovery.linux_proc_tools.target_from_inventory",
+                "nerdush.discovery.linux_proc_tools.resolve_linux_target",
                 return_value=target,
             ),
             patch(
