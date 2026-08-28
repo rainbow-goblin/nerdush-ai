@@ -5,7 +5,6 @@ import time
 from unittest.mock import patch
 
 import pytest
-
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import SSHCommandResult
 from nerdush.discovery.linux_proc_tools import (

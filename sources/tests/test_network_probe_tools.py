@@ -4,7 +4,6 @@ import time
 from unittest.mock import patch
 
 import pytest
-
 from nerdush.config import (
     NetworkDiscoveryNetworkSettings,
     NetworkDiscoverySettings,
