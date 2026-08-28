@@ -17,6 +17,10 @@ from nerdush.discovery.probes import (
 )
 from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.topology.graph import build_canonical_graph
+from nerdush.topology.hardware import (
+    build_hardware_documents,
+    select_hardware_section,
+)
 from nerdush.topology.projection import compact_graph, compact_host_node
 
 
@@ -54,13 +58,14 @@ def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
 
     summary = compact_host_node(node)
 
-    assert summary["schema"] == "host-summary/v1"
+    assert summary["schema"] == "host-summary/v2"
     assert summary["platform"]["family"] == "junos"
     assert summary["identity"]["model"] == "qfx5110-48s-4c"
     assert summary["inventory_counts"] == {
         "interfaces": 48,
         "chassis_components": 1,
         "lldp_neighbors": 1,
+        "storage_devices": 0,
     }
     assert "facts" not in summary
     assert "interfaces" not in summary
@@ -141,6 +146,55 @@ def test_compact_linux_host_points_to_read_only_diagnostic_tools():
         "services",
     }
     assert details["path_probe"]["tool"] == "run_network_probe"
+
+
+def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
+    graph = {
+        "generation": "gen-1",
+        "nodes": [
+            {
+                "id": "host:node1",
+                "type": "host",
+                "name": "node1",
+                "aliases": ["node1.example.test", "192.0.2.10"],
+                "attributes": {"address": "192.0.2.10"},
+            }
+        ],
+    }
+    facts = {
+        "node1": {
+            "ansible_product_name": "PowerEdge R740",
+            "ansible_product_serial": "SERIAL-1",
+            "ansible_processor_vcpus": 64,
+            "ansible_memtotal_mb": 262144,
+            "ansible_devices": {
+                "sda": {"model": "SSD", "serial": "DISK-1", "size": "1 TB"}
+            },
+            "ansible_device_links": {"ids": {"sda": ["wwn-DISK-1"]}},
+            "ansible_env": {
+                "PATH": "/usr/bin",
+                "API_TOKEN": "must-not-survive",
+            },
+        }
+    }
+
+    documents = build_hardware_documents(
+        graph, facts, observed_at="2026-08-28T00:00:00+00:00"
+    )
+    document = documents["host:node1"]
+
+    assert document["facts"]["ansible_devices"] == facts["node1"][
+        "ansible_devices"
+    ]
+    assert document["facts"]["ansible_device_links"] == facts["node1"][
+        "ansible_device_links"
+    ]
+    assert document["facts"]["ansible_env"]["PATH"] == "/usr/bin"
+    assert document["facts"]["ansible_env"]["API_TOKEN"] == "<redacted>"
+    assert document["summary"]["storage_devices"] == 1
+    assert document["summary"]["product_name"] == "PowerEdge R740"
+    storage = select_hardware_section(document, "storage")
+    assert storage["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
 
 
 def _checkmk():
@@ -273,12 +327,14 @@ def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
         "interfaces": 1,
         "lldp_neighbors": 1,
         "chassis_components": 1,
+        "storage_devices": 0,
     }
     summary = compact_host_node(qfx)
     assert summary["inventory_counts"] == {
         "interfaces": 1,
         "lldp_neighbors": 1,
         "chassis_components": 1,
+        "storage_devices": 0,
     }
     interface = next(node for node in graph["nodes"] if node["type"] == "interface")
     assert interface["sources"] == ["openssh_netconf"]
@@ -882,6 +938,59 @@ def test_source_observations_use_short_independent_ttl():
     redis = asyncio.run(scenario())
     key = "nerdush:topology:v1:observation:run-1:nmap"
     assert redis.expirations[key] == 259_200
+
+
+def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(redis, TopologySettings())
+        generation = "gen-1"
+        graph = {
+            "generation": generation,
+            "nodes": [
+                {
+                    "id": "host:node1",
+                    "type": "host",
+                    "name": "node1",
+                    "aliases": ["node1.example.test"],
+                }
+            ],
+            "edges": [],
+        }
+        redis.values[repository._key("current")] = generation
+        redis.values[repository._key("generation", generation, "graph")] = (
+            json.dumps(graph)
+        )
+        document = {
+            "schema": "hardware-inventory/v1",
+            "generation": generation,
+            "observed_at": "2026-08-28T00:00:00+00:00",
+            "source": "ansible_setup",
+            "host": {"id": "host:node1", "name": "node1", "address": "192.0.2.1"},
+            "summary": {"fact_count": 2},
+            "facts": {
+                "ansible_product_name": "PowerEdge R740",
+                "ansible_devices": {"sda": {"serial": "DISK-1"}},
+            },
+        }
+        await repository.save_hardware_inventory(
+            generation, {"host:node1": document}
+        )
+        all_facts = await repository.get_hardware_inventory(
+            "node1.example.test", section="all"
+        )
+        coverage = await repository.list_hardware_inventory()
+        return all_facts, coverage
+
+    import asyncio
+
+    all_facts, coverage = asyncio.run(scenario())
+    assert all_facts["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
+    assert coverage["count"] == 1
+    assert coverage["hosts"][0]["name"] == "node1"
 
 
 def test_legacy_observation_ttl_is_capped_on_publish_cleanup():

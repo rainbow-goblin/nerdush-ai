@@ -79,6 +79,42 @@ def test_future_host_detail_tool_is_a_structured_placeholder() -> None:
     assert "implement" in result["message"]
 
 
+def test_agent_exposes_complete_stored_hardware_inventory_tools() -> None:
+    repository = SimpleNamespace(
+        list_hardware_inventory=AsyncMock(
+            return_value={"generation": "gen-1", "count": 1, "hosts": []}
+        ),
+        get_hardware_inventory=AsyncMock(
+            return_value={
+                "schema": "hardware-inventory/v1",
+                "host": {"name": "node1"},
+                "facts": {"ansible_devices": {"sda": {"serial": "DISK-1"}}},
+            }
+        ),
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+    )
+    names = {item.name for item in tools}
+    assert {"list_hardware_inventory", "get_hardware_inventory"} <= names
+
+    detail = next(item for item in tools if item.name == "get_hardware_inventory")
+    payload = asyncio.run(
+        detail.ainvoke({"host": "node1", "section": "all", "fact": ""})
+    )
+
+    assert json.loads(payload)["facts"]["ansible_devices"]["sda"]["serial"] == (
+        "DISK-1"
+    )
+    repository.get_hardware_inventory.assert_awaited_once_with(
+        "node1", section="all", fact=""
+    )
+
+
 def test_agent_exposes_cached_read_only_junos_tools() -> None:
     netconf = SimpleNamespace(
         query=AsyncMock(

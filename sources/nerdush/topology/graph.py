@@ -8,6 +8,8 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .hardware import hardware_summary
+
 SCHEMA_VERSION = 1
 CAUSAL_RELATIONS = {"depends_on", "hosted_on", "mounts_from", "runs_on"}
 MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
@@ -550,6 +552,7 @@ def build_canonical_graph(
             )
             builder.edge("part_of", iface_id, hid, source=fact_source)
             interfaces.append(attrs)
+        collected_hardware = hardware_summary(facts)
         builder.node(
             hid,
             "host",
@@ -566,8 +569,12 @@ def build_canonical_graph(
                     or facts.get("ansible_net_version"),
                     "kernel": facts.get("ansible_kernel"),
                     "architecture": facts.get("ansible_architecture"),
-                    "model": facts.get("ansible_net_model"),
-                    "serial_number": facts.get("ansible_net_serialnum"),
+                    "model": facts.get("ansible_net_model")
+                    or facts.get("ansible_product_name"),
+                    "serial_number": facts.get("ansible_net_serialnum")
+                    or facts.get("ansible_product_serial"),
+                    "hardware_inventory_available": True,
+                    "hardware": collected_hardware,
                     "image": facts.get("ansible_net_image"),
                     "virtualization_role": facts.get("ansible_virtualization_role"),
                     "virtualization_type": facts.get("ansible_virtualization_type"),
@@ -584,6 +591,9 @@ def build_canonical_graph(
                     "lldp_neighbors": len(facts.get("ansible_net_neighbors", [])),
                     "chassis_components": len(
                         facts.get("ansible_net_chassis_inventory", [])
+                    ),
+                    "storage_devices": collected_hardware.get(
+                        "storage_devices", 0
                     ),
                 },
             },

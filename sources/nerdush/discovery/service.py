@@ -13,6 +13,7 @@ from nerdush.checkmk import TopologyService
 from nerdush.config import TopologySettings
 from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository, build_canonical_graph
+from nerdush.topology.hardware import build_hardware_documents
 
 from .inventory import (
     parse_inventory_baseline,
@@ -502,6 +503,30 @@ class DiscoveryOrchestrator:
                 pfsense_configs=pfsense_configs,
                 source_status=source_status,
             )
+            hardware_documents = build_hardware_documents(
+                graph,
+                facts,
+                observed_at=_utc_now(),
+            )
+            await self.repository.save_hardware_inventory(
+                str(graph["generation"]),
+                hardware_documents,
+            )
+            record["steps"]["hardware_inventory"] = {
+                "state": "completed",
+                "generation": graph["generation"],
+                "facts_received": len(facts),
+                "hosts": len(hardware_documents),
+                "unmapped": sorted(
+                    set(facts)
+                    - {
+                        str(document.get("collector_host"))
+                        for document in hardware_documents.values()
+                    }
+                ),
+                "full_facts": True,
+                "secrets_redacted": True,
+            }
             inventory_content = render_inventory(
                 graph,
                 baseline,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-HOST_SUMMARY_SCHEMA_VERSION = 1
+HOST_SUMMARY_SCHEMA_VERSION = 2
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -83,6 +83,7 @@ def _capabilities(node: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
     host = str(node.get("name") or node.get("id") or "")
+    facts = _mapping(_mapping(node.get("attributes")).get("facts"))
     common: dict[str, Any] = {
         "topology": {
             "status": "available",
@@ -90,6 +91,23 @@ def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
             "arguments": {"asset": host, "depth": 1},
         }
     }
+    if facts.get("hardware_inventory_available"):
+        common["discovery_hardware"] = {
+            "status": "available",
+            "tool": "get_hardware_inventory",
+            "arguments": {"host": host, "section": "summary"},
+            "sections": [
+                "summary",
+                "identity",
+                "cpu",
+                "memory",
+                "storage",
+                "network",
+                "os",
+                "virtualization",
+                "all",
+            ],
+        }
     if "checkmk_livestatus" in _items(node.get("sources")):
         common["monitoring"] = {
             "status": "available",
@@ -263,6 +281,7 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
             "virtualization_role": _present(facts.get("virtualization_role")),
             "virtualization_type": _present(facts.get("virtualization_type")),
         },
+        "hardware": _mapping(facts.get("hardware")),
         "inventory_counts": {
             "interfaces": int(
                 inventory_counts.get("interfaces")
@@ -276,6 +295,7 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
                 inventory_counts.get("lldp_neighbors")
                 or len(_items(facts.get("lldp_neighbors")))
             ),
+            "storage_devices": int(inventory_counts.get("storage_devices") or 0),
         },
         "capabilities": _capabilities(node),
         "collection": {

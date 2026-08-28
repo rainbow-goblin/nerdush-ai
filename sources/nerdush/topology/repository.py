@@ -7,6 +7,7 @@ from typing import Any
 
 from nerdush.config import TopologySettings
 
+from .hardware import select_hardware_section
 from .projection import compact_diff, compact_graph, compact_node
 
 
@@ -168,6 +169,161 @@ class TopologyRepository:
             return None
         raw = await self.redis.get(self._key("generation", selected, "graph"))
         return json.loads(raw) if raw else None
+
+    async def save_hardware_inventory(
+        self,
+        generation: str,
+        documents: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        """Persist complete sanitized per-host hardware documents by generation."""
+
+        selected = str(generation).strip()
+        if not selected:
+            raise ValueError("hardware inventory has no generation")
+        ttl = self.settings.generation_ttl_seconds
+        current_index_raw = await self.redis.get(
+            self._key("hardware", "current", "index")
+        )
+        current_index = json.loads(current_index_raw) if current_index_raw else []
+        current_by_id = {
+            str(item.get("id")): item
+            for item in current_index
+            if isinstance(item, Mapping) and item.get("id")
+        }
+        generation_index: list[dict[str, Any]] = []
+        for node_id, document in documents.items():
+            value = dict(document)
+            host = value.get("host", {})
+            summary = value.get("summary", {})
+            item = {
+                "id": str(node_id),
+                "name": host.get("name") if isinstance(host, Mapping) else None,
+                "address": host.get("address") if isinstance(host, Mapping) else None,
+                "source": value.get("source"),
+                "observed_at": value.get("observed_at"),
+                "generation": selected,
+                "fact_count": (
+                    summary.get("fact_count")
+                    if isinstance(summary, Mapping)
+                    else None
+                ),
+            }
+            generation_index.append(item)
+            current_by_id[str(node_id)] = item
+            await self.redis.set(
+                self._key("generation", selected, "hardware", str(node_id)),
+                json.dumps(value, ensure_ascii=False, default=str),
+                ex=ttl,
+            )
+            await self.redis.set(
+                self._key("hardware", "current", str(node_id)),
+                json.dumps(value, ensure_ascii=False, default=str),
+            )
+        await self.redis.set(
+            self._key("generation", selected, "hardware", "index"),
+            json.dumps(
+                sorted(generation_index, key=lambda item: str(item.get("name")))
+            ),
+            ex=ttl,
+        )
+        if documents:
+            await self.redis.set(
+                self._key("hardware", "current", "index"),
+                json.dumps(
+                    sorted(
+                        current_by_id.values(),
+                        key=lambda item: str(item.get("name")),
+                    )
+                ),
+            )
+
+    async def list_hardware_inventory(
+        self, limit: int = 500, generation: str = "current"
+    ) -> dict[str, Any]:
+        selected = generation
+        if generation in {"", "current", "latest"}:
+            selected = await self.current_generation() or ""
+        if not selected:
+            return {"generation": None, "hosts": [], "count": 0}
+        raw = await self.redis.get(self._key("hardware", "current", "index"))
+        if not raw:
+            raw = await self.redis.get(
+                self._key("generation", selected, "hardware", "index")
+            )
+        hosts = json.loads(raw) if raw else []
+        bounded = max(1, min(int(limit), 500))
+        run = await self.get_run("latest") or {}
+        steps = run.get("steps", {}) if isinstance(run, Mapping) else {}
+        return {
+            "generation": selected,
+            "count": len(hosts),
+            "hosts": hosts[:bounded],
+            "truncated": len(hosts) > bounded,
+            "collection": {
+                "run_id": run.get("run_id") if isinstance(run, Mapping) else None,
+                "ansible_facts": (
+                    steps.get("ansible_facts", {})
+                    if isinstance(steps, Mapping)
+                    else {}
+                ),
+                "hardware_inventory": (
+                    steps.get("hardware_inventory", {})
+                    if isinstance(steps, Mapping)
+                    else {}
+                ),
+            },
+        }
+
+    async def get_hardware_inventory(
+        self,
+        query: str,
+        *,
+        section: str = "summary",
+        fact: str = "",
+        generation: str = "current",
+    ) -> dict[str, Any]:
+        selected = generation
+        if generation in {"", "current", "latest"}:
+            selected = await self.current_generation() or ""
+        node = await self.resolve_asset(query, selected)
+        if not selected or not node or node.get("type") != "host":
+            return {
+                "error": "hardware_host_not_found_or_ambiguous",
+                "query": query,
+            }
+        raw = await self.redis.get(
+            self._key("generation", selected, "hardware", str(node["id"]))
+        )
+        if not raw:
+            raw = await self.redis.get(
+                self._key("hardware", "current", str(node["id"]))
+            )
+        if not raw:
+            return {
+                "error": "hardware_inventory_unavailable",
+                "host": node.get("name"),
+                "generation": selected,
+            }
+        document = json.loads(raw)
+        selected_fact = str(fact).strip()
+        if selected_fact:
+            facts = document.get("facts", {})
+            if selected_fact not in facts:
+                return {
+                    "error": "hardware_fact_not_found",
+                    "host": node.get("name"),
+                    "fact": selected_fact,
+                }
+            return {
+                "schema": document.get("schema"),
+                "generation": document.get("generation"),
+                "observed_at": document.get("observed_at"),
+                "source": document.get("source"),
+                "host": document.get("host"),
+                "fact": selected_fact,
+                "value": facts[selected_fact],
+            }
+        return select_hardware_section(document, section)
 
     async def get_node(
         self, node_id: str, generation: str = "current"

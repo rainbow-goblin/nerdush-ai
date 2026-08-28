@@ -707,6 +707,47 @@ def build_agent_tools(
             )
 
         @tool
+        async def list_hardware_inventory(limit: int = 500) -> str:
+            """List hosts whose complete sanitized hardware facts were retained from the latest full discovery, including source, timestamp and fact count. Use this to measure hardware coverage before making network-wide inventory claims."""
+            bounded = max(1, min(int(limit), 500))
+            arguments = {"limit": bounded}
+            return await _execute_tool(
+                "list_hardware_inventory",
+                arguments,
+                lambda: topology_repository.list_hardware_inventory(bounded),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def get_hardware_inventory(
+            host: str,
+            section: Literal[
+                "summary",
+                "identity",
+                "cpu",
+                "memory",
+                "storage",
+                "network",
+                "os",
+                "virtualization",
+                "all",
+            ] = "summary",
+            fact: str = "",
+        ) -> str:
+            """Read hardware facts retained by the latest full discovery for one exact host. Sections provide focused access; section=all returns the complete sanitized Ansible setup or NETCONF payload and may be large. Set fact to one exact Ansible fact key for efficient arbitrary field access. This is stored discovery evidence, not a new connection to the host."""
+            arguments = {"host": host, "section": section, "fact": fact}
+            return await _execute_tool(
+                "get_hardware_inventory",
+                arguments,
+                lambda: topology_repository.get_hardware_inventory(
+                    host, section=section, fact=fact
+                ),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
         async def get_host_details(
             host: str,
             section: Literal[
@@ -1155,6 +1196,8 @@ def build_agent_tools(
                 get_unaccounted_hosts,
                 get_topology_changes,
                 get_host_details,
+                list_hardware_inventory,
+                get_hardware_inventory,
             ]
         )
     if juniper_netconf is not None:
