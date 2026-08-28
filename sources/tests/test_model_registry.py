@@ -122,10 +122,12 @@ def test_consultation_exposes_configured_profiles(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     assert registry.consultation_profiles() == [
         "openai_gpt56_luna_high",
+        "fireworks_minimax_m3",
         "fireworks_qwen3p7_plus",
+        "fireworks_qwen38_max",
         "fireworks_deepseek_v4_pro_0813",
+        "fireworks_kimi_k3",
         "openai_gpt56_terra",
-        "fireworks_nemotron_3_ultra_nvfp4",
         "openai_gpt56_sol",
     ]
 

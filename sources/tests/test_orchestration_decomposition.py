@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from langchain_core.messages import AIMessage
+from nerdush.agent.service import AgentService
+from nerdush.config import AgentSettings
+from nerdush.models import ResolvedChatCandidate
+
+
+class DecompositionModels:
+    def __init__(self, *, candidates: list[ResolvedChatCandidate] | None = None):
+        self.defaults = SimpleNamespace(
+            system_prompt="STATIC",
+            options={},
+            temperature=None,
+            mode="tool_agent",
+        )
+        self.candidates = candidates or [
+            ResolvedChatCandidate("primary", "fireworks_primary")
+        ]
+
+    def connection(self, _name):
+        return SimpleNamespace(driver="fireworks")
+
+    def model(self, _name):
+        return SimpleNamespace(mode="tool_agent", options={})
+
+    def resolve_chat_candidates(self, *_args, **_kwargs):
+        return list(self.candidates)
+
+
+def _sessions():
+    return SimpleNamespace(
+        load=AsyncMock(return_value=[]),
+        load_context=AsyncMock(return_value={}),
+        append_turn=AsyncMock(),
+        save_context=AsyncMock(),
+        record_llm_usage=AsyncMock(),
+    )
+
+
+def _service() -> AgentService:
+    return AgentService(
+        settings=AgentSettings(),
+        models=DecompositionModels(),
+        sessions=_sessions(),
+        tools=[],
+    )
+
+
+def _baseline_record(caplog) -> dict[str, object]:
+    message = next(
+        record.message
+        for record in reversed(caplog.records)
+        if record.message.startswith("ORCHESTRATION_BASELINE ")
+    )
+    return json.loads(message.removeprefix("ORCHESTRATION_BASELINE "))
+
+
+def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
+    graph = _service().graph.get_graph()
+
+    assert list(graph.nodes) == [
+        "__start__",
+        "load_context",
+        "prefetch",
+        "plan_response",
+        "prepare_prompt",
+        "respond",
+        "persist",
+        "__end__",
+    ]
+    assert {(edge.source, edge.target) for edge in graph.edges} == {
+        ("__start__", "load_context"),
+        ("load_context", "prefetch"),
+        ("prefetch", "plan_response"),
+        ("plan_response", "prepare_prompt"),
+        ("prepare_prompt", "respond"),
+        ("respond", "persist"),
+        ("persist", "__end__"),
+    }
+
+
+def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None:
+    service = _service()
+    service._invoke = AsyncMock(return_value=AIMessage(content="Короткий ответ."))
+
+    with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
+        answer = asyncio.run(
+            service.respond(
+                "thread-decomposition",
+                "Обычный разговор",
+                request_id="r-decomposition",
+            )
+        )
+
+    payload = _baseline_record(caplog)
+    node_names = [item["name"] for item in payload["nodes"]["outcomes"]]
+    assert answer == "Короткий ответ."
+    assert node_names == [
+        "load_context",
+        "prefetch",
+        "plan_response",
+        "prepare_prompt",
+        "respond",
+        "persist",
+    ]
+    assert payload["nodes"]["completed_count"] == 6
+    assert payload["nodes"]["failed_count"] == 0
+    assert all(
+        item["outcome"] == "success" for item in payload["nodes"]["outcomes"]
+    )
+    assert {
+        "node.load_context",
+        "node.prefetch",
+        "node.plan_response",
+        "node.prepare_prompt",
+        "node.respond",
+        "node.persist",
+    } <= payload["timings_ms"].keys()
+    assert payload["models"]["attempt_count"] == 1
+    assert payload["tools"]["total_calls"] == 0
+    assert payload["persistence"]["completed"] is True
+    service._invoke.assert_awaited_once()
+    service.sessions.append_turn.assert_awaited_once()
+
+
+def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> None:
+    service = _service()
+    service._invoke = AsyncMock()
+    state = {
+        "request_id": "r-plan",
+        "thread_id": "thread-plan",
+        "user_text": "Проведи E3-анализ node3.",
+        "user_received_at": 1.0,
+        "messages": [],
+        "context": {},
+        "prefetch_context": "",
+        "catalog_context": "",
+        "retrieval_context": "",
+        "requested_delegation_level": "E3",
+        "delegation_evidence_required": False,
+        "response_plan": {},
+        "prepared_messages": [],
+        "dynamic_context": "",
+        "answer": "",
+    }
+
+    planned = asyncio.run(service._plan_response_node(state))
+    prepared = asyncio.run(
+        service._prepare_prompt_node({**state, **planned})
+    )
+
+    plan = planned["response_plan"]
+    assert plan["candidates"] == [
+        {
+            "model_name": "primary",
+            "connection_name": "fireworks_primary",
+        }
+    ]
+    assert plan["requested_delegation_level"] == "E3"
+    assert plan["delegation_evidence_required"] is True
+    assert plan["base_options"]["max_tokens"] == 16_384
+    assert prepared["prepared_messages"][-1].content == state["user_text"]
+    assert "MANDATORY DELEGATION EVIDENCE CONTRACT" in prepared["dynamic_context"]
+    service._invoke.assert_not_awaited()
+
+
+def test_persist_clears_transitional_request_local_planning_fields() -> None:
+    service = _service()
+    service._invoke = AsyncMock(return_value=AIMessage(content="Ответ."))
+
+    result = asyncio.run(
+        service.graph.ainvoke(
+            {
+                "request_id": "r-cleanup",
+                "thread_id": "thread-cleanup",
+                "user_text": "Продолжай.",
+                "user_received_at": 1.0,
+                "context": {},
+                "prefetch_context": "",
+                "catalog_context": "",
+                "retrieval_context": "",
+                "requested_delegation_level": "",
+                "delegation_evidence_required": False,
+                "response_plan": {},
+                "prepared_messages": [],
+                "dynamic_context": "",
+                "answer": "",
+            }
+        )
+    )
+
+    assert result["answer"] == "Ответ."
+    assert result["response_plan"] == {}
+    assert result["prepared_messages"] == []
+    assert result["dynamic_context"] == ""
+
+
+def test_failed_node_is_identified_without_error_content(caplog) -> None:
+    service = _service()
+    service.models.candidates = []
+
+    with (
+        caplog.at_level(logging.INFO, logger="nerdush.orchestration"),
+        pytest.raises(RuntimeError, match="No configured chat model"),
+    ):
+        asyncio.run(
+            service.respond(
+                "thread-node-failure",
+                "test",
+                request_id="r-node-failure",
+            )
+        )
+
+    payload = _baseline_record(caplog)
+    assert payload["nodes"]["outcomes"][-1] == {
+        "name": "respond",
+        "outcome": "failed",
+        "error_type": "RuntimeError",
+    }
+    assert payload["nodes"]["failed_count"] == 1
+    assert "No configured chat model" not in json.dumps(payload)

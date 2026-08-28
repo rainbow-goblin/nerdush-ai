@@ -7,7 +7,8 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from typing import Annotated, TypedDict
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any, TypedDict
 
 from langchain.agents import create_agent
 from langchain_core.messages import (
@@ -38,6 +39,7 @@ from nerdush.observability import (
     orchestration_trace_context,
     record_final_response,
     record_model_attempt,
+    record_node_outcome,
     record_prefix,
 )
 from nerdush.tool_prefetch import prefetch_block_reason
@@ -208,6 +210,9 @@ class AgentState(TypedDict):
     retrieval_context: str
     requested_delegation_level: str
     delegation_evidence_required: bool
+    response_plan: dict
+    prepared_messages: list
+    dynamic_context: str
     answer: str
 
 
@@ -253,16 +258,60 @@ class AgentService:
         )
 
         builder = StateGraph(AgentState)
-        builder.add_node("load_context", self._load_context)
-        builder.add_node("prefetch", self._prefetch_node)
-        builder.add_node("respond", self._respond_node)
-        builder.add_node("persist", self._persist)
+        builder.add_node(
+            "load_context", self._observed_node("load_context", self._load_context)
+        )
+        builder.add_node(
+            "prefetch", self._observed_node("prefetch", self._prefetch_node)
+        )
+        builder.add_node(
+            "plan_response",
+            self._observed_node("plan_response", self._plan_response_node),
+        )
+        builder.add_node(
+            "prepare_prompt",
+            self._observed_node("prepare_prompt", self._prepare_prompt_node),
+        )
+        builder.add_node(
+            "respond", self._observed_node("respond", self._respond_node)
+        )
+        builder.add_node("persist", self._observed_node("persist", self._persist))
         builder.add_edge(START, "load_context")
         builder.add_edge("load_context", "prefetch")
-        builder.add_edge("prefetch", "respond")
+        builder.add_edge("prefetch", "plan_response")
+        builder.add_edge("plan_response", "prepare_prompt")
+        builder.add_edge("prepare_prompt", "respond")
         builder.add_edge("respond", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
+
+    def _observed_node(
+        self,
+        name: str,
+        handler: Callable[[AgentState], Awaitable[dict]],
+    ) -> Callable[[AgentState], Awaitable[dict]]:
+        async def observed(state: AgentState) -> dict:
+            started = time.perf_counter()
+            try:
+                result = await handler(state)
+            except Exception as exc:
+                record_node_outcome(
+                    name=name,
+                    outcome="failed",
+                    error_type=type(exc).__name__,
+                )
+                raise
+            else:
+                record_node_outcome(name=name, outcome="success")
+                return result
+            finally:
+                self.request_timings.add(
+                    state["request_id"],
+                    f"node.{name}",
+                    time.perf_counter() - started,
+                )
+
+        return observed
 
     async def initialize(self) -> None:
         if self.checkpointer is not None:
@@ -650,10 +699,31 @@ class AgentService:
                 "error": f"delegation_runtime_error:{type(exc).__name__}",
             }
 
-    async def _respond_node(self, state: AgentState) -> dict:
-        context = ConversationContext.from_dict(state["context"])
-        messages = state["messages"]
-        failures: list[str] = []
+    @staticmethod
+    def _candidate_records(
+        candidates: list[ResolvedChatCandidate],
+    ) -> list[dict[str, str]]:
+        return [
+            {
+                "model_name": candidate.model_name,
+                "connection_name": candidate.connection_name,
+            }
+            for candidate in candidates
+        ]
+
+    @staticmethod
+    def _resolved_candidates(plan: dict) -> list[ResolvedChatCandidate]:
+        return [
+            ResolvedChatCandidate(
+                str(item["model_name"]),
+                str(item["connection_name"]),
+            )
+            for item in plan.get("candidates", [])
+        ]
+
+    async def _plan_response_node(self, state: AgentState) -> dict:
+        """Resolve request policy and model order without invoking a model or tool."""
+
         candidates = self.models.resolve_chat_candidates([], append_defaults=True)
         requested_level = str(
             state.get("requested_delegation_level")
@@ -685,7 +755,7 @@ class AgentService:
             else self.settings.max_model_output_tokens
         )
 
-        base_options = dict(self.models.defaults.options)
+        base_options: dict[str, Any] = dict(self.models.defaults.options)
         if self.models.defaults.temperature is not None:
             base_options["temperature"] = self.models.defaults.temperature
         if request_max_output_tokens is not None:
@@ -693,6 +763,27 @@ class AgentService:
                 base_options["max_tokens"] = request_max_output_tokens
             else:
                 base_options.setdefault("max_tokens", request_max_output_tokens)
+
+        return {
+            "response_plan": {
+                "candidates": self._candidate_records(candidates),
+                "requested_delegation_level": requested_level,
+                "delegation_evidence_required": evidence_required,
+                "request_max_output_tokens": request_max_output_tokens,
+                "base_options": base_options,
+            }
+        }
+
+    async def _prepare_prompt_node(self, state: AgentState) -> dict:
+        """Prepare the bounded provider transcript and request-local prompt suffix."""
+
+        plan = state["response_plan"]
+        candidates = self._resolved_candidates(plan)
+        messages = state["messages"]
+        context = ConversationContext.from_dict(state["context"])
+        requested_level = str(plan.get("requested_delegation_level", ""))
+        evidence_required = bool(plan.get("delegation_evidence_required", False))
+        request_max_output_tokens = plan.get("request_max_output_tokens")
 
         catalog_context = ""
         retrieval_context = ""
@@ -736,6 +827,31 @@ class AgentService:
             prepared_messages = prepared.messages
             catalog_context = prepared.catalog_context
             retrieval_context = prepared.retrieval_context
+
+        return {
+            "prepared_messages": prepared_messages,
+            "dynamic_context": dynamic_context,
+            "catalog_context": catalog_context,
+            "retrieval_context": retrieval_context,
+        }
+
+    async def _respond_node(self, state: AgentState) -> dict:
+        if not state.get("response_plan"):
+            state = {**state, **await self._plan_response_node(state)}
+        if not state.get("prepared_messages"):
+            state = {**state, **await self._prepare_prompt_node(state)}
+
+        context = ConversationContext.from_dict(state["context"])
+        failures: list[str] = []
+        plan = state["response_plan"]
+        candidates = self._resolved_candidates(plan)
+        requested_level = str(plan.get("requested_delegation_level", ""))
+        evidence_required = bool(plan.get("delegation_evidence_required", False))
+        base_options = dict(plan.get("base_options", {}))
+        catalog_context = state.get("catalog_context", "")
+        retrieval_context = state.get("retrieval_context", "")
+        prepared_messages = state["prepared_messages"]
+        dynamic_context = state.get("dynamic_context", "")
 
         for candidate in candidates:
             model = self.models.model(candidate.model_name)
@@ -1034,7 +1150,11 @@ class AgentService:
         # _respond_node already returned the complete canonical provider
         # transcript, including tool calls and ToolMessages. Do not append the
         # final assistant answer a second time here.
-        return {}
+        return {
+            "response_plan": {},
+            "prepared_messages": [],
+            "dynamic_context": "",
+        }
 
     @staticmethod
     def _fireworks_session_affinity(thread_id: str) -> str:
@@ -1216,6 +1336,9 @@ class AgentService:
                                     "retrieval_context": "",
                                     "requested_delegation_level": "",
                                     "delegation_evidence_required": False,
+                                    "response_plan": {},
+                                    "prepared_messages": [],
+                                    "dynamic_context": "",
                                     "answer": "",
                                 },
                                 config={"configurable": {"thread_id": thread_id}},
