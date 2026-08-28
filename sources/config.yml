@@ -89,8 +89,8 @@ topology:
   retained_generations: 3
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts
-  runtime_inventory_path: /tmp/ansible-hosts
-  inventory_lock_path: /tmp/.ansible-hosts.lock
+  runtime_inventory_path: /opt/nerdush/ansible-hosts
+  inventory_lock_path: /opt/nerdush/.ansible-hosts.lock
   ansible_inventory_binary: ansible-inventory
   ansible_config_path: /opt/nerdush/bot/recipes/ansible.cfg
   ansible_vault_vars_path: /opt/nerdush/bot/recipes/vars/secrets.yml

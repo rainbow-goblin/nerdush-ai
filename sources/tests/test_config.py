@@ -131,6 +131,11 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.topology.snmp_port == 161
     assert settings.topology.checkmk_agent_probe_enabled is True
     assert settings.topology.checkmk_agent_port == 6556
+    assert settings.topology.runtime_inventory_path == "/opt/nerdush/ansible-hosts"
+    assert (
+        settings.topology.inventory_lock_path
+        == "/opt/nerdush/.ansible-hosts.lock"
+    )
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
@@ -206,7 +211,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.48"
+    assert __version__ == "0.7.49"
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:

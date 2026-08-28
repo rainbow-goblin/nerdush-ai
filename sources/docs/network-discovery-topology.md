@@ -18,8 +18,11 @@ Neither is treated as proof of causality or included in blast-radius traversal.
 ## Paths and safety
 
 - Git baseline inventory: `/opt/nerdush/bot/recipes/hosts` (configurable).
-- Generated runtime inventory: exactly `/tmp/ansible-hosts`.
-- Temporary write: `/tmp/.ansible-hosts.new`.
+- Generated runtime inventory: exactly `/opt/nerdush/ansible-hosts`.
+- Temporary write: `/opt/nerdush/.ansible-hosts.new`.
+- Lock file: `/opt/nerdush/.ansible-hosts.lock`.
+- `/opt/nerdush` must be the persistent host-backed deployment directory, so
+  rebuilding or recreating the application container does not remove inventory.
 - The generated file is mode `0600`, contains no password/token/vault variables
   or Nerdush topology metadata. Host lines contain only allow-listed Ansible
   connection variables, are validated by `ansible-inventory --list`, and are
@@ -118,7 +121,7 @@ docker exec nerdush-ai python3 -m nerdush.discovery run --mode full
 ```
 
 Full mode runs Check_MK, fping/nmap fast, NVDCT, service probes and safe Ansible facts, then
-validates and publishes the final graph and `/tmp/ansible-hosts`.
+validates and publishes the final graph and `/opt/nerdush/ansible-hosts`.
 
 Quick mode runs the same fast network scan but skips Ansible facts:
 
@@ -196,9 +199,9 @@ docker exec nerdush-ai python3 -m nerdush.discovery inventory-build --force
 Validate or inspect the result:
 
 ```bash
-docker exec nerdush-ai ansible-inventory -i /tmp/ansible-hosts --graph
-docker exec nerdush-ai ansible-inventory -i /tmp/ansible-hosts --host node3
-docker exec nerdush-ai sed -n '1,80p' /tmp/ansible-hosts
+docker exec nerdush-ai ansible-inventory -i /opt/nerdush/ansible-hosts --graph
+docker exec nerdush-ai ansible-inventory -i /opt/nerdush/ansible-hosts --host node3
+docker exec nerdush-ai sed -n '1,80p' /opt/nerdush/ansible-hosts
 ```
 
 Run a playbook manually:
@@ -207,7 +210,7 @@ Run a playbook manually:
 docker exec -it \
   -e ANSIBLE_CONFIG=/opt/nerdush/bot/recipes/ansible.cfg \
   nerdush-ai ansible-playbook \
-  -i /tmp/ansible-hosts \
+  -i /opt/nerdush/ansible-hosts \
   -e @/opt/nerdush/bot/recipes/vars/secrets.yml \
   --vault-password-file /opt/nerdush/bot/recipes/files/vault_pass.txt \
   /opt/nerdush/bot/recipes/playbooks/ntp_reset.yml \
