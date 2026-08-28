@@ -34,11 +34,13 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     ]
     assert settings.llm.defaults.consultation_models == [
         "openai_gpt56_luna_high",
+        "fireworks_minimax_m3",
         "fireworks_qwen3p7_plus",
+        "gemini_37_flash",
+        "fireworks_qwen38_max",
         "fireworks_deepseek_v4_pro_0813",
-        "gemini_31_pro",
+        "fireworks_kimi_k3",
         "openai_gpt56_terra",
-        "fireworks_nemotron_3_ultra_nvfp4",
         "openai_gpt56_sol",
     ]
     primary = settings.llm.models["openai_gpt56_luna"]
@@ -76,13 +78,15 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.delegation.primary_max_output_tokens == 16_384
     assert settings.agent.delegation.levels["E2"].models == [
         "openai_gpt56_luna_high",
+        "fireworks_minimax_m3",
         "fireworks_qwen3p7_plus",
     ]
     assert settings.agent.delegation.levels["E3"].models == [
-        "gemini_31_pro",
+        "gemini_37_flash",
         "openai_gpt56_terra",
+        "fireworks_qwen38_max",
         "fireworks_deepseek_v4_pro_0813",
-        "fireworks_nemotron_3_ultra_nvfp4",
+        "fireworks_kimi_k3",
     ]
     assert not hasattr(settings.agent, "conversation_memory")
     assert settings.agent.conversation_segments.context_length == 131072
@@ -202,7 +206,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.45"
+    assert __version__ == "0.7.46"
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:
