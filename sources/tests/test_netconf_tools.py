@@ -105,7 +105,7 @@ def test_diagnostic_requests_are_read_only_and_bounded():
 def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
     async def run():
         settings = TopologySettings(
-            runtime_inventory_path="/tmp/ansible-hosts",
+            runtime_inventory_path="/opt/nerdush/ansible-hosts",
             juniper_netconf_tool_min_interval_seconds=10,
         )
         redis = FakeRedis()
@@ -143,7 +143,7 @@ def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
 def test_rpc_error_is_returned_as_structured_uncached_evidence():
     async def run():
         settings = TopologySettings(
-            runtime_inventory_path="/tmp/ansible-hosts",
+            runtime_inventory_path="/opt/nerdush/ansible-hosts",
             juniper_netconf_tool_min_interval_seconds=0.5,
         )
         redis = FakeRedis()
@@ -188,7 +188,7 @@ def test_rpc_error_is_returned_as_structured_uncached_evidence():
 
 
 def test_invalid_selector_is_a_structured_error():
-    settings = TopologySettings(runtime_inventory_path="/tmp/ansible-hosts")
+    settings = TopologySettings(runtime_inventory_path="/opt/nerdush/ansible-hosts")
     service = JuniperNetconfService(FakeRedis(), settings)
     result = asyncio.run(service.query("qfx01", "route", selector=""))
 
@@ -200,7 +200,7 @@ def test_invalid_selector_is_a_structured_error():
 def test_singleflight_coalesces_concurrent_identical_queries():
     async def run():
         settings = TopologySettings(
-            runtime_inventory_path="/tmp/ansible-hosts",
+            runtime_inventory_path="/opt/nerdush/ansible-hosts",
             juniper_netconf_tool_singleflight_wait_seconds=2,
         )
         service = JuniperNetconfService(FakeRedis(), settings)

@@ -205,8 +205,8 @@ class TopologySettings(BaseModel):
     retained_generations: int = Field(default=3, ge=1, le=20)
     nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
-    runtime_inventory_path: str = "/tmp/ansible-hosts"
-    inventory_lock_path: str = "/tmp/.ansible-hosts.lock"
+    runtime_inventory_path: str = "/opt/nerdush/ansible-hosts"
+    inventory_lock_path: str = "/opt/nerdush/.ansible-hosts.lock"
     ansible_inventory_binary: str = "ansible-inventory"
     ansible_config_path: str | None = None
     ansible_vault_vars_path: str | None = None
@@ -314,9 +314,15 @@ class TopologySettings(BaseModel):
     def topology_is_valid(self) -> "TopologySettings":
         if not self.redis_prefix.strip():
             raise ValueError("topology.redis_prefix cannot be empty")
-        if self.runtime_inventory_path != "/tmp/ansible-hosts":
+        if self.runtime_inventory_path != "/opt/nerdush/ansible-hosts":
             raise ValueError(
-                "topology.runtime_inventory_path must be /tmp/ansible-hosts"
+                "topology.runtime_inventory_path must be "
+                "/opt/nerdush/ansible-hosts"
+            )
+        if self.inventory_lock_path != "/opt/nerdush/.ansible-hosts.lock":
+            raise ValueError(
+                "topology.inventory_lock_path must be "
+                "/opt/nerdush/.ansible-hosts.lock"
             )
         if bool(self.ansible_vault_vars_path) != bool(self.ansible_vault_password_file):
             raise ValueError(

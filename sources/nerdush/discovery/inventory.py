@@ -10,6 +10,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+RUNTIME_INVENTORY_PATH = Path("/opt/nerdush/ansible-hosts")
+INVENTORY_LOCK_PATH = Path("/opt/nerdush/.ansible-hosts.lock")
+
 SECRET_RE = re.compile(
     r"(?:pass(?:word)?|secret|token|private[_-]?key|api[_-]?key|vault|credential)",
     re.IGNORECASE,
@@ -417,14 +420,17 @@ def inventory_lock(path: str | Path) -> Iterator[None]:
 def write_validated_inventory(
     content: str,
     *,
-    output_path: str | Path = "/tmp/ansible-hosts",
-    lock_path: str | Path = "/tmp/.ansible-hosts.lock",
+    output_path: str | Path = RUNTIME_INVENTORY_PATH,
+    lock_path: str | Path = INVENTORY_LOCK_PATH,
     ansible_inventory_binary: str = "ansible-inventory",
 ) -> Path:
     target = Path(output_path)
-    if target != Path("/tmp/ansible-hosts"):
-        raise ValueError("runtime inventory target must be /tmp/ansible-hosts")
-    temporary = Path("/tmp/.ansible-hosts.new")
+    if target != RUNTIME_INVENTORY_PATH:
+        raise ValueError(
+            "runtime inventory target must be /opt/nerdush/ansible-hosts"
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.new")
     with inventory_lock(lock_path):
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:

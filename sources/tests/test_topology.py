@@ -741,20 +741,22 @@ def test_netconf_tcp_probe_creates_inventory_endpoint():
 
 
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
-    target = Path("/tmp/ansible-hosts")
-    temporary = Path("/tmp/.ansible-hosts.new")
-    target.unlink(missing_ok=True)
-    temporary.unlink(missing_ok=True)
+    target = tmp_path / "opt" / "nerdush" / "ansible-hosts"
+    temporary = target.with_name(".ansible-hosts.new")
     completed = type("Completed", (), {"returncode": 0, "stderr": ""})()
-    with patch("nerdush.discovery.inventory.subprocess.run", return_value=completed):
+    with (
+        patch("nerdush.discovery.inventory.RUNTIME_INVENTORY_PATH", target),
+        patch("nerdush.discovery.inventory.subprocess.run", return_value=completed),
+    ):
         written = write_validated_inventory(
             "[production]\nnode3 ansible_host=192.0.2.3\n",
+            output_path=target,
             lock_path=tmp_path / "lock",
         )
     assert written == target
     assert target.read_text(encoding="utf-8").startswith("[production]")
     assert target.stat().st_mode & 0o777 == 0o600
-    target.unlink(missing_ok=True)
+    assert temporary.exists() is False
 
 
 def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
@@ -796,7 +798,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
         ) as junos_collect,
     ):
         facts, status = _collect_ansible_facts(
-            "/tmp/ansible-hosts",
+            "/opt/nerdush/ansible-hosts",
             60,
             10,
             str(ansible_config),
@@ -832,7 +834,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     assert status["junos_hosts_targeted"] == 1
     assert status["junos_hosts_ok"] == 1
     junos_collect.assert_called_once_with(
-        "/tmp/ansible-hosts",
+        "/opt/nerdush/ansible-hosts",
         ssh_binary="ssh",
         ssh_common_args="-o PubkeyAcceptedAlgorithms=+ssh-rsa",
         timeout_seconds=30,
