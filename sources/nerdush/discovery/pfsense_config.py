@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
+import subprocess
+import tempfile
 import hashlib
 import ipaddress
 import json
@@ -15,13 +18,50 @@ from typing import Any
 from nerdush.config import TopologySettings
 
 from .linux_openssh import (
-    execute_ssh_command,
+    _configure_askpass,
+    _validate_target,
     inventory_ssh_targets,
     resolve_inventory_ssh_target,
 )
 
 SCHEMA = "pfsense-config/v1"
-READ_COMMAND = "LC_ALL=C /bin/cat /cf/conf/config.xml"
+
+
+def _read_config_via_scp(target: Any, *, settings: TopologySettings, timeout_seconds: float, max_output_bytes: int) -> bytes:
+    """Fetch pfSense config through SCP; pfSense SSH accounts expose a menu shell."""
+    _validate_target(target)
+    command = [
+        "scp", "-q", "-o", f"ConnectTimeout={max(1, int(settings.linux_ssh_connect_timeout_seconds))}",
+        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=1",
+        "-o", "NumberOfPasswordPrompts=1",
+    ]
+    if target.password:
+        command.extend(["-o", "BatchMode=no", "-o", "PreferredAuthentications=publickey,keyboard-interactive,password"])
+    else:
+        command.extend(["-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey"])
+    if target.private_key_file:
+        command.extend(["-o", "IdentitiesOnly=yes", "-i", target.private_key_file])
+    command.extend(["-P", str(target.port)])
+    if target.ssh_common_args:
+        command.extend(__import__("shlex").split(target.ssh_common_args))
+    with tempfile.TemporaryDirectory(prefix="nerdush-pfsense-scp-") as directory:
+        destination = os.path.join(directory, "config.xml")
+        command.extend([f"{target.user}@{target.host}:/cf/conf/config.xml", destination])
+        environment = os.environ.copy()
+        environment["LC_ALL"] = "C"
+        try:
+            if target.password:
+                _configure_askpass(__import__("pathlib").Path(directory), target.password, environment)
+            completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=float(timeout_seconds), env=environment)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"OpenSSH SCP timed out after {timeout_seconds:g}s") from exc
+        if completed.returncode != 0:
+            detail = completed.stderr.decode("utf-8", errors="replace")[-500:]
+            raise RuntimeError(f"pfSense config SCP failed: {detail}")
+        data = open(destination, "rb").read()
+        if len(data) > max_output_bytes:
+            raise RuntimeError("pfSense config exceeds configured size limit")
+        return data
 SECTIONS = frozenset(
     {
         "summary",
@@ -603,14 +643,14 @@ class PfSenseConfigService:
                 }
             session_attempted = True
             async with self._semaphore:
-                response = await asyncio.to_thread(
-                    execute_ssh_command,
+                raw_config = await asyncio.to_thread(
+                    _read_config_via_scp,
                     target,
-                    READ_COMMAND,
                     settings=self.settings,
                     timeout_seconds=self.settings.pfsense_config_timeout_seconds,
                     max_output_bytes=self.settings.pfsense_config_max_bytes,
                 )
+                response = type("SCPResult", (), {"returncode": 0, "stdout": raw_config.decode("utf-8", errors="replace"), "stderr": "", "truncated": False})()
         finally:
             if session_attempted:
                 await self.redis.set(
