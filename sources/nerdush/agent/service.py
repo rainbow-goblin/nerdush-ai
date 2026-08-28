@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -55,7 +56,6 @@ from nerdush.tool_runtime import (
     tool_request_scope,
 )
 
-from .budget_middleware import ModelInputBudgetMiddleware
 from .context import ConversationContext
 from .delegation import (
     contains_hidden_reasoning,
@@ -64,6 +64,11 @@ from .delegation import (
     delegation_requires_live_evidence,
     explicit_delegation_level,
     extract_host_candidate,
+)
+from .model_pipeline import (
+    ModelCallCandidate,
+    ModelCallPipelineMiddleware,
+    selected_model_candidate,
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
@@ -247,11 +252,6 @@ class AgentService:
         self.request_timings = request_timings or RequestTimingRegistry()
         self.system_prompt = models.defaults.system_prompt
         self._agents: dict[str, object] = {}
-        self._budget_middleware = (
-            ModelInputBudgetMiddleware(settings.conversation_segments, tools)
-            if segment_manager is not None
-            else None
-        )
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._request_semaphore = asyncio.Semaphore(
             getattr(settings, "max_concurrent_requests", 2)
@@ -319,29 +319,78 @@ class AgentService:
 
     def _agent(
         self,
-        candidate: ResolvedChatCandidate,
+        candidates: list[ResolvedChatCandidate],
         *,
-        options: dict,
-        log_profile: str,
+        base_options: dict,
+        thread_id: str,
     ):
-        options_key = json.dumps(options, sort_keys=True, default=str)
-        cache_key = f"{log_profile}:{candidate.label}:{options_key}"
+        pipeline: list[ModelCallCandidate] = []
+        options_by_candidate: dict[str, dict] = {}
+        for candidate in candidates:
+            profile = self.models.model(candidate.model_name)
+            connection = self.models.connection(candidate.connection_name)
+            options = dict(base_options)
+            options.pop("default_headers", None)
+            configured_output = (
+                profile.max_output_tokens
+                or self.settings.conversation_segments.max_output_tokens
+            )
+            requested_output = options.get("max_tokens")
+            if isinstance(requested_output, int):
+                configured_output = min(configured_output, requested_output)
+            options["max_tokens"] = configured_output
+            if connection.driver == "fireworks":
+                headers = dict(options.get("default_headers", {}) or {})
+                headers["x-session-affinity"] = self._fireworks_session_affinity(
+                    thread_id
+                )
+                options["default_headers"] = headers
+            options_by_candidate[candidate.label] = options
+            context_length = profile.context_length
+            if context_length is None:
+                num_ctx = profile.options.get("num_ctx")
+                context_length = (
+                    num_ctx
+                    if isinstance(num_ctx, int) and num_ctx > 0
+                    else self.settings.conversation_segments.context_length
+                )
+            pipeline.append(
+                ModelCallCandidate(
+                    label=candidate.label,
+                    model_name=candidate.model_name,
+                    connection_name=candidate.connection_name,
+                    model=self.models.chat(
+                        candidate.model_name,
+                        candidate.connection_name,
+                        options=options,
+                        log_profile=f"combined:{candidate.label}",
+                    ),
+                    static_system_message=self._static_system_message(candidate),
+                    context_length=context_length,
+                    max_output_tokens=configured_output,
+                )
+            )
+
+        options_key = json.dumps(options_by_candidate, sort_keys=True, default=str)
+        labels_key = ",".join(candidate.label for candidate in candidates)
+        cache_key = f"pipeline:{labels_key}:{options_key}"
         if cache_key not in self._agents:
             self._agents[cache_key] = create_agent(
-                model=self.models.chat(
-                    candidate.model_name,
-                    candidate.connection_name,
-                    options=options,
-                    log_profile=log_profile,
-                ),
+                model=pipeline[0].model,
                 tools=self.tools,
-                name=f"nerdush-{candidate.model_name}-{candidate.connection_name}",
+                name=f"nerdush-{candidates[0].model_name}-pipeline",
                 context_schema=AgentRuntimeContext,
-                middleware=(
-                    [self._budget_middleware]
-                    if self._budget_middleware is not None
-                    else []
-                ),
+                middleware=[
+                    ModelCallLimitMiddleware(
+                        run_limit=self.settings.max_model_calls,
+                        exit_behavior="error",
+                    ),
+                    ModelCallPipelineMiddleware(
+                        pipeline,
+                        budget_settings=self.settings.conversation_segments,
+                        tools=self.tools,
+                    ),
+                ],
             )
         return self._agents[cache_key]
 
@@ -806,18 +855,25 @@ class AgentService:
             )
         if self.segment_manager is not None:
             configured_context = None
+            configured_output = request_max_output_tokens
             if candidates:
-                value = self.models.model(candidates[0].model_name).options.get(
-                    "num_ctx"
-                )
-                if isinstance(value, int) and value > 0:
-                    configured_context = value
+                profile = self.models.model(candidates[0].model_name)
+                configured_context = profile.context_length
+                if configured_context is None:
+                    value = profile.options.get("num_ctx")
+                    if isinstance(value, int) and value > 0:
+                        configured_context = value
+                if profile.max_output_tokens is not None:
+                    configured_output = min(
+                        profile.max_output_tokens,
+                        configured_output or profile.max_output_tokens,
+                    )
             budget = calculate_input_budget(
                 self.settings.conversation_segments,
                 system_prompt=self.system_prompt,
                 tools=self.tools,
                 model_context_length=configured_context,
-                max_output_tokens=request_max_output_tokens,
+                max_output_tokens=configured_output,
             )
             prepared = await self.segment_manager.prepare(
                 state["thread_id"],
@@ -856,7 +912,7 @@ class AgentService:
         prepared_messages = state["prepared_messages"]
         dynamic_context = state.get("dynamic_context", "")
 
-        for candidate in candidates:
+        for candidate_index, candidate in enumerate(candidates):
             model = self.models.model(candidate.model_name)
             connection = self.models.connection(candidate.connection_name)
             options = dict(base_options)
@@ -870,13 +926,14 @@ class AgentService:
             mode = model.mode or self.models.defaults.mode
             log_profile = f"combined:{candidate.label}"
             try:
-                logger.info(
-                    "MODEL_SELECTED request_id=%s model=%s connection=%s mode=%s",
-                    state["request_id"],
-                    candidate.model_name,
-                    candidate.connection_name,
-                    mode,
-                )
+                if mode == "plain_chat":
+                    logger.info(
+                        "MODEL_SELECTED request_id=%s model=%s connection=%s mode=%s",
+                        state["request_id"],
+                        candidate.model_name,
+                        candidate.connection_name,
+                        mode,
+                    )
                 model_started = time.perf_counter()
                 result = await self._invoke(
                     candidate,
@@ -889,6 +946,9 @@ class AgentService:
                     options=options,
                     log_profile=log_profile,
                     thread_id=state["thread_id"],
+                    pipeline_candidates=(
+                        candidates if mode == "tool_agent" else [candidate]
+                    ),
                 )
                 self.request_timings.add(
                     state["request_id"],
@@ -912,6 +972,14 @@ class AgentService:
                     )
                     delegation_outcome = _delegation_payload(turn_tail)
                     answer = self._last_answer(turn_tail)
+
+                pipeline_selection = selected_model_candidate(turn_tail)
+                if pipeline_selection is not None:
+                    _, selected_model, selected_connection = pipeline_selection
+                    candidate = ResolvedChatCandidate(
+                        selected_model,
+                        selected_connection,
+                    )
 
                 delegated = (
                     delegation_outcome
@@ -1077,12 +1145,17 @@ class AgentService:
                     delegation_enforced=delegation_enforced,
                     delegation_evidence_required=evidence_required,
                 )
-                record_model_attempt(
-                    label=candidate.label,
-                    model=candidate.model_name,
-                    connection=candidate.connection_name,
-                    outcome="success",
-                )
+                if pipeline_selection is None:
+                    # Compatibility for direct/plain invocations and unit fakes;
+                    # the tool-agent model-call middleware records real attempts.
+                    record_model_attempt(
+                        label=candidate.label,
+                        model=candidate.model_name,
+                        connection=candidate.connection_name,
+                        outcome="success",
+                        model_call_index=1,
+                        candidate_index=candidate_index,
+                    )
                 if failures:
                     logger.warning(
                         "Model fallback succeeded with %s after %s",
@@ -1130,14 +1203,22 @@ class AgentService:
                         time.perf_counter() - model_started,
                     )
                 logger.exception("Model candidate %s failed", candidate.label)
-                record_model_attempt(
-                    label=candidate.label,
-                    model=candidate.model_name,
-                    connection=candidate.connection_name,
-                    outcome="failed",
-                    error_type=type(exc).__name__,
-                )
+                if mode != "tool_agent":
+                    record_model_attempt(
+                        label=candidate.label,
+                        model=candidate.model_name,
+                        connection=candidate.connection_name,
+                        outcome="failed",
+                        error_type=type(exc).__name__,
+                        model_call_index=1,
+                        candidate_index=candidate_index,
+                    )
                 failures.append(f"{candidate.label}: {type(exc).__name__}")
+                if mode == "tool_agent":
+                    # The complete ordered candidate list was already exhausted
+                    # inside this model call. Re-entering the outer agent would
+                    # repeat completed tools.
+                    raise
 
         if not candidates:
             raise RuntimeError("No configured chat model connection is available")
@@ -1204,6 +1285,7 @@ class AgentService:
         options: dict,
         log_profile: str,
         thread_id: str,
+        pipeline_candidates: list[ResolvedChatCandidate] | None = None,
     ):
         # Immutability hierarchy: static prefix -> frozen segment context ->
         # append-only provider transcript -> current turn -> request-local tail.
@@ -1226,7 +1308,11 @@ class AgentService:
                 log_profile=log_profile,
             ).ainvoke(prompt_messages)
         if mode == "tool_agent":
-            agent = self._agent(candidate, options=options, log_profile=log_profile)
+            agent = self._agent(
+                pipeline_candidates or [candidate],
+                base_options=options,
+                thread_id=thread_id,
+            )
             metadata = await self.sessions.metadata(thread_id)
             identity = session_identity(thread_id, metadata)
             return await agent.ainvoke(

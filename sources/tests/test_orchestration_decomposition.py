@@ -144,7 +144,7 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
-        "requested_delegation_level": "E3",
+        "requested_delegation_level": "",
         "delegation_evidence_required": False,
         "response_plan": {},
         "prepared_messages": [],
