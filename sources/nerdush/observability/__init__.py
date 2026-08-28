@@ -15,6 +15,7 @@ from .orchestration import (
     orchestration_trace_context,
     record_final_response,
     record_model_attempt,
+    record_node_outcome,
     record_prefix,
 )
 from .profiling import ProfileReport, ProfilerService, ProfileStatus
@@ -39,6 +40,7 @@ __all__ = [
     "record_final_response",
     "record_llm_usage",
     "record_model_attempt",
+    "record_node_outcome",
     "record_prefix",
     "redact_log_content",
 ]

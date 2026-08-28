@@ -90,7 +90,7 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
 
     payload = _baseline_record(caplog)
     assert answer == "Короткий ответ."
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
     assert payload["success"] is True
     assert payload["failure_type"] == ""

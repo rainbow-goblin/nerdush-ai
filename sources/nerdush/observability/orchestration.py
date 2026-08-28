@@ -12,8 +12,8 @@ from .request_timing import RequestTiming
 
 logger = logging.getLogger("nerdush.orchestration")
 
-BASELINE_SCHEMA_VERSION = 1
-ORCHESTRATION_PROFILE = "legacy_linear_v1"
+BASELINE_SCHEMA_VERSION = 2
+ORCHESTRATION_PROFILE = "decomposed_linear_v1"
 
 
 @dataclass(slots=True)
@@ -21,6 +21,7 @@ class OrchestrationTrace:
     """Bounded, content-free request trace used for migration comparisons."""
 
     request_id: str
+    node_outcomes: list[dict[str, str]] = field(default_factory=list)
     model_attempts: list[dict[str, str]] = field(default_factory=list)
     tool_call_counts: Counter[str] = field(default_factory=Counter)
     tool_key_counts: Counter[str] = field(default_factory=Counter)
@@ -50,6 +51,26 @@ def orchestration_trace_context(request_id: str) -> Iterator[OrchestrationTrace]
 
 def current_orchestration_trace() -> OrchestrationTrace | None:
     return _trace.get()
+
+
+def record_node_outcome(
+    *,
+    name: str,
+    outcome: str,
+    error_type: str = "",
+) -> None:
+    trace = _trace.get()
+    if trace is None:
+        return
+    if len(trace.node_outcomes) >= 32:
+        return
+    trace.node_outcomes.append(
+        {
+            "name": name,
+            "outcome": outcome,
+            "error_type": error_type,
+        }
+    )
 
 
 def record_model_attempt(
@@ -151,6 +172,15 @@ def build_orchestration_baseline(
         "request_id": trace.request_id,
         "success": success,
         "failure_type": failure_type,
+        "nodes": {
+            "outcomes": [dict(item) for item in trace.node_outcomes],
+            "completed_count": sum(
+                item["outcome"] == "success" for item in trace.node_outcomes
+            ),
+            "failed_count": sum(
+                item["outcome"] == "failed" for item in trace.node_outcomes
+            ),
+        },
         "models": {
             "attempts": attempts,
             "attempt_count": len(attempts),
