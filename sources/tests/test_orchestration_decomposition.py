@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage
+
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
@@ -144,7 +145,7 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
-        "requested_delegation_level": "E3",
+        "requested_delegation_level": "",
         "delegation_evidence_required": False,
         "response_plan": {},
         "prepared_messages": [],

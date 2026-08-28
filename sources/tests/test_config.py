@@ -47,6 +47,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert primary.model == "gpt-5.6-luna"
     assert primary.mode == "tool_agent"
     assert primary.priority == 10
+    assert primary.context_length == 131_072
+    assert primary.max_output_tokens == 16_384
     assert primary.options == {
         "timeout": 180,
         "max_retries": 0,
@@ -57,6 +59,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     fallback = settings.llm.models["fireworks_deepseek_v4_flash_0731"]
     assert fallback.model == "accounts/fireworks/models/deepseek-v4-flash-0731"
     assert fallback.priority == 20
+    assert fallback.context_length == 131_072
+    assert fallback.max_output_tokens == 16_384
     assert fallback.options["extra_body"] == {"reasoning_effort": "low"}
     embedding = settings.llm.models["embedding_qwen_fireworks"]
     assert embedding.model == "fireworks/qwen3-embedding-8b"
@@ -112,6 +116,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.redis.vector_db == 0
     assert settings.redis.checkpoint_db == 0
     assert settings.agent.max_model_output_tokens == 2400
+    assert settings.agent.max_model_calls == 13
     assert settings.agent.tool_prefetch.enabled is True
     assert settings.agent.tool_prefetch.embedding_route == "knowledge"
     assert settings.agent.tool_prefetch.similarity_threshold == 0.80
@@ -211,7 +216,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.49"
+    assert __version__ == "0.7.50"
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:

@@ -12,8 +12,8 @@ from .request_timing import RequestTiming
 
 logger = logging.getLogger("nerdush.orchestration")
 
-BASELINE_SCHEMA_VERSION = 3
-ORCHESTRATION_PROFILE = "state_evidence_contract_v1"
+BASELINE_SCHEMA_VERSION = 4
+ORCHESTRATION_PROFILE = "model_call_pipeline_v1"
 
 
 @dataclass(slots=True)
@@ -22,7 +22,8 @@ class OrchestrationTrace:
 
     request_id: str
     node_outcomes: list[dict[str, str]] = field(default_factory=list)
-    model_attempts: list[dict[str, str]] = field(default_factory=list)
+    model_attempts: list[dict[str, object]] = field(default_factory=list)
+    model_call_sequence: int = 0
     tool_call_counts: Counter[str] = field(default_factory=Counter)
     tool_key_counts: Counter[str] = field(default_factory=Counter)
     tool_cache_hits: int = 0
@@ -81,6 +82,8 @@ def record_model_attempt(
     connection: str,
     outcome: str,
     error_type: str = "",
+    model_call_index: int = 0,
+    candidate_index: int = 0,
 ) -> None:
     trace = _trace.get()
     if trace is None:
@@ -92,8 +95,20 @@ def record_model_attempt(
             "connection": connection,
             "outcome": outcome,
             "error_type": error_type,
+            "model_call_index": max(0, int(model_call_index)),
+            "candidate_index": max(0, int(candidate_index)),
         }
     )
+
+
+def begin_model_call() -> int:
+    """Allocate one request-local model-call index for all fallback attempts."""
+
+    trace = _trace.get()
+    if trace is None:
+        return 0
+    trace.model_call_sequence += 1
+    return trace.model_call_sequence
 
 
 def record_tool_call(
@@ -211,7 +226,17 @@ def build_orchestration_baseline(
         "models": {
             "attempts": attempts,
             "attempt_count": len(attempts),
-            "fallback_count": max(0, len(attempts) - 1),
+            "model_call_count": len(
+                {
+                    int(item.get("model_call_index", 0))
+                    for item in attempts
+                    if int(item.get("model_call_index", 0)) > 0
+                }
+            )
+            or (1 if attempts else 0),
+            "fallback_count": sum(
+                int(item.get("candidate_index", 0)) > 0 for item in attempts
+            ),
         },
         "tools": {
             "total_calls": sum(trace.tool_call_counts.values()),

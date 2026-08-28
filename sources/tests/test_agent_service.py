@@ -403,6 +403,10 @@ def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> N
 
 def test_explicit_level_and_hidden_reasoning_guards() -> None:
     assert explicit_delegation_level("Use E2, but perform E4.") == "E4"
+    assert explicit_delegation_level("Проведи E2-анализ node3") == "E2"
+    assert explicit_delegation_level("Run an E3-analysis of node3") == "E3"
+    assert explicit_delegation_level("Проведи E4–анализ node3") == "E4"
+    assert explicit_delegation_level("Проведи E4—анализ node3") == "E4"
     assert explicit_delegation_level("host-e3-cache") is None
     assert contains_hidden_reasoning("Here's a thinking process:\nsecret") is True
     assert contains_hidden_reasoning("<think>secret</think>\nanswer") is True
@@ -571,6 +575,9 @@ def test_normal_request_keeps_compact_primary_output_limit() -> None:
 
 def test_hidden_reasoning_output_is_rejected_before_provider_fallback() -> None:
     service = _service("fireworks")
+    service.models.model = lambda _name: SimpleNamespace(
+        mode="plain_chat", options={}
+    )
     service.models.resolve_chat_candidates = lambda *_args, **_kwargs: [
         ResolvedChatCandidate("primary", "fireworks_primary"),
         ResolvedChatCandidate("fallback", "fireworks_fallback"),

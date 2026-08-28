@@ -433,6 +433,8 @@ class ModelDefinition(BaseModel):
     connections: list[str]
     priority: int = Field(default=100, ge=0)
     mode: ChatMode | None = None
+    context_length: int | None = Field(default=None, ge=2048, le=1_000_000)
+    max_output_tokens: int | None = Field(default=None, ge=256, le=65_536)
     options: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -443,6 +445,12 @@ class ModelDefinition(BaseModel):
             self.mode = "tool_agent"
         if self.capability == "embedding" and self.mode is not None:
             raise ValueError("Embedding models cannot define mode")
+        if self.capability == "embedding" and (
+            self.context_length is not None or self.max_output_tokens is not None
+        ):
+            raise ValueError(
+                "Embedding models cannot define chat context/output budgets"
+            )
         if self.capability == "embedding":
             dimensions = self.options.get("dimensions")
             if not isinstance(dimensions, int) or dimensions < 1:
@@ -842,6 +850,7 @@ class ConversationSegmentSettings(BaseModel):
 
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
+    max_model_calls: int = Field(default=13, ge=1, le=100)
     max_model_output_tokens: int | None = Field(default=2400, ge=256, le=16_384)
     enable_model_consultation: bool = True
     delegation: DelegationSettings = Field(default_factory=DelegationSettings)

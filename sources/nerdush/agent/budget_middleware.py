@@ -14,25 +14,34 @@ class ModelInputBudgetExceeded(RuntimeError):
 class ModelInputBudgetMiddleware(AgentMiddleware):
     """Validate the budget immediately before every model call in a tool loop."""
 
-    def __init__(self, settings: ConversationSegmentSettings, tools: list) -> None:
+    def __init__(
+        self,
+        settings: ConversationSegmentSettings,
+        tools: list,
+        *,
+        context_length: int | None = None,
+        max_output_tokens: int | None = None,
+    ) -> None:
         super().__init__()
         self.settings = settings
+        self.context_length = context_length or settings.context_length
+        self.max_output_tokens = max_output_tokens or settings.max_output_tokens
         self.schema_tokens = tool_schema_tokens(
             tools, chars_per_token=settings.chars_per_token
         )
 
-    def _check(self, state: AgentState) -> None:
+    def check_messages(self, messages: list) -> None:
         # The state already contains all system/dynamic/catalog messages. Tool
         # schemas are provider metadata and therefore reserved separately.
         input_limit = (
-            self.settings.context_length
+            self.context_length
             - self.schema_tokens
-            - self.settings.max_output_tokens
+            - self.max_output_tokens
             - self.settings.tool_result_reserve_tokens
             - self.settings.safety_margin_tokens
         )
         used = messages_tokens(
-            state["messages"],
+            messages,
             chars_per_token=self.settings.chars_per_token,
             per_message_overhead_tokens=self.settings.per_message_overhead_tokens,
         )
@@ -41,6 +50,9 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
                 "tool exchange exceeded the reserved model input budget; "
                 "the exchange was not split or partially persisted"
             )
+
+    def _check(self, state: AgentState) -> None:
+        self.check_messages(state["messages"])
 
     def before_model(self, state: AgentState, runtime) -> dict | None:
         self._check(state)

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage
+
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
@@ -92,7 +93,7 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
 
     payload = _baseline_record(caplog)
     assert answer == "Короткий ответ."
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 4
     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
     assert payload["success"] is True
     assert payload["failure_type"] == ""
@@ -119,6 +120,9 @@ def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
         ResolvedChatCandidate("fallback", "fireworks_fallback"),
     ]
     service = _service(candidates=candidates)
+    service.models.model = lambda _name: SimpleNamespace(
+        mode="plain_chat", options={}
+    )
     service._invoke = AsyncMock(
         side_effect=[RuntimeError("provider unavailable"), AIMessage(content="Fallback")]
     )
@@ -131,6 +135,7 @@ def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
     payload = _baseline_record(caplog)
     assert answer == "Fallback"
     assert payload["models"]["fallback_count"] == 1
+    assert payload["models"]["model_call_count"] == 1
     assert [item["outcome"] for item in payload["models"]["attempts"]] == [
         "failed",
         "success",

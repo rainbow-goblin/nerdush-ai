@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelRequest, ModelResponse
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
+from pydantic import PrivateAttr
+
+from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
+from nerdush.agent.model_pipeline import (
+    ModelCallCandidate,
+    ModelCallPipelineMiddleware,
+    selected_model_candidate,
+)
+from nerdush.config import ConversationSegmentSettings, SessionPassportSettings
+from nerdush.observability import (
+    build_orchestration_baseline,
+    orchestration_trace_context,
+)
+
+
+def _settings(*, context_length: int = 4096) -> ConversationSegmentSettings:
+    return ConversationSegmentSettings(
+        context_length=context_length,
+        max_output_tokens=256,
+        tool_result_reserve_tokens=0,
+        safety_margin_tokens=0,
+        chars_per_token=1,
+        per_message_overhead_tokens=0,
+        session_passport=SessionPassportSettings(max_input_tokens=1000),
+    )
+
+
+def _candidate(
+    label: str,
+    *,
+    context_length: int = 4096,
+    max_output_tokens: int = 256,
+) -> ModelCallCandidate:
+    model_name, connection_name = label.split("@", 1)
+    return ModelCallCandidate(
+        label=label,
+        model_name=model_name,
+        connection_name=connection_name,
+        model=SimpleNamespace(label=label),
+        static_system_message=SystemMessage(content=f"SYSTEM:{label}"),
+        context_length=context_length,
+        max_output_tokens=max_output_tokens,
+    )
+
+
+def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
+    primary = _candidate("primary@openai")
+    fallback = _candidate("fallback@fireworks")
+    middleware = ModelCallPipelineMiddleware(
+        [primary, fallback],
+        budget_settings=_settings(),
+        tools=[],
+    )
+    tool_result = ToolMessage(
+        content="verified node3 state",
+        tool_call_id="tool-1",
+    )
+    request = ModelRequest(
+        model=primary.model,
+        messages=[
+            primary.static_system_message,
+            HumanMessage(content="Check node3"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "tool-1",
+                        "name": "get_host_context",
+                        "args": {"host": "node3"},
+                    }
+                ],
+            ),
+            tool_result,
+        ],
+    )
+    seen_messages: list[list] = []
+
+    async def handler(candidate_request: ModelRequest) -> ModelResponse:
+        seen_messages.append(candidate_request.messages)
+        if candidate_request.model is primary.model:
+            raise RuntimeError("provider unavailable")
+        assert candidate_request.messages[-1] is tool_result
+        assert candidate_request.messages[0].content == "SYSTEM:fallback@fireworks"
+        return ModelResponse(result=[AIMessage(content="node3 is UP")])
+
+    with orchestration_trace_context("pipeline-fallback") as trace:
+        response = asyncio.run(middleware.awrap_model_call(request, handler))
+        baseline = build_orchestration_baseline(
+            trace=trace,
+            timing=None,
+            usage={},
+            success=True,
+        )
+
+    assert len(seen_messages) == 2
+    assert selected_model_candidate(response.result) == (
+        "fallback@fireworks",
+        "fallback",
+        "fireworks",
+    )
+    assert baseline["models"]["attempt_count"] == 2
+    assert baseline["models"]["model_call_count"] == 1
+    assert baseline["models"]["fallback_count"] == 1
+    assert [
+        item["model_call_index"] for item in baseline["models"]["attempts"]
+    ] == [1, 1]
+
+
+class _ScriptedToolModel(BaseChatModel):
+    role: str
+    calls: int = 0
+    _seen: list[list] = PrivateAttr(default_factory=list)
+
+    def bind_tools(self, _tools, **_kwargs):
+        return self
+
+    @property
+    def _llm_type(self) -> str:
+        return f"scripted-{self.role}"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self._seen.append(list(messages))
+        self.calls += 1
+        if self.role == "primary" and self.calls == 1:
+            message = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "tool-1",
+                        "name": "probe_host",
+                        "args": {"host": "node3"},
+                    }
+                ],
+            )
+        elif self.role == "primary":
+            raise RuntimeError("provider unavailable after tool result")
+        else:
+            assert any(isinstance(item, ToolMessage) for item in messages)
+            message = AIMessage(content="fallback used existing evidence")
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def test_real_agent_loop_does_not_repeat_tool_after_model_fallback() -> None:
+    calls = 0
+
+    @tool
+    def probe_host(host: str) -> str:
+        """Read one host state."""
+
+        nonlocal calls
+        calls += 1
+        return f"{host} UP"
+
+    primary_model = _ScriptedToolModel(role="primary")
+    fallback_model = _ScriptedToolModel(role="fallback")
+    primary = ModelCallCandidate(
+        "primary@openai",
+        "primary",
+        "openai",
+        primary_model,
+        SystemMessage(content="SYSTEM:primary"),
+        4096,
+        256,
+    )
+    fallback = ModelCallCandidate(
+        "fallback@fireworks",
+        "fallback",
+        "fireworks",
+        fallback_model,
+        SystemMessage(content="SYSTEM:fallback"),
+        4096,
+        256,
+    )
+    middleware = ModelCallPipelineMiddleware(
+        [primary, fallback],
+        budget_settings=_settings(),
+        tools=[probe_host],
+    )
+    agent = create_agent(
+        primary_model,
+        tools=[probe_host],
+        middleware=[middleware],
+    )
+
+    result = asyncio.run(
+        agent.ainvoke(
+            {
+                "messages": [
+                    SystemMessage(content="SYSTEM:primary"),
+                    HumanMessage(content="Check node3"),
+                ]
+            }
+        )
+    )
+
+    assert result["messages"][-1].text == "fallback used existing evidence"
+    assert calls == 1
+    assert primary_model.calls == 2
+    assert fallback_model.calls == 1
+    assert any(
+        isinstance(item, ToolMessage) for item in fallback_model._seen[-1]
+    )
+
+
+def test_model_specific_budget_fails_closed_without_blind_fallback() -> None:
+    primary = _candidate("primary@openai", context_length=2048)
+    fallback = _candidate("fallback@fireworks", context_length=4096)
+    middleware = ModelCallPipelineMiddleware(
+        [primary, fallback],
+        budget_settings=_settings(),
+        tools=[],
+    )
+    request = ModelRequest(
+        model=primary.model,
+        messages=[HumanMessage(content="x" * 1900)],
+    )
+    handler_calls = 0
+
+    async def handler(_request: ModelRequest) -> ModelResponse:
+        nonlocal handler_calls
+        handler_calls += 1
+        return ModelResponse(result=[AIMessage(content="should not run")])
+
+    with pytest.raises(ModelInputBudgetExceeded):
+        asyncio.run(middleware.awrap_model_call(request, handler))
+
+    assert handler_calls == 0
+
+
+def test_hidden_reasoning_rejection_is_a_bounded_model_call_fallback() -> None:
+    primary = _candidate("primary@openai")
+    fallback = _candidate("fallback@fireworks")
+    middleware = ModelCallPipelineMiddleware(
+        [primary, fallback],
+        budget_settings=_settings(),
+        tools=[],
+    )
+    request = ModelRequest(
+        model=primary.model,
+        messages=[HumanMessage(content="Diagnose node3")],
+    )
+
+    async def handler(candidate_request: ModelRequest) -> ModelResponse:
+        if candidate_request.model is primary.model:
+            return ModelResponse(
+                result=[AIMessage(content="Here's a thinking process:\nprivate")]
+            )
+        return ModelResponse(result=[AIMessage(content="Safe final answer")])
+
+    response = asyncio.run(middleware.awrap_model_call(request, handler))
+
+    assert response.result[-1].text == "Safe final answer"
+    assert selected_model_candidate(response.result)[0] == "fallback@fireworks"

@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 
 _DELEGATION_LEVEL_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])E([234])(?![A-Za-z0-9_-])",
+    # A following dash is normal punctuation in directives such as
+    # "E2-анализ" / "E3-analysis". A preceding dash remains prohibited so
+    # identifiers such as "host-e3-cache" are not treated as escalation.
+    r"(?<![A-Za-z0-9_-])E([234])(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 
