@@ -10,6 +10,7 @@ from typing import Any
 
 from nerdush.observability.orchestration import (
     record_evidence,
+    record_evidence_manifest,
 )
 from nerdush.observability.orchestration import (
     record_tool_call as record_orchestration_tool_call,
@@ -19,14 +20,22 @@ from nerdush.observability.orchestration import (
 @dataclass(slots=True)
 class ToolCacheEntry:
     evidence_id: str
+    evidence_ref: str
     name: str
     arguments: dict[str, Any]
+    normalized_arguments: dict[str, Any]
+    source: str
+    target: str
+    status: str
+    payload_hash: str
+    origin: str
     key: str
     payload: str
     payload_chars: int
     baseline_chars: int
     encoding: str
     fetched_at: float
+    fresh_until: float
     fetched_monotonic: float
     visible_to_model: bool = False
 
@@ -49,6 +58,7 @@ class ToolCallRecord:
 class ToolRequestState:
     request_id: str
     user_text: str = ""
+    evidence_ttl_seconds: float = 120.0
     entries: dict[str, ToolCacheEntry] = field(default_factory=dict)
     calls: list[ToolCallRecord] = field(default_factory=list)
     next_evidence_number: int = 1
@@ -99,8 +109,13 @@ def tool_request_scope(
     request_id: str,
     *,
     user_text: str = "",
+    evidence_ttl_seconds: float = 120.0,
 ) -> Iterator[ToolRequestState]:
-    state = ToolRequestState(request_id=request_id, user_text=str(user_text))
+    state = ToolRequestState(
+        request_id=request_id,
+        user_text=str(user_text),
+        evidence_ttl_seconds=max(0.0, float(evidence_ttl_seconds)),
+    )
     token = _current_state.set(state)
     try:
         yield state
@@ -167,6 +182,97 @@ def entry_is_fresh(
     return entry_age_seconds(entry, now_monotonic=now_monotonic) <= freshness_seconds
 
 
+_SAFE_EVIDENCE_ARGUMENTS = {
+    "address",
+    "asset",
+    "device",
+    "exclude_downtime",
+    "group",
+    "group_kind",
+    "hard_state_only",
+    "host",
+    "interface",
+    "limit",
+    "minutes",
+    "network_id",
+    "operation",
+    "problems_only",
+    "profile",
+    "selector",
+    "service",
+    "site",
+    "table",
+    "unacknowledged_only",
+}
+
+
+def _normalized_evidence_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Return a bounded operational projection, excluding free-form content."""
+
+    projection: dict[str, Any] = {}
+    for key in sorted(arguments):
+        if key not in _SAFE_EVIDENCE_ARGUMENTS:
+            continue
+        value = arguments[key]
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            projection[key] = value[:256] if isinstance(value, str) else value
+    return projection
+
+
+def _evidence_source(name: str) -> str:
+    lowered = name.lower()
+    if name in {
+        "find_monitored_objects",
+        "get_critical_services",
+        "get_downtime_problems",
+        "get_group_problems",
+        "get_host_context",
+        "get_monitoring_summary",
+        "get_problem_hosts",
+        "get_problem_services",
+        "get_recent_state_changes",
+        "get_service_context",
+    } or any(token in lowered for token in ("checkmk", "check_mk")):
+        return "checkmk"
+    if "topolog" in lowered:
+        return "topology"
+    if "incident" in lowered or "memory" in lowered:
+        return "incident_memory"
+    if "discover" in lowered or "snmp" in lowered:
+        return "network_discovery"
+    if "pfsense" in lowered:
+        return "pfsense"
+    if "netconf" in lowered:
+        return "netconf"
+    if any(token in lowered for token in ("linux", "shell", "ssh")):
+        return "linux"
+    if name == "consult_model":
+        return "delegation"
+    return "tool"
+
+
+def _evidence_target(arguments: dict[str, Any]) -> str:
+    for key in ("host", "asset", "device", "address", "network_id", "site"):
+        value = arguments.get(key)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            return str(value).strip()[:256]
+    return ""
+
+
+def _evidence_status(payload: str) -> str:
+    try:
+        decoded = json.loads(payload)
+    except (TypeError, ValueError):
+        return "ok"
+    return (
+        "error"
+        if isinstance(decoded, dict)
+        and "error" in decoded
+        and decoded["error"] is not None
+        else "ok"
+    )
+
+
 def remember_entry(
     *,
     name: str,
@@ -187,16 +293,27 @@ def remember_entry(
         return existing
     import time
 
+    fetched_at = time.time()
+    normalized_arguments = _normalized_evidence_arguments(arguments)
+
     entry = ToolCacheEntry(
         evidence_id=f"E{state.next_evidence_number}",
+        evidence_ref=f"{state.request_id}:E{state.next_evidence_number}",
         name=name,
         arguments=dict(arguments),
+        normalized_arguments=normalized_arguments,
+        source=_evidence_source(name),
+        target=_evidence_target(normalized_arguments),
+        status=_evidence_status(payload),
+        payload_hash=hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        origin=current_origin(),
         key=key,
         payload=payload,
         payload_chars=payload_chars,
         baseline_chars=baseline_chars,
         encoding=encoding,
-        fetched_at=time.time(),
+        fetched_at=fetched_at,
+        fresh_until=fetched_at + state.evidence_ttl_seconds,
         fetched_monotonic=time.monotonic(),
         visible_to_model=visible_to_model,
     )
@@ -207,6 +324,7 @@ def remember_entry(
         tool=entry.name,
         visible=entry.visible_to_model,
     )
+    _record_current_evidence_manifest()
     return entry
 
 
@@ -215,7 +333,39 @@ def mark_visible(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
     if entry is not None:
         entry.visible_to_model = True
         record_evidence(evidence_id=entry.evidence_id, tool=entry.name, visible=True)
+        _record_current_evidence_manifest()
     return entry
+
+
+def evidence_manifest() -> list[dict[str, Any]]:
+    """Return safe references to live evidence without raw payloads or arguments."""
+
+    state = current_tool_state()
+    if state is None:
+        return []
+    return [
+        {
+            "evidence_id": entry.evidence_id,
+            "evidence_ref": entry.evidence_ref,
+            "source": entry.source,
+            "tool": entry.name,
+            "normalized_arguments": dict(entry.normalized_arguments),
+            "target": entry.target,
+            "collected_at": entry.fetched_at,
+            "fresh_until": entry.fresh_until,
+            "status": entry.status,
+            "payload_hash": entry.payload_hash,
+            "origin": entry.origin,
+            "visibility": "model" if entry.visible_to_model else "runtime",
+        }
+        for entry in list(state.entries.values())[:64]
+    ]
+
+
+def _record_current_evidence_manifest() -> None:
+    record_evidence_manifest(
+        [record for record in evidence_manifest() if record["tool"] != "consult_model"]
+    )
 
 
 def record_call(
@@ -278,13 +428,21 @@ def request_snapshot() -> dict[str, Any]:
         "entries": [
             {
                 "evidence_id": entry.evidence_id,
+                "evidence_ref": entry.evidence_ref,
                 "name": entry.name,
                 "arguments": dict(entry.arguments),
+                "normalized_arguments": dict(entry.normalized_arguments),
+                "source": entry.source,
+                "target": entry.target,
+                "status": entry.status,
+                "payload_hash": entry.payload_hash,
+                "origin": entry.origin,
                 "key": entry.key,
                 "payload_chars": entry.payload_chars,
                 "baseline_chars": entry.baseline_chars,
                 "encoding": entry.encoding,
                 "fetched_at": entry.fetched_at,
+                "fresh_until": entry.fresh_until,
                 "age_seconds": round(entry_age_seconds(entry), 3),
                 "visible_to_model": entry.visible_to_model,
             }

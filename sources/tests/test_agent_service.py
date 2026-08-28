@@ -108,10 +108,11 @@ def test_fireworks_request_receives_session_affinity_header() -> None:
     assert result["answer"] == "ok"
     assert [type(item).__name__ for item in result["messages"][1:]] == [
         "HumanMessage",
-        "SystemMessage",
         "AIMessage",
     ]
-    assert result["messages"][2].content.startswith("[Dynamic conversation state]")
+    assert all(
+        not isinstance(item, SystemMessage) for item in result["messages"][1:]
+    )
 
 
 def test_prompt_places_frozen_catalog_before_transcript_and_tail_after_user() -> None:

@@ -39,6 +39,8 @@ jobs:
           ruff check sources/nerdush/topology/repository.py
           ruff check sources/nerdush/discovery/pfsense_config.py
           ruff check sources/nerdush/observability/orchestration.py
+          ruff check sources/nerdush/agent/state.py
+          ruff check sources/nerdush/tool_runtime.py
           ruff check sources/tests/test_topology_export.py
           ruff check sources/tests/test_linux_proc_tools.py
           ruff check sources/tests/test_linux_openssh.py
@@ -48,6 +50,7 @@ jobs:
           ruff check sources/tests/test_pfsense_config.py
           ruff check sources/tests/test_orchestration_baseline.py
           ruff check sources/tests/test_orchestration_decomposition.py
+          ruff check sources/tests/test_state_evidence_contract.py
       - name: Test
         working-directory: sources
         run: |
@@ -62,6 +65,7 @@ jobs:
             tests/test_tool_runtime.py \
             tests/test_orchestration_baseline.py \
             tests/test_orchestration_decomposition.py \
+            tests/test_state_evidence_contract.py \
             tests/test_pfsense_config.py \
             tests/test_agent_tools.py::test_agent_exposes_cached_read_only_junos_tools \
             tests/test_agent_tools.py::test_junos_operational_failure_does_not_abort_agent_tool_loop \

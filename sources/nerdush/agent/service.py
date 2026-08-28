@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any, TypedDict
+from typing import Any
 
 from langchain.agents import create_agent
 from langchain_core.messages import (
@@ -19,7 +19,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langgraph.graph import END, START, StateGraph
-from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from nerdush.config import AgentSettings
 from nerdush.context_budget import calculate_input_budget
@@ -37,6 +37,7 @@ from nerdush.observability import (
     emit_orchestration_baseline,
     llm_request_context,
     orchestration_trace_context,
+    record_evidence_manifest,
     record_final_response,
     record_model_attempt,
     record_node_outcome,
@@ -45,6 +46,7 @@ from nerdush.observability import (
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
+    evidence_manifest,
     lookup_entry,
     mandatory_delegation_call,
     mark_visible,
@@ -64,6 +66,7 @@ from .delegation import (
     extract_host_candidate,
 )
 from .runtime_context import AgentRuntimeContext
+from .state import AgentState
 from .tools import _content_text
 
 logger = logging.getLogger(__name__)
@@ -198,22 +201,19 @@ def _canonical_final_tail(messages: list, answer: str, **metadata: object) -> li
     return tail
 
 
-class AgentState(TypedDict):
-    request_id: str
-    thread_id: str
-    user_text: str
-    user_received_at: float
-    messages: Annotated[list, add_messages]
-    context: dict
-    prefetch_context: str
-    catalog_context: str
-    retrieval_context: str
-    requested_delegation_level: str
-    delegation_evidence_required: bool
-    response_plan: dict
-    prepared_messages: list
-    dynamic_context: str
-    answer: str
+def _canonical_transcript(messages: list) -> list:
+    """Keep only user turns and final assistant answers in durable L1 state."""
+
+    return [
+        message
+        for message in messages
+        if isinstance(message, HumanMessage)
+        or (
+            isinstance(message, AIMessage)
+            and bool(_content_text(message.content).strip())
+            and not getattr(message, "tool_calls", None)
+        )
+    ]
 
 
 class AgentService:
@@ -357,6 +357,7 @@ class AgentService:
             )
         raw_context = await self.sessions.load_context(state["thread_id"])
         history = await history_task if history_task is not None else current_messages
+        history = _canonical_transcript(list(history))
         context = ConversationContext.from_dict(raw_context)
         context.update(state["user_text"])
         self.request_timings.add(
@@ -365,7 +366,9 @@ class AgentService:
             time.perf_counter() - started,
         )
         return {
-            "messages": history,
+            # Remove legacy dynamic SystemMessages and raw ToolMessages from
+            # existing checkpoints while preserving the canonical dialogue.
+            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history],
             "context": context.as_dict(),
             "requested_delegation_level": (
                 explicit_delegation_level(state["user_text"]) or ""
@@ -1009,15 +1012,6 @@ class AgentService:
                 if contains_hidden_reasoning(answer):
                     raise RuntimeError("model output exposed hidden reasoning")
 
-                # Preserve the exact request-local tail in the checkpoint.
-                # It is part of the provider-visible prompt and must remain
-                # byte-identical in the next turn for Fireworks prefix caching.
-                tail_message = self._dynamic_tail_message(
-                    dynamic_context=dynamic_context,
-                    prefetch_context=state.get("prefetch_context", ""),
-                    retrieval_context=retrieval_context,
-                )
-
                 prompt_for_log = self._build_prompt_messages(
                     candidate,
                     prepared_messages,
@@ -1098,15 +1092,33 @@ class AgentService:
                 context.guiding_question_in_last_reply = answer.rstrip().endswith("?")
                 if context.guiding_question_in_last_reply:
                     context.turns_since_guiding_question = 0
+                evidence_records = [
+                    record
+                    for record in evidence_manifest()
+                    if record["tool"] != "consult_model"
+                ]
+                record_evidence_manifest(evidence_records)
+                answer_metadata: dict[str, object] = {}
+                if requested_level or delegation_outcome is not None:
+                    answer_metadata.update(
+                        {
+                            "delegated_final": delegated_final,
+                            "delegation_level": delegation_level,
+                            "delegation_profile": delegation_profile,
+                            "delegation_error": delegation_error,
+                        }
+                    )
+                if evidence_records:
+                    answer_metadata["evidence_refs"] = evidence_records
                 return {
                     "answer": answer,
                     "context": context.as_dict(),
                     "messages": [
                         RemoveMessage(id=REMOVE_ALL_MESSAGES),
-                        *prepared_messages,
-                        *([tail_message] if tail_message is not None else []),
-                        *turn_tail,
+                        *_canonical_transcript(prepared_messages),
+                        AIMessage(content=answer, additional_kwargs=answer_metadata),
                     ],
+                    "evidence_records": evidence_records,
                     "catalog_context": catalog_context,
                     "retrieval_context": retrieval_context,
                 }
@@ -1147,9 +1159,8 @@ class AgentService:
         self.request_timings.add(
             state["request_id"], "persist", time.perf_counter() - started
         )
-        # _respond_node already returned the complete canonical provider
-        # transcript, including tool calls and ToolMessages. Do not append the
-        # final assistant answer a second time here.
+        # _respond_node already returned the canonical Human/AI transcript.
+        # Request-local scratch and raw evidence use untracked channels.
         return {
             "response_plan": {},
             "prepared_messages": [],
@@ -1316,7 +1327,15 @@ class AgentService:
             with llm_request_context(request_id), orchestration_trace_context(request_id):
                 try:
                     semaphore_started = time.perf_counter()
-                    with tool_request_scope(request_id, user_text=user_text):
+                    with tool_request_scope(
+                        request_id,
+                        user_text=user_text,
+                        evidence_ttl_seconds=getattr(
+                            getattr(self.settings, "tool_cache", None),
+                            "live_freshness_seconds",
+                            120.0,
+                        ),
+                    ):
                         async with self._request_semaphore:
                             self.request_timings.add(
                                 request_id,
@@ -1330,16 +1349,6 @@ class AgentService:
                                     "thread_id": thread_id,
                                     "user_text": user_text,
                                     "user_received_at": time.time(),
-                                    "context": {},
-                                    "prefetch_context": "",
-                                    "catalog_context": "",
-                                    "retrieval_context": "",
-                                    "requested_delegation_level": "",
-                                    "delegation_evidence_required": False,
-                                    "response_plan": {},
-                                    "prepared_messages": [],
-                                    "dynamic_context": "",
-                                    "answer": "",
                                 },
                                 config={"configurable": {"thread_id": thread_id}},
                             )
