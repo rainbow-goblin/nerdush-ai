@@ -33,7 +33,12 @@ from nerdush.observability import (
     RequestTimingRegistry,
     current_llm_usage,
     current_request_id,
+    emit_orchestration_baseline,
     llm_request_context,
+    orchestration_trace_context,
+    record_final_response,
+    record_model_attempt,
+    record_prefix,
 )
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
@@ -905,6 +910,11 @@ class AgentService:
                     catalog_context=catalog_context,
                     retrieval_context=retrieval_context,
                 )
+                prefix_hash = _prefix_hash(prompt_for_log)
+                record_prefix(
+                    prefix_hash=prefix_hash,
+                    message_count=len(prompt_for_log),
+                )
                 logger.info(
                     "LLM_PREFIX %s",
                     json.dumps(
@@ -912,7 +922,7 @@ class AgentService:
                             "request_id": state["request_id"],
                             "thread_id": state["thread_id"],
                             "model": candidate.model_name,
-                            "prefix_hash": _prefix_hash(prompt_for_log),
+                            "prefix_hash": prefix_hash,
                             "message_count": len(prompt_for_log),
                         },
                         sort_keys=True,
@@ -946,6 +956,23 @@ class AgentService:
                         sort_keys=True,
                     ),
                 )
+                record_final_response(
+                    model=candidate.model_name,
+                    connection=candidate.connection_name,
+                    response_chars=len(answer),
+                    delegated_final=delegated_final,
+                    delegation_level=delegation_level,
+                    delegation_profile=delegation_profile,
+                    delegation_error=delegation_error,
+                    delegation_enforced=delegation_enforced,
+                    delegation_evidence_required=evidence_required,
+                )
+                record_model_attempt(
+                    label=candidate.label,
+                    model=candidate.model_name,
+                    connection=candidate.connection_name,
+                    outcome="success",
+                )
                 if failures:
                     logger.warning(
                         "Model fallback succeeded with %s after %s",
@@ -975,6 +1002,13 @@ class AgentService:
                         time.perf_counter() - model_started,
                     )
                 logger.exception("Model candidate %s failed", candidate.label)
+                record_model_attempt(
+                    label=candidate.label,
+                    model=candidate.model_name,
+                    connection=candidate.connection_name,
+                    outcome="failed",
+                    error_type=type(exc).__name__,
+                )
                 failures.append(f"{candidate.label}: {type(exc).__name__}")
 
         if not candidates:
@@ -1146,6 +1180,7 @@ class AgentService:
         request_id = request_id or str(uuid.uuid4())
         self.request_timings.start(request_id, thread_id)
         success = False
+        failure_type = ""
         lock_started = time.perf_counter()
         async with self._locks[thread_id]:
             self.request_timings.add(
@@ -1158,7 +1193,7 @@ class AgentService:
                 request_id,
                 thread_id,
             )
-            with llm_request_context(request_id):
+            with llm_request_context(request_id), orchestration_trace_context(request_id):
                 try:
                     semaphore_started = time.perf_counter()
                     with tool_request_scope(request_id, user_text=user_text):
@@ -1245,7 +1280,8 @@ class AgentService:
                     logger.info("Agent request completed request_id=%s", request_id)
                     success = True
                     return result["answer"]
-                except Exception:
+                except Exception as exc:
+                    failure_type = type(exc).__name__
                     observation_id = self._active_tool_observations.pop(
                         request_id, None
                     )
@@ -1260,7 +1296,13 @@ class AgentService:
                     logger.exception("Agent request failed request_id=%s", request_id)
                     raise
                 finally:
-                    self.request_timings.finish(request_id, success=success)
+                    timing = self.request_timings.finish(request_id, success=success)
+                    emit_orchestration_baseline(
+                        timing=timing,
+                        usage=current_llm_usage(),
+                        success=success,
+                        failure_type=failure_type,
+                    )
 
     async def clear_thread(self, thread_id: str) -> None:
         await self.sessions.clear(thread_id)

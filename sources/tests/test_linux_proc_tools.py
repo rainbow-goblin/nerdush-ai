@@ -323,3 +323,4 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
+

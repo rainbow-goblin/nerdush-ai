@@ -7,7 +7,12 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from pydantic import SecretStr
 
-from nerdush.config import ConnectionSettings, LLMDefaults, ModelDefinition, load_settings
+from nerdush.config import (
+    ConnectionSettings,
+    LLMDefaults,
+    ModelDefinition,
+    load_settings,
+)
 from nerdush.models import ModelRegistry
 from nerdush.models.registry import GeminiInteractionStatusError
 
@@ -118,9 +123,8 @@ def test_consultation_exposes_configured_profiles(monkeypatch) -> None:
     assert registry.consultation_profiles() == [
         "openai_gpt56_luna_high",
         "fireworks_qwen3p7_plus",
-        "gemini_31_pro",
-        "openai_gpt56_terra",
         "fireworks_deepseek_v4_pro_0813",
+        "openai_gpt56_terra",
         "fireworks_nemotron_3_ultra_nvfp4",
         "openai_gpt56_sol",
     ]

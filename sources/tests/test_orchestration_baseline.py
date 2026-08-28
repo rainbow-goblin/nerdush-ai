@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from langchain_core.messages import AIMessage
+from nerdush.agent.service import AgentService
+from nerdush.config import AgentSettings
+from nerdush.models import ResolvedChatCandidate
+from nerdush.observability import (
+    ORCHESTRATION_PROFILE,
+    RequestTimingRegistry,
+    build_orchestration_baseline,
+    orchestration_trace_context,
+)
+from nerdush.tool_runtime import (
+    mark_visible,
+    record_call,
+    remember_entry,
+    tool_request_scope,
+)
+
+
+class BaselineModels:
+    def __init__(self, candidates: list[ResolvedChatCandidate] | None = None) -> None:
+        self.defaults = SimpleNamespace(
+            system_prompt="STATIC",
+            options={},
+            temperature=None,
+            mode="tool_agent",
+        )
+        self.candidates = candidates or [
+            ResolvedChatCandidate("primary", "fireworks_primary")
+        ]
+
+    def connection(self, _name):
+        return SimpleNamespace(driver="fireworks")
+
+    def model(self, _name):
+        return SimpleNamespace(mode="tool_agent", options={})
+
+    def resolve_chat_candidates(self, *_args, **_kwargs):
+        return list(self.candidates)
+
+
+def _sessions():
+    return SimpleNamespace(
+        load=AsyncMock(return_value=[]),
+        load_context=AsyncMock(return_value={}),
+        append_turn=AsyncMock(),
+        save_context=AsyncMock(),
+        record_llm_usage=AsyncMock(),
+    )
+
+
+def _service(
+    *,
+    candidates: list[ResolvedChatCandidate] | None = None,
+    tools: list | None = None,
+) -> AgentService:
+    return AgentService(
+        settings=AgentSettings(),
+        models=BaselineModels(candidates),
+        sessions=_sessions(),
+        tools=tools or [],
+    )
+
+
+def _baseline_record(caplog) -> dict[str, object]:
+    message = next(
+        record.message
+        for record in reversed(caplog.records)
+        if record.message.startswith("ORCHESTRATION_BASELINE ")
+    )
+    return json.loads(message.removeprefix("ORCHESTRATION_BASELINE "))
+
+
+def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
+    service = _service()
+    service._invoke = AsyncMock(return_value=AIMessage(content="Короткий ответ."))
+
+    with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
+        answer = asyncio.run(
+            service.respond("thread-baseline", "Обычный разговор", request_id="r-normal")
+        )
+
+    payload = _baseline_record(caplog)
+    assert answer == "Короткий ответ."
+    assert payload["schema_version"] == 1
+    assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
+    assert payload["success"] is True
+    assert payload["failure_type"] == ""
+    assert payload["models"]["attempt_count"] == 1
+    assert payload["models"]["fallback_count"] == 0
+    assert payload["models"]["attempts"][0]["outcome"] == "success"
+    assert payload["tools"]["total_calls"] == 0
+    assert payload["persistence"]["completed"] is True
+    assert {
+        "thread_lock_wait",
+        "agent_slot_wait",
+        "session_context",
+        "model_invoke",
+        "persist",
+        "graph_total",
+        "request_total",
+    } <= payload["timings_ms"].keys()
+    service.sessions.append_turn.assert_awaited_once()
+
+
+def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
+    candidates = [
+        ResolvedChatCandidate("primary", "fireworks_primary"),
+        ResolvedChatCandidate("fallback", "fireworks_fallback"),
+    ]
+    service = _service(candidates=candidates)
+    service._invoke = AsyncMock(
+        side_effect=[RuntimeError("provider unavailable"), AIMessage(content="Fallback")]
+    )
+
+    with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
+        answer = asyncio.run(
+            service.respond("thread-fallback", "Продолжай", request_id="r-fallback")
+        )
+
+    payload = _baseline_record(caplog)
+    assert answer == "Fallback"
+    assert payload["models"]["fallback_count"] == 1
+    assert [item["outcome"] for item in payload["models"]["attempts"]] == [
+        "failed",
+        "success",
+    ]
+    assert payload["models"]["attempts"][0]["error_type"] == "RuntimeError"
+    assert payload["final"]["model"] == "fallback"
+
+
+@pytest.mark.parametrize("level", ["E2", "E3", "E4"])
+def test_explicit_escalation_levels_preserve_delegated_final(level: str) -> None:
+    async def consult(arguments):
+        return json.dumps(
+            {
+                "delegated_final": True,
+                "level": arguments["level"],
+                "profile": f"baseline_{arguments['level'].lower()}",
+                "evidence_ids": [],
+                "answer": f"Итог {arguments['level']}",
+            },
+            ensure_ascii=False,
+        )
+
+    tool = SimpleNamespace(name="consult_model", ainvoke=AsyncMock(side_effect=consult))
+    service = _service(tools=[tool])
+    service._invoke = AsyncMock(return_value=AIMessage(content="primary"))
+    state = {
+        "request_id": f"r-{level.lower()}",
+        "thread_id": "thread-escalation",
+        "user_text": f"Выполни анализ уровня {level}.",
+        "messages": [],
+        "context": {},
+        "prefetch_context": "",
+        "catalog_context": "",
+        "retrieval_context": "",
+        "answer": "",
+    }
+
+    with tool_request_scope(state["request_id"], user_text=state["user_text"]):
+        result = asyncio.run(service._respond_node(state))
+
+    assert result["answer"] == f"Итог {level}"
+    assert result["messages"][-1].additional_kwargs["delegation_level"] == level
+    assert tool.ainvoke.await_args.args[0]["level"] == level
+
+
+def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
+    registry = RequestTimingRegistry()
+    registry.start("r-tools", "thread-tools")
+    registry.add("r-tools", "persist", 0.1)
+
+    with (
+        orchestration_trace_context("r-tools") as trace,
+        tool_request_scope("r-tools", user_text="secret user text"),
+    ):
+        arguments = {"host": "secret-host", "password": "secret-password"}
+        entry = remember_entry(
+            name="get_host_context",
+            arguments=arguments,
+            payload="secret evidence payload",
+            payload_chars=23,
+            baseline_chars=23,
+            encoding="json",
+            visible_to_model=False,
+        )
+        assert entry is not None
+        mark_visible("get_host_context", arguments)
+        for cache_hit in (False, True):
+            record_call(
+                name="get_host_context",
+                arguments=arguments,
+                evidence_id=entry.evidence_id,
+                cache_hit=cache_hit,
+                returned_reference=cache_hit,
+                result_chars=10,
+                baseline_result_chars=23,
+                duration_ms=1,
+            )
+
+    payload = build_orchestration_baseline(
+        trace=trace,
+        timing=registry.finish("r-tools", success=True),
+        usage={},
+        success=True,
+    )
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert payload["tools"] == {
+        "total_calls": 2,
+        "by_name": {"get_host_context": 2},
+        "cache_hits": 1,
+        "reference_returns": 1,
+        "repeated_calls": 1,
+    }
+    assert payload["evidence"]["visible_ids"] == ["E1"]
+    assert "secret-host" not in serialized
+    assert "secret-password" not in serialized
+    assert "secret evidence payload" not in serialized
+    assert "secret user text" not in serialized
+
+
+def test_hard_failure_emits_failure_baseline_without_persistence(caplog) -> None:
+    service = _service()
+    service.models.candidates = []
+
+    with (
+        caplog.at_level(logging.INFO, logger="nerdush.orchestration"),
+        pytest.raises(RuntimeError, match="No configured chat model"),
+    ):
+        asyncio.run(
+            service.respond("thread-failure", "test", request_id="r-failure")
+        )
+
+    payload = _baseline_record(caplog)
+    assert payload["success"] is False
+    assert payload["failure_type"] == "RuntimeError"
+    assert payload["models"]["attempt_count"] == 0
+    assert payload["persistence"]["completed"] is False

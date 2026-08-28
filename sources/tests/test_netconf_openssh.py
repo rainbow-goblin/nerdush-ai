@@ -143,3 +143,4 @@ def test_xml_reply_data_preserves_rpc_error_diagnostics():
         "message": "syntax error",
         "info": {"bad-element": "get-system-storage"},
     }
+

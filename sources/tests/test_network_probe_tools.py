@@ -95,3 +95,4 @@ def test_probe_result_is_cached_and_rate_limited() -> None:
         json.dumps(first)
 
     asyncio.run(run())
+
