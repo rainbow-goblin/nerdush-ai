@@ -10,7 +10,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
-from pydantic import PrivateAttr
 from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
 from nerdush.agent.model_pipeline import (
     ModelCallCandidate,
@@ -22,6 +21,7 @@ from nerdush.observability import (
     build_orchestration_baseline,
     orchestration_trace_context,
 )
+from pydantic import PrivateAttr
 
 
 def _settings(*, context_length: int = 4096) -> ConversationSegmentSettings:
