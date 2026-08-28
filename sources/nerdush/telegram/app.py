@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import sys
 import time
+from datetime import time as wall_time
+from zoneinfo import ZoneInfo
 
 import httpx
-
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
-
 from nerdush.bootstrap import Container
+from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
 from .access import AuthorizedMessageFilter
 from .handlers import (
@@ -15,16 +18,16 @@ from .handlers import (
     handle_message,
     hello_command,
     live_crit_command,
-    live_downtime_command,
     live_discovery_command,
+    live_downtime_command,
     live_host_command,
     live_problems_command,
     live_recent_command,
     live_summary_command,
     new_command,
     profile_command,
-    resume_command,
     resolved_command,
+    resume_command,
     sessions_command,
     set_commands,
     start_command,
@@ -109,6 +112,33 @@ def build_telegram_application(container: Container) -> Application:
                 lifecycle.janitor_first_run_seconds,
             )
 
+        discovery_schedule = container.settings.topology
+        if discovery_schedule.discovery_schedule_enabled:
+            if application.job_queue is None:
+                raise RuntimeError(
+                    "Telegram JobQueue is unavailable; install "
+                    "python-telegram-bot[job-queue]"
+                )
+            schedule_time = wall_time(
+                hour=discovery_schedule.discovery_schedule_hour,
+                minute=discovery_schedule.discovery_schedule_minute,
+                tzinfo=ZoneInfo(discovery_schedule.discovery_schedule_timezone),
+            )
+            # python-telegram-bot uses Sunday=0, therefore Saturday=6.
+            application.job_queue.run_daily(
+                weekly_network_discovery_job,
+                time=schedule_time,
+                days=(6,),
+                name="weekly-full-network-discovery",
+            )
+            logger.info(
+                "Weekly full network discovery scheduled day=saturday time=%02d:%02d "
+                "timezone=%s force=true",
+                discovery_schedule.discovery_schedule_hour,
+                discovery_schedule.discovery_schedule_minute,
+                discovery_schedule.discovery_schedule_timezone,
+            )
+
     async def post_shutdown(application: Application) -> None:
         await container.redis.close()
 
@@ -188,6 +218,37 @@ def build_telegram_application(container: Container) -> Application:
                 logger.info("Session janitor skipped: lock is held by another instance")
         except Exception:
             logger.exception("Session janitor failed")
+
+    async def weekly_network_discovery_job(context) -> None:
+        started = time.perf_counter()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "nerdush.discovery",
+                "run",
+                "--mode",
+                "full",
+                "--force",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await process.communicate()
+            output = stdout.decode("utf-8", errors="replace").strip()
+            detail = stderr.decode("utf-8", errors="replace").strip()
+            if process.returncode != 0:
+                raise RuntimeError(detail or output or "discovery scheduler failed")
+            payload = json.loads(output) if output else {}
+            logger.info(
+                "WEEKLY_NETWORK_DISCOVERY status=queued run_id=%s duration_ms=%d",
+                payload.get("run_id"),
+                round((time.perf_counter() - started) * 1000),
+            )
+        except Exception:
+            logger.exception(
+                "WEEKLY_NETWORK_DISCOVERY status=error duration_ms=%d",
+                round((time.perf_counter() - started) * 1000),
+            )
 
     application = (
         Application.builder()

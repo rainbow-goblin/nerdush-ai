@@ -163,13 +163,17 @@ class NetworkDiscoverySettings(BaseModel):
     enabled: bool = True
     fping_binary: str = "fping"
     timeout_ms: int = Field(default=2000, ge=100, le=60_000)
-    cache_ttl_seconds: int = Field(default=86_400, ge=1, le=604_800)
+    cache_ttl_seconds: int = Field(default=1_209_600, ge=1, le=31_536_000)
     process_timeout_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
     nmap_enabled: bool = True
     nmap_binary: str = "nmap"
-    nmap_fast_cache_ttl_seconds: int = Field(default=21_600, ge=1, le=604_800)
+    nmap_fast_cache_ttl_seconds: int = Field(
+        default=1_209_600, ge=1, le=31_536_000
+    )
     nmap_fast_top_ports: int = Field(default=1000, ge=1, le=65_535)
-    nmap_cache_ttl_seconds: int = Field(default=259_200, ge=1, le=604_800)
+    nmap_cache_ttl_seconds: int = Field(
+        default=1_209_600, ge=1, le=31_536_000
+    )
     nmap_process_timeout_seconds: float = Field(default=1800.0, ge=1.0, le=7200.0)
     nmap_scan_batch_size: int = Field(default=32, ge=1, le=256)
     nmap_reverse_dns: bool = True
@@ -196,8 +200,8 @@ class TopologySettings(BaseModel):
 
     enabled: bool = True
     redis_prefix: str = "nerdush:topology:v1"
-    generation_ttl_seconds: int = Field(default=2_592_000, ge=3600)
-    observation_ttl_seconds: int = Field(default=259_200, ge=3600)
+    generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
+    observation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     retained_generations: int = Field(default=3, ge=1, le=20)
     nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
@@ -285,6 +289,10 @@ class TopologySettings(BaseModel):
     discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
     discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
     discovery_log_path: str = "/proc/1/fd/1"
+    discovery_schedule_enabled: bool = True
+    discovery_schedule_timezone: str = "Asia/Jerusalem"
+    discovery_schedule_hour: int = Field(default=2, ge=0, le=23)
+    discovery_schedule_minute: int = Field(default=0, ge=0, le=59)
     service_probes_enabled: bool = True
     service_probe_concurrency: int = Field(default=32, ge=1, le=256)
     service_probe_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)

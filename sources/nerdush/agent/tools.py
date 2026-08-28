@@ -1159,6 +1159,48 @@ def build_agent_tools(
                 force_refresh=force_refresh,
             )
 
+        @tool
+        async def search_linux_log_anomalies(
+            host: str,
+            since_minutes: int = 360,
+            query: str = "",
+            max_events: int = 50,
+            force_refresh: bool = False,
+        ) -> str:
+            """Search one exact Linux host for critical, error, failure and anomalous system log events through direct read-only OpenSSH. Use this for incident investigation, unexplained host/service degradation, kernel or OOM events, disk/RAID/filesystem faults, NIC/network failures, authentication/security anomalies, crashes, resource exhaustion, time/DNS problems, container issues, or requests to inspect recent logs. The fixed remote probe prefers journalctl and scans priority warning..emerg plus kernel and general journal messages; when journald is unavailable it falls back to fixed standard files (/var/log/syslog, messages, kern.log, auth.log, daemon.log) and dmesg. since_minutes is bounded to 5..10080. query is an optional local case-insensitive filter for a service, process, device, interface, IP/MAC, category, signal or text; it is never inserted into the SSH command. Results are deduplicated, classified by severity/category/signal, counted and bounded by max_events 1..100. This tool returns live cached evidence, not all historical logs; use force_refresh only when cache age is unacceptable, and note that host cooldown still applies."""
+            bounded_since = max(5, min(int(since_minutes), 10_080))
+            bounded_events = max(1, min(int(max_events), 100))
+            bounded_query = re.sub(r"[\r\n\x00]+", " ", str(query)).strip()[:160]
+            selector = json.dumps(
+                {
+                    "since_minutes": bounded_since,
+                    "query": bounded_query,
+                    "max_events": bounded_events,
+                },
+                sort_keys=True,
+            )
+            arguments = {
+                "host": host,
+                "since_minutes": bounded_since,
+                "query": bounded_query,
+                "max_events": bounded_events,
+            }
+            return await _execute_tool(
+                "search_linux_log_anomalies",
+                arguments,
+                lambda: linux_proc.query(
+                    host,
+                    "log_anomalies",
+                    selector=selector,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
     if pfsense_config is not None:
 
         @tool
@@ -1296,6 +1338,7 @@ def build_agent_tools(
                 get_linux_interfaces,
                 get_linux_storage,
                 get_linux_diagnostics,
+                search_linux_log_anomalies,
             ]
         )
     if pfsense_config is not None:

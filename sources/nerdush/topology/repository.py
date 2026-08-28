@@ -155,7 +155,8 @@ class TopologyRepository:
         pipe.expire(self._key("generation", generation, "edges"), ttl)
         pipe.lpush(self._key("generations"), generation)
         pipe.ltrim(self._key("generations"), 0, self.settings.retained_generations - 1)
-        pipe.set(self._key("current"), generation)
+        pipe.expire(self._key("generations"), ttl)
+        pipe.set(self._key("current"), generation, ex=ttl)
         await pipe.execute()
         await self.cleanup_unretained_generations()
         await self.enforce_observation_ttl()
@@ -194,6 +195,11 @@ class TopologyRepository:
             for item in current_index
             if isinstance(item, Mapping) and item.get("id")
         }
+        for node_id in list(current_by_id):
+            if not await self.redis.get(
+                self._key("hardware", "current", node_id)
+            ):
+                current_by_id.pop(node_id, None)
         generation_index: list[dict[str, Any]] = []
         for node_id, document in documents.items():
             value = dict(document)
@@ -222,6 +228,7 @@ class TopologyRepository:
             await self.redis.set(
                 self._key("hardware", "current", str(node_id)),
                 json.dumps(value, ensure_ascii=False, default=str),
+                ex=ttl,
             )
         await self.redis.set(
             self._key("generation", selected, "hardware", "index"),
@@ -239,6 +246,7 @@ class TopologyRepository:
                         key=lambda item: str(item.get("name")),
                     )
                 ),
+                ex=ttl,
             )
 
     async def list_hardware_inventory(

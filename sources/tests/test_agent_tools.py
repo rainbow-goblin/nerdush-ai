@@ -228,6 +228,7 @@ def test_agent_exposes_cached_read_only_linux_tools() -> None:
         "get_linux_interfaces",
         "get_linux_storage",
         "get_linux_diagnostics",
+        "search_linux_log_anomalies",
     }.issubset(names)
 
     diagnostic = next(item for item in tools if item.name == "get_linux_diagnostics")

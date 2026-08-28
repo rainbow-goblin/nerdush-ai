@@ -189,6 +189,11 @@ def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
                     "tool": "get_linux_storage",
                     "arguments": {"host": host},
                 },
+                "logs": {
+                    "status": "available",
+                    "tool": "search_linux_log_anomalies",
+                    "arguments": {"host": host, "since_minutes": 360},
+                },
                 "diagnostics": {
                     "status": "available",
                     "tool": "get_linux_diagnostics",

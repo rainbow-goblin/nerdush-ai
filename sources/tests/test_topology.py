@@ -135,6 +135,7 @@ def test_compact_linux_host_points_to_read_only_diagnostic_tools():
     assert details["hardware"]["tool"] == "get_linux_hardware"
     assert details["interfaces"]["tool"] == "get_linux_interfaces"
     assert details["storage"]["tool"] == "get_linux_storage"
+    assert details["logs"]["tool"] == "search_linux_log_anomalies"
     assert set(details["diagnostics"]["diagnostics"]) >= {
         "cpu",
         "memory",
@@ -1008,6 +1009,12 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
         await repository.save_hardware_inventory(
             generation, {"host:node1": document}
         )
+        assert redis.expirations[
+            repository._key("hardware", "current", "host:node1")
+        ] == 1_209_600
+        assert redis.expirations[
+            repository._key("hardware", "current", "index")
+        ] == 1_209_600
         all_facts = await repository.get_hardware_inventory(
             "node1.example.test", section="all"
         )

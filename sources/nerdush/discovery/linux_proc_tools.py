@@ -8,6 +8,7 @@ import re
 import shlex
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,7 @@ LINUX_OPERATIONS = frozenset(
         "virtualization",
         "lldp",
         "checkmk_agent",
+        "log_anomalies",
     }
 )
 STABLE_OPERATIONS = frozenset({"hardware"})
@@ -49,6 +51,229 @@ _DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _FILE_MARKER_RE = re.compile(r"^@@NERDUSH_FILE:(/.+)@@$")
 _COMMAND_MARKER_RE = re.compile(r"^@@NERDUSH_COMMAND:([a-z0-9_-]+)@@$")
 _UNAVAILABLE = "@@NERDUSH_UNAVAILABLE@@"
+_LOG_SELECTOR_MAX_QUERY = 160
+_LOG_TIMESTAMP_RE = re.compile(
+    r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+)\s+"
+)
+_LOG_PATTERNS = (
+    (
+        "kernel_crash",
+        "critical",
+        "kernel",
+        re.compile(
+            r"\b(?:kernel panic|panic - not syncing|oops:|kernel bug|BUG: |"
+            r"unable to handle kernel|general protection fault|invalid opcode)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "kernel_lockup",
+        "critical",
+        "kernel",
+        re.compile(
+            r"\b(?:hard lockup|soft lockup|hung task|blocked for more than|"
+            r"rcu.*stall|watchdog.*lockup)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "out_of_memory",
+        "critical",
+        "memory",
+        re.compile(
+            r"\b(?:out of memory|oom-kill|oom_reaper|killed process \d+|"
+            r"memory cgroup out of memory|page allocation failure)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "storage_io_failure",
+        "critical",
+        "storage",
+        re.compile(
+            r"\b(?:unrecovered read error|medium error|I/O error|buffer I/O|"
+            r"blk_update_request|end_request:.*error|critical medium error|"
+            r"device offline|rejecting I/O|nvme.*(?:timeout|reset|abort|fatal))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "filesystem_corruption",
+        "critical",
+        "filesystem",
+        re.compile(
+            r"\b(?:EXT[234]-fs error|XFS.*(?:corrupt|shutdown)|"
+            r"BTRFS.*(?:error|corrupt)|filesystem.*(?:corrupt|read-only)|"
+            r"remounting filesystem read-only|journal has aborted|"
+            r"metadata corruption)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "raid_or_pool_failure",
+        "critical",
+        "storage",
+        re.compile(
+            r"\b(?:fail event detected on md device|md.*degraded|"
+            r"raid.*(?:degraded|failed)|no active raid devices|"
+            r"zfs.*(?:faulted|unrecoverable|uncorrectable|suspended)|"
+            r"pool.*(?:degraded|faulted))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "hardware_uncorrectable",
+        "critical",
+        "hardware",
+        re.compile(
+            r"\b(?:machine check exception|mce:.*(?:fatal|uncorrected)|"
+            r"hardware error|edac.*uncorrected|uncorrectable ecc|"
+            r"aer:.*(?:fatal|uncorrected)|pcie bus error.*severity=fatal)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "thermal_or_power_critical",
+        "critical",
+        "hardware",
+        re.compile(
+            r"\b(?:critical temperature|thermal.*critical|overheat|"
+            r"temperature above threshold|power supply.*(?:failed|failure)|"
+            r"voltage.*critical)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "resource_exhaustion",
+        "critical",
+        "resource",
+        re.compile(
+            r"\b(?:nf_conntrack: table full|neighbor table overflow|"
+            r"no space left on device|device-mapper: thin:.*no free space|"
+            r"too many open files|cannot allocate memory|fork: resource unavailable)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cluster_availability",
+        "critical",
+        "cluster",
+        re.compile(
+            r"\b(?:quorum lost|lost quorum|split.brain|fencing failed|"
+            r"all paths down|no active slave|cluster.*(?:fatal|failed))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "process_crash",
+        "warning",
+        "process",
+        re.compile(
+            r"\b(?:segfault|core dumped|dumped core|general protection rip|"
+            r"assertion.*failed|aborted \(core dumped\))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "service_failure",
+        "warning",
+        "service",
+        re.compile(
+            r"\b(?:failed to (?:start|stop|reload|mount)|unit .* failed|"
+            r"main process exited|start request repeated too quickly|"
+            r"start-limit-hit|dependency failed for|watchdog timeout|unhealthy)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "storage_warning",
+        "warning",
+        "storage",
+        re.compile(
+            r"\b(?:smartd.*(?:warning|failure|failed)|predictive failure|"
+            r"ata.*(?:hard resetting link|soft reset failed|failed command)|"
+            r"device-mapper: thin:.*low water mark|mdadm.*rebuild.*event|"
+            r"disk.*(?:degraded|failing)|scsi.*resetting)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "network_failure",
+        "warning",
+        "network",
+        re.compile(
+            r"\b(?:NETDEV WATCHDOG|transmit queue.*timed out|link is down|"
+            r"carrier lost|nic.*reset|firmware.*hang|tx timeout|"
+            r"duplicate address|martian source|network is unreachable|"
+            r"connection timed out|connection reset by peer)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "authentication_or_integrity",
+        "warning",
+        "security",
+        re.compile(
+            r"\b(?:authentication failure|failed password|invalid user|"
+            r"corrupted mac on input|possible break-in|pam_.*failure|"
+            r"sudo:.*(?:incorrect password|authentication failure)|"
+            r"host key verification failed)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "access_denied",
+        "warning",
+        "security",
+        re.compile(
+            r"\b(?:avc:.*denied|apparmor=.*DENIED|permission denied|"
+            r"operation not permitted|audit.*(?:denied|failed))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "time_sync_failure",
+        "warning",
+        "time",
+        re.compile(
+            r"\b(?:clock.*(?:jump|stepped backwards)|time sync.*(?:lost|failed)|"
+            r"ntp.*(?:unsynchron|no suitable source|timed out)|"
+            r"chronyd.*(?:can't synchronise|no selectable sources))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "name_resolution_failure",
+        "warning",
+        "dns",
+        re.compile(
+            r"\b(?:temporary failure in name resolution|name or service not known|"
+            r"dns.*(?:timeout|servfail|failed)|resolver.*failed)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "container_orchestration",
+        "warning",
+        "container",
+        re.compile(
+            r"\b(?:CrashLoopBackOff|ImagePullBackOff|node not ready|"
+            r"eviction manager|diskpressure|memorypressure|kubelet.*failed|"
+            r"containerd.*(?:error|failed)|docker.*(?:error|failed))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "generic_failure",
+        "warning",
+        "system",
+        re.compile(
+            r"\b(?:critical|fatal|panic|error|failed|failure|corrupt|"
+            r"degraded|unrecoverable|unexpected exception)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
 _RELEASE_LOCK = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
   return redis.call('del', KEYS[1])
@@ -180,7 +405,11 @@ class LinuxProcService:
                     settings=self.settings,
                 )
             files = parse_probe_output(command_result)
-            data = normalise_probe_data(selected_operation, files)
+            data = normalise_probe_data(
+                selected_operation,
+                files,
+                selector=probe.selector,
+            )
             data = _bound_data(
                 data,
                 max_chars=self.settings.linux_proc_tool_max_result_chars,
@@ -191,7 +420,11 @@ class LinuxProcService:
                 "address": target.host,
                 "source": "openssh-fixed-readonly",
                 "operation": selected_operation,
-                "selector": probe.selector or None,
+                "selector": (
+                    _parse_log_selector(probe.selector)
+                    if selected_operation == "log_anomalies"
+                    else probe.selector or None
+                ),
                 "collected_at": datetime.fromtimestamp(
                     collected_epoch, tz=timezone.utc
                 ).isoformat(),
@@ -278,6 +511,8 @@ def build_linux_probe(
     elif selected_operation == "storage" and selected:
         if not _DEVICE_RE.fullmatch(selected):
             raise ValueError("storage selector must be one exact block device")
+    elif selected_operation == "log_anomalies":
+        _parse_log_selector(selected)
     elif selected:
         raise ValueError(f"{selected_operation} does not accept a selector")
 
@@ -377,6 +612,32 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
             + f"run ethtool ethtool {interface}; "
             + f"run ethtool_stats ethtool -S {interface};"
         )
+    if operation == "log_anomalies":
+        options = _parse_log_selector(selector)
+        since = shlex.quote(f"-{options['since_minutes']} minutes")
+        journal = (
+            "if command -v journalctl >/dev/null 2>&1 "
+            "&& journalctl --no-pager --reverse --lines=1 --since '-5 minutes' "
+            "--output=short-iso-precise >/dev/null 2>&1; then "
+            f"run journal_priority journalctl --no-pager --reverse --lines=1000 "
+            f"--since {since} --output=short-iso-precise --priority=0..4; "
+            f"run journal_kernel journalctl --no-pager --reverse --lines=1000 "
+            f"--since {since} --output=short-iso-precise --dmesg; "
+            f"run journal_all journalctl --no-pager --reverse --lines=1500 "
+            f"--since {since} --output=short-iso-precise; "
+            "else "
+        )
+        fallback = (
+            "printf '@@NERDUSH_COMMAND:fallback_logfiles@@\\n'; "
+            "for p in /var/log/syslog /var/log/messages /var/adm/messages "
+            "/var/log/kern.log /var/log/auth.log /var/log/daemon.log; do "
+            "[ -r \"$p\" ] || continue; printf '==> %s <==\\n' \"$p\"; "
+            "tail -n 1000 \"$p\"; done 2>&1 | tail -n 4000 "
+            f"| head -c {limit}; printf '\\n'; "
+            "printf '@@NERDUSH_COMMAND:fallback_dmesg@@\\n'; "
+            f"dmesg 2>&1 | tail -n 2000 | head -c {limit}; printf '\\n'; fi;"
+        )
+        return prefix + journal + fallback
     commands: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
         "network_stack": (
             ("addresses", ("ip", "-details", "address", "show")),
@@ -507,6 +768,8 @@ def parse_probe_output(stdout: str) -> dict[str, str | None]:
 def normalise_probe_data(
     operation: str,
     files: dict[str, str | None],
+    *,
+    selector: str = "",
 ) -> dict[str, Any]:
     available = {key: value for key, value in files.items() if value is not None}
     missing = sorted(key for key, value in files.items() if value is None)
@@ -623,6 +886,8 @@ def normalise_probe_data(
                 if path.startswith("/sys/fs/cgroup/")
             },
         }
+    elif operation == "log_anomalies":
+        data = _normalise_log_anomalies(available, selector)
     else:
         data = {
             "sections": {
@@ -635,6 +900,130 @@ def normalise_probe_data(
     if missing:
         data["unavailable"] = missing
     return data
+
+
+def _parse_log_selector(selector: str) -> dict[str, Any]:
+    options: Any = {}
+    if str(selector).strip():
+        try:
+            options = json.loads(selector)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("log selector must be valid JSON") from exc
+    if not isinstance(options, dict):
+        raise TypeError("log selector must be a JSON object")
+    since_minutes = options.get("since_minutes", 360)
+    max_events = options.get("max_events", 50)
+    query = str(options.get("query", "")).strip()
+    if isinstance(since_minutes, bool) or not isinstance(since_minutes, int):
+        raise TypeError("since_minutes must be an integer")
+    if not 5 <= since_minutes <= 10_080:
+        raise ValueError("since_minutes must be between 5 and 10080")
+    if isinstance(max_events, bool) or not isinstance(max_events, int):
+        raise TypeError("max_events must be an integer")
+    if not 1 <= max_events <= 100:
+        raise ValueError("max_events must be between 1 and 100")
+    if len(query) > _LOG_SELECTOR_MAX_QUERY or any(
+        character in query for character in "\r\n\x00"
+    ):
+        raise ValueError("log query must be one bounded text fragment")
+    return {
+        "since_minutes": since_minutes,
+        "query": query,
+        "max_events": max_events,
+    }
+
+
+def _normalise_log_anomalies(
+    available: dict[str, str], selector: str
+) -> dict[str, Any]:
+    options = _parse_log_selector(selector)
+    query = str(options["query"]).casefold()
+    max_events = int(options["max_events"])
+    events: list[dict[str, Any]] = []
+    collection_warnings: list[str] = []
+    seen: set[str] = set()
+    scanned_lines = 0
+    collection_error = re.compile(
+        r"^(?:-- No entries --|No journal files were found|"
+        r"dmesg: read kernel buffer failed|journalctl: unrecognized option)",
+        re.IGNORECASE,
+    )
+
+    for path, content in available.items():
+        source = path.removeprefix("command:")
+        lines = str(content).splitlines()
+        if source.startswith("fallback_"):
+            lines.reverse()
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith("==> "):
+                continue
+            scanned_lines += 1
+            if collection_error.search(line):
+                if line not in collection_warnings:
+                    collection_warnings.append(line[:500])
+                continue
+            matched = next(
+                (
+                    (signal, severity, category)
+                    for signal, severity, category, pattern in _LOG_PATTERNS
+                    if pattern.search(line)
+                ),
+                None,
+            )
+            if matched is None:
+                if source != "journal_priority":
+                    continue
+                matched = ("journal_priority", "warning", "system")
+            signal, severity, category = matched
+            timestamp_match = _LOG_TIMESTAMP_RE.match(line)
+            timestamp = (
+                timestamp_match.group("timestamp") if timestamp_match else None
+            )
+            deduplication_key = line.casefold()
+            if deduplication_key in seen:
+                continue
+            seen.add(deduplication_key)
+            event = {
+                "timestamp": timestamp,
+                "severity": severity,
+                "category": category,
+                "signal": signal,
+                "source": source,
+                "message": line[:1000],
+            }
+            if query and query not in " ".join(
+                str(value) for value in event.values() if value is not None
+            ).casefold():
+                continue
+            events.append(event)
+
+    events.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+    severity_counts = Counter(str(item["severity"]) for item in events)
+    category_counts = Counter(str(item["category"]) for item in events)
+    signal_counts = Counter(str(item["signal"]) for item in events)
+    returned = events[:max_events]
+    journal_used = any(
+        key.startswith("command:journal_") for key in available
+    )
+    return {
+        "source_mode": "journalctl" if journal_used else "log_files_and_dmesg",
+        "journalctl_preferred": True,
+        "requested_window_minutes": options["since_minutes"],
+        "time_filter_exact": journal_used,
+        "query": options["query"] or None,
+        "scanned_lines": scanned_lines,
+        "matched_events": len(events),
+        "returned_events": len(returned),
+        "truncated": len(events) > len(returned),
+        "counts": {
+            "severity": dict(severity_counts),
+            "category": dict(category_counts),
+            "signal": dict(signal_counts),
+        },
+        "events": returned,
+        "collection_warnings": collection_warnings,
+    }
 
 
 def _words(value: str | None) -> list[str]:

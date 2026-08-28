@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -79,6 +80,43 @@ def test_linux_probes_are_fixed_read_only_and_validate_selectors():
         build_linux_probe("system", selector="/proc/1/environ")
     with pytest.raises(ValueError):
         build_linux_probe("shell")
+
+    logs = build_linux_probe(
+        "log_anomalies",
+        selector=json.dumps(
+            {"since_minutes": 360, "query": "sshd; reboot", "max_events": 50}
+        ),
+    )
+    assert "journalctl" in logs.command
+    assert "/var/log/syslog" in logs.command
+    assert "fallback_dmesg" in logs.command
+    assert "sshd; reboot" not in logs.command
+
+
+def test_log_anomalies_are_deduplicated_classified_and_locally_filtered():
+    selector = json.dumps(
+        {"since_minutes": 60, "query": "storage", "max_events": 10}
+    )
+    data = normalise_probe_data(
+        "log_anomalies",
+        {
+            "command:journal_priority": (
+                "2026-08-28T01:00:00+0000 node kernel: I/O error on sda\n"
+                "2026-08-28T00:59:00+0000 node systemd: Unit backup failed"
+            ),
+            "command:journal_kernel": (
+                "2026-08-28T01:00:00+0000 node kernel: I/O error on sda\n"
+                "2026-08-28T00:58:00+0000 node kernel: Attached SCSI disk"
+            ),
+        },
+        selector=selector,
+    )
+
+    assert data["source_mode"] == "journalctl"
+    assert data["matched_events"] == 1
+    assert data["counts"]["severity"] == {"critical": 1}
+    assert data["events"][0]["category"] == "storage"
+    assert data["events"][0]["signal"] == "storage_io_failure"
 
 
 def test_inventory_targets_are_restricted_to_linux_group(tmp_path):

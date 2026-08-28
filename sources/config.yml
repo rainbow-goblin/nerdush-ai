@@ -49,13 +49,13 @@ network_discovery:
   enabled: true
   fping_binary: fping
   timeout_ms: 2000
-  cache_ttl_seconds: 86400
+  cache_ttl_seconds: 1209600
   process_timeout_seconds: 300
   nmap_enabled: true
   nmap_binary: nmap
-  nmap_fast_cache_ttl_seconds: 21600
+  nmap_fast_cache_ttl_seconds: 1209600
   nmap_fast_top_ports: 1000
-  nmap_cache_ttl_seconds: 259200
+  nmap_cache_ttl_seconds: 1209600
   nmap_process_timeout_seconds: 1800
   nmap_scan_batch_size: 32
   nmap_reverse_dns: true
@@ -84,8 +84,8 @@ network_discovery:
 topology:
   enabled: true
   redis_prefix: nerdush:topology:v1
-  generation_ttl_seconds: 2592000
-  observation_ttl_seconds: 259200
+  generation_ttl_seconds: 1209600
+  observation_ttl_seconds: 1209600
   retained_generations: 3
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts
@@ -157,6 +157,10 @@ topology:
   discovery_lock_ttl_seconds: 7200
   discovery_heartbeat_ttl_seconds: 90
   discovery_log_path: /proc/1/fd/1
+  discovery_schedule_enabled: true
+  discovery_schedule_timezone: Asia/Jerusalem
+  discovery_schedule_hour: 2
+  discovery_schedule_minute: 0
   service_probes_enabled: true
   service_probe_concurrency: 32
   service_probe_timeout_seconds: 5
