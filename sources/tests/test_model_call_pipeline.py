@@ -11,7 +11,6 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from pydantic import PrivateAttr
-
 from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
 from nerdush.agent.model_pipeline import (
     ModelCallCandidate,
