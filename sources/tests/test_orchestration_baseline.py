@@ -100,6 +100,7 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     assert payload["models"]["fallback_count"] == 0
     assert payload["models"]["attempts"][0]["outcome"] == "success"
     assert payload["tools"]["total_calls"] == 0
+    assert payload["routing"] == {}
     assert payload["persistence"]["completed"] is True
     assert {
         "thread_lock_wait",

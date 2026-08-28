@@ -216,7 +216,18 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.50"
+    assert __version__ == "0.7.51"
+
+
+def test_shadow_routing_uses_a_configured_embedding_route(monkeypatch) -> None:
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+
+    settings = load_settings(_config_path())
+
+    assert settings.agent.shadow_routing.enabled is True
+    assert settings.agent.shadow_routing.path_map_version == "v1"
+    assert settings.agent.shadow_routing.embedding_route == "knowledge"
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:

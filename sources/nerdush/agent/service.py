@@ -43,7 +43,9 @@ from nerdush.observability import (
     record_model_attempt,
     record_node_outcome,
     record_prefix,
+    record_route_decision,
 )
+from nerdush.routing import PathMapRouter
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
@@ -238,6 +240,7 @@ class AgentService:
         tool_experience: ToolExperienceMemory | None = None,
         request_timings: RequestTimingRegistry | None = None,
         segment_manager: ConversationSegmentManager | None = None,
+        shadow_router: PathMapRouter | None = None,
         checkpointer=None,
     ) -> None:
         self.settings = settings
@@ -247,6 +250,7 @@ class AgentService:
         self._tools_by_name = {tool.name: tool for tool in tools}
         self.tool_experience = tool_experience
         self.segment_manager = segment_manager
+        self.shadow_router = shadow_router
         self.checkpointer = checkpointer
         self._active_tool_observations: dict[str, str] = {}
         self.request_timings = request_timings or RequestTimingRegistry()
@@ -260,6 +264,9 @@ class AgentService:
         builder = StateGraph(AgentState)
         builder.add_node(
             "load_context", self._observed_node("load_context", self._load_context)
+        )
+        builder.add_node(
+            "shadow_route", self._observed_node("shadow_route", self._shadow_route_node)
         )
         builder.add_node(
             "prefetch", self._observed_node("prefetch", self._prefetch_node)
@@ -277,7 +284,8 @@ class AgentService:
         )
         builder.add_node("persist", self._observed_node("persist", self._persist))
         builder.add_edge(START, "load_context")
-        builder.add_edge("load_context", "prefetch")
+        builder.add_edge("load_context", "shadow_route")
+        builder.add_edge("shadow_route", "prefetch")
         builder.add_edge("prefetch", "plan_response")
         builder.add_edge("plan_response", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
@@ -316,6 +324,23 @@ class AgentService:
     async def initialize(self) -> None:
         if self.checkpointer is not None:
             await self.checkpointer.asetup()
+
+    async def _shadow_route_node(self, state: AgentState) -> dict:
+        """Observe the proposed semantic route without changing execution."""
+
+        if self.shadow_router is None:
+            return {"shadow_route": {}}
+        decision = await self.shadow_router.route(
+            state["user_text"], list(state.get("messages", []))
+        )
+        observation = decision.as_dict()
+        record_route_decision(observation)
+        logger.info(
+            "SHADOW_ROUTE request_id=%s decision=%s",
+            state["request_id"],
+            json.dumps(observation, sort_keys=True),
+        )
+        return {"shadow_route": observation}
 
     def _agent(
         self,
@@ -425,6 +450,7 @@ class AgentService:
             "delegation_evidence_required": delegation_requires_live_evidence(
                 state["user_text"]
             ),
+            "shadow_route": {},
         }
 
     async def _prefetch_node(self, state: AgentState) -> dict:
@@ -1243,6 +1269,7 @@ class AgentService:
         # _respond_node already returned the canonical Human/AI transcript.
         # Request-local scratch and raw evidence use untracked channels.
         return {
+            "shadow_route": {},
             "response_plan": {},
             "prepared_messages": [],
             "dynamic_context": "",

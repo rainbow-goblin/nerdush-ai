@@ -33,6 +33,7 @@ class OrchestrationTrace:
     evidence_records: list[dict[str, object]] = field(default_factory=list)
     prefix_hash: str = ""
     prefix_message_count: int = 0
+    route_decision: dict[str, object] = field(default_factory=dict)
     final_response: dict[str, object] = field(default_factory=dict)
 
 
@@ -170,6 +171,14 @@ def record_prefix(*, prefix_hash: str, message_count: int) -> None:
     trace.prefix_message_count = max(0, int(message_count))
 
 
+def record_route_decision(decision: dict[str, object]) -> None:
+    """Record only the typed, content-free shadow-routing observation."""
+
+    trace = _trace.get()
+    if trace is not None:
+        trace.route_decision = dict(decision)
+
+
 def record_final_response(**fields: object) -> None:
     trace = _trace.get()
     if trace is not None:
@@ -257,6 +266,7 @@ def build_orchestration_baseline(
             "prefix_message_count": trace.prefix_message_count,
             "cached_prompt_tokens": tokens["cached_prompt_tokens"],
         },
+        "routing": dict(trace.route_decision),
         "timings_ms": timings_ms,
         "persistence": {
             "completed": "persist" in timings_ms,

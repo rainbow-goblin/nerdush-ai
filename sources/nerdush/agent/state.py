@@ -42,6 +42,7 @@ class RequestLocalState(TypedDict):
     retrieval_context: Annotated[str, UntrackedValue(str)]
     requested_delegation_level: Annotated[str, UntrackedValue(str)]
     delegation_evidence_required: Annotated[bool, UntrackedValue(bool)]
+    shadow_route: Annotated[dict, UntrackedValue(dict)]
     response_plan: Annotated[dict, UntrackedValue(dict)]
     prepared_messages: Annotated[list, UntrackedValue(list)]
     dynamic_context: Annotated[str, UntrackedValue(str)]
@@ -51,4 +52,3 @@ class RequestLocalState(TypedDict):
 
 class AgentState(DurableConversationState, RequestLocalState):
     """Durable conversation plus request-local orchestration state."""
-
