@@ -1164,17 +1164,20 @@ def build_agent_tools(
             host: str,
             since_minutes: int = 360,
             query: str = "",
+            regex: str = "",
             max_events: int = 50,
             force_refresh: bool = False,
         ) -> str:
-            """Search one exact Linux host for critical, error, failure and anomalous system log events through direct read-only OpenSSH. Use this for incident investigation, unexplained host/service degradation, kernel or OOM events, disk/RAID/filesystem faults, NIC/network failures, authentication/security anomalies, crashes, resource exhaustion, time/DNS problems, container issues, or requests to inspect recent logs. The fixed remote probe prefers journalctl and scans priority warning..emerg plus kernel and general journal messages; when journald is unavailable it falls back to fixed standard files (/var/log/syslog, messages, kern.log, auth.log, daemon.log) and dmesg. since_minutes is bounded to 5..10080. query is an optional local case-insensitive filter for a service, process, device, interface, IP/MAC, category, signal or text; it is never inserted into the SSH command. Results are deduplicated, classified by severity/category/signal, counted and bounded by max_events 1..100. This tool returns live cached evidence, not all historical logs; use force_refresh only when cache age is unacceptable, and note that host cooldown still applies."""
+            """Search one exact Linux host for critical, error, failure and anomalous system log events through direct read-only OpenSSH. Use this for incident investigation, unexplained host/service degradation, kernel or OOM events, disk/RAID/filesystem faults, NIC/network failures, authentication/security anomalies, crashes, resource exhaustion, time/DNS problems, container issues, or requests to inspect recent logs. The fixed remote probe prefers journalctl and scans priority warning..emerg plus kernel and general journal messages; when journald is unavailable it falls back to fixed standard files (/var/log/syslog, messages, kern.log, auth.log, daemon.log) and dmesg. The built-in broad anomaly classifier always runs. For technology-, incident- or symptom-specific requests, populate regex with ONE broad case-insensitive expression containing all plausible alternatives, synonyms and component-specific signals, for example '(?:ceph.*(?:slow ops|osd.*down)|mon.*quorum|bluefs.*error)'; do not make repeated calls with one narrow regex at a time. The regex is applied locally to the already collected bounded log bundle, never inserted into SSH or remote grep, and has strict length/runtime limits. query is an optional plain-text post-filter for a service, process, device, interface, IP/MAC, category, signal or text. since_minutes is bounded to 5..10080 and max_events to 1..100. Results combine and deduplicate baseline and custom-regex matches and report regex_used, regex_matched_lines, regex_error, scan counts and truncation. This tool returns live cached evidence, not all historical logs; use force_refresh only when cache age is unacceptable, and note that host cooldown still applies."""
             bounded_since = max(5, min(int(since_minutes), 10_080))
             bounded_events = max(1, min(int(max_events), 100))
             bounded_query = re.sub(r"[\r\n\x00]+", " ", str(query)).strip()[:160]
+            bounded_regex = re.sub(r"[\r\n\x00]+", " ", str(regex)).strip()[:2048]
             selector = json.dumps(
                 {
                     "since_minutes": bounded_since,
                     "query": bounded_query,
+                    "regex": bounded_regex,
                     "max_events": bounded_events,
                 },
                 sort_keys=True,
@@ -1183,6 +1186,7 @@ def build_agent_tools(
                 "host": host,
                 "since_minutes": bounded_since,
                 "query": bounded_query,
+                "regex": bounded_regex,
                 "max_events": bounded_events,
             }
             return await _execute_tool(

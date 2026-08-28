@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import regex as timeout_regex
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import (
     LinuxTarget,
@@ -52,6 +53,9 @@ _FILE_MARKER_RE = re.compile(r"^@@NERDUSH_FILE:(/.+)@@$")
 _COMMAND_MARKER_RE = re.compile(r"^@@NERDUSH_COMMAND:([a-z0-9_-]+)@@$")
 _UNAVAILABLE = "@@NERDUSH_UNAVAILABLE@@"
 _LOG_SELECTOR_MAX_QUERY = 160
+_LOG_SELECTOR_MAX_REGEX = 2048
+_LOG_REGEX_LINE_TIMEOUT_SECONDS = 0.01
+_LOG_REGEX_TOTAL_TIMEOUT_SECONDS = 0.25
 _LOG_TIMESTAMP_RE = re.compile(
     r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+)\s+"
 )
@@ -914,6 +918,7 @@ def _parse_log_selector(selector: str) -> dict[str, Any]:
     since_minutes = options.get("since_minutes", 360)
     max_events = options.get("max_events", 50)
     query = str(options.get("query", "")).strip()
+    custom_regex = str(options.get("regex", "")).strip()
     if isinstance(since_minutes, bool) or not isinstance(since_minutes, int):
         raise TypeError("since_minutes must be an integer")
     if not 5 <= since_minutes <= 10_080:
@@ -926,9 +931,14 @@ def _parse_log_selector(selector: str) -> dict[str, Any]:
         character in query for character in "\r\n\x00"
     ):
         raise ValueError("log query must be one bounded text fragment")
+    if len(custom_regex) > _LOG_SELECTOR_MAX_REGEX or any(
+        character in custom_regex for character in "\r\n\x00"
+    ):
+        raise ValueError("log regex must be one bounded expression")
     return {
         "since_minutes": since_minutes,
         "query": query,
+        "regex": custom_regex,
         "max_events": max_events,
     }
 
@@ -938,11 +948,24 @@ def _normalise_log_anomalies(
 ) -> dict[str, Any]:
     options = _parse_log_selector(selector)
     query = str(options["query"]).casefold()
+    custom_regex_text = str(options["regex"])
     max_events = int(options["max_events"])
     events: list[dict[str, Any]] = []
     collection_warnings: list[str] = []
     seen: set[str] = set()
     scanned_lines = 0
+    regex_matched_lines = 0
+    regex_error: str | None = None
+    custom_pattern: timeout_regex.Pattern | None = None
+    regex_started = time.perf_counter()
+    if custom_regex_text:
+        try:
+            custom_pattern = timeout_regex.compile(
+                custom_regex_text,
+                timeout_regex.IGNORECASE,
+            )
+        except timeout_regex.error as exc:
+            regex_error = f"invalid_regex: {str(exc)[:300]}"
     collection_error = re.compile(
         r"^(?:-- No entries --|No journal files were found|"
         r"dmesg: read kernel buffer failed|journalctl: unrecognized option)",
@@ -963,6 +986,25 @@ def _normalise_log_anomalies(
                 if line not in collection_warnings:
                     collection_warnings.append(line[:500])
                 continue
+            custom_matched = False
+            if custom_pattern is not None:
+                if (
+                    time.perf_counter() - regex_started
+                    > _LOG_REGEX_TOTAL_TIMEOUT_SECONDS
+                ):
+                    regex_error = "regex_total_timeout"
+                    custom_pattern = None
+                else:
+                    try:
+                        custom_matched = bool(
+                            custom_pattern.search(
+                                line,
+                                timeout=_LOG_REGEX_LINE_TIMEOUT_SECONDS,
+                            )
+                        )
+                    except TimeoutError:
+                        regex_error = "regex_line_timeout"
+                        custom_pattern = None
             matched = next(
                 (
                     (signal, severity, category)
@@ -972,9 +1014,12 @@ def _normalise_log_anomalies(
                 None,
             )
             if matched is None:
-                if source != "journal_priority":
+                if custom_matched:
+                    matched = ("llm_regex_match", "warning", "custom")
+                elif source != "journal_priority":
                     continue
-                matched = ("journal_priority", "warning", "system")
+                else:
+                    matched = ("journal_priority", "warning", "system")
             signal, severity, category = matched
             timestamp_match = _LOG_TIMESTAMP_RE.match(line)
             timestamp = (
@@ -984,6 +1029,8 @@ def _normalise_log_anomalies(
             if deduplication_key in seen:
                 continue
             seen.add(deduplication_key)
+            if custom_matched:
+                regex_matched_lines += 1
             event = {
                 "timestamp": timestamp,
                 "severity": severity,
@@ -1012,6 +1059,15 @@ def _normalise_log_anomalies(
         "requested_window_minutes": options["since_minutes"],
         "time_filter_exact": journal_used,
         "query": options["query"] or None,
+        "regex_used": custom_regex_text or None,
+        "regex_evaluated_locally": bool(custom_regex_text),
+        "regex_matched_lines": regex_matched_lines,
+        "regex_error": regex_error,
+        "regex_limits": {
+            "max_pattern_chars": _LOG_SELECTOR_MAX_REGEX,
+            "line_timeout_ms": round(_LOG_REGEX_LINE_TIMEOUT_SECONDS * 1000),
+            "total_timeout_ms": round(_LOG_REGEX_TOTAL_TIMEOUT_SECONDS * 1000),
+        },
         "scanned_lines": scanned_lines,
         "matched_events": len(events),
         "returned_events": len(returned),

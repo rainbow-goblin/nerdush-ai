@@ -1,6 +1,7 @@
 python-telegram-bot[ext]
 PyYAML
 redis[hiredis]
+regex>=2024.0,<2027
 google-genai
 pydantic
 langchain

@@ -84,13 +84,19 @@ def test_linux_probes_are_fixed_read_only_and_validate_selectors():
     logs = build_linux_probe(
         "log_anomalies",
         selector=json.dumps(
-            {"since_minutes": 360, "query": "sshd; reboot", "max_events": 50}
+            {
+                "since_minutes": 360,
+                "query": "sshd; reboot",
+                "regex": r"ceph.*(?:slow ops|osd.*down); touch /tmp/pwned",
+                "max_events": 50,
+            }
         ),
     )
     assert "journalctl" in logs.command
     assert "/var/log/syslog" in logs.command
     assert "fallback_dmesg" in logs.command
     assert "sshd; reboot" not in logs.command
+    assert "touch /tmp/pwned" not in logs.command
 
 
 def test_log_anomalies_are_deduplicated_classified_and_locally_filtered():
@@ -117,6 +123,73 @@ def test_log_anomalies_are_deduplicated_classified_and_locally_filtered():
     assert data["counts"]["severity"] == {"critical": 1}
     assert data["events"][0]["category"] == "storage"
     assert data["events"][0]["signal"] == "storage_io_failure"
+
+
+def test_llm_regex_adds_local_matches_without_replacing_baseline_classifier():
+    selector = json.dumps(
+        {
+            "since_minutes": 60,
+            "query": "",
+            "regex": r"ceph.*(?:slow ops|osd.*down|mon.*quorum|bluefs.*error)",
+            "max_events": 10,
+        }
+    )
+    data = normalise_probe_data(
+        "log_anomalies",
+        {
+            "command:journal_all": (
+                "2026-08-28T01:00:00+0000 node ceph: 12 slow ops, "
+                "oldest one blocked for 45 sec\n"
+                "2026-08-28T00:59:00+0000 node kernel: OOM-kill process 123"
+            )
+        },
+        selector=selector,
+    )
+
+    assert data["regex_used"].startswith("ceph")
+    assert data["regex_matched_lines"] == 1
+    assert data["regex_error"] is None
+    assert {item["signal"] for item in data["events"]} == {
+        "llm_regex_match",
+        "out_of_memory",
+    }
+
+
+def test_invalid_llm_regex_does_not_disable_baseline_detection():
+    selector = json.dumps(
+        {
+            "since_minutes": 60,
+            "query": "",
+            "regex": "([unterminated",
+            "max_events": 10,
+        }
+    )
+    data = normalise_probe_data(
+        "log_anomalies",
+        {"command:journal_kernel": "kernel: Out of memory: Killed process 42"},
+        selector=selector,
+    )
+
+    assert data["regex_error"].startswith("invalid_regex:")
+    assert data["events"][0]["signal"] == "out_of_memory"
+
+
+def test_pathological_llm_regex_is_stopped_by_runtime_limit():
+    selector = json.dumps(
+        {
+            "since_minutes": 60,
+            "query": "",
+            "regex": "(a+)+$",
+            "max_events": 10,
+        }
+    )
+    data = normalise_probe_data(
+        "log_anomalies",
+        {"command:journal_all": "service: " + ("a" * 10_000) + "!"},
+        selector=selector,
+    )
+
+    assert data["regex_error"] in {"regex_line_timeout", "regex_total_timeout"}
 
 
 def test_inventory_targets_are_restricted_to_linux_group(tmp_path):
