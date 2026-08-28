@@ -12,8 +12,8 @@ from .request_timing import RequestTiming
 
 logger = logging.getLogger("nerdush.orchestration")
 
-BASELINE_SCHEMA_VERSION = 2
-ORCHESTRATION_PROFILE = "decomposed_linear_v1"
+BASELINE_SCHEMA_VERSION = 3
+ORCHESTRATION_PROFILE = "state_evidence_contract_v1"
 
 
 @dataclass(slots=True)
@@ -29,6 +29,7 @@ class OrchestrationTrace:
     tool_reference_returns: int = 0
     evidence_tools: dict[str, str] = field(default_factory=dict)
     visible_evidence_ids: set[str] = field(default_factory=set)
+    evidence_records: list[dict[str, object]] = field(default_factory=list)
     prefix_hash: str = ""
     prefix_message_count: int = 0
     final_response: dict[str, object] = field(default_factory=dict)
@@ -120,6 +121,32 @@ def record_evidence(*, evidence_id: str, tool: str, visible: bool) -> None:
         trace.visible_evidence_ids.add(evidence_id)
 
 
+def record_evidence_manifest(records: list[dict[str, object]]) -> None:
+    """Record bounded provenance/freshness metadata without targets or payloads."""
+
+    trace = _trace.get()
+    if trace is None:
+        return
+    trace.evidence_records = [
+        {
+            key: record.get(key)
+            for key in (
+                "evidence_id",
+                "evidence_ref",
+                "source",
+                "tool",
+                "collected_at",
+                "fresh_until",
+                "status",
+                "payload_hash",
+                "origin",
+                "visibility",
+            )
+        }
+        for record in records[:64]
+    ]
+
+
 def record_prefix(*, prefix_hash: str, message_count: int) -> None:
     trace = _trace.get()
     if trace is None:
@@ -197,6 +224,7 @@ def build_orchestration_baseline(
             "ids": sorted(trace.evidence_tools),
             "visible_ids": sorted(trace.visible_evidence_ids),
             "tools": dict(sorted(trace.evidence_tools.items())),
+            "records": [dict(item) for item in trace.evidence_records],
         },
         "tokens": tokens,
         "cache": {
