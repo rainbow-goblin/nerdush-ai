@@ -167,8 +167,8 @@ def test_nmap_per_host_stages_reuse_cache_and_force_refresh_bypasses_it() -> Non
     assert service._run_nmap.await_count == 6
     fast_key = "nerdush:network-discovery:nmap:v3:servers:fast:192.0.2.2"
     deep_key = "nerdush:network-discovery:nmap:v3:servers:deep:192.0.2.2"
-    assert redis.ttls[fast_key] == 21600
-    assert redis.ttls[deep_key] == 259200
+    assert redis.ttls[fast_key] == 1_209_600
+    assert redis.ttls[deep_key] == 1_209_600
     assert json.loads(redis.values[fast_key])["row"]["ip"] == "192.0.2.2"
     assert json.loads(redis.values[deep_key])["row"]["ip"] == "192.0.2.2"
 
@@ -364,7 +364,7 @@ def test_failed_host_batch_is_reported_and_later_batches_continue() -> None:
     second = service._nmap_host_cache_key("servers", "fast", "192.0.2.3")
     third = service._nmap_host_cache_key("servers", "fast", "192.0.2.4")
     assert first in redis.values
-    assert redis.ttls[first] == 21600
+    assert redis.ttls[first] == 1_209_600
     assert second not in redis.values
     assert third in redis.values
     assert set(results) == {"192.0.2.2", "192.0.2.4"}
@@ -401,7 +401,7 @@ def test_udp_batch_failure_preserves_deep_tcp_records() -> None:
     assert "192.0.2.2" in results
     assert redis.ttls[
         service._nmap_host_cache_key("servers", "deep", "192.0.2.2")
-    ] == 259200
+    ] == 1_209_600
     assert errors[0]["protocol"] == "udp"
     assert errors[0]["message"] == "udp timeout"
 

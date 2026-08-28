@@ -4,7 +4,7 @@ import time
 from unittest.mock import patch
 
 from nerdush.config import TopologySettings
-from nerdush.discovery.linux_openssh import LinuxTarget, SSHCommandResult
+from nerdush.discovery.linux_openssh import LinuxTarget
 from nerdush.discovery.pfsense_config import (
     PfSenseConfigService,
     parse_pfsense_config,
@@ -120,8 +120,8 @@ def test_service_reuses_digest_normalized_snapshot():
                 return_value=target,
             ),
             patch(
-                "nerdush.discovery.pfsense_config.execute_ssh_command",
-                return_value=SSHCommandResult(0, CONFIG.decode(), ""),
+                "nerdush.discovery.pfsense_config._read_config_via_scp",
+                return_value=CONFIG,
             ) as execute,
         ):
             first = await service.refresh("pf01", discovery=True)

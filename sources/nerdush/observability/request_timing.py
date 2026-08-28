@@ -41,14 +41,15 @@ class RequestTimingRegistry:
             if item is not None:
                 item.add(phase, seconds)
 
-    def finish(self, request_id: str, *, success: bool) -> None:
+    def finish(self, request_id: str, *, success: bool) -> RequestTiming | None:
         with self._lock:
             item = self._active.pop(request_id, None)
             if item is None:
-                return
+                return None
             item.total_seconds = max(0.0, time.perf_counter() - item.started_monotonic)
             item.success = success
             self._completed.append(item)
+            return item
 
     def recent(self, limit: int = 10) -> tuple[RequestTiming, ...]:
         if limit < 1:

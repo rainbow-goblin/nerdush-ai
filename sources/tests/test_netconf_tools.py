@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 import pytest
+
 from nerdush.config import TopologySettings
 from nerdush.discovery.netconf_openssh import NetconfTarget
 from nerdush.discovery.netconf_tools import (
@@ -242,3 +243,4 @@ def test_singleflight_coalesces_concurrent_identical_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
+

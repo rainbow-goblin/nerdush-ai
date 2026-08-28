@@ -4,6 +4,7 @@ import time
 from unittest.mock import patch
 
 import pytest
+
 from nerdush.config import (
     NetworkDiscoveryNetworkSettings,
     NetworkDiscoverySettings,
@@ -95,3 +96,4 @@ def test_probe_result_is_cached_and_rate_limited() -> None:
         json.dumps(first)
 
     asyncio.run(run())
+

@@ -5,6 +5,7 @@ import time
 from unittest.mock import patch
 
 import pytest
+
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import SSHCommandResult
 from nerdush.discovery.linux_proc_tools import (
@@ -323,3 +324,4 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
+

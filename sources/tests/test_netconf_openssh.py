@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+
 from nerdush.discovery.netconf_openssh import (
     NetconfRpcError,
     NetconfTarget,
@@ -143,3 +144,4 @@ def test_xml_reply_data_preserves_rpc_error_diagnostics():
         "message": "syntax error",
         "info": {"bad-element": "get-system-storage"},
     }
+

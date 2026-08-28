@@ -96,11 +96,11 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     )
     assert (
         settings.agent.conversation_segments.session_passport.summary_max_tokens
-        == 6144
+        == 16_384
     )
     assert (
         settings.agent.conversation_segments.session_passport.summary_retry_max_tokens
-        == 12_288
+        == 32_768
     )
     assert settings.agent.conversation_segments.hnsw_m == 16
     assert settings.agent.conversation_segments.hnsw_ef_runtime == 50
@@ -202,7 +202,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.44"
+    assert __version__ == "0.7.45"
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:

@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any
+
+from nerdush.observability.orchestration import (
+    record_evidence,
+)
+from nerdush.observability.orchestration import (
+    record_tool_call as record_orchestration_tool_call,
+)
 
 
 @dataclass(slots=True)
@@ -194,6 +202,11 @@ def remember_entry(
     )
     state.next_evidence_number += 1
     state.entries[key] = entry
+    record_evidence(
+        evidence_id=entry.evidence_id,
+        tool=entry.name,
+        visible=entry.visible_to_model,
+    )
     return entry
 
 
@@ -201,6 +214,7 @@ def mark_visible(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
     entry = lookup_entry(name, arguments)
     if entry is not None:
         entry.visible_to_model = True
+        record_evidence(evidence_id=entry.evidence_id, tool=entry.name, visible=True)
     return entry
 
 
@@ -231,6 +245,12 @@ def record_call(
             baseline_result_chars=baseline_result_chars,
             duration_ms=duration_ms,
         )
+    )
+    record_orchestration_tool_call(
+        name=name,
+        key=tool_cache_key(name, arguments),
+        cache_hit=cache_hit,
+        returned_reference=returned_reference,
     )
 
 
