@@ -748,6 +748,81 @@ def build_agent_tools(
             )
 
         @tool
+        async def query_hardware_inventory(
+            paths: str,
+            hosts: str = "",
+            offset: int = 0,
+            limit: int = 50,
+        ) -> str:
+            """Select identical hardware facts across multiple hosts or the entire infrastructure. Use this for comparative/list questions when the desired fields are known, such as every server model, CPU count, RAM size, disk model/serial, or NIC attributes. paths is a comma-separated list of Ansible fact paths and supports * wildcards, for example: ansible_product_*, ansible_processor_*, ansible_devices.*.model, ansible_devices.*.serial. hosts is an optional comma-separated list of exact host names; leave it empty for all inventoried hosts. Results are paginated with offset/limit; follow next_offset until null when the user requests all infrastructure. Do not use this to locate an unknown value such as an arbitrary MAC—use search_infrastructure_inventory instead."""
+            bounded_offset = max(0, int(offset))
+            bounded_limit = max(1, min(int(limit), 500))
+            arguments = {
+                "paths": paths,
+                "hosts": hosts,
+                "offset": bounded_offset,
+                "limit": bounded_limit,
+            }
+            return await _execute_tool(
+                "query_hardware_inventory",
+                arguments,
+                lambda: topology_repository.query_hardware_inventory(**arguments),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def search_infrastructure_inventory(
+            query: str,
+            host: str = "",
+            include_hardware: bool = True,
+            include_topology: bool = True,
+            limit: int = 100,
+        ) -> str:
+            """Find an unknown value or identifier anywhere in retained hardware facts and canonical topology. Use this for MAC addresses, IP addresses, serial numbers, WWN, disk models, NIC names, PCI identifiers, host aliases, interface descriptions, or any text when the fact path is not known. MAC matching ignores common separators. host optionally restricts the search to one exact host and its topology interfaces. Returned matches include source, asset/host, exact path and scalar value. Increase limit only when necessary; if truncated=true, narrow the query or host. For known fields across many hosts use query_hardware_inventory instead."""
+            bounded_limit = max(1, min(int(limit), 500))
+            arguments = {
+                "query": query,
+                "host": host,
+                "include_hardware": include_hardware,
+                "include_topology": include_topology,
+                "limit": bounded_limit,
+            }
+            return await _execute_tool(
+                "search_infrastructure_inventory",
+                arguments,
+                lambda: topology_repository.search_infrastructure_inventory(
+                    **arguments
+                ),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
+        async def get_network_inventory(
+            hosts: str = "",
+            include_dependencies: bool = True,
+            offset: int = 0,
+            limit: int = 50,
+        ) -> str:
+            """Return stored network facts—every discovered NIC/interface fact, MAC, IP addressing, default routes, DNS/domain data—and canonical topology relationships for selected hosts or the whole infrastructure. Use this for requests such as 'show every NIC on host X', 'all network information for these hosts', or 'network inventory across the infrastructure with dependencies'. hosts is an optional comma-separated list of exact names; empty means every canonical topology host, including network/pfSense/unsupported hosts without an Ansible hardware snapshot. Each result states hardware_inventory_available. include_dependencies adds LLDP connected_to, Check_MK reachability_parent and explicit causal relations, each labelled causal true/false. Results are paginated with offset/limit; follow next_offset until null for complete infrastructure-wide requests. Use search_infrastructure_inventory when locating one MAC/IP/identifier rather than enumerating network state."""
+            bounded_offset = max(0, int(offset))
+            bounded_limit = max(1, min(int(limit), 500))
+            arguments = {
+                "hosts": hosts,
+                "include_dependencies": include_dependencies,
+                "offset": bounded_offset,
+                "limit": bounded_limit,
+            }
+            return await _execute_tool(
+                "get_network_inventory",
+                arguments,
+                lambda: topology_repository.get_network_inventory(**arguments),
+                tool_logging,
+                tool_result_encoding,
+            )
+
+        @tool
         async def get_host_details(
             host: str,
             section: Literal[
@@ -1198,6 +1273,9 @@ def build_agent_tools(
                 get_host_details,
                 list_hardware_inventory,
                 get_hardware_inventory,
+                query_hardware_inventory,
+                search_infrastructure_inventory,
+                get_network_inventory,
             ]
         )
     if juniper_netconf is not None:

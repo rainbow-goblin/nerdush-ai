@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from fnmatch import fnmatchcase
 from typing import Any
 
 HARDWARE_SCHEMA_VERSION = 1
@@ -220,3 +221,73 @@ def select_hardware_section(
         or (selected == "network" and key in interface_keys)
     }
     return base
+
+
+def select_fact_paths(
+    facts: Mapping[str, Any], patterns: list[str]
+) -> dict[str, Any]:
+    """Select arbitrary fact paths with shell-style wildcards."""
+
+    selected: dict[str, Any] = {}
+
+    def walk(value: Any, path: str) -> None:
+        if path and any(fnmatchcase(path, pattern) for pattern in patterns):
+            selected[path] = value
+            return
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                walk(item, f"{path}.{key}" if path else str(key))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, f"{path}.{index}" if path else str(index))
+
+    walk(facts, "")
+    return selected
+
+
+def search_inventory_value(
+    value: Any,
+    query: str,
+    *,
+    path: str = "",
+    limit: int = 100,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Search keys and scalar values recursively without returning whole payloads."""
+
+    needle = str(query).strip().lower()
+    compact_needle = re.sub(r"[^0-9a-f]", "", needle)
+    mac_search = len(compact_needle) == 12
+    matches: list[dict[str, Any]] = []
+    truncated = False
+
+    def matched(selected_path: str, item: Any) -> bool:
+        haystack = f"{selected_path} {item}".lower()
+        if needle in haystack:
+            return True
+        if mac_search:
+            compact_haystack = re.sub(r"[^0-9a-f]", "", haystack)
+            return compact_needle in compact_haystack
+        return False
+
+    def walk(item: Any, selected_path: str) -> None:
+        nonlocal truncated
+        if len(matches) >= limit:
+            truncated = True
+            return
+        if isinstance(item, Mapping):
+            for key, nested in item.items():
+                child = f"{selected_path}.{key}" if selected_path else str(key)
+                walk(nested, child)
+                if truncated:
+                    return
+        elif isinstance(item, list):
+            for index, nested in enumerate(item):
+                child = f"{selected_path}.{index}" if selected_path else str(index)
+                walk(nested, child)
+                if truncated:
+                    return
+        elif matched(selected_path, item):
+            matches.append({"path": selected_path, "value": item})
+
+    walk(value, path)
+    return matches, truncated

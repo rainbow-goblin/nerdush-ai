@@ -7,7 +7,11 @@ from typing import Any
 
 from nerdush.config import TopologySettings
 
-from .hardware import select_hardware_section
+from .hardware import (
+    search_inventory_value,
+    select_fact_paths,
+    select_hardware_section,
+)
 from .projection import compact_diff, compact_graph, compact_node
 
 
@@ -324,6 +328,314 @@ class TopologyRepository:
                 "value": facts[selected_fact],
             }
         return select_hardware_section(document, section)
+
+    async def _hardware_index(self) -> list[dict[str, Any]]:
+        raw = await self.redis.get(self._key("hardware", "current", "index"))
+        value = json.loads(raw) if raw else []
+        return [dict(item) for item in value if isinstance(item, Mapping)]
+
+    async def _hardware_document(self, node_id: str) -> dict[str, Any] | None:
+        raw = await self.redis.get(
+            self._key("hardware", "current", str(node_id))
+        )
+        return json.loads(raw) if raw else None
+
+    async def _select_hardware_entries(self, hosts: str) -> dict[str, Any]:
+        index = await self._hardware_index()
+        if not str(hosts).strip():
+            return {"entries": index, "errors": []}
+        by_id = {str(item.get("id")): item for item in index}
+        entries: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        for selector in dict.fromkeys(
+            item.strip() for item in str(hosts).split(",") if item.strip()
+        ):
+            node = await self.resolve_asset(selector)
+            node_id = str(node.get("id")) if node else ""
+            if not node_id or node_id not in by_id:
+                errors.append(
+                    {
+                        "host": selector,
+                        "error": "hardware_inventory_unavailable_or_ambiguous",
+                    }
+                )
+                continue
+            entries.append(by_id[node_id])
+        return {"entries": entries, "errors": errors}
+
+    async def query_hardware_inventory(
+        self,
+        *,
+        paths: str,
+        hosts: str = "",
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Select the same arbitrary fact paths across selected or all hosts."""
+
+        patterns = [item.strip() for item in str(paths).split(",") if item.strip()]
+        if not patterns:
+            return {
+                "error": "hardware_fact_paths_required",
+                "examples": [
+                    "ansible_product_*",
+                    "ansible_devices.*.model",
+                    "ansible_devices.*.serial",
+                    "ansible_processor_*",
+                ],
+            }
+        selected = await self._select_hardware_entries(hosts)
+        entries = selected["entries"]
+        bounded_offset = max(0, int(offset))
+        bounded_limit = max(1, min(int(limit), 500))
+        page = entries[bounded_offset : bounded_offset + bounded_limit]
+        rows: list[dict[str, Any]] = []
+        for entry in page:
+            document = await self._hardware_document(str(entry.get("id")))
+            if not document:
+                continue
+            facts = document.get("facts", {})
+            rows.append(
+                {
+                    "host": document.get("host"),
+                    "source": document.get("source"),
+                    "observed_at": document.get("observed_at"),
+                    "values": select_fact_paths(
+                        facts if isinstance(facts, Mapping) else {}, patterns
+                    ),
+                }
+            )
+        next_offset = bounded_offset + len(page)
+        return {
+            "paths": patterns,
+            "available_hosts": len(entries),
+            "offset": bounded_offset,
+            "count": len(rows),
+            "next_offset": next_offset if next_offset < len(entries) else None,
+            "results": rows,
+            "selection_errors": selected["errors"],
+        }
+
+    async def search_infrastructure_inventory(
+        self,
+        query: str,
+        *,
+        host: str = "",
+        include_hardware: bool = True,
+        include_topology: bool = True,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Search arbitrary keys and scalar values in hardware and topology."""
+
+        needle = str(query).strip()
+        if not needle:
+            return {"error": "infrastructure_search_query_required"}
+        bounded_limit = max(1, min(int(limit), 500))
+        results: list[dict[str, Any]] = []
+        truncated = False
+        selected = (
+            await self._select_hardware_entries(host)
+            if include_hardware
+            else {"entries": [], "errors": []}
+        )
+        topology_ids: set[str] = set()
+        topology_selection_errors: list[dict[str, str]] = []
+        if include_topology and host:
+            topology_host = await self.resolve_asset(host)
+            if topology_host and topology_host.get("type") == "host":
+                topology_ids.add(str(topology_host.get("id")))
+            else:
+                topology_selection_errors.append(
+                    {"host": host, "error": "host_not_found_or_ambiguous"}
+                )
+        if include_hardware:
+            for entry in selected["entries"]:
+                remaining = bounded_limit - len(results)
+                if remaining <= 0:
+                    truncated = True
+                    break
+                document = await self._hardware_document(str(entry.get("id")))
+                if not document:
+                    continue
+                matches, cut = search_inventory_value(
+                    document.get("facts", {}), needle, limit=remaining
+                )
+                for match in matches:
+                    results.append(
+                        {
+                            "source": "hardware_inventory",
+                            "host": document.get("host"),
+                            "observed_at": document.get("observed_at"),
+                            **match,
+                        }
+                    )
+                truncated = truncated or cut
+        if include_topology and len(results) < bounded_limit:
+            graph = await self.get_graph()
+            if graph:
+                nodes = list(graph.get("nodes", []))
+                if host:
+                    owners = {
+                        str(edge.get("from")): str(edge.get("to"))
+                        for edge in graph.get("edges", [])
+                        if edge.get("relation") == "part_of"
+                    }
+                    nodes = [
+                        node
+                        for node in nodes
+                        if str(node.get("id")) in topology_ids
+                        or owners.get(str(node.get("id"))) in topology_ids
+                    ]
+                for node in nodes:
+                    remaining = bounded_limit - len(results)
+                    if remaining <= 0:
+                        truncated = True
+                        break
+                    matches, cut = search_inventory_value(
+                        node, needle, limit=remaining
+                    )
+                    for match in matches:
+                        results.append(
+                            {
+                                "source": "canonical_topology",
+                                "asset": {
+                                    "id": node.get("id"),
+                                    "type": node.get("type"),
+                                    "name": node.get("name"),
+                                },
+                                **match,
+                            }
+                        )
+                    truncated = truncated or cut
+        return {
+            "query": needle,
+            "host": host or None,
+            "count": len(results),
+            "limit": bounded_limit,
+            "truncated": truncated,
+            "results": results,
+            "selection_errors": selected["errors"] + topology_selection_errors,
+        }
+
+    async def get_network_inventory(
+        self,
+        *,
+        hosts: str = "",
+        include_dependencies: bool = True,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Return stored network facts plus canonical relationships."""
+
+        graph = await self.get_graph()
+        if not graph:
+            return {"error": "topology_unavailable"}
+        all_nodes = list(graph.get("nodes", []))
+        host_nodes = [node for node in all_nodes if node.get("type") == "host"]
+        selection_errors: list[dict[str, str]] = []
+        if str(hosts).strip():
+            selected_nodes: list[dict[str, Any]] = []
+            for selector in dict.fromkeys(
+                item.strip() for item in str(hosts).split(",") if item.strip()
+            ):
+                node = await self.resolve_asset(selector)
+                if not node or node.get("type") != "host":
+                    selection_errors.append(
+                        {"host": selector, "error": "host_not_found_or_ambiguous"}
+                    )
+                else:
+                    selected_nodes.append(node)
+            host_nodes = selected_nodes
+        bounded_offset = max(0, int(offset))
+        bounded_limit = max(1, min(int(limit), 500))
+        page = host_nodes[bounded_offset : bounded_offset + bounded_limit]
+        node_ids = {str(item.get("id")) for item in page}
+        nodes = {str(node.get("id")): node for node in all_nodes}
+        owners = {
+            str(edge.get("from")): str(edge.get("to"))
+            for edge in graph.get("edges", [])
+            if edge.get("relation") == "part_of"
+        }
+        interfaces_by_owner: dict[str, list[dict[str, Any]]] = {}
+        for interface_id, owner_id in owners.items():
+            interface = nodes.get(interface_id)
+            if interface and interface.get("type") == "interface":
+                interfaces_by_owner.setdefault(owner_id, []).append(interface)
+        results: list[dict[str, Any]] = []
+        for node in page:
+            node_id = str(node.get("id"))
+            document = await self._hardware_document(node_id)
+            network = (
+                select_hardware_section(document, "network")
+                if document
+                else {"facts": {}}
+            )
+            attributes = node.get("attributes", {})
+            results.append(
+                {
+                    "host": {
+                        "id": node_id,
+                        "name": node.get("name"),
+                        "aliases": node.get("aliases", []),
+                        "address": (
+                            attributes.get("address")
+                            if isinstance(attributes, Mapping)
+                            else None
+                        ),
+                    },
+                    "hardware_inventory_available": bool(document),
+                    "source": document.get("source") if document else None,
+                    "observed_at": document.get("observed_at") if document else None,
+                    "facts": network.get("facts", {}),
+                    "topology_interfaces": interfaces_by_owner.get(node_id, []),
+                    "topology_sources": node.get("sources", []),
+                    "platform_network": (
+                        attributes.get("pfsense", {})
+                        if isinstance(attributes, Mapping)
+                        else {}
+                    ),
+                }
+            )
+        relationships: list[dict[str, Any]] = []
+        if include_dependencies:
+            for edge in graph.get("edges", []):
+                if edge.get("relation") == "part_of":
+                    continue
+                source = str(edge.get("from"))
+                target = str(edge.get("to"))
+                source_owner = owners.get(source, source)
+                target_owner = owners.get(target, target)
+                if source_owner not in node_ids and target_owner not in node_ids:
+                    continue
+                relationships.append(
+                    {
+                        "relation": edge.get("relation"),
+                        "from": {
+                            "id": source,
+                            "name": nodes.get(source, {}).get("name"),
+                            "owner": source_owner,
+                        },
+                        "to": {
+                            "id": target,
+                            "name": nodes.get(target, {}).get("name"),
+                            "owner": target_owner,
+                        },
+                        "directed": bool(edge.get("directed")),
+                        "causal": bool(edge.get("causal")),
+                        "attributes": edge.get("attributes", {}),
+                        "sources": edge.get("sources", []),
+                    }
+                )
+        next_offset = bounded_offset + len(page)
+        return {
+            "available_hosts": len(host_nodes),
+            "offset": bounded_offset,
+            "count": len(results),
+            "next_offset": next_offset if next_offset < len(host_nodes) else None,
+            "hosts": results,
+            "relationships": relationships,
+            "selection_errors": selection_errors,
+        }
 
     async def get_node(
         self, node_id: str, generation: str = "current"

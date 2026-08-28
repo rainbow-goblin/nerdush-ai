@@ -91,6 +91,9 @@ def test_agent_exposes_complete_stored_hardware_inventory_tools() -> None:
                 "facts": {"ansible_devices": {"sda": {"serial": "DISK-1"}}},
             }
         ),
+        query_hardware_inventory=AsyncMock(return_value={"results": []}),
+        search_infrastructure_inventory=AsyncMock(return_value={"results": []}),
+        get_network_inventory=AsyncMock(return_value={"hosts": []}),
     )
     tools = build_agent_tools(
         topology=object(),
@@ -100,7 +103,13 @@ def test_agent_exposes_complete_stored_hardware_inventory_tools() -> None:
         topology_repository=repository,
     )
     names = {item.name for item in tools}
-    assert {"list_hardware_inventory", "get_hardware_inventory"} <= names
+    assert {
+        "list_hardware_inventory",
+        "get_hardware_inventory",
+        "query_hardware_inventory",
+        "search_infrastructure_inventory",
+        "get_network_inventory",
+    } <= names
 
     detail = next(item for item in tools if item.name == "get_hardware_inventory")
     payload = asyncio.run(

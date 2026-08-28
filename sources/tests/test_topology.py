@@ -956,9 +956,36 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
                     "type": "host",
                     "name": "node1",
                     "aliases": ["node1.example.test"],
-                }
+                },
+                {
+                    "id": "interface:eth0",
+                    "type": "interface",
+                    "name": "eth0",
+                    "attributes": {"mac": "00:11:22:33:44:55"},
+                },
+                {
+                    "id": "host:switch1",
+                    "type": "host",
+                    "name": "switch1",
+                    "aliases": [],
+                },
             ],
-            "edges": [],
+            "edges": [
+                {
+                    "id": "edge:owner",
+                    "relation": "part_of",
+                    "from": "interface:eth0",
+                    "to": "host:node1",
+                },
+                {
+                    "id": "edge:link",
+                    "relation": "connected_to",
+                    "from": "interface:eth0",
+                    "to": "host:switch1",
+                    "directed": False,
+                    "causal": False,
+                },
+            ],
         }
         redis.values[repository._key("current")] = generation
         redis.values[repository._key("generation", generation, "graph")] = (
@@ -974,6 +1001,8 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
             "facts": {
                 "ansible_product_name": "PowerEdge R740",
                 "ansible_devices": {"sda": {"serial": "DISK-1"}},
+                "ansible_interfaces": ["eth0"],
+                "ansible_eth0": {"macaddress": "00:11:22:33:44:55"},
             },
         }
         await repository.save_hardware_inventory(
@@ -983,14 +1012,62 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
             "node1.example.test", section="all"
         )
         coverage = await repository.list_hardware_inventory()
-        return all_facts, coverage
+        selected = await repository.query_hardware_inventory(
+            hosts="node1", paths="ansible_devices.*.serial"
+        )
+        searched = await repository.search_infrastructure_inventory(
+            "0011.2233.4455"
+        )
+        network = await repository.get_network_inventory(hosts="node1")
+        all_network = await repository.get_network_inventory()
+        topology_only = await repository.search_infrastructure_inventory(
+            "switch1",
+            host="switch1",
+            include_hardware=False,
+        )
+        return (
+            all_facts,
+            coverage,
+            selected,
+            searched,
+            network,
+            all_network,
+            topology_only,
+        )
 
     import asyncio
 
-    all_facts, coverage = asyncio.run(scenario())
+    (
+        all_facts,
+        coverage,
+        selected,
+        searched,
+        network,
+        all_network,
+        topology_only,
+    ) = asyncio.run(scenario())
     assert all_facts["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
     assert coverage["count"] == 1
     assert coverage["hosts"][0]["name"] == "node1"
+    assert selected["results"][0]["values"] == {
+        "ansible_devices.sda.serial": "DISK-1"
+    }
+    assert any(
+        item.get("path") == "ansible_eth0.macaddress"
+        for item in searched["results"]
+    )
+    assert network["hosts"][0]["facts"]["ansible_eth0"]["macaddress"] == (
+        "00:11:22:33:44:55"
+    )
+    assert network["relationships"][0]["relation"] == "connected_to"
+    assert all_network["available_hosts"] == 2
+    assert any(
+        item["host"]["name"] == "switch1"
+        and item["hardware_inventory_available"] is False
+        for item in all_network["hosts"]
+    )
+    assert topology_only["selection_errors"] == []
+    assert topology_only["results"][0]["asset"]["name"] == "switch1"
 
 
 def test_legacy_observation_ttl_is_capped_on_publish_cleanup():
