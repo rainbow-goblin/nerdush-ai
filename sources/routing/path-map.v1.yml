@@ -1,0 +1,65 @@
+path_map_version: v1
+paths:
+  - path_id: conversation
+    semantic_description: General conversation, explanation, drafting, or planning that does not require live infrastructure data.
+    positive_examples:
+      - Explain the difference between operational and long-term memory.
+      - Объясни, чем отличается L1 от L3 памяти.
+      - נסח לי תוכנית עבודה קצרה.
+      - ¿Cómo funciona el contexto de conversación?
+    negative_examples:
+      - Show the current state of node3 in Check_MK.
+      - Проведи E3-анализ node3 по актуальным данным.
+    destination: conversation
+    evidence_profile: none
+    tool_group: none
+    delegation_policy: disallowed
+    enabled: true
+
+  - path_id: tools
+    semantic_description: A request for a bounded read-only operational lookup where a general tool-agent loop may choose relevant tools.
+    positive_examples:
+      - Find the latest topology snapshot for the storage network.
+      - Покажи доступные диагностические инструменты.
+      - Проверить конфигурацию pfSense без внесения изменений.
+      - Show recent network discovery results.
+    negative_examples:
+      - Explain what a vector index is.
+      - Проведи E2-анализ текущего состояния node3.
+    destination: tool_agent
+    evidence_profile: optional_read_only
+    tool_group: general_read_only
+    delegation_policy: optional
+    enabled: true
+
+  - path_id: infra_evidence
+    semantic_description: Current infrastructure status, monitoring, incident or root-cause request requiring fresh verified evidence before conclusions.
+    positive_examples:
+      - Show the current Check_MK status of node3.
+      - Покажи актуальное состояние node3 через Check_MK.
+      - Проверь проблемные сервисы, downtime и recent state changes для node2.
+      - נתח את מצב השרת לפי נתוני ניטור עדכניים.
+    negative_examples:
+      - What is Check_MK?
+      - Напиши пример Ansible inventory.
+    destination: infra_evidence
+    evidence_profile: live_monitoring
+    tool_group: monitoring_read_only
+    delegation_policy: evidence_required
+    enabled: true
+
+  - path_id: explicit_escalation
+    semantic_description: Explicit E2, E3, or E4 escalation for an infrastructure investigation; current evidence is mandatory before delegation.
+    positive_examples:
+      - Проведи E2-анализ node3 по актуальным данным Check_MK.
+      - Run an E3 analysis of node2 using live monitoring data.
+      - Perform E4 root cause analysis for a current infrastructure incident.
+      - בצע ניתוח E2 לפי נתונים עדכניים.
+    negative_examples:
+      - host-e3-cache is a cache key.
+      - Explain the E2 evidence policy.
+    destination: explicit_escalation
+    evidence_profile: mandatory_live_monitoring
+    tool_group: monitoring_read_only
+    delegation_policy: mandatory_after_evidence
+    enabled: true
