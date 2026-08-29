@@ -10,19 +10,14 @@ before the general tool-agent loop.  If the named monitored host is absent,
 the response is the controlled `target_not_identified` outcome; a matching
 interface or asset must not be presented as that host's current status.
 
-## Complete switch inventory gate
+## Complete switch inventory
 
-A request that explicitly asks for a complete/full list of switches together
-with model, hardware, or chassis data performs one unfiltered,
-fully-paginated `query_hardware_inventory` request first.  The response model
-receives only that snapshot as the completeness basis and is instructed to
-enumerate every returned network device, not a name-filtered subset.
-
-If the stored hardware snapshot is unavailable, truncated, or contains no
-network-device records, the request fails closed with a precise operational
-failure instead of asserting a complete list.
+The attempted hard routing gate for complete switch inventory was removed in
+0.7.54 after production acceptance testing showed that it rejected valid
+Russian requests while the established inventory tool path returned all six
+Juniper devices. Completeness is therefore kept as a model/tool contract until
+the dedicated Stage 6 validator can validate it without changing tool routing.
 
 ## Regression coverage
 
-`test_active_evidence_routing.py` covers both hard gates.  The existing graph
-contract test confirms the new collection node and its success/failure edges.
+`test_active_evidence_routing.py` covers the current Check_MK target gate.

@@ -38,20 +38,6 @@ _MONITORING_TERM_RE = re.compile(
     r"servicios?|servidor|serviços?|nodo|estado)",
     re.IGNORECASE,
 )
-_COMPLETE_SCOPE_RE = re.compile(
-    r"(?:\b(?:all|every|complete|full)\b|\bвсе\b|\bпол(?:ный|ная|ное|ные)\b)",
-    re.IGNORECASE,
-)
-_NETWORK_DEVICE_RE = re.compile(
-    r"(?:\bswitch(?:es)?\b|\bnetwork\s+devices?\b|"
-    r"\bсви(?:т)?ч\w*\b|\bкоммутатор\w*\b|\bсетев\w*\s+устройств\w*\b)",
-    re.IGNORECASE,
-)
-_HARDWARE_INVENTORY_TERM_RE = re.compile(
-    r"(?:\bmodel(?:s)?\b|\bhardware\b|\bchassis\b|"
-    r"\bмодел\w*\b|\bаппарат\w*\b|\bшасси\b)",
-    re.IGNORECASE,
-)
 _LABELED_HOST_RE = re.compile(
     r"(?:\bhost|\bхост|\bузел|שרת|servidor|nodo|nó)\s*[:=]?\s*"
     r"([A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?)",
@@ -105,21 +91,6 @@ def delegation_requires_live_evidence(user_text: str) -> bool:
         monitoring_terms
     ) >= 2
 
-
-def requires_complete_network_inventory(user_text: str) -> bool:
-    """Identify requests that must enumerate the retained network inventory.
-
-    This is a narrow policy gate, not a substitute for semantic routing.  A
-    statement that a switch list is *complete* is only safe after the complete
-    paginated inventory query has run.
-    """
-
-    text = str(user_text)
-    return bool(
-        _COMPLETE_SCOPE_RE.search(text)
-        and _NETWORK_DEVICE_RE.search(text)
-        and _HARDWARE_INVENTORY_TERM_RE.search(text)
-    )
 
 
 def extract_host_candidate(user_text: str) -> str | None:
