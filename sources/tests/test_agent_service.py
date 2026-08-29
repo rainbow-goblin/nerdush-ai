@@ -431,12 +431,15 @@ def _runtime_tool(name: str, *, fail: bool = False):
     async def invoke(arguments):
         if fail:
             raise RuntimeError(f"{name} failed")
+        canonical_arguments = {
+            key: value for key, value in arguments.items() if key != "force_refresh"
+        }
         payload = json.dumps(
-            {"tool": name, "arguments": arguments}, ensure_ascii=False
+            {"tool": name, "arguments": canonical_arguments}, ensure_ascii=False
         )
         remember_entry(
             name=name,
-            arguments=arguments,
+            arguments=canonical_arguments,
             payload=payload,
             payload_chars=len(payload),
             baseline_chars=len(payload),

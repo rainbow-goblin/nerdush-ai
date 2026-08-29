@@ -56,6 +56,7 @@ jobs:
           ruff check sources/tests/test_state_evidence_contract.py
           ruff check sources/tests/test_model_call_pipeline.py
           ruff check sources/tests/test_path_map_routing.py
+          ruff check sources/tests/test_active_evidence_routing.py
       - name: Test
         working-directory: sources
         run: |
@@ -73,6 +74,7 @@ jobs:
             tests/test_state_evidence_contract.py \
             tests/test_model_call_pipeline.py \
             tests/test_path_map_routing.py \
+            tests/test_active_evidence_routing.py \
             tests/test_pfsense_config.py \
             tests/test_agent_tools.py::test_agent_exposes_cached_read_only_junos_tools \
             tests/test_agent_tools.py::test_junos_operational_failure_does_not_abort_agent_tool_loop \

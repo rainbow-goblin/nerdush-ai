@@ -12,8 +12,8 @@ from .request_timing import RequestTiming
 
 logger = logging.getLogger("nerdush.orchestration")
 
-BASELINE_SCHEMA_VERSION = 4
-ORCHESTRATION_PROFILE = "model_call_pipeline_v1"
+BASELINE_SCHEMA_VERSION = 5
+ORCHESTRATION_PROFILE = "active_evidence_routing_v1"
 
 
 @dataclass(slots=True)
