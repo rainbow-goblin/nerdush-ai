@@ -12,8 +12,8 @@ from .request_timing import RequestTiming
 
 logger = logging.getLogger("nerdush.orchestration")
 
-BASELINE_SCHEMA_VERSION = 5
-ORCHESTRATION_PROFILE = "active_evidence_routing_v1"
+BASELINE_SCHEMA_VERSION = 6
+ORCHESTRATION_PROFILE = "validated_results_v1"
 
 
 @dataclass(slots=True)
@@ -35,6 +35,7 @@ class OrchestrationTrace:
     prefix_message_count: int = 0
     route_decision: dict[str, object] = field(default_factory=dict)
     final_response: dict[str, object] = field(default_factory=dict)
+    validation_result: dict[str, object] = field(default_factory=dict)
 
 
 _trace: ContextVar[OrchestrationTrace | None] = ContextVar(
@@ -185,6 +186,12 @@ def record_final_response(**fields: object) -> None:
         trace.final_response = dict(fields)
 
 
+def record_validation_result(**fields: object) -> None:
+    trace = _trace.get()
+    if trace is not None:
+        trace.validation_result = dict(fields)
+
+
 def build_orchestration_baseline(
     *,
     trace: OrchestrationTrace,
@@ -273,6 +280,7 @@ def build_orchestration_baseline(
             "latency_ms": timings_ms.get("persist"),
         },
         "final": dict(trace.final_response),
+        "validation": dict(trace.validation_result),
     }
 
 

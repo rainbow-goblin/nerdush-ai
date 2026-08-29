@@ -251,3 +251,54 @@ def test_current_checkmk_request_uses_target_gate_before_semantic_route() -> Non
     assert "target_not_identified" in answer
     service._invoke.assert_not_awaited()
 
+
+def test_russian_request_with_hebrew_final_answer_fails_closed() -> None:
+    service = _service(
+        RouteDecision(
+            path_id="conversation",
+            path_map_version="v1",
+            destination="conversation",
+            decision_status="selected",
+            reason="semantic_match",
+        ),
+        [],
+    )
+    service._invoke = AsyncMock(return_value=AIMessage(content="עובדות " * 20))
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-language",
+            "Объясни текущее состояние системы по-русски.",
+            request_id="r-language",
+        )
+    )
+
+    assert "response_language_mismatch" in answer
+    assert service._invoke.await_count == 2
+
+
+def test_language_mismatch_repairs_final_text_without_tools() -> None:
+    service = _service(
+        RouteDecision(
+            path_id="conversation",
+            path_map_version="v1",
+            destination="conversation",
+            decision_status="selected",
+            reason="semantic_match",
+        ),
+        [],
+    )
+    service._invoke = AsyncMock(
+        side_effect=[AIMessage(content="עובדות " * 20), AIMessage(content="Ответ по-русски.")]
+    )
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-repair",
+            "Объясни текущее состояние системы по-русски.",
+            request_id="r-repair",
+        )
+    )
+
+    assert answer == "Ответ по-русски."
+    assert service._invoke.await_count == 2
