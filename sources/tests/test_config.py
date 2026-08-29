@@ -216,7 +216,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.51"
+    assert __version__ == "0.7.52"
 
 
 def test_shadow_routing_uses_a_configured_embedding_route(monkeypatch) -> None:
@@ -226,6 +226,7 @@ def test_shadow_routing_uses_a_configured_embedding_route(monkeypatch) -> None:
     settings = load_settings(_config_path())
 
     assert settings.agent.shadow_routing.enabled is True
+    assert settings.agent.shadow_routing.active is True
     assert settings.agent.shadow_routing.path_map_version == "v1"
     assert settings.agent.shadow_routing.embedding_route == "knowledge"
 

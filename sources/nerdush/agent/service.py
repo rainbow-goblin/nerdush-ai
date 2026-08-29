@@ -49,6 +49,7 @@ from nerdush.routing import PathMapRouter
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
+    entry_is_fresh,
     evidence_manifest,
     lookup_entry,
     mandatory_delegation_call,
@@ -66,6 +67,7 @@ from .delegation import (
     delegation_requires_live_evidence,
     explicit_delegation_level,
     extract_host_candidate,
+    operational_failure_answer,
 )
 from .model_pipeline import (
     ModelCallCandidate,
@@ -266,7 +268,20 @@ class AgentService:
             "load_context", self._observed_node("load_context", self._load_context)
         )
         builder.add_node(
-            "shadow_route", self._observed_node("shadow_route", self._shadow_route_node)
+            "route_request", self._observed_node("route_request", self._route_request_node)
+        )
+        builder.add_node(
+            "resolve_target", self._observed_node("resolve_target", self._resolve_target_node)
+        )
+        builder.add_node(
+            "collect_evidence",
+            self._observed_node("collect_evidence", self._collect_evidence_node),
+        )
+        builder.add_node(
+            "delegate", self._observed_node("delegate", self._delegate_node)
+        )
+        builder.add_node(
+            "fail_closed", self._observed_node("fail_closed", self._fail_closed_node)
         )
         builder.add_node(
             "prefetch", self._observed_node("prefetch", self._prefetch_node)
@@ -284,12 +299,38 @@ class AgentService:
         )
         builder.add_node("persist", self._observed_node("persist", self._persist))
         builder.add_edge(START, "load_context")
-        builder.add_edge("load_context", "shadow_route")
-        builder.add_edge("shadow_route", "prefetch")
+        builder.add_edge("load_context", "route_request")
+        builder.add_conditional_edges(
+            "route_request",
+            self._route_after_decision,
+            {
+                "conversation": "plan_response",
+                "tools": "prefetch",
+                "infra": "resolve_target",
+                "delegation": "resolve_target",
+                "legacy": "prefetch",
+            },
+        )
+        builder.add_conditional_edges(
+            "resolve_target",
+            self._route_after_target_resolution,
+            {"evidence": "collect_evidence", "failure": "fail_closed"},
+        )
+        builder.add_conditional_edges(
+            "collect_evidence",
+            self._route_after_evidence_collection,
+            {
+                "tool_agent": "plan_response",
+                "delegate": "delegate",
+                "failure": "fail_closed",
+            },
+        )
         builder.add_edge("prefetch", "plan_response")
         builder.add_edge("plan_response", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
         builder.add_edge("respond", "persist")
+        builder.add_edge("delegate", "persist")
+        builder.add_edge("fail_closed", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
 
@@ -325,22 +366,269 @@ class AgentService:
         if self.checkpointer is not None:
             await self.checkpointer.asetup()
 
-    async def _shadow_route_node(self, state: AgentState) -> dict:
-        """Observe the proposed semantic route without changing execution."""
+    async def _route_request_node(self, state: AgentState) -> dict:
+        """Resolve the active route from the Path Map and deterministic gates."""
 
+        explicit_level = str(state.get("requested_delegation_level", ""))
+        if explicit_level:
+            observation = {
+                "path_id": "explicit_escalation",
+                "path_map_version": getattr(
+                    getattr(self.settings, "shadow_routing", None),
+                    "path_map_version",
+                    "",
+                ),
+                "destination": "explicit_escalation",
+                "similarity": None,
+                "second_best_similarity": None,
+                "decision_margin": None,
+                "matched_record_ids": [],
+                "evidence_profile": "mandatory_live_monitoring",
+                "tool_group": "monitoring_read_only",
+                "delegation_policy": "mandatory_after_evidence",
+                "hard_override": explicit_level,
+                "decision_status": "selected",
+                "reason": "explicit_delegation_level",
+            }
+            record_route_decision(observation)
+            return {"route_decision": observation}
         if self.shadow_router is None:
-            return {"shadow_route": {}}
+            return {"route_decision": {}}
         decision = await self.shadow_router.route(
             state["user_text"], list(state.get("messages", []))
         )
         observation = decision.as_dict()
         record_route_decision(observation)
         logger.info(
-            "SHADOW_ROUTE request_id=%s decision=%s",
+            "ROUTE_DECISION request_id=%s decision=%s",
             state["request_id"],
             json.dumps(observation, sort_keys=True),
         )
-        return {"shadow_route": observation}
+        return {"route_decision": observation}
+
+    def _routing_is_active(self) -> bool:
+        settings = getattr(self.settings, "shadow_routing", None)
+        return bool(settings is not None and settings.enabled and settings.active)
+
+    def _route_after_decision(self, state: AgentState) -> str:
+        if not self._routing_is_active():
+            return "legacy"
+        decision = state.get("route_decision", {})
+        if decision.get("decision_status") != "selected":
+            return "legacy"
+        path_id = str(decision.get("path_id", ""))
+        if path_id == "conversation":
+            return "conversation"
+        if path_id == "tools":
+            return "tools"
+        if path_id == "infra_evidence":
+            return "infra"
+        if path_id == "explicit_escalation":
+            return "delegation"
+        return "legacy"
+
+    def _route_after_target_resolution(self, state: AgentState) -> str:
+        return (
+            "evidence"
+            if state.get("resolved_target", {}).get("status") == "verified"
+            else "failure"
+        )
+
+    def _route_after_evidence_collection(self, state: AgentState) -> str:
+        bundle = state.get("evidence_bundle", {})
+        if not bundle.get("ok"):
+            return "failure"
+        if str(state.get("route_decision", {}).get("path_id", "")) == (
+            "explicit_escalation"
+        ):
+            return "delegate"
+        return "tool_agent"
+
+    async def _resolve_target_node(self, state: AgentState) -> dict:
+        """Verify a host through live Check_MK before any evidence fan-out."""
+
+        candidate = extract_host_candidate(state["user_text"])
+        if not candidate:
+            return {
+                "resolved_target": {
+                    "status": "not_identified",
+                    "reason": "target_not_identified",
+                }
+            }
+        resolver = self._tools_by_name.get("get_host_context")
+        if resolver is None:
+            return {
+                "resolved_target": {
+                    "status": "unavailable",
+                    "reason": "target_resolution_tool_unavailable",
+                }
+            }
+        arguments = {"host": candidate}
+        try:
+            with tool_call_origin("runtime-evidence"):
+                await resolver.ainvoke({**arguments, "force_refresh": True})
+            entry = lookup_entry("get_host_context", arguments)
+            payload = json.loads(entry.payload) if entry is not None else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+        if not isinstance(payload, dict) or payload.get("error"):
+            return {
+                "resolved_target": {
+                    "status": "unavailable",
+                    "reason": "target_resolution_unavailable",
+                }
+            }
+        if payload.get("found") is not True:
+            return {
+                "resolved_target": {
+                    "status": "not_found",
+                    "reason": "target_not_identified",
+                }
+            }
+        host_data = payload.get("host")
+        resolved_host = (
+            str(host_data.get("name", "")).strip()
+            if isinstance(host_data, dict)
+            else ""
+        ) or candidate
+        return {
+            "resolved_target": {
+                "status": "verified",
+                "target": resolved_host,
+                "source": "checkmk",
+            }
+        }
+
+    async def _collect_evidence_node(self, state: AgentState) -> dict:
+        """Collect the mandatory fresh Check_MK baseline for one verified host."""
+
+        target = str(state["resolved_target"].get("target", ""))
+        baseline = await self._ensure_delegation_baseline(
+            state["user_text"],
+            host=target,
+        )
+        records = [
+            record
+            for record in evidence_manifest()
+            if record["tool"] != "consult_model"
+        ]
+        record_evidence_manifest(records)
+        return {
+            "evidence_bundle": baseline,
+            "evidence_records": records,
+        }
+
+    def _runtime_answer_update(
+        self,
+        state: AgentState,
+        answer: str,
+        *,
+        metadata: dict[str, object],
+    ) -> dict:
+        context = ConversationContext.from_dict(state["context"])
+        context.guiding_question_in_last_reply = answer.rstrip().endswith("?")
+        if context.guiding_question_in_last_reply:
+            context.turns_since_guiding_question = 0
+        records = [
+            record
+            for record in evidence_manifest()
+            if record["tool"] != "consult_model"
+        ]
+        record_evidence_manifest(records)
+        return {
+            "answer": answer,
+            "context": context.as_dict(),
+            "messages": [
+                RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                *_canonical_transcript(
+                    [*state["messages"], HumanMessage(content=state["user_text"])]
+                ),
+                AIMessage(content=answer, additional_kwargs=metadata),
+            ],
+            "evidence_records": records,
+        }
+
+    async def _delegate_node(self, state: AgentState) -> dict:
+        """Consult the requested level after the complete evidence contract."""
+
+        level = str(state["route_decision"].get("hard_override", ""))
+        outcome = await self._mandatory_consultation(
+            level=level,
+            user_text=state["user_text"],
+        )
+        delegated = outcome.get("delegated_final") is True
+        error = "" if delegated else str(outcome.get("error", "delegation_failed"))
+        answer = (
+            str(outcome.get("answer", "")).strip()
+            if delegated
+            else delegation_failure_answer(state["user_text"], level, error)
+        )
+        if not answer:
+            answer = delegation_failure_answer(
+                state["user_text"], level, "invalid_delegation_result"
+            )
+            delegated = False
+            error = "invalid_delegation_result"
+        record_final_response(
+            model="delegation",
+            connection="",
+            response_chars=len(answer),
+            delegated_final=delegated,
+            delegation_level=level,
+            delegation_profile=str(outcome.get("profile", "")) if delegated else "",
+            delegation_error=error,
+            delegation_enforced=True,
+            delegation_evidence_required=True,
+        )
+        return self._runtime_answer_update(
+            state,
+            answer,
+            metadata={
+                "delegated_final": delegated,
+                "delegation_level": level,
+                "delegation_profile": str(outcome.get("profile", ""))
+                if delegated
+                else "",
+                "delegation_error": error,
+            },
+        )
+
+    async def _fail_closed_node(self, state: AgentState) -> dict:
+        """Return a deterministic route/evidence failure without model inference."""
+
+        route = str(state.get("route_decision", {}).get("path_id", ""))
+        failure = str(
+            state.get("evidence_bundle", {}).get("error")
+            or state.get("resolved_target", {}).get("reason")
+            or "route_not_available"
+        )
+        level = str(state.get("route_decision", {}).get("hard_override", ""))
+        answer = (
+            delegation_failure_answer(state["user_text"], level, failure)
+            if route == "explicit_escalation" and level
+            else operational_failure_answer(state["user_text"], failure)
+        )
+        record_final_response(
+            model="runtime",
+            connection="",
+            response_chars=len(answer),
+            delegated_final=False,
+            delegation_level=level,
+            delegation_profile="",
+            delegation_error=failure,
+            delegation_enforced=bool(level),
+            delegation_evidence_required=route == "explicit_escalation",
+        )
+        return self._runtime_answer_update(
+            state,
+            answer,
+            metadata={
+                "delegated_final": False,
+                "delegation_level": level,
+                "delegation_profile": "",
+                "delegation_error": failure,
+            },
+        )
 
     def _agent(
         self,
@@ -450,7 +738,9 @@ class AgentService:
             "delegation_evidence_required": delegation_requires_live_evidence(
                 state["user_text"]
             ),
-            "shadow_route": {},
+            "route_decision": {},
+            "resolved_target": {},
+            "evidence_bundle": {},
         }
 
     async def _prefetch_node(self, state: AgentState) -> dict:
@@ -643,6 +933,47 @@ class AgentService:
         )
 
     @staticmethod
+    def _evidence_context_for_target(target: str) -> str:
+        """Build a bounded live-evidence prompt suffix without graph raw state."""
+
+        state = current_tool_state()
+        if state is None or not target:
+            return ""
+        blocks: list[str] = []
+        remaining = 16_000
+        for entry in state.entries.values():
+            if (
+                entry.name == "consult_model"
+                or not entry.visible_to_model
+                or entry.status != "ok"
+                or entry.target != target
+            ):
+                continue
+            block = "\n".join(
+                (
+                    f"[{entry.evidence_id}] tool={entry.name}",
+                    "result=",
+                    entry.payload,
+                )
+            )
+            separator = "\n\n" if blocks else ""
+            available = remaining - len(separator)
+            if available <= 0:
+                break
+            blocks.append(separator + block[:available])
+            remaining -= len(separator) + min(len(block), available)
+            if len(block) > available:
+                break
+        if not blocks:
+            return ""
+        return (
+            "VERIFIED LIVE EVIDENCE\n"
+            "Use only these current read-only observations for infrastructure facts. "
+            "State evidence gaps explicitly; do not infer missing telemetry.\n\n"
+            + "".join(blocks)
+        )
+
+    @staticmethod
     def _host_from_visible_evidence() -> str | None:
         state = current_tool_state()
         hosts = {
@@ -654,10 +985,19 @@ class AgentService:
         }
         return next(iter(hosts)) if len(hosts) == 1 else None
 
-    async def _ensure_delegation_baseline(self, user_text: str) -> dict:
+    async def _ensure_delegation_baseline(
+        self,
+        user_text: str,
+        *,
+        host: str | None = None,
+    ) -> dict:
         """Collect the canonical safe Check_MK baseline when the agent skipped it."""
 
-        host = extract_host_candidate(user_text) or self._host_from_visible_evidence()
+        host = (
+            host
+            or extract_host_candidate(user_text)
+            or self._host_from_visible_evidence()
+        )
         if not host:
             return {
                 "ok": False,
@@ -675,6 +1015,11 @@ class AgentService:
                 if (
                     (entry := lookup_entry(name, arguments)) is None
                     or not entry.visible_to_model
+                    or entry.status != "ok"
+                    or not entry_is_fresh(
+                        entry,
+                        self.settings.tool_cache.live_freshness_seconds,
+                    )
                 )
             ]
 
@@ -687,7 +1032,9 @@ class AgentService:
         async def invoke_one(name: str) -> None:
             try:
                 with tool_call_origin("runtime-evidence"):
-                    await self._tools_by_name[name].ainvoke(baseline[name])
+                    await self._tools_by_name[name].ainvoke(
+                        {**baseline[name], "force_refresh": True}
+                    )
             except Exception as exc:
                 failures.append({"tool": name, "error": type(exc).__name__})
                 logger.warning(
@@ -867,6 +1214,17 @@ class AgentService:
         retrieval_context = ""
         prepared_messages = [*messages, HumanMessage(content=state["user_text"])]
         dynamic_context = context.prompt_context()
+        if state.get("evidence_bundle", {}).get("ok"):
+            dynamic_context = "\n\n".join(
+                block
+                for block in (
+                    dynamic_context,
+                    self._evidence_context_for_target(
+                        str(state.get("resolved_target", {}).get("target", ""))
+                    ),
+                )
+                if block
+            )
         if evidence_required:
             dynamic_context = "\n\n".join(
                 block
@@ -1269,7 +1627,9 @@ class AgentService:
         # _respond_node already returned the canonical Human/AI transcript.
         # Request-local scratch and raw evidence use untracked channels.
         return {
-            "shadow_route": {},
+            "route_decision": {},
+            "resolved_target": {},
+            "evidence_bundle": {},
             "response_plan": {},
             "prepared_messages": [],
             "dynamic_context": "",

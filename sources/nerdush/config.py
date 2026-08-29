@@ -621,9 +621,10 @@ class ToolPrefetchSettings(BaseModel):
 
 
 class ShadowRoutingSettings(BaseModel):
-    """Non-authoritative semantic routing configuration for Stage 4."""
+    """Versioned semantic routing configuration, activated in Stage 5."""
 
     enabled: bool = True
+    active: bool = True
     path_map_version: str = "v1"
     embedding_route: str = "knowledge"
     similarity_threshold: float = Field(default=0.58, ge=-1.0, le=1.0)

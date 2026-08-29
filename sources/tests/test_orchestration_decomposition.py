@@ -71,7 +71,11 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     assert list(graph.nodes) == [
         "__start__",
         "load_context",
-        "shadow_route",
+        "route_request",
+        "resolve_target",
+        "collect_evidence",
+        "delegate",
+        "fail_closed",
         "prefetch",
         "plan_response",
         "prepare_prompt",
@@ -81,8 +85,17 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     ]
     assert {(edge.source, edge.target) for edge in graph.edges} == {
         ("__start__", "load_context"),
-        ("load_context", "shadow_route"),
-        ("shadow_route", "prefetch"),
+        ("load_context", "route_request"),
+        ("route_request", "plan_response"),
+        ("route_request", "prefetch"),
+        ("route_request", "resolve_target"),
+        ("resolve_target", "collect_evidence"),
+        ("resolve_target", "fail_closed"),
+        ("collect_evidence", "plan_response"),
+        ("collect_evidence", "delegate"),
+        ("collect_evidence", "fail_closed"),
+        ("delegate", "persist"),
+        ("fail_closed", "persist"),
         ("prefetch", "plan_response"),
         ("plan_response", "prepare_prompt"),
         ("prepare_prompt", "respond"),
@@ -109,7 +122,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     assert answer == "Короткий ответ."
     assert node_names == [
         "load_context",
-        "shadow_route",
+        "route_request",
         "prefetch",
         "plan_response",
         "prepare_prompt",
@@ -123,7 +136,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     )
     assert {
         "node.load_context",
-        "node.shadow_route",
+        "node.route_request",
         "node.prefetch",
         "node.plan_response",
         "node.prepare_prompt",
@@ -153,7 +166,9 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
         "retrieval_context": "",
         "requested_delegation_level": "",
         "delegation_evidence_required": False,
-        "shadow_route": {},
+        "route_decision": {},
+        "resolved_target": {},
+        "evidence_bundle": {},
         "response_plan": {},
         "prepared_messages": [],
         "dynamic_context": "",
@@ -197,7 +212,9 @@ def test_persist_clears_transitional_request_local_planning_fields() -> None:
                 "retrieval_context": "",
                 "requested_delegation_level": "",
         "delegation_evidence_required": False,
-        "shadow_route": {},
+        "route_decision": {},
+        "resolved_target": {},
+        "evidence_bundle": {},
                 "response_plan": {},
                 "prepared_messages": [],
                 "dynamic_context": "",
@@ -210,10 +227,12 @@ def test_persist_clears_transitional_request_local_planning_fields() -> None:
     assert result["response_plan"] == {}
     assert result["prepared_messages"] == []
     assert result["dynamic_context"] == ""
-    assert result["shadow_route"] == {}
+    assert result["route_decision"] == {}
+    assert result["resolved_target"] == {}
+    assert result["evidence_bundle"] == {}
 
 
-def test_shadow_route_is_observed_but_does_not_change_legacy_plan(caplog) -> None:
+def test_selected_infra_route_fails_closed_without_a_target_resolver(caplog) -> None:
     router = SimpleNamespace(
         route=AsyncMock(
             return_value=RouteDecision(
@@ -235,9 +254,10 @@ def test_shadow_route_is_observed_but_does_not_change_legacy_plan(caplog) -> Non
         )
 
     payload = _baseline_record(caplog)
-    assert answer == "Ответ."
+    assert "target_resolution_tool_unavailable" in answer
     assert payload["routing"]["path_id"] == "infra_evidence"
     assert payload["routing"]["decision_status"] == "selected"
+    assert payload["models"]["attempt_count"] == 0
     router.route.assert_awaited_once()
 
 

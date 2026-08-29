@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from langchain_core.messages import AIMessage
+from nerdush.agent.service import AgentService
+from nerdush.config import AgentSettings
+from nerdush.models import ResolvedChatCandidate
+from nerdush.routing import RouteDecision
+from nerdush.tool_runtime import remember_entry
+
+
+class _Models:
+    def __init__(self) -> None:
+        self.defaults = SimpleNamespace(
+            system_prompt="STATIC",
+            options={},
+            temperature=None,
+            mode="tool_agent",
+        )
+
+    def connection(self, _name):
+        return SimpleNamespace(driver="fireworks")
+
+    def model(self, _name):
+        return SimpleNamespace(mode="tool_agent", options={})
+
+    def resolve_chat_candidates(self, *_args, **_kwargs):
+        return [ResolvedChatCandidate("primary", "fireworks_primary")]
+
+
+def _sessions():
+    return SimpleNamespace(
+        load=AsyncMock(return_value=[]),
+        load_context=AsyncMock(return_value={}),
+        append_turn=AsyncMock(),
+        save_context=AsyncMock(),
+        record_llm_usage=AsyncMock(),
+    )
+
+
+class _RuntimeTool:
+    def __init__(self, name: str, payload: dict[str, object]) -> None:
+        self.name = name
+        self.payload = payload
+        self.calls: list[dict] = []
+
+    async def ainvoke(self, arguments: dict) -> str:
+        canonical_arguments = {
+            key: value for key, value in arguments.items() if key != "force_refresh"
+        }
+        self.calls.append(canonical_arguments)
+        serialized = json.dumps(self.payload)
+        remember_entry(
+            name=self.name,
+            arguments=canonical_arguments,
+            payload=serialized,
+            payload_chars=len(serialized),
+            baseline_chars=len(serialized),
+            encoding="json",
+            visible_to_model=True,
+            replace_existing=True,
+        )
+        return serialized
+
+
+class _ConsultTool:
+    name = "consult_model"
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def ainvoke(self, arguments: dict) -> str:
+        self.calls.append(arguments)
+        return json.dumps(
+            {
+                "delegated_final": True,
+                "level": arguments["level"],
+                "profile": "test_e2",
+                "answer": "E2 result based on verified evidence.",
+                "evidence_ids": arguments["evidence_ids"],
+            }
+        )
+
+
+def _tools(*, problem_payload: dict[str, object] | None = None) -> list:
+    return [
+        _RuntimeTool("get_host_context", {"found": True, "host": {"name": "node3"}}),
+        _RuntimeTool("get_problem_services", problem_payload or {"services": []}),
+        _RuntimeTool("get_recent_state_changes", {"changes": []}),
+        _RuntimeTool("get_downtime_problems", {"downtime": []}),
+    ]
+
+
+def _service(decision: RouteDecision, tools: list) -> AgentService:
+    router = SimpleNamespace(route=AsyncMock(return_value=decision))
+    return AgentService(
+        settings=AgentSettings(),
+        models=_Models(),
+        sessions=_sessions(),
+        tools=tools,
+        shadow_router=router,
+    )
+
+
+def test_explicit_e2_collects_evidence_before_delegation_without_primary() -> None:
+    tools = _tools()
+    consult = _ConsultTool()
+    tools.append(consult)
+    service = _service(
+        RouteDecision(
+            path_id="explicit_escalation",
+            path_map_version="v1",
+            destination="explicit_escalation",
+            hard_override="E2",
+            decision_status="selected",
+            reason="explicit_delegation_level",
+        ),
+        tools,
+    )
+    service._invoke = AsyncMock()
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-e2",
+            "Проведи E2-анализ node3 по актуальным данным Check_MK.",
+            request_id="r-e2",
+        )
+    )
+
+    assert answer == "E2 result based on verified evidence."
+    assert [tool.name for tool in tools[:4] if tool.calls] == [
+        "get_host_context",
+        "get_problem_services",
+        "get_recent_state_changes",
+        "get_downtime_problems",
+    ]
+    assert consult.calls[0]["evidence_ids"] == "E1,E2,E3,E4"
+    service._invoke.assert_not_awaited()
+
+
+def test_partial_baseline_failure_stops_delegation_and_primary_model() -> None:
+    tools = _tools(problem_payload={"error": "source_unavailable"})
+    consult = _ConsultTool()
+    tools.append(consult)
+    service = _service(
+        RouteDecision(
+            path_id="explicit_escalation",
+            path_map_version="v1",
+            destination="explicit_escalation",
+            hard_override="E3",
+            decision_status="selected",
+            reason="explicit_delegation_level",
+        ),
+        tools,
+    )
+    service._invoke = AsyncMock()
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-e3",
+            "Проведи E3-анализ node3 по актуальным данным Check_MK.",
+            request_id="r-e3",
+        )
+    )
+
+    assert "insufficient_evidence_for_delegation" in answer
+    assert consult.calls == []
+    service._invoke.assert_not_awaited()
+
+
+def test_infra_route_passes_verified_evidence_to_existing_agent_loop() -> None:
+    service = _service(
+        RouteDecision(
+            path_id="infra_evidence",
+            path_map_version="v1",
+            destination="infra_evidence",
+            decision_status="selected",
+            reason="semantic_match",
+        ),
+        _tools(),
+    )
+    service._invoke = AsyncMock(return_value=AIMessage(content="node3 is UP"))
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-infra",
+            "Покажи актуальное состояние node3 через Check_MK.",
+            request_id="r-infra",
+        )
+    )
+
+    assert answer == "node3 is UP"
+    assert "VERIFIED LIVE EVIDENCE" in service._invoke.await_args.kwargs[
+        "dynamic_context"
+    ]
+
+
+def test_selected_conversation_skips_tool_prefetch() -> None:
+    service = _service(
+        RouteDecision(
+            path_id="conversation",
+            path_map_version="v1",
+            destination="conversation",
+            decision_status="selected",
+            reason="semantic_match",
+        ),
+        [],
+    )
+    service._invoke = AsyncMock(return_value=AIMessage(content="Короткий ответ."))
+
+    answer = asyncio.run(
+        service.respond("thread-chat", "Объясни L1 и L3", request_id="r-chat")
+    )
+
+    assert answer == "Короткий ответ."
+    assert "node.prefetch" not in service.request_timings.recent(1)[0].phases

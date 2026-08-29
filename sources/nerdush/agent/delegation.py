@@ -97,12 +97,12 @@ def extract_host_candidate(user_text: str) -> str | None:
 
     text = str(user_text)
     for match in _HOSTLIKE_TOKEN_RE.finditer(text):
-        candidate = match.group(1).rstrip(".,;:!?)]}")
+        candidate = match.group(1).rstrip(".,;:!?)]}-–—")
         if candidate.casefold() not in _NON_HOST_TOKENS:
             return candidate
     labeled = _LABELED_HOST_RE.search(text)
     if labeled:
-        candidate = labeled.group(1).rstrip(".,;:!?)]}")
+        candidate = labeled.group(1).rstrip(".,;:!?)]}-–—")
         if candidate.casefold() not in _NON_HOST_TOKENS:
             return candidate
     return None
@@ -158,3 +158,20 @@ def delegation_failure_answer(user_text: str, level: str, error: str) -> str:
     ):
         return f"No se pudo completar la consulta obligatoria de nivel {level}: `{detail}`."
     return f"The mandatory {level} consultation could not be completed: `{detail}`."
+
+
+def operational_failure_answer(user_text: str, error: str) -> str:
+    """Return a controlled target/evidence failure in the user's script."""
+
+    detail = str(error or "request_cannot_be_completed")
+    text = str(user_text)
+    if re.search(r"[\u0590-\u05ff]", text):
+        return f"לא ניתן להשלים את בקשת נתוני התשתית: `{detail}`."
+    if re.search(r"[\u0400-\u04ff]", text):
+        return f"Не удалось выполнить запрос инфраструктурных данных: `{detail}`."
+    lowered = text.casefold()
+    if any(token in lowered for token in (" português", "portugues", " responda ")):
+        return f"Não foi possível concluir a solicitação de infraestrutura: `{detail}`."
+    if any(token in lowered for token in (" español", "espanol", " responde ")):
+        return f"No se pudo completar la solicitud de infraestructura: `{detail}`."
+    return f"The infrastructure request could not be completed: `{detail}`."

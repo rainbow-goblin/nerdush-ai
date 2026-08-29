@@ -616,6 +616,7 @@ agent:
     - get_downtime_problems
   shadow_routing:
     enabled: true
+    active: true
     path_map_version: v1
     embedding_route: knowledge
     similarity_threshold: 0.58
