@@ -33,6 +33,7 @@ from nerdush.memory.segment_manager import session_identity
 from nerdush.models import ModelRegistry, ResolvedChatCandidate
 from nerdush.observability import (
     RequestTimingRegistry,
+    begin_model_call,
     current_llm_usage,
     current_request_id,
     emit_orchestration_baseline,
@@ -44,6 +45,7 @@ from nerdush.observability import (
     record_node_outcome,
     record_prefix,
     record_route_decision,
+    record_validation_result,
 )
 from nerdush.routing import PathMapRouter
 from nerdush.tool_prefetch import prefetch_block_reason
@@ -77,6 +79,7 @@ from .model_pipeline import (
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
 from .tools import _content_text
+from .validation import validate_final_answer
 
 logger = logging.getLogger(__name__)
 
@@ -297,6 +300,13 @@ class AgentService:
         builder.add_node(
             "respond", self._observed_node("respond", self._respond_node)
         )
+        builder.add_node(
+            "validate_result",
+            self._observed_node("validate_result", self._validate_result_node),
+        )
+        builder.add_node(
+            "repair_final", self._observed_node("repair_final", self._repair_final_node)
+        )
         builder.add_node("persist", self._observed_node("persist", self._persist))
         builder.add_edge(START, "load_context")
         builder.add_edge("load_context", "route_request")
@@ -328,8 +338,18 @@ class AgentService:
         builder.add_edge("prefetch", "plan_response")
         builder.add_edge("plan_response", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
-        builder.add_edge("respond", "persist")
-        builder.add_edge("delegate", "persist")
+        builder.add_conditional_edges(
+            "respond", self._route_after_validation, {"validate": "validate_result"}
+        )
+        builder.add_conditional_edges(
+            "delegate", self._route_after_validation, {"validate": "validate_result"}
+        )
+        builder.add_conditional_edges(
+            "validate_result",
+            self._route_after_validation,
+            {"persist": "persist", "repair": "repair_final", "failure": "fail_closed"},
+        )
+        builder.add_edge("repair_final", "validate_result")
         builder.add_edge("fail_closed", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
@@ -471,6 +491,133 @@ class AgentService:
             return "delegate"
         return "tool_agent"
 
+    @staticmethod
+    def _route_after_validation(state: AgentState) -> str:
+        validation = state.get("validation", {})
+        if not validation:
+            return "validate"
+        if validation.get("ok"):
+            return "persist"
+        if validation.get("repairable") and state.get("validation_repair_attempts", 0) < 1:
+            return "repair"
+        return "failure"
+
+    async def _validate_result_node(self, state: AgentState) -> dict:
+        final_metadata: dict[str, Any] = {}
+        for message in reversed(state.get("messages", [])):
+            if isinstance(message, AIMessage):
+                final_metadata = dict(getattr(message, "additional_kwargs", {}) or {})
+                break
+        result = validate_final_answer(
+            answer=state.get("answer", ""),
+            user_text=state["user_text"],
+            route_decision=state.get("route_decision", {}),
+            evidence_records=list(state.get("evidence_records", [])),
+            final_metadata=final_metadata,
+            tool_envelopes_closed=state.get("tool_envelopes_closed", True),
+        )
+        record_validation_result(
+            ok=result.ok,
+            error=result.error,
+            repairable=result.repairable,
+            repair_attempts=state.get("validation_repair_attempts", 0),
+        )
+        return {
+            "validation": {
+                "ok": result.ok,
+                "error": result.error,
+                "repairable": result.repairable,
+            },
+            "evidence_bundle": (
+                state.get("evidence_bundle", {})
+                if result.ok
+                else {"error": result.error}
+            ),
+        }
+
+    async def _repair_final_node(self, state: AgentState) -> dict:
+        """One text-only repair attempt; it cannot invoke tools or evidence."""
+
+        candidates = self._resolved_candidates(state.get("response_plan", {}))
+        if not candidates:
+            candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        prompt = HumanMessage(
+            content=(
+                "Rewrite the following final answer in the same language as the "
+                "user's request. Preserve only supported facts; do not call tools, "
+                "add facts, explain this instruction, or expose reasoning.\n\n"
+                f"User request:\n{state['user_text']}\n\nDraft answer:\n{state['answer']}"
+            )
+        )
+        model_call_index = begin_model_call()
+        for candidate_index, candidate in enumerate(candidates):
+            try:
+                result = await self._invoke(
+                    candidate,
+                    [prompt],
+                    dynamic_context="",
+                    prefetch_context="",
+                    catalog_context="",
+                    retrieval_context="",
+                    mode="plain_chat",
+                    options={"max_tokens": 2_048},
+                    log_profile=f"repair:{candidate.label}",
+                    thread_id=state["thread_id"],
+                    pipeline_candidates=[candidate],
+                )
+                repaired = _content_text(result.content).strip()
+                if repaired:
+                    original_metadata: dict[str, Any] = {}
+                    for message in reversed(state.get("messages", [])):
+                        if isinstance(message, AIMessage):
+                            original_metadata = dict(
+                                getattr(message, "additional_kwargs", {}) or {}
+                            )
+                            break
+                    record_model_attempt(
+                        label=f"repair:{candidate.label}",
+                        model=candidate.model_name,
+                        connection=candidate.connection_name,
+                        outcome="success",
+                        model_call_index=model_call_index,
+                        candidate_index=candidate_index,
+                    )
+                    return {
+                        "answer": repaired,
+                        "validation": {},
+                        "validation_repair_attempts": state.get(
+                            "validation_repair_attempts", 0
+                        )
+                        + 1,
+                        "messages": [
+                            RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                            *_canonical_transcript(state["messages"][:-1]),
+                            AIMessage(
+                                content=repaired,
+                                additional_kwargs=original_metadata,
+                            ),
+                        ],
+                    }
+            except Exception as exc:
+                record_model_attempt(
+                    label=f"repair:{candidate.label}",
+                    model=candidate.model_name,
+                    connection=candidate.connection_name,
+                    outcome="failed",
+                    error_type=type(exc).__name__,
+                    model_call_index=model_call_index,
+                    candidate_index=candidate_index,
+                )
+                logger.warning("Final-answer repair failed candidate=%s", candidate.label)
+        return {
+            "validation": {
+                "ok": False,
+                "error": "final_answer_repair_unavailable",
+                "repairable": False,
+            },
+            "validation_repair_attempts": state.get("validation_repair_attempts", 0)
+            + 1,
+        }
 
     async def _resolve_target_node(self, state: AgentState) -> dict:
         """Verify a host through live Check_MK before any evidence fan-out."""
@@ -544,6 +691,7 @@ class AgentService:
         return {
             "evidence_bundle": baseline,
             "evidence_records": records,
+            "tool_envelopes_closed": True,
         }
 
     def _runtime_answer_update(
@@ -574,6 +722,7 @@ class AgentService:
                 AIMessage(content=answer, additional_kwargs=metadata),
             ],
             "evidence_records": records,
+            "tool_envelopes_closed": True,
         }
 
     async def _delegate_node(self, state: AgentState) -> dict:
@@ -769,6 +918,9 @@ class AgentService:
             "route_decision": {},
             "resolved_target": {},
             "evidence_bundle": {},
+            "validation": {},
+            "validation_repair_attempts": 0,
+            "tool_envelopes_closed": True,
         }
 
     async def _prefetch_node(self, state: AgentState) -> dict:
@@ -1604,6 +1756,7 @@ class AgentService:
                         AIMessage(content=answer, additional_kwargs=answer_metadata),
                     ],
                     "evidence_records": evidence_records,
+                    "tool_envelopes_closed": self._tool_envelopes_closed(turn_tail),
                     "catalog_context": catalog_context,
                     "retrieval_context": retrieval_context,
                 }
@@ -1661,7 +1814,27 @@ class AgentService:
             "response_plan": {},
             "prepared_messages": [],
             "dynamic_context": "",
+            "validation": {},
+            "validation_repair_attempts": 0,
+            "tool_envelopes_closed": True,
         }
+
+    @staticmethod
+    def _tool_envelopes_closed(messages: list) -> bool:
+        called = {
+            str(call.get("id", ""))
+            for message in messages
+            if isinstance(message, AIMessage)
+            for call in (getattr(message, "tool_calls", None) or [])
+            if str(call.get("id", ""))
+        }
+        completed = {
+            str(getattr(message, "tool_call_id", ""))
+            for message in messages
+            if isinstance(message, ToolMessage)
+            and str(getattr(message, "tool_call_id", ""))
+        }
+        return called <= completed
 
     @staticmethod
     def _fireworks_session_affinity(thread_id: str) -> str:

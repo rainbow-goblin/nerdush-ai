@@ -20,6 +20,7 @@ from .orchestration import (
     record_node_outcome,
     record_prefix,
     record_route_decision,
+    record_validation_result,
 )
 from .profiling import ProfileReport, ProfilerService, ProfileStatus
 from .request_timing import RequestTiming, RequestTimingRegistry
@@ -48,5 +49,6 @@ __all__ = [
     "record_node_outcome",
     "record_prefix",
     "record_route_decision",
+    "record_validation_result",
     "redact_log_content",
 ]

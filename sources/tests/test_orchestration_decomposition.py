@@ -80,6 +80,8 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         "plan_response",
         "prepare_prompt",
         "respond",
+        "validate_result",
+        "repair_final",
         "persist",
         "__end__",
     ]
@@ -94,12 +96,16 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("collect_evidence", "plan_response"),
         ("collect_evidence", "delegate"),
         ("collect_evidence", "fail_closed"),
-        ("delegate", "persist"),
         ("fail_closed", "persist"),
         ("prefetch", "plan_response"),
         ("plan_response", "prepare_prompt"),
         ("prepare_prompt", "respond"),
-        ("respond", "persist"),
+        ("respond", "validate_result"),
+        ("delegate", "validate_result"),
+        ("validate_result", "persist"),
+        ("validate_result", "repair_final"),
+        ("validate_result", "fail_closed"),
+        ("repair_final", "validate_result"),
         ("persist", "__end__"),
     }
 
@@ -127,9 +133,10 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "plan_response",
         "prepare_prompt",
         "respond",
+        "validate_result",
         "persist",
     ]
-    assert payload["nodes"]["completed_count"] == 7
+    assert payload["nodes"]["completed_count"] == 8
     assert payload["nodes"]["failed_count"] == 0
     assert all(
         item["outcome"] == "success" for item in payload["nodes"]["outcomes"]

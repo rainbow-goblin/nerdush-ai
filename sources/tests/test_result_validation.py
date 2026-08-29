@@ -1,0 +1,111 @@
+from nerdush.agent.validation import validate_final_answer
+
+
+def _evidence(*, fresh_until: float = 200.0) -> list[dict]:
+    return [
+        {
+            "tool": tool,
+            "status": "ok",
+            "visibility": "model",
+            "fresh_until": fresh_until,
+        }
+        for tool in (
+            "get_host_context",
+            "get_problem_services",
+            "get_recent_state_changes",
+            "get_downtime_problems",
+        )
+    ]
+
+
+def test_infra_result_requires_complete_fresh_evidence() -> None:
+    route = {"path_id": "infra_evidence"}
+
+    missing = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision=route,
+        evidence_records=_evidence()[:-1],
+        now=100.0,
+    )
+    stale = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision=route,
+        evidence_records=_evidence(fresh_until=99.0),
+        now=100.0,
+    )
+    valid = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision=route,
+        evidence_records=_evidence(),
+        now=100.0,
+    )
+
+    assert missing.error.startswith("mandatory_evidence_missing:")
+    assert stale.error == "mandatory_evidence_stale"
+    assert valid.ok is True
+
+
+def test_invalid_evidence_freshness_fails_closed() -> None:
+    records = _evidence()
+    records[0]["fresh_until"] = "not-a-timestamp"
+
+    result = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision={"path_id": "infra_evidence"},
+        evidence_records=records,
+        now=100.0,
+    )
+
+    assert result.error == "mandatory_evidence_stale"
+    assert result.repairable is False
+
+
+def test_fresh_model_evidence_ignores_stale_runtime_duplicate() -> None:
+    records = _evidence()
+    records.append(
+        {
+            "tool": "get_host_context",
+            "status": "ok",
+            "visibility": "runtime",
+            "fresh_until": 1.0,
+        }
+    )
+
+    result = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision={"path_id": "infra_evidence"},
+        evidence_records=records,
+        now=100.0,
+    )
+
+    assert result.ok is True
+
+
+def test_explicit_delegation_requires_matching_final_envelope() -> None:
+    result = validate_final_answer(
+        answer="Analysis",
+        user_text="Run E3 for node3",
+        route_decision={"path_id": "explicit_escalation", "hard_override": "E3"},
+        evidence_records=_evidence(),
+        final_metadata={"delegated_final": True, "delegation_level": "E2"},
+        now=100.0,
+    )
+
+    assert result.error == "invalid_delegated_final_envelope"
+    assert result.repairable is False
+
+
+def test_unclosed_tool_envelope_is_hard_failure() -> None:
+    result = validate_final_answer(
+        answer="Partial answer",
+        user_text="Check node3",
+        tool_envelopes_closed=False,
+    )
+
+    assert result.error == "unclosed_tool_call_envelope"
+    assert result.repairable is False

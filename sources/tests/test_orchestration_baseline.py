@@ -92,7 +92,7 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
 
     payload = _baseline_record(caplog)
     assert answer == "Короткий ответ."
-    assert payload["schema_version"] == 5
+    assert payload["schema_version"] == 6
     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
     assert payload["success"] is True
     assert payload["failure_type"] == ""
@@ -102,6 +102,12 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     assert payload["tools"]["total_calls"] == 0
     assert payload["routing"] == {}
     assert payload["persistence"]["completed"] is True
+    assert payload["validation"] == {
+        "ok": True,
+        "error": "",
+        "repairable": False,
+        "repair_attempts": 0,
+    }
     assert {
         "thread_lock_wait",
         "agent_slot_wait",
