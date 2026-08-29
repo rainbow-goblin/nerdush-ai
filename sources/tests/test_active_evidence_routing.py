@@ -86,9 +86,16 @@ class _ConsultTool:
         )
 
 
-def _tools(*, problem_payload: dict[str, object] | None = None) -> list:
+def _tools(
+    *,
+    problem_payload: dict[str, object] | None = None,
+    host_found: bool = True,
+) -> list:
     return [
-        _RuntimeTool("get_host_context", {"found": True, "host": {"name": "node3"}}),
+        _RuntimeTool(
+            "get_host_context",
+            {"found": host_found, "host": {"name": "node3"}} if host_found else {},
+        ),
         _RuntimeTool("get_problem_services", problem_payload or {"services": []}),
         _RuntimeTool("get_recent_state_changes", {"changes": []}),
         _RuntimeTool("get_downtime_problems", {"downtime": []}),
@@ -218,3 +225,91 @@ def test_selected_conversation_skips_tool_prefetch() -> None:
 
     assert answer == "Короткий ответ."
     assert "node.prefetch" not in service.request_timings.recent(1)[0].phases
+
+
+def test_current_checkmk_request_uses_target_gate_before_semantic_route() -> None:
+    service = _service(
+        RouteDecision(
+            path_id="tools",
+            path_map_version="v1",
+            destination="tool_agent",
+            decision_status="selected",
+            reason="semantic_match",
+        ),
+        _tools(host_found=False),
+    )
+    service._invoke = AsyncMock(return_value=AIMessage(content="incorrect"))
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-node4",
+            "Покажи актуальное состояние node4 через Check_MK.",
+            request_id="r-node4",
+        )
+    )
+
+    assert "target_not_identified" in answer
+    service._invoke.assert_not_awaited()
+
+
+def test_complete_switch_inventory_forces_full_snapshot_before_model() -> None:
+    inventory = _RuntimeTool(
+        "query_hardware_inventory",
+        {
+            "available_hosts": 8,
+            "next_offset": None,
+            "results": [
+                {
+                    "host": {"name": "ex4550-01"},
+                    "values": {
+                        "ansible_net_model": "EX4550-32F-AFO",
+                        "ansible_net_serialnum": "SERIAL-1",
+                        "ansible_net_chassis_inventory": [],
+                    },
+                },
+                {
+                    "host": {"name": "qfx5110-01"},
+                    "values": {
+                        "ansible_net_model": "QFX5110-48S-4C",
+                        "ansible_net_serialnum": "SERIAL-2",
+                        "ansible_net_chassis_inventory": [],
+                    },
+                },
+            ],
+        },
+    )
+    service = _service(
+        RouteDecision(
+            path_id="conversation",
+            path_map_version="v1",
+            destination="conversation",
+            decision_status="selected",
+            reason="semantic_match",
+        ),
+        [inventory],
+    )
+    service._invoke = AsyncMock(return_value=AIMessage(content="Полный список."))
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-switches",
+            "Покажи полный список свичей с моделями и hardware, chassis.",
+            request_id="r-switches",
+        )
+    )
+
+    assert answer == "Полный список."
+    assert inventory.calls == [
+        {
+            "paths": (
+                "ansible_net_model,ansible_net_serialnum,"
+                "ansible_net_system,ansible_net_chassis_inventory"
+            ),
+            "hosts": "",
+            "offset": 0,
+            "limit": 500,
+        }
+    ]
+    assert "COMPLETE NETWORK INVENTORY EVIDENCE" in service._invoke.await_args.kwargs[
+        "prefetch_context"
+    ]

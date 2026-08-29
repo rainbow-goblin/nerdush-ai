@@ -68,6 +68,7 @@ from .delegation import (
     explicit_delegation_level,
     extract_host_candidate,
     operational_failure_answer,
+    requires_complete_network_inventory,
 )
 from .model_pipeline import (
     ModelCallCandidate,
@@ -278,6 +279,12 @@ class AgentService:
             self._observed_node("collect_evidence", self._collect_evidence_node),
         )
         builder.add_node(
+            "collect_network_inventory",
+            self._observed_node(
+                "collect_network_inventory", self._collect_network_inventory_node
+            ),
+        )
+        builder.add_node(
             "delegate", self._observed_node("delegate", self._delegate_node)
         )
         builder.add_node(
@@ -308,6 +315,7 @@ class AgentService:
                 "tools": "prefetch",
                 "infra": "resolve_target",
                 "delegation": "resolve_target",
+                "inventory": "collect_network_inventory",
                 "legacy": "prefetch",
             },
         )
@@ -324,6 +332,11 @@ class AgentService:
                 "delegate": "delegate",
                 "failure": "fail_closed",
             },
+        )
+        builder.add_conditional_edges(
+            "collect_network_inventory",
+            self._route_after_network_inventory_collection,
+            {"response": "plan_response", "failure": "fail_closed"},
         )
         builder.add_edge("prefetch", "plan_response")
         builder.add_edge("plan_response", "prepare_prompt")
@@ -392,6 +405,55 @@ class AgentService:
             }
             record_route_decision(observation)
             return {"route_decision": observation}
+        # An explicit request for the current state through Check_MK is a
+        # factual policy gate.  Do not let a low-confidence semantic match send
+        # it through the unrestricted tool loop, where an interface match can
+        # be mistaken for the requested monitored host.
+        candidate = extract_host_candidate(state["user_text"])
+        if candidate and delegation_requires_live_evidence(state["user_text"]):
+            observation = {
+                "path_id": "infra_evidence",
+                "path_map_version": getattr(
+                    getattr(self.settings, "shadow_routing", None),
+                    "path_map_version",
+                    "",
+                ),
+                "destination": "infra_evidence",
+                "similarity": None,
+                "second_best_similarity": None,
+                "decision_margin": None,
+                "matched_record_ids": [],
+                "evidence_profile": "live_monitoring",
+                "tool_group": "monitoring_read_only",
+                "delegation_policy": "evidence_required",
+                "hard_override": "live_monitoring_request",
+                "decision_status": "selected",
+                "reason": "explicit_current_monitoring_request",
+            }
+            record_route_decision(observation)
+            return {"route_decision": observation}
+        if requires_complete_network_inventory(state["user_text"]):
+            observation = {
+                "path_id": "complete_network_inventory",
+                "path_map_version": getattr(
+                    getattr(self.settings, "shadow_routing", None),
+                    "path_map_version",
+                    "",
+                ),
+                "destination": "complete_network_inventory",
+                "similarity": None,
+                "second_best_similarity": None,
+                "decision_margin": None,
+                "matched_record_ids": [],
+                "evidence_profile": "complete_stored_hardware_inventory",
+                "tool_group": "topology_read_only",
+                "delegation_policy": "disallowed",
+                "hard_override": "complete_network_inventory",
+                "decision_status": "selected",
+                "reason": "explicit_complete_network_inventory_request",
+            }
+            record_route_decision(observation)
+            return {"route_decision": observation}
         if self.shadow_router is None:
             return {"route_decision": {}}
         decision = await self.shadow_router.route(
@@ -425,6 +487,8 @@ class AgentService:
             return "infra"
         if path_id == "explicit_escalation":
             return "delegation"
+        if path_id == "complete_network_inventory":
+            return "inventory"
         return "legacy"
 
     def _route_after_target_resolution(self, state: AgentState) -> str:
@@ -443,6 +507,10 @@ class AgentService:
         ):
             return "delegate"
         return "tool_agent"
+
+    @staticmethod
+    def _route_after_network_inventory_collection(state: AgentState) -> str:
+        return "response" if state.get("evidence_bundle", {}).get("ok") else "failure"
 
     async def _resolve_target_node(self, state: AgentState) -> dict:
         """Verify a host through live Check_MK before any evidence fan-out."""
@@ -516,6 +584,85 @@ class AgentService:
         return {
             "evidence_bundle": baseline,
             "evidence_records": records,
+        }
+
+    async def _collect_network_inventory_node(self, state: AgentState) -> dict:
+        """Fetch one complete stored hardware snapshot before a full-list claim."""
+
+        name = "query_hardware_inventory"
+        arguments = {
+            "paths": (
+                "ansible_net_model,ansible_net_serialnum,"
+                "ansible_net_system,ansible_net_chassis_inventory"
+            ),
+            "hosts": "",
+            "offset": 0,
+            "limit": 500,
+        }
+        tool = self._tools_by_name.get(name)
+        if tool is None:
+            return {
+                "evidence_bundle": {
+                    "ok": False,
+                    "error": "complete_network_inventory_unavailable",
+                }
+            }
+        try:
+            with tool_call_origin("runtime-evidence"):
+                await tool.ainvoke(arguments)
+            entry = lookup_entry(name, arguments)
+            payload = json.loads(entry.payload) if entry is not None else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+        if (
+            not isinstance(payload, dict)
+            or payload.get("error")
+            or payload.get("next_offset") is not None
+        ):
+            return {
+                "evidence_bundle": {
+                    "ok": False,
+                    "error": "complete_network_inventory_incomplete",
+                }
+            }
+        results = payload.get("results")
+        network_results = [
+            item
+            for item in (results if isinstance(results, list) else [])
+            if isinstance(item, dict)
+            and isinstance(item.get("values"), dict)
+            and item["values"].get("ansible_net_model")
+        ]
+        if not network_results:
+            return {
+                "evidence_bundle": {
+                    "ok": False,
+                    "error": "complete_network_inventory_empty",
+                }
+            }
+        records = [
+            record
+            for record in evidence_manifest()
+            if record["tool"] != "consult_model"
+        ]
+        record_evidence_manifest(records)
+        evidence = {
+            "available_hosts": payload.get("available_hosts"),
+            "count": len(network_results),
+            "devices": network_results,
+        }
+        return {
+            "evidence_bundle": {"ok": True, "kind": "complete_network_inventory"},
+            "evidence_records": records,
+            "prefetch_context": (
+                "COMPLETE NETWORK INVENTORY EVIDENCE\n"
+                "The user explicitly requested a complete list of switches. "
+                "This is the fully paginated latest retained hardware snapshot; "
+                "enumerate every device in `devices`, not a name-filtered subset. "
+                "The word 'complete' applies only to the shown stored-discovery "
+                "coverage. State any missing fields as unavailable; do not infer them.\n\n"
+                + json.dumps(evidence, ensure_ascii=False, default=str)
+            ),
         }
 
     def _runtime_answer_update(
