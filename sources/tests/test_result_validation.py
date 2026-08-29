@@ -64,6 +64,28 @@ def test_invalid_evidence_freshness_fails_closed() -> None:
     assert result.repairable is False
 
 
+def test_fresh_model_evidence_ignores_stale_runtime_duplicate() -> None:
+    records = _evidence()
+    records.append(
+        {
+            "tool": "get_host_context",
+            "status": "ok",
+            "visibility": "runtime",
+            "fresh_until": 1.0,
+        }
+    )
+
+    result = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision={"path_id": "infra_evidence"},
+        evidence_records=records,
+        now=100.0,
+    )
+
+    assert result.ok is True
+
+
 def test_explicit_delegation_requires_matching_final_envelope() -> None:
     result = validate_final_answer(
         answer="Analysis",

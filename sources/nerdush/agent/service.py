@@ -619,7 +619,6 @@ class AgentService:
             + 1,
         }
 
-
     async def _resolve_target_node(self, state: AgentState) -> dict:
         """Verify a host through live Check_MK before any evidence fan-out."""
 

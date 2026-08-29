@@ -64,22 +64,27 @@ def validate_final_answer(
     path_id = str(route.get("path_id", ""))
     records = evidence_records or []
     if path_id in {"infra_evidence", "explicit_escalation"}:
-        valid_tools = {
-            str(record.get("tool", ""))
+        valid_records = [
+            record
             for record in records
             if record.get("status") == "ok"
             and record.get("visibility") == "model"
+        ]
+        valid_tools = {
+            str(record.get("tool", ""))
+            for record in valid_records
         }
         if missing := sorted(_MANDATORY_MONITORING_TOOLS - valid_tools):
             return ValidationResult(
                 False, "mandatory_evidence_missing:" + ",".join(missing)
             )
         current_time = time.time() if now is None else now
-        if any(
-            str(record.get("tool", "")) in _MANDATORY_MONITORING_TOOLS
-            and _evidence_is_expired(record, current_time)
-            for record in records
-        ):
+        fresh_tools = {
+            str(record.get("tool", ""))
+            for record in valid_records
+            if not _evidence_is_expired(record, current_time)
+        }
+        if _MANDATORY_MONITORING_TOOLS - fresh_tools:
             return ValidationResult(False, "mandatory_evidence_stale")
 
     if path_id == "explicit_escalation":

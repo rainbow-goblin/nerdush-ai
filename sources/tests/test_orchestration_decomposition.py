@@ -131,10 +131,10 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "route_request",
         "prefetch",
         "plan_response",
-            "prepare_prompt",
-            "respond",
-            "validate_result",
-            "persist",
+        "prepare_prompt",
+        "respond",
+        "validate_result",
+        "persist",
     ]
     assert payload["nodes"]["completed_count"] == 8
     assert payload["nodes"]["failed_count"] == 0
