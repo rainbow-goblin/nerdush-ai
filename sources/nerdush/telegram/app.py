@@ -9,11 +9,15 @@ from datetime import time as wall_time
 from zoneinfo import ZoneInfo
 
 import httpx
-from nerdush.bootstrap import Container
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
+
+from nerdush.bootstrap import Container
 
 from .access import AuthorizedMessageFilter
 from .handlers import (
+    action_approve_command,
+    action_reject_command,
+    action_status_command,
     end_command,
     handle_message,
     hello_command,
@@ -331,6 +335,15 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler("system_profile", profile_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("action_status", action_status_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("action_approve", action_approve_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("action_reject", action_reject_command, filters=authorized)
     )
     application.add_handler(
         CommandHandler(
