@@ -261,3 +261,31 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
         ]
 
     asyncio.run(exercise())
+
+
+def test_activity_renders_safe_inner_tool_progress_details() -> None:
+    evidence = ProgressEvent.create(
+        request_id="request-1",
+        phase="collecting_evidence",
+        current=3,
+    )
+    delegation = ProgressEvent.create(
+        request_id="request-1",
+        phase="delegating",
+        detail="E3",
+    )
+    unsafe_detail = ProgressEvent.create(
+        request_id="request-1",
+        phase="delegating",
+        detail="host=node2",
+    )
+
+    assert TelegramActivity._render_progress(evidence) == (
+        "🔎 Collecting evidence · source 3"
+    )
+    assert TelegramActivity._render_progress(delegation) == (
+        "🧠 Consulting specialist model · E3"
+    )
+    assert TelegramActivity._render_progress(unsafe_detail) == (
+        "🧠 Consulting specialist model"
+    )
