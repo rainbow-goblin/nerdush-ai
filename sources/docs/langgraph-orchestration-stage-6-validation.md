@@ -34,3 +34,20 @@ The request baseline schema is version 6 and includes the validation outcome,
 error class, repairability, and repair-attempt count. This release does not
 change transcript persistence or introduce the L2/L3 outbox; those remain a
 separate Stage 6 change after this validation boundary is accepted.
+
+## Execution-provenance hotfix
+
+The durable conversation context keeps one bounded, payload-free execution
+manifest for the previous substantive request. It contains only aggregate tool
+names and counts, evidence IDs, source/status/freshness indicators, the selected
+route, delegation level/profile, and validation outcome. It never contains the
+request ID, user text, tool arguments, targets, raw evidence, prompts,
+credentials, provider errors, payload hashes, or timestamps.
+
+Multilingual questions about which tools or evidence were used take the
+deterministic `report_provenance` route. The answer is rendered from that
+manifest without calling a model or tool and explicitly distinguishes the
+current meta-question from the previous substantive request. A provenance
+question does not replace the saved manifest, so a repeated question reports
+the same execution. If no manifest exists, the system reports the provenance as
+unknown rather than inferring that zero tools were called.

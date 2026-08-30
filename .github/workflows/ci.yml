@@ -44,6 +44,7 @@ jobs:
           ruff check sources/nerdush/routing/path_map.py
           ruff check sources/nerdush/agent/budget_middleware.py
           ruff check sources/nerdush/agent/validation.py
+          ruff check sources/nerdush/agent/provenance.py
           ruff check sources/nerdush/tool_runtime.py
           ruff check sources/tests/test_topology_export.py
           ruff check sources/tests/test_linux_proc_tools.py
@@ -59,6 +60,7 @@ jobs:
           ruff check sources/tests/test_path_map_routing.py
           ruff check sources/tests/test_active_evidence_routing.py
           ruff check sources/tests/test_result_validation.py
+          ruff check sources/tests/test_execution_provenance.py
       - name: Test
         working-directory: sources
         run: |
@@ -78,6 +80,7 @@ jobs:
             tests/test_path_map_routing.py \
             tests/test_active_evidence_routing.py \
             tests/test_result_validation.py \
+            tests/test_execution_provenance.py \
             tests/test_pfsense_config.py \
             tests/test_agent_tools.py::test_agent_exposes_cached_read_only_junos_tools \
             tests/test_agent_tools.py::test_junos_operational_failure_does_not_abort_agent_tool_loop \

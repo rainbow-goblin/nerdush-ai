@@ -76,6 +76,11 @@ from .model_pipeline import (
     ModelCallPipelineMiddleware,
     selected_model_candidate,
 )
+from .provenance import (
+    build_execution_manifest,
+    is_execution_provenance_query,
+    render_execution_manifest,
+)
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
 from .tools import _content_text
@@ -287,6 +292,10 @@ class AgentService:
             "fail_closed", self._observed_node("fail_closed", self._fail_closed_node)
         )
         builder.add_node(
+            "report_provenance",
+            self._observed_node("report_provenance", self._report_provenance_node),
+        )
+        builder.add_node(
             "prefetch", self._observed_node("prefetch", self._prefetch_node)
         )
         builder.add_node(
@@ -318,6 +327,7 @@ class AgentService:
                 "tools": "prefetch",
                 "infra": "resolve_target",
                 "delegation": "resolve_target",
+                "provenance": "report_provenance",
                 "legacy": "prefetch",
             },
         )
@@ -350,6 +360,7 @@ class AgentService:
             {"persist": "persist", "repair": "repair_final", "failure": "fail_closed"},
         )
         builder.add_edge("repair_final", "validate_result")
+        builder.add_edge("report_provenance", "validate_result")
         builder.add_edge("fail_closed", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
@@ -388,6 +399,25 @@ class AgentService:
 
     async def _route_request_node(self, state: AgentState) -> dict:
         """Resolve the active route from the Path Map and deterministic gates."""
+
+        if is_execution_provenance_query(state["user_text"]):
+            observation = {
+                "path_id": "execution_provenance",
+                "path_map_version": "runtime-v1",
+                "destination": "execution_provenance",
+                "similarity": None,
+                "second_best_similarity": None,
+                "decision_margin": None,
+                "matched_record_ids": [],
+                "evidence_profile": "previous_turn_manifest",
+                "tool_group": "none",
+                "delegation_policy": "disallowed",
+                "hard_override": "execution_provenance",
+                "decision_status": "selected",
+                "reason": "execution_provenance_query",
+            }
+            record_route_decision(observation)
+            return {"route_decision": observation}
 
         explicit_level = str(state.get("requested_delegation_level", ""))
         if explicit_level:
@@ -458,9 +488,14 @@ class AgentService:
         return bool(settings is not None and settings.enabled and settings.active)
 
     def _route_after_decision(self, state: AgentState) -> str:
+        decision = state.get("route_decision", {})
+        if (
+            decision.get("decision_status") == "selected"
+            and decision.get("path_id") == "execution_provenance"
+        ):
+            return "provenance"
         if not self._routing_is_active():
             return "legacy"
-        decision = state.get("route_decision", {})
         if decision.get("decision_status") != "selected":
             return "legacy"
         path_id = str(decision.get("path_id", ""))
@@ -473,6 +508,31 @@ class AgentService:
         if path_id == "explicit_escalation":
             return "delegation"
         return "legacy"
+
+    async def _report_provenance_node(self, state: AgentState) -> dict:
+        """Answer from durable execution metadata without model inference."""
+
+        context = ConversationContext.from_dict(state.get("context", {}))
+        answer = render_execution_manifest(
+            context.last_execution_manifest,
+            state["user_text"],
+        )
+        record_final_response(
+            model="runtime",
+            connection="",
+            response_chars=len(answer),
+            delegated_final=False,
+            delegation_level="",
+            delegation_profile="",
+            delegation_error="",
+            delegation_enforced=False,
+            delegation_evidence_required=False,
+        )
+        return self._runtime_answer_update(
+            state,
+            answer,
+            metadata={"execution_provenance": True},
+        )
 
     def _route_after_target_resolution(self, state: AgentState) -> str:
         return (
@@ -1793,6 +1853,17 @@ class AgentService:
 
     async def _persist(self, state: AgentState) -> dict:
         started = time.perf_counter()
+        context = ConversationContext.from_dict(state["context"])
+        if str(state.get("route_decision", {}).get("path_id", "")) != (
+            "execution_provenance"
+        ):
+            context.last_execution_manifest = build_execution_manifest(
+                snapshot=request_snapshot(),
+                route_decision=dict(state.get("route_decision", {})),
+                validation=dict(state.get("validation", {})),
+                messages=list(state.get("messages", [])),
+            )
+        persisted_context = context.as_dict()
         await asyncio.gather(
             self.sessions.append_turn(
                 state["thread_id"],
@@ -1800,7 +1871,7 @@ class AgentService:
                 state["answer"],
                 user_created_at=state["user_received_at"],
             ),
-            self.sessions.save_context(state["thread_id"], state["context"]),
+            self.sessions.save_context(state["thread_id"], persisted_context),
         )
         self.request_timings.add(
             state["request_id"], "persist", time.perf_counter() - started
@@ -1808,6 +1879,7 @@ class AgentService:
         # _respond_node already returned the canonical Human/AI transcript.
         # Request-local scratch and raw evidence use untracked channels.
         return {
+            "context": persisted_context,
             "route_decision": {},
             "resolved_target": {},
             "evidence_bundle": {},
