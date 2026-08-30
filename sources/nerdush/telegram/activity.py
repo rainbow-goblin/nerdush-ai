@@ -4,6 +4,7 @@ import asyncio
 import logging
 import secrets
 import time
+from typing import Self
 
 from telegram.constants import ChatAction, ChatType
 from telegram.error import TelegramError
@@ -51,7 +52,7 @@ class TelegramActivity:
         self._last_progress_update = 0.0
         self._stopped = False
 
-    async def __aenter__(self) -> "TelegramActivity":
+    async def __aenter__(self) -> Self:
         await self.start()
         return self
 
