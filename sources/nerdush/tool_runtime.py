@@ -62,6 +62,8 @@ class ToolRequestState:
     entries: dict[str, ToolCacheEntry] = field(default_factory=dict)
     calls: list[ToolCallRecord] = field(default_factory=list)
     next_evidence_number: int = 1
+    progress_active_tools: int = 0
+    progress_completed_tools: int = 0
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(

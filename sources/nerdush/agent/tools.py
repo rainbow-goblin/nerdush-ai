@@ -49,12 +49,14 @@ from .delegation import (
     explicit_delegation_level,
     extract_host_candidate,
 )
+from .progress import ProgressEvent, emit_graph_progress
 from .resilience import classify_failure
 
 logger = logging.getLogger(__name__)
 
 
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
+_DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
 
 
 def _origin_exposes_evidence(origin: str) -> bool:
@@ -63,6 +65,74 @@ def _origin_exposes_evidence(origin: str) -> bool:
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _tool_progress_started(name: str, arguments: dict[str, Any]) -> None:
+    """Expose the real inner tool phase without arguments or result content."""
+
+    state = current_tool_state()
+    request_id = state.request_id if state is not None else current_request_id()
+    if not request_id:
+        return
+    current = 0
+    if state is not None:
+        state.progress_active_tools += 1
+        current = state.progress_completed_tools + state.progress_active_tools
+    if name == "consult_model":
+        level = str(arguments.get("level", "")).strip().upper()
+        emit_graph_progress(
+            ProgressEvent.create(
+                request_id=request_id,
+                phase="delegating",
+                node="tool",
+                detail=level if _DELEGATION_LEVEL_RE.fullmatch(level) else "",
+            )
+        )
+        return
+    emit_graph_progress(
+        ProgressEvent.create(
+            request_id=request_id,
+            phase="collecting_evidence",
+            node="tool",
+            current=current,
+        )
+    )
+
+
+def _tool_progress_completed(name: str, arguments: dict[str, Any]) -> None:
+    """Close one inner phase and return the surface to response generation."""
+
+    state = current_tool_state()
+    request_id = state.request_id if state is not None else current_request_id()
+    if not request_id:
+        return
+    if state is not None:
+        state.progress_active_tools = max(0, state.progress_active_tools - 1)
+        state.progress_completed_tools += 1
+    phase = "delegating" if name == "consult_model" else "collecting_evidence"
+    level = str(arguments.get("level", "")).strip().upper()
+    emit_graph_progress(
+        ProgressEvent.create(
+            request_id=request_id,
+            phase=phase,
+            status="completed",
+            node="tool",
+            detail=(
+                level
+                if phase == "delegating" and _DELEGATION_LEVEL_RE.fullmatch(level)
+                else ""
+            ),
+            current=(state.progress_completed_tools if state is not None else 0),
+        )
+    )
+    if state is None or state.progress_active_tools == 0:
+        emit_graph_progress(
+            ProgressEvent.create(
+                request_id=request_id,
+                phase="generating_response",
+                node="tool_agent",
+            )
+        )
 
 
 def _requested_evidence_ids(value: str) -> list[str]:
@@ -148,6 +218,7 @@ async def _execute_tool(
         arguments,
         content_enabled=settings.content,
     )
+    _tool_progress_started(name, arguments)
 
     if settings.enabled:
         logger.info(
@@ -234,6 +305,7 @@ async def _execute_tool(
                     }
                 ),
             )
+        _tool_progress_completed(name, arguments)
         return payload
 
     try:
@@ -323,6 +395,7 @@ async def _execute_tool(
                 settings.max_content_chars,
             )
         logger.info("TOOL_END %s", _json(event))
+    _tool_progress_completed(name, arguments)
     return payload
 
 
@@ -1475,13 +1548,15 @@ def build_agent_tools(
                         "required_evidence_calls": level_settings.min_evidence_calls,
                         "actual_evidence_calls": evidence_call_count,
                     }
-                if previous_calls >= delegation.max_calls_per_request:
-                    if not delegation_is_mandatory():
-                        return {
-                            "delegated_final": False,
-                            "error": "delegation_call_limit_reached",
-                            "level": normalized_level,
-                        }
+                if (
+                    previous_calls >= delegation.max_calls_per_request
+                    and not delegation_is_mandatory()
+                ):
+                    return {
+                        "delegated_final": False,
+                        "error": "delegation_call_limit_reached",
+                        "level": normalized_level,
+                    }
 
                 allowed = set(models.consultation_profiles())
                 candidates = [name for name in level_settings.models if name in allowed]
@@ -1569,7 +1644,7 @@ def build_agent_tools(
                             "evidence_ids": resolved_ids,
                             "answer": answer,
                         }
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - provider boundary
                         error_type = (
                             "TimeoutError"
                             if isinstance(exc, asyncio.TimeoutError)

@@ -46,6 +46,7 @@ jobs:
           ruff check sources/nerdush/agent/validation.py
           ruff check sources/nerdush/agent/provenance.py
           ruff check sources/nerdush/agent/progress.py
+          ruff check sources/nerdush/agent/tools.py
           ruff check sources/nerdush/agent/resilience.py
           ruff check sources/nerdush/telegram/activity.py
           ruff check sources/nerdush/memory/outbox.py

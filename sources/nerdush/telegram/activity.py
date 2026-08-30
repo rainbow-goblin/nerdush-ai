@@ -228,7 +228,19 @@ class TelegramActivity:
             "validating": "✅ Validating response",
             "persisting": "💾 Saving conversation",
         }
-        return labels.get(event.phase, "")
+        text = labels.get(event.phase, "")
+        if not text:
+            return ""
+        if event.phase == "collecting_evidence" and event.current:
+            suffix = (
+                f"{event.current}/{event.total}"
+                if event.total
+                else f"source {event.current}"
+            )
+            return f"{text} · {suffix}"
+        if event.phase == "delegating" and event.detail in {"E2", "E3", "E4"}:
+            return f"{text} · {event.detail}"
+        return text
 
     async def _send_group_ephemeral(self) -> bool:
         bot = self._get_bot()

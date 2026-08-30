@@ -83,6 +83,7 @@ from .progress import (
     ProgressCallback,
     ProgressEvent,
     emit_graph_progress,
+    progress_callback_scope,
     progress_phase_for_node,
     split_stream_part,
 )
@@ -2346,22 +2347,23 @@ class AgentService:
         """Drain LangGraph updates/custom streams and retain only final text."""
 
         answer = ""
-        async for part in self.graph.astream(
-            inputs,
-            config=config,
-            stream_mode=["updates", "custom"],
-        ):
-            mode, payload = split_stream_part(part)
-            if mode == "custom":
-                event = ProgressEvent.from_payload(payload)
-                if event is not None and event.request_id == inputs["request_id"]:
-                    self._publish_progress(callback, event)
-                continue
-            if mode != "updates" or not isinstance(payload, Mapping):
-                continue
-            for update in payload.values():
-                if isinstance(update, Mapping) and update.get("answer"):
-                    answer = str(update["answer"])
+        with progress_callback_scope(callback):
+            async for part in self.graph.astream(
+                inputs,
+                config=config,
+                stream_mode=["updates", "custom"],
+            ):
+                mode, payload = split_stream_part(part)
+                if mode == "custom":
+                    event = ProgressEvent.from_payload(payload)
+                    if event is not None and event.request_id == inputs["request_id"]:
+                        self._publish_progress(callback, event)
+                    continue
+                if mode != "updates" or not isinstance(payload, Mapping):
+                    continue
+                for update in payload.values():
+                    if isinstance(update, Mapping) and update.get("answer"):
+                        answer = str(update["answer"])
         if not answer:
             raise RuntimeError("graph stream completed without a final answer")
         return {"answer": answer}
