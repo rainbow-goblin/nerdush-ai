@@ -13,6 +13,7 @@ from telegram.error import BadRequest, RetryAfter, TimedOut
 from telegram.ext import ContextTypes
 
 from nerdush.bootstrap import Container
+from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
 
 from .activity import TelegramActivity
@@ -1220,6 +1221,91 @@ async def resolved_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
 
 
+def _action_proposal_text(proposal: ActionProposal) -> str:
+    expires = datetime.fromtimestamp(proposal.expires_at, tz=UTC).isoformat(
+        timespec="seconds"
+    )
+    parameters = ", ".join(
+        f"{key}={value}" for key, value in sorted(proposal.parameters.items())
+    )
+    lines = [
+        f"Action: {proposal.title}",
+        f"ID: {proposal.proposal_id}",
+        f"Status: {proposal.status}",
+        f"Risk: {proposal.risk}",
+        f"Target: {proposal.target or 'n/a'}",
+        f"Expires: {expires}",
+        f"Description: {proposal.description}",
+    ]
+    if parameters:
+        lines.append(f"Parameters: {parameters}")
+    if proposal.result_code:
+        lines.append(f"Result: {proposal.result_code}")
+    return "\n".join(lines)
+
+
+async def action_status_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    proposal_id = " ".join(context.args).strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", proposal_id):
+        await update.effective_message.reply_text("Usage: /action_status <action-id>")
+        return
+    proposal = await _container(context).hitl.get(proposal_id)
+    if proposal is None:
+        await update.effective_message.reply_text("Action proposal not found.")
+        return
+    if (
+        proposal.requested_by_user_id != update.effective_user.id
+        or proposal.chat_id != update.effective_chat.id
+    ):
+        await update.effective_message.reply_text("Action proposal is not accessible.")
+        return
+    await update.effective_message.reply_text(_action_proposal_text(proposal))
+
+
+async def _action_decision_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    approved: bool,
+) -> None:
+    proposal_id = " ".join(context.args).strip()
+    command = "action_approve" if approved else "action_reject"
+    if not re.fullmatch(r"[0-9a-f]{32}", proposal_id):
+        await update.effective_message.reply_text(f"Usage: /{command} <action-id>")
+        return
+    try:
+        proposal = await _container(context).hitl.decide(
+            proposal_id,
+            user_id=update.effective_user.id,
+            chat_id=update.effective_chat.id,
+            approved=approved,
+        )
+    except (ActionDecisionRejected, ActionPolicyDenied) as exc:
+        logger.warning(
+            "HITL_DECISION_DENIED proposal_id=%s user_id=%s code=%s",
+            proposal_id,
+            update.effective_user.id,
+            str(exc),
+        )
+        await update.effective_message.reply_text(f"Action decision denied: {exc}")
+        return
+    await update.effective_message.reply_text(_action_proposal_text(proposal))
+
+
+async def action_approve_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    await _action_decision_command(update, context, approved=True)
+
+
+async def action_reject_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    await _action_decision_command(update, context, approved=False)
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message is None or update.effective_user is None:
         return
@@ -1483,6 +1569,9 @@ async def set_commands(application) -> None:
         BotCommand("live_downtime", "Show problems in scheduled downtime"),
         BotCommand("live_host", "Show detailed status for one host"),
         BotCommand("live_discovery", "Test staged fping/nmap discovery"),
+        BotCommand("action_status", "Show a pending action proposal"),
+        BotCommand("action_approve", "Approve a pending state-changing action"),
+        BotCommand("action_reject", "Reject a pending state-changing action"),
         BotCommand("system_health", "Show bot and Redis health"),
         BotCommand("system_tools", "List tools available to the LLM agent"),
         BotCommand("system_profile", "Control on-demand Python profiling"),

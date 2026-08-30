@@ -1,4 +1,6 @@
 import asyncio
+import time
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -6,11 +8,14 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from nerdush.config import TelegramActivitySettings
+from nerdush.hitl import ActionProposal
 from nerdush.telegram.handlers import (
     _format_nmap_networks,
     _large_result_caption,
     _reply_chunks,
     _reply_text_chunks,
+    action_approve_command,
+    action_status_command,
     end_command,
     handle_message,
     live_discovery_command,
@@ -97,12 +102,75 @@ def test_command_menu_contains_no_classifier_or_routing_commands() -> None:
         "live_downtime",
         "live_host",
         "live_discovery",
+        "action_status",
+        "action_approve",
+        "action_reject",
         "system_health",
         "system_tools",
         "system_profile",
     }
     assert expected.issubset(command_names)
     assert {"chat_route", "chat_style", "system_routing"}.isdisjoint(command_names)
+
+
+def _pending_action() -> ActionProposal:
+    now = time.time()
+    return ActionProposal(
+        proposal_id="a" * 32,
+        action="test_change",
+        title="Test change",
+        description="Apply reviewed change",
+        risk="medium",
+        target="node2",
+        parameters={"mode": "safe"},
+        requested_by_user_id=456,
+        chat_id=123,
+        thread_id="thread-1",
+        request_id="request-1",
+        created_at=now,
+        expires_at=now + 900,
+        evidence_expires_at=now + 120,
+        idempotency_key="b" * 64,
+    )
+
+
+def test_action_status_is_visible_only_to_matching_user_and_chat() -> None:
+    proposal = _pending_action()
+    hitl = SimpleNamespace(get=AsyncMock(return_value=proposal))
+    update = _update()
+    context = _context(SimpleNamespace(hitl=hitl))
+    context.args = [proposal.proposal_id]
+
+    asyncio.run(action_status_command(update, context))
+
+    response = update.effective_message.reply_text.await_args.args[0]
+    assert "Action: Test change" in response
+    assert "Target: node2" in response
+
+    update.effective_user.id = 999
+    asyncio.run(action_status_command(update, context))
+    assert (
+        update.effective_message.reply_text.await_args.args[0]
+        == "Action proposal is not accessible."
+    )
+
+
+def test_action_approval_passes_verified_telegram_identity_and_chat() -> None:
+    proposal = replace(_pending_action(), status="completed", result_code="applied")
+    hitl = SimpleNamespace(decide=AsyncMock(return_value=proposal))
+    update = _update()
+    context = _context(SimpleNamespace(hitl=hitl))
+    context.args = [proposal.proposal_id]
+
+    asyncio.run(action_approve_command(update, context))
+
+    hitl.decide.assert_awaited_once_with(
+        proposal.proposal_id,
+        user_id=456,
+        chat_id=123,
+        approved=True,
+    )
+    assert "Status: completed" in update.effective_message.reply_text.await_args.args[0]
 
 
 def test_status_does_not_create_context_when_none_is_active() -> None:

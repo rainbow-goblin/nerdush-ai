@@ -48,6 +48,7 @@ jobs:
           ruff check sources/nerdush/agent/progress.py
           ruff check sources/nerdush/agent/tools.py
           ruff check sources/nerdush/agent/resilience.py
+          ruff check sources/nerdush/hitl.py
           ruff check sources/nerdush/telegram/activity.py
           ruff check sources/nerdush/memory/outbox.py
           ruff check sources/nerdush/memory/l2_profile.py
@@ -72,6 +73,7 @@ jobs:
           ruff check sources/tests/test_progress_streaming.py
           ruff check sources/tests/test_telegram_activity.py
           ruff check sources/tests/test_resilience.py
+          ruff check sources/tests/test_hitl.py
       - name: Test
         working-directory: sources
         run: python -m pytest -q

@@ -45,4 +45,5 @@ generation. Parallel tool calls share request-local counters.
 - No state-changing behavior is added.
 - Evidence profiles, routing policy and persistence semantics are unchanged.
 - Credentials and raw evidence are absent from progress events and logs.
-- Stage 10 HITL remains deferred until the first state-changing tool.
+- Stage 10 HITL is delivered separately in version 0.7.61. No existing
+  read-only tool is reclassified as state-changing.

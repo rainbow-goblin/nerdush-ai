@@ -11,6 +11,7 @@ from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
+from nerdush.hitl import ActionGateway, RedisActionStore
 from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
@@ -57,6 +58,7 @@ class Container:
     conversation_segments: ConversationSegmentStore
     session_passports: SessionPassportStore
     segment_manager: ConversationSegmentManager
+    hitl: ActionGateway
     agent: AgentService
 
 
@@ -183,6 +185,17 @@ def build_container(settings: Settings) -> Container:
         default_top=settings.profiling.default_top,
     )
     request_timings = RequestTimingRegistry()
+    checkpointer = build_conversation_checkpointer(
+        redis.checkpoints, settings.agent.conversation_segments
+    )
+    hitl = ActionGateway(
+        settings=settings.agent.hitl,
+        store=RedisActionStore(
+            redis.runtime,
+            audit_ttl_seconds=settings.agent.hitl.audit_ttl_seconds,
+        ),
+        checkpointer=checkpointer,
+    )
     agent = AgentService(
         settings=settings.agent,
         models=models,
@@ -195,9 +208,7 @@ def build_container(settings: Settings) -> Container:
             persistence_outbox if settings.agent.persistence.enabled else None
         ),
         shadow_router=shadow_router,
-        checkpointer=build_conversation_checkpointer(
-            redis.checkpoints, settings.agent.conversation_segments
-        ),
+        checkpointer=checkpointer,
     )
     return Container(
         settings=settings,
@@ -223,5 +234,6 @@ def build_container(settings: Settings) -> Container:
         conversation_segments=conversation_segments,
         session_passports=session_passports,
         segment_manager=segment_manager,
+        hitl=hitl,
         agent=agent,
     )
