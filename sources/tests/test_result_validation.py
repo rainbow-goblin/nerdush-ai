@@ -19,7 +19,7 @@ def _evidence(*, fresh_until: float = 200.0) -> list[dict]:
 
 
 def test_infra_result_requires_complete_fresh_evidence() -> None:
-    route = {"path_id": "infra_evidence"}
+    route = {"path_id": "infra_evidence", "decision_status": "selected"}
 
     missing = validate_final_answer(
         answer="node3 is UP",
@@ -55,7 +55,7 @@ def test_invalid_evidence_freshness_fails_closed() -> None:
     result = validate_final_answer(
         answer="node3 is UP",
         user_text="Show node3",
-        route_decision={"path_id": "infra_evidence"},
+        route_decision={"path_id": "infra_evidence", "decision_status": "selected"},
         evidence_records=records,
         now=100.0,
     )
@@ -78,7 +78,7 @@ def test_fresh_model_evidence_ignores_stale_runtime_duplicate() -> None:
     result = validate_final_answer(
         answer="node3 is UP",
         user_text="Show node3",
-        route_decision={"path_id": "infra_evidence"},
+        route_decision={"path_id": "infra_evidence", "decision_status": "selected"},
         evidence_records=records,
         now=100.0,
     )
@@ -90,7 +90,11 @@ def test_explicit_delegation_requires_matching_final_envelope() -> None:
     result = validate_final_answer(
         answer="Analysis",
         user_text="Run E3 for node3",
-        route_decision={"path_id": "explicit_escalation", "hard_override": "E3"},
+        route_decision={
+            "path_id": "explicit_escalation",
+            "hard_override": "E3",
+            "decision_status": "selected",
+        },
         evidence_records=_evidence(),
         final_metadata={"delegated_final": True, "delegation_level": "E2"},
         now=100.0,
@@ -109,3 +113,18 @@ def test_unclosed_tool_envelope_is_hard_failure() -> None:
 
     assert result.error == "unclosed_tool_call_envelope"
     assert result.repairable is False
+
+
+def test_no_match_route_candidate_does_not_activate_evidence_contract() -> None:
+    result = validate_final_answer(
+        answer="Я — инфраструктурный ассистент.",
+        user_text="Кто ты?",
+        route_decision={
+            "path_id": "infra_evidence",
+            "decision_status": "no_match",
+            "reason": "similarity_below_threshold",
+        },
+        evidence_records=[],
+    )
+
+    assert result.ok is True
