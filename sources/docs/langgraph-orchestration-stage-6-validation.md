@@ -16,6 +16,11 @@ Current checks cover:
 - a successful delegated envelope whose level matches the requested E2/E3/E4
   hard override.
 
+Route-specific evidence and delegation checks apply only when the router marks
+the decision as `selected`. For `no_match`, the closest candidate remains
+diagnostic telemetry and the legacy fallback answer is not subject to that
+candidate's evidence contract.
+
 A hard validation failure enters the existing controlled `fail_closed` node
 and persists only its safe operational explanation. Malformed evidence
 freshness is treated as stale rather than raising from validation.

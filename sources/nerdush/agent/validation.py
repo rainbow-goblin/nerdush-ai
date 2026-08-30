@@ -62,8 +62,9 @@ def validate_final_answer(
 
     route = route_decision or {}
     path_id = str(route.get("path_id", ""))
+    route_selected = route.get("decision_status") == "selected"
     records = evidence_records or []
-    if path_id in {"infra_evidence", "explicit_escalation"}:
+    if route_selected and path_id in {"infra_evidence", "explicit_escalation"}:
         valid_records = [
             record
             for record in records
@@ -87,7 +88,7 @@ def validate_final_answer(
         if _MANDATORY_MONITORING_TOOLS - fresh_tools:
             return ValidationResult(False, "mandatory_evidence_stale")
 
-    if path_id == "explicit_escalation":
+    if route_selected and path_id == "explicit_escalation":
         metadata = final_metadata or {}
         requested = str(route.get("hard_override", ""))
         delegation_error = str(metadata.get("delegation_error", ""))

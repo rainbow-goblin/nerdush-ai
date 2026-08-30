@@ -227,6 +227,29 @@ def test_selected_conversation_skips_tool_prefetch() -> None:
     assert "node.prefetch" not in service.request_timings.recent(1)[0].phases
 
 
+def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:
+    service = _service(
+        RouteDecision(
+            path_id="infra_evidence",
+            path_map_version="v1",
+            destination="infra_evidence",
+            decision_status="no_match",
+            reason="similarity_below_threshold",
+        ),
+        [],
+    )
+    service._invoke = AsyncMock(
+        return_value=AIMessage(content="Я — EvoOpsPilot, инфраструктурный ассистент.")
+    )
+
+    answer = asyncio.run(
+        service.respond("thread-identity", "Кто ты?", request_id="r-identity")
+    )
+
+    assert answer == "Я — EvoOpsPilot, инфраструктурный ассистент."
+    assert service._invoke.await_count == 1
+
+
 def test_current_checkmk_request_uses_target_gate_before_semantic_route() -> None:
     service = _service(
         RouteDecision(
