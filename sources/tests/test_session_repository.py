@@ -2,6 +2,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+from nerdush.memory.outbox import OutboxJob, PersistenceOutbox
 from nerdush.memory.sessions import SessionRepository
 
 
@@ -60,6 +61,7 @@ class _MessageRedis:
     def __init__(self) -> None:
         self.lists = {}
         self.hashes = {}
+        self.streams = {}
 
     def pipeline(self, *, transaction: bool):
         return _Pipeline(self)
@@ -72,6 +74,17 @@ class _MessageRedis:
 
     async def rpush(self, key, *values):
         self.lists.setdefault(key, []).extend(values)
+
+    async def llen(self, key):
+        return len(self.lists.get(key, []))
+
+    async def hgetall(self, key):
+        return dict(self.hashes.get(key, {}))
+
+    async def xadd(self, key, fields):
+        stream_id = f"{len(self.streams.get(key, [])) + 1}-0"
+        self.streams.setdefault(key, []).append((stream_id, dict(fields)))
+        return stream_id
 
     async def expire(self, key, seconds):
         return 1
@@ -186,3 +199,85 @@ def test_record_llm_usage_persists_delegation_breakdown() -> None:
     assert meta["llm_delegation:E3:nemotron-ultra:calls"] == "1"
     assert meta["llm_delegation:E3:nemotron-ultra:total_tokens"] == "100"
     assert "E3|nemotron-ultra" in meta["llm_last_delegation_usage"]
+
+
+def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> None:
+    redis = _MessageRedis()
+    repository = SessionRepository(
+        redis,
+        ttl_seconds=3600,
+        lifecycle=SimpleNamespace(),
+    )
+    outbox = PersistenceOutbox(redis, done_ttl_seconds=3600)
+    job = OutboxJob(
+        job_id="tool-experience:obs-1",
+        kind="tool_experience_complete",
+        payload={"observation_id": "obs-1", "agent_tools": []},
+    )
+
+    asyncio.run(
+        repository.persist_turn(
+            "thread-atomic",
+            "question",
+            "answer",
+            context_state={"topic": "stage-7"},
+            outbox=outbox,
+            outbox_jobs=(job,),
+            llm_usage={"calls": 1, "prompt_tokens": 20, "last_model": "luna"},
+        )
+    )
+
+    records = asyncio.run(repository.load_records("thread-atomic"))
+    meta = redis.hashes[repository._meta_key("thread-atomic")]
+    queued = redis.streams[PersistenceOutbox.STREAM_KEY][0][1]
+    assert [(item.role, item.content) for item in records] == [
+        ("user", "question"),
+        ("assistant", "answer"),
+    ]
+    assert json.loads(meta["conversation_state"]) == {"topic": "stage-7"}
+    assert meta["llm_calls"] == "1"
+    assert meta["llm_prompt_tokens"] == "20"
+    assert queued["job_id"] == "tool-experience:obs-1"
+    assert "question" not in queued["payload"]
+    assert "answer" not in queued["payload"]
+
+
+def test_queue_segment_archive_freezes_exact_range_without_raw_transcript() -> None:
+    redis = _MessageRedis()
+    repository = SessionRepository(
+        redis,
+        ttl_seconds=3600,
+        lifecycle=SimpleNamespace(),
+    )
+    thread_id = "telegram:1:0:42:sess"
+    redis.hashes[repository._meta_key(thread_id)] = {
+        "session_id": "sess",
+        "archived_seq_to": "0",
+        "next_chunk_no": "1",
+    }
+    redis.lists[repository._key(thread_id)] = ["secret user", "secret answer"]
+    outbox = PersistenceOutbox(redis, done_ttl_seconds=3600)
+
+    payload = asyncio.run(
+        repository.queue_segment_archive(
+            thread_id,
+            reason="context_budget",
+            outbox=outbox,
+        )
+    )
+
+    meta = redis.hashes[repository._meta_key(thread_id)]
+    queued = redis.streams[PersistenceOutbox.STREAM_KEY][0][1]
+    assert payload == {
+        "thread_id": thread_id,
+        "message_seq_from": 1,
+        "message_seq_to": 2,
+        "chunk_no": 1,
+        "chunk_id": "sess:0001",
+        "reason": "context_budget",
+    }
+    assert meta["archived_seq_to"] == "2"
+    assert meta["next_chunk_no"] == "2"
+    assert meta["archive_status"] == "queued"
+    assert "secret user" not in queued["payload"]
+    assert "secret answer" not in queued["payload"]

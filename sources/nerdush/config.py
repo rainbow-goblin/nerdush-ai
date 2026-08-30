@@ -867,6 +867,16 @@ class ConversationSegmentSettings(BaseModel):
         return self
 
 
+class PersistenceSettings(BaseModel):
+    enabled: bool = True
+    worker_interval_seconds: float = Field(default=1.0, ge=0.25, le=60.0)
+    worker_first_run_seconds: float = Field(default=1.0, ge=0.0, le=60.0)
+    batch_size: int = Field(default=8, ge=1, le=100)
+    reclaim_idle_seconds: int = Field(default=30, ge=1, le=3600)
+    max_attempts: int = Field(default=5, ge=1, le=20)
+    done_ttl_seconds: int = Field(default=2_592_000, ge=3600)
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -883,6 +893,7 @@ class AgentSettings(BaseModel):
         default_factory=ConversationSegmentSettings
     )
     tool_prefetch: ToolPrefetchSettings = Field(default_factory=ToolPrefetchSettings)
+    persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
 
 
 class LLMLoggingSettings(BaseModel):

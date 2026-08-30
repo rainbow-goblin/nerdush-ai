@@ -15,6 +15,9 @@ from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
     IncidentMemory,
+    L2ProfileStore,
+    PersistenceOutbox,
+    PersistenceWorker,
     RedisClients,
     SegmentSummarizer,
     SessionPassportStore,
@@ -36,6 +39,9 @@ class Container:
     sessions: SessionRepository
     incidents: IncidentMemory
     tool_experience: ToolExperienceMemory
+    persistence_outbox: PersistenceOutbox
+    persistence_worker: PersistenceWorker
+    l2_profiles: L2ProfileStore
     topology: TopologyService
     network_discovery: NetworkDiscoveryService
     topology_repository: TopologyRepository
@@ -83,6 +89,11 @@ def build_container(settings: Settings) -> Container:
         embeddings,
         settings.agent.tool_prefetch,
     )
+    persistence_outbox = PersistenceOutbox(
+        redis.sessions,
+        done_ttl_seconds=settings.agent.persistence.done_ttl_seconds,
+    )
+    l2_profiles = L2ProfileStore(redis.sessions, sessions)
     conversation_segments = ConversationSegmentStore(
         redis.vectors,
         embeddings,
@@ -100,6 +111,18 @@ def build_container(settings: Settings) -> Container:
         settings=settings.agent.conversation_segments,
         lifecycle=settings.session_lifecycle,
         session_passport_store=session_passports,
+        outbox=(persistence_outbox if settings.agent.persistence.enabled else None),
+    )
+    persistence_worker = PersistenceWorker(
+        persistence_outbox,
+        {
+            "segment_archive": segment_manager.process_segment_archive,
+            "tool_experience_complete": tool_experience.process_completion_job,
+            "l2_profile_update": l2_profiles.process_update_job,
+        },
+        batch_size=settings.agent.persistence.batch_size,
+        reclaim_idle_seconds=settings.agent.persistence.reclaim_idle_seconds,
+        max_attempts=settings.agent.persistence.max_attempts,
     )
     topology = TopologyService(
         LivestatusClient(
@@ -168,6 +191,9 @@ def build_container(settings: Settings) -> Container:
         tool_experience=tool_experience,
         request_timings=request_timings,
         segment_manager=segment_manager,
+        persistence_outbox=(
+            persistence_outbox if settings.agent.persistence.enabled else None
+        ),
         shadow_router=shadow_router,
         checkpointer=build_conversation_checkpointer(
             redis.checkpoints, settings.agent.conversation_segments
@@ -179,6 +205,9 @@ def build_container(settings: Settings) -> Container:
         sessions=sessions,
         incidents=incidents,
         tool_experience=tool_experience,
+        persistence_outbox=persistence_outbox,
+        persistence_worker=persistence_worker,
+        l2_profiles=l2_profiles,
         topology=topology,
         network_discovery=network_discovery,
         topology_repository=topology_repository,

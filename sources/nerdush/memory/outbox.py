@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import socket
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from redis.asyncio import Redis
+from redis.exceptions import ResponseError
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class OutboxJob:
+    job_id: str
+    kind: str
+    payload: dict[str, object]
+
+
+class PersistenceOutbox:
+    """Durable Redis Stream for derived memory work.
+
+    The canonical transcript and an outbox entry can be committed in the same
+    Redis transaction.  Payloads contain references and bounded derived data,
+    never raw evidence or provider messages.
+    """
+
+    STREAM_KEY = "nerdush:persistence:outbox"
+    DEAD_STREAM_KEY = "nerdush:persistence:outbox:dead"
+    ATTEMPTS_KEY = "nerdush:persistence:outbox:attempts"
+    GROUP = "nerdush-persistence-v1"
+
+    def __init__(self, redis: Redis, *, done_ttl_seconds: int) -> None:
+        self.redis = redis
+        self.done_ttl_seconds = done_ttl_seconds
+
+    @staticmethod
+    def _done_key(job_id: str) -> str:
+        return f"nerdush:persistence:outbox:done:{job_id}"
+
+    @staticmethod
+    def fields(job: OutboxJob) -> dict[str, str]:
+        return {
+            "job_id": job.job_id,
+            "kind": job.kind,
+            "payload": json.dumps(
+                job.payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            "created_at": str(time.time()),
+        }
+
+    def enqueue(self, pipeline, job: OutboxJob) -> None:
+        pipeline.xadd(self.STREAM_KEY, self.fields(job))
+
+    async def ensure_group(self) -> None:
+        try:
+            await self.redis.xgroup_create(
+                self.STREAM_KEY,
+                self.GROUP,
+                id="0-0",
+                mkstream=True,
+            )
+        except ResponseError as exc:
+            if "BUSYGROUP" not in str(exc):
+                raise
+
+    async def already_completed(self, job_id: str) -> bool:
+        return bool(await self.redis.exists(self._done_key(job_id)))
+
+    async def complete(self, stream_id: str, job_id: str) -> None:
+        async with self.redis.pipeline(transaction=True) as pipeline:
+            pipeline.set(self._done_key(job_id), "1", ex=self.done_ttl_seconds)
+            pipeline.xack(self.STREAM_KEY, self.GROUP, stream_id)
+            pipeline.xdel(self.STREAM_KEY, stream_id)
+            pipeline.hdel(self.ATTEMPTS_KEY, job_id)
+            await pipeline.execute()
+
+    async def fail(
+        self,
+        stream_id: str,
+        job: OutboxJob,
+        *,
+        error_type: str,
+        max_attempts: int,
+    ) -> int:
+        attempts = int(await self.redis.hincrby(self.ATTEMPTS_KEY, job.job_id, 1))
+        if attempts < max_attempts:
+            return attempts
+        dead_fields = self.fields(job)
+        dead_fields.update(
+            {
+                "attempts": str(attempts),
+                "error_type": error_type,
+                "failed_at": str(time.time()),
+            }
+        )
+        async with self.redis.pipeline(transaction=True) as pipeline:
+            pipeline.xadd(self.DEAD_STREAM_KEY, dead_fields)
+            pipeline.xack(self.STREAM_KEY, self.GROUP, stream_id)
+            pipeline.xdel(self.STREAM_KEY, stream_id)
+            pipeline.hdel(self.ATTEMPTS_KEY, job.job_id)
+            await pipeline.execute()
+        return attempts
+
+    async def claim(
+        self,
+        consumer: str,
+        *,
+        count: int,
+        reclaim_idle_ms: int,
+    ) -> list[tuple[str, dict[str, str]]]:
+        reclaimed = await self.redis.xautoclaim(
+            self.STREAM_KEY,
+            self.GROUP,
+            consumer,
+            min_idle_time=reclaim_idle_ms,
+            start_id="0-0",
+            count=count,
+        )
+        messages = list(reclaimed[1]) if len(reclaimed) > 1 else []
+        if messages:
+            return messages
+        streams = await self.redis.xreadgroup(
+            self.GROUP,
+            consumer,
+            {self.STREAM_KEY: ">"},
+            count=count,
+        )
+        if not streams:
+            return []
+        return list(streams[0][1])
+
+    @staticmethod
+    def decode(stream_id: str, fields: dict[str, str]) -> OutboxJob:
+        payload = json.loads(fields.get("payload", "{}"))
+        if not isinstance(payload, dict):
+            raise TypeError("outbox payload must be an object")
+        job_id = str(fields.get("job_id", "")).strip()
+        kind = str(fields.get("kind", "")).strip()
+        if not job_id or not kind:
+            raise ValueError(f"invalid outbox record: {stream_id}")
+        return OutboxJob(job_id=job_id, kind=kind, payload=payload)
+
+
+JobHandler = Callable[[dict[str, object]], Awaitable[None]]
+
+
+class PersistenceWorker:
+    def __init__(
+        self,
+        outbox: PersistenceOutbox,
+        handlers: dict[str, JobHandler],
+        *,
+        batch_size: int,
+        reclaim_idle_seconds: int,
+        max_attempts: int,
+    ) -> None:
+        self.outbox = outbox
+        self.handlers = handlers
+        self.batch_size = batch_size
+        self.reclaim_idle_ms = reclaim_idle_seconds * 1000
+        self.max_attempts = max_attempts
+        self.consumer = f"{socket.gethostname()}-{os.getpid()}"
+
+    async def initialize(self) -> None:
+        await self.outbox.ensure_group()
+
+    async def run_once(self) -> dict[str, int]:
+        rows = await self.outbox.claim(
+            self.consumer,
+            count=self.batch_size,
+            reclaim_idle_ms=self.reclaim_idle_ms,
+        )
+        stats = {"claimed": len(rows), "completed": 0, "retried": 0, "dead": 0}
+        for stream_id, fields in rows:
+            job: OutboxJob | None = None
+            try:
+                job = self.outbox.decode(stream_id, fields)
+                if await self.outbox.already_completed(job.job_id):
+                    await self.outbox.complete(stream_id, job.job_id)
+                    stats["completed"] += 1
+                    continue
+                handler = self.handlers.get(job.kind)
+                if handler is None:
+                    raise ValueError(f"unsupported persistence job kind: {job.kind}")
+                await handler(job.payload)
+                await self.outbox.complete(stream_id, job.job_id)
+                stats["completed"] += 1
+            except Exception as exc:
+                logger.exception(
+                    "Persistence outbox job failed stream_id=%s error_type=%s",
+                    stream_id,
+                    type(exc).__name__,
+                )
+                if job is None:
+                    job = OutboxJob(
+                        job_id=f"invalid:{stream_id}",
+                        kind="invalid",
+                        payload={},
+                    )
+                attempts = await self.outbox.fail(
+                    stream_id,
+                    job,
+                    error_type=type(exc).__name__,
+                    max_attempts=self.max_attempts,
+                )
+                stats["dead" if attempts >= self.max_attempts else "retried"] += 1
+        return stats

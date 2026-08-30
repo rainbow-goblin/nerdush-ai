@@ -47,6 +47,7 @@ class RequestLocalState(TypedDict):
     evidence_bundle: Annotated[dict, UntrackedValue(dict)]
     response_plan: Annotated[dict, UntrackedValue(dict)]
     prepared_messages: Annotated[list, UntrackedValue(list)]
+    segment_rolled_over: Annotated[bool, UntrackedValue(bool)]
     dynamic_context: Annotated[str, UntrackedValue(str)]
     evidence_records: Annotated[list[EvidenceRecord], UntrackedValue(list)]
     validation: Annotated[dict, UntrackedValue(dict)]

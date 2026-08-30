@@ -488,6 +488,14 @@ agent:
   max_tool_iterations: 12
   max_model_calls: 13
   max_model_output_tokens: 2400
+  persistence:
+    enabled: true
+    worker_interval_seconds: 1.0
+    worker_first_run_seconds: 1.0
+    batch_size: 8
+    reclaim_idle_seconds: 30
+    max_attempts: 5
+    done_ttl_seconds: 2592000
   enable_model_consultation: true
   delegation:
     enabled: true

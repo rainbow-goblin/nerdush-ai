@@ -26,6 +26,8 @@ from nerdush.config import AgentSettings
 from nerdush.context_budget import calculate_input_budget
 from nerdush.memory import (
     ConversationSegmentManager,
+    OutboxJob,
+    PersistenceOutbox,
     SessionRepository,
     ToolExperienceMemory,
 )
@@ -250,6 +252,7 @@ class AgentService:
         tool_experience: ToolExperienceMemory | None = None,
         request_timings: RequestTimingRegistry | None = None,
         segment_manager: ConversationSegmentManager | None = None,
+        persistence_outbox: PersistenceOutbox | None = None,
         shadow_router: PathMapRouter | None = None,
         checkpointer=None,
     ) -> None:
@@ -260,6 +263,7 @@ class AgentService:
         self._tools_by_name = {tool.name: tool for tool in tools}
         self.tool_experience = tool_experience
         self.segment_manager = segment_manager
+        self.persistence_outbox = persistence_outbox
         self.shadow_router = shadow_router
         self.checkpointer = checkpointer
         self._active_tool_observations: dict[str, str] = {}
@@ -628,11 +632,13 @@ class AgentService:
                 repaired = _content_text(result.content).strip()
                 if repaired:
                     original_metadata: dict[str, Any] = {}
+                    original_id: str | None = None
                     for message in reversed(state.get("messages", [])):
                         if isinstance(message, AIMessage):
                             original_metadata = dict(
                                 getattr(message, "additional_kwargs", {}) or {}
                             )
+                            original_id = getattr(message, "id", None)
                             break
                     record_model_attempt(
                         label=f"repair:{candidate.label}",
@@ -642,6 +648,18 @@ class AgentService:
                         model_call_index=model_call_index,
                         candidate_index=candidate_index,
                     )
+                    repaired_message = AIMessage(
+                        content=repaired,
+                        additional_kwargs=original_metadata,
+                        id=original_id,
+                    )
+                    message_update = [repaired_message]
+                    if not original_id:
+                        message_update = [
+                            RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                            *_canonical_transcript(state["messages"][:-1]),
+                            repaired_message,
+                        ]
                     return {
                         "answer": repaired,
                         "validation": {},
@@ -649,14 +667,7 @@ class AgentService:
                             "validation_repair_attempts", 0
                         )
                         + 1,
-                        "messages": [
-                            RemoveMessage(id=REMOVE_ALL_MESSAGES),
-                            *_canonical_transcript(state["messages"][:-1]),
-                            AIMessage(
-                                content=repaired,
-                                additional_kwargs=original_metadata,
-                            ),
-                        ],
+                        "messages": message_update,
                     }
             except Exception as exc:
                 record_model_attempt(
@@ -774,16 +785,33 @@ class AgentService:
         return {
             "answer": answer,
             "context": context.as_dict(),
-            "messages": [
-                RemoveMessage(id=REMOVE_ALL_MESSAGES),
-                *_canonical_transcript(
-                    [*state["messages"], HumanMessage(content=state["user_text"])]
-                ),
-                AIMessage(content=answer, additional_kwargs=metadata),
-            ],
+            "messages": self._checkpoint_turn_update(
+                state,
+                answer,
+                metadata=metadata,
+            ),
             "evidence_records": records,
             "tool_envelopes_closed": True,
         }
+
+    @staticmethod
+    def _checkpoint_turn_update(
+        state: AgentState,
+        answer: str,
+        *,
+        metadata: dict[str, object],
+        prepared_messages: list | None = None,
+    ) -> list:
+        current_user = HumanMessage(content=state["user_text"])
+        final = AIMessage(content=answer, additional_kwargs=metadata)
+        if state.get("segment_rolled_over"):
+            frozen = prepared_messages or [current_user]
+            return [
+                RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                *_canonical_transcript(frozen),
+                final,
+            ]
+        return [current_user, final]
 
     async def _delegate_node(self, state: AgentState) -> dict:
         """Consult the requested level after the complete evidence contract."""
@@ -964,10 +992,9 @@ class AgentService:
             "session_context",
             time.perf_counter() - started,
         )
-        return {
+        update = {
             # Remove legacy dynamic SystemMessages and raw ToolMessages from
             # existing checkpoints while preserving the canonical dialogue.
-            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history],
             "context": context.as_dict(),
             "requested_delegation_level": (
                 explicit_delegation_level(state["user_text"]) or ""
@@ -982,6 +1009,13 @@ class AgentService:
             "validation_repair_attempts": 0,
             "tool_envelopes_closed": True,
         }
+        # Seed an empty checkpoint from L1, or repair legacy checkpoints once.
+        # A canonical checkpoint is already append-only and does not need a
+        # full REMOVE_ALL rewrite at the start of every request.
+        canonical_current = _canonical_transcript(current_messages)
+        if not current_messages or canonical_current != current_messages:
+            update["messages"] = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history]
+        return update
 
     async def _prefetch_node(self, state: AgentState) -> dict:
         if self.tool_experience is None or not self.settings.tool_prefetch.enabled:
@@ -1513,6 +1547,9 @@ class AgentService:
 
         return {
             "prepared_messages": prepared_messages,
+            "segment_rolled_over": (
+                prepared.rolled_over if self.segment_manager is not None else False
+            ),
             "dynamic_context": dynamic_context,
             "catalog_context": catalog_context,
             "retrieval_context": retrieval_context,
@@ -1810,11 +1847,12 @@ class AgentService:
                 return {
                     "answer": answer,
                     "context": context.as_dict(),
-                    "messages": [
-                        RemoveMessage(id=REMOVE_ALL_MESSAGES),
-                        *_canonical_transcript(prepared_messages),
-                        AIMessage(content=answer, additional_kwargs=answer_metadata),
-                    ],
+                    "messages": self._checkpoint_turn_update(
+                        state,
+                        answer,
+                        metadata=answer_metadata,
+                        prepared_messages=prepared_messages,
+                    ),
                     "evidence_records": evidence_records,
                     "tool_envelopes_closed": self._tool_envelopes_closed(turn_tail),
                     "catalog_context": catalog_context,
@@ -1864,15 +1902,59 @@ class AgentService:
                 messages=list(state.get("messages", [])),
             )
         persisted_context = context.as_dict()
-        await asyncio.gather(
-            self.sessions.append_turn(
+        outbox_jobs: list[OutboxJob] = []
+        if self.persistence_outbox is not None:
+            outbox_jobs.append(
+                OutboxJob(
+                    job_id=f"l2-profile:{state['request_id']}",
+                    kind="l2_profile_update",
+                    payload={"thread_id": state["thread_id"]},
+                )
+            )
+        observation_id = self._active_tool_observations.get(state["request_id"])
+        if (
+            observation_id
+            and self.tool_experience is not None
+            and self.persistence_outbox is not None
+            and self.settings.tool_prefetch.enabled
+        ):
+            snapshot = request_snapshot()
+            snapshot["calls"] = [
+                call
+                for call in snapshot["calls"]
+                if call.get("name") != "consult_model"
+            ]
+            prepared = self.tool_experience.prepare_completion(snapshot)
+            outbox_jobs.append(
+                OutboxJob(
+                    job_id=f"tool-experience:{observation_id}",
+                    kind="tool_experience_complete",
+                    payload={"observation_id": observation_id, **prepared},
+                )
+            )
+        if hasattr(self.sessions, "persist_turn"):
+            await self.sessions.persist_turn(
                 state["thread_id"],
                 state["user_text"],
                 state["answer"],
+                context_state=persisted_context,
+                outbox=self.persistence_outbox,
+                outbox_jobs=tuple(outbox_jobs),
+                llm_usage=current_llm_usage(),
                 user_created_at=state["user_received_at"],
-            ),
-            self.sessions.save_context(state["thread_id"], persisted_context),
-        )
+            )
+        else:
+            await asyncio.gather(
+                self.sessions.append_turn(
+                    state["thread_id"],
+                    state["user_text"],
+                    state["answer"],
+                    user_created_at=state["user_received_at"],
+                ),
+                self.sessions.save_context(state["thread_id"], persisted_context),
+            )
+        if outbox_jobs:
+            self._active_tool_observations.pop(state["request_id"], None)
         self.request_timings.add(
             state["request_id"], "persist", time.perf_counter() - started
         )
@@ -1885,6 +1967,7 @@ class AgentService:
             "evidence_bundle": {},
             "response_plan": {},
             "prepared_messages": [],
+            "segment_rolled_over": False,
             "dynamic_context": "",
             "validation": {},
             "validation_repair_attempts": 0,
@@ -2103,10 +2186,6 @@ class AgentService:
                                 "graph_total",
                                 time.perf_counter() - graph_started,
                             )
-                            await self.sessions.record_llm_usage(
-                                thread_id, current_llm_usage()
-                            )
-
                         snapshot = request_snapshot()
                         # Delegated-final output is request-local analysis. It
                         # must not become a future prefetch signal or semantic
@@ -2126,20 +2205,24 @@ class AgentService:
                             self.tool_experience is not None
                             and self.settings.tool_prefetch.enabled
                         ):
-                            memory_started = time.perf_counter()
-                            try:
-                                observation_id = self._active_tool_observations.pop(
-                                    request_id, None
-                                )
-                                await self.tool_experience.complete(
-                                    observation_id, snapshot
-                                )
-                            except Exception:
-                                logger.exception(
-                                    "Tool experience persistence failed request_id=%s",
-                                    request_id,
-                                )
-                                if observation_id:
+                            observation_id = self._active_tool_observations.pop(
+                                request_id, None
+                            )
+                            # Compatibility path for tests or alternate wiring
+                            # without a durable outbox. Production observations
+                            # are registered atomically by _persist and already
+                            # removed from this map.
+                            if observation_id:
+                                memory_started = time.perf_counter()
+                                try:
+                                    await self.tool_experience.complete(
+                                        observation_id, snapshot
+                                    )
+                                except Exception:
+                                    logger.exception(
+                                        "Tool experience persistence failed request_id=%s",
+                                        request_id,
+                                    )
                                     try:
                                         await self.tool_experience.discard(
                                             observation_id
@@ -2149,12 +2232,12 @@ class AgentService:
                                             "Failed to discard incomplete tool experience request_id=%s",
                                             request_id,
                                         )
-                            finally:
-                                self.request_timings.add(
-                                    request_id,
-                                    "tool_experience_store",
-                                    time.perf_counter() - memory_started,
-                                )
+                                finally:
+                                    self.request_timings.add(
+                                        request_id,
+                                        "tool_experience_store",
+                                        time.perf_counter() - memory_started,
+                                    )
                     logger.info("Agent request completed request_id=%s", request_id)
                     success = True
                     return result["answer"]

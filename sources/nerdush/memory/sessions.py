@@ -9,6 +9,7 @@ from redis.asyncio import Redis
 
 from nerdush.config import SessionLifecycleSettings
 
+from .outbox import OutboxJob, PersistenceOutbox
 from .session_records import SessionMessageRecord
 
 
@@ -140,6 +141,141 @@ class SessionRepository:
             pipeline.hincrby(self._meta_key(thread_id), "turn_count", 1)
             self._pipeline_touch(pipeline, self._meta_key(thread_id))
             await pipeline.execute()
+
+    async def persist_turn(
+        self,
+        thread_id: str,
+        user_text: str,
+        assistant_text: str,
+        *,
+        context_state: dict,
+        outbox: PersistenceOutbox | None = None,
+        outbox_jobs: tuple[OutboxJob, ...] = (),
+        llm_usage: dict[str, object] | None = None,
+        user_created_at: float | None = None,
+    ) -> None:
+        """Atomically append the canonical turn, context and derived-work jobs."""
+
+        key = self._key(thread_id)
+        meta_key = self._meta_key(thread_id)
+        now = time.time()
+        user_at = user_created_at or now
+        payloads = [
+            json.dumps(
+                {
+                    "id": f"msg-{uuid.uuid4()}",
+                    "role": "user",
+                    "content": user_text,
+                    "created_at": user_at,
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "id": f"msg-{uuid.uuid4()}",
+                    "role": "assistant",
+                    "content": assistant_text,
+                    "created_at": now,
+                },
+                ensure_ascii=False,
+            ),
+        ]
+        if outbox_jobs and outbox is None:
+            raise ValueError("outbox is required when persistence jobs are registered")
+        async with self.redis.pipeline(transaction=True) as pipeline:
+            pipeline.rpush(key, *payloads)
+            self._pipeline_touch(pipeline, key)
+            pipeline.hset(
+                meta_key,
+                mapping={
+                    "updated_at": str(now),
+                    "last_user_at": str(user_at),
+                    "last_user_text": user_text[:500],
+                    "state": "active",
+                    "conversation_state": json.dumps(
+                        context_state,
+                        ensure_ascii=False,
+                    ),
+                },
+            )
+            pipeline.hincrby(meta_key, "turn_count", 1)
+            self._pipeline_record_llm_usage(
+                pipeline,
+                meta_key,
+                llm_usage or {},
+                updated_at=now,
+            )
+            self._pipeline_touch(pipeline, meta_key)
+            for job in outbox_jobs:
+                outbox.enqueue(pipeline, job)
+            await pipeline.execute()
+
+    async def queue_segment_archive(
+        self,
+        thread_id: str,
+        *,
+        reason: str,
+        outbox: PersistenceOutbox,
+    ) -> dict[str, object] | None:
+        """Freeze the current transcript range and durably enqueue its archive."""
+
+        meta_key = self._meta_key(thread_id)
+        meta = await self.redis.hgetall(meta_key)
+        archived_to = int(meta.get("archived_seq_to", "0") or 0)
+        message_seq_to = int(await self.redis.llen(self._key(thread_id)))
+        if message_seq_to <= archived_to:
+            return None
+        chunk_no = int(meta.get("next_chunk_no", "1") or 1)
+        session_id = str(meta.get("session_id") or thread_id.rsplit(":", 1)[-1])
+        chunk_id = f"{session_id}:{chunk_no:04d}"
+        payload: dict[str, object] = {
+            "thread_id": thread_id,
+            "message_seq_from": archived_to + 1,
+            "message_seq_to": message_seq_to,
+            "chunk_no": chunk_no,
+            "chunk_id": chunk_id,
+            "reason": reason,
+        }
+        job = OutboxJob(
+            job_id=f"segment-archive:{chunk_id}",
+            kind="segment_archive",
+            payload=payload,
+        )
+        async with self.redis.pipeline(transaction=True) as pipeline:
+            pipeline.hset(
+                meta_key,
+                mapping={
+                    "archived_seq_to": str(message_seq_to),
+                    "last_archived_chunk_id": chunk_id,
+                    "next_chunk_no": str(chunk_no + 1),
+                    "archive_status": "queued",
+                },
+            )
+            self._pipeline_touch(pipeline, meta_key)
+            outbox.enqueue(pipeline, job)
+            await pipeline.execute()
+        return payload
+
+    async def mark_segment_archive_completed(
+        self, thread_id: str, *, chunk_id: str
+    ) -> None:
+        script = """
+        if redis.call('hget', KEYS[1], 'last_archived_chunk_id') == ARGV[1] then
+            redis.call('hset', KEYS[1], 'archive_status', 'committed')
+            if ARGV[2] ~= '0' then redis.call('expire', KEYS[1], ARGV[2]) end
+            return 1
+        end
+        return 0
+        """
+        await self.redis.eval(
+            script,
+            1,
+            self._meta_key(thread_id),
+            chunk_id,
+            self.ttl_seconds
+            if getattr(self.lifecycle, "retention_cleanup_enabled", True)
+            else 0,
+        )
 
     async def current_thread(self, conversation_id: str) -> str | None:
         thread_id = await self.redis.get(self._active_key(conversation_id))
@@ -427,6 +563,25 @@ class SessionRepository:
         """Persist interactive provider usage without storing prompt contents."""
 
         key = self._meta_key(thread_id)
+        now = time.time()
+        async with self.redis.pipeline(transaction=True) as pipeline:
+            self._pipeline_record_llm_usage(
+                pipeline,
+                key,
+                usage,
+                updated_at=now,
+            )
+            self._pipeline_touch(pipeline, key)
+            await pipeline.execute()
+
+    @staticmethod
+    def _pipeline_record_llm_usage(
+        pipeline,
+        key: str,
+        usage: dict[str, object],
+        *,
+        updated_at: float,
+    ) -> None:
         counters = (
             "calls",
             "prompt_tokens",
@@ -434,52 +589,49 @@ class SessionRepository:
             "completion_tokens",
             "total_tokens",
         )
-        async with self.redis.pipeline(transaction=True) as pipeline:
-            for name in counters:
-                value = int(usage.get(name, 0) or 0)
-                if value:
-                    pipeline.hincrby(key, f"llm_{name}", value)
-            delegation_usage = usage.get("delegation_usage", {})
-            if isinstance(delegation_usage, dict):
-                for bucket in delegation_usage.values():
-                    if not isinstance(bucket, dict):
-                        continue
-                    level = str(bucket.get("level", "") or "unknown")
-                    model = str(bucket.get("model", "") or "unknown")
-                    for name in counters:
-                        value = int(bucket.get(name, 0) or 0)
-                        if value:
-                            pipeline.hincrby(
-                                key,
-                                f"llm_delegation:{level}:{model}:{name}",
-                                value,
-                            )
-            pipeline.hset(
-                key,
-                mapping={
-                    "llm_last_prompt_tokens": str(
-                        int(usage.get("last_prompt_tokens", 0) or 0)
-                    ),
-                    "llm_last_cached_prompt_tokens": str(
-                        int(usage.get("last_cached_prompt_tokens", 0) or 0)
-                    ),
-                    "llm_last_completion_tokens": str(
-                        int(usage.get("last_completion_tokens", 0) or 0)
-                    ),
-                    "llm_last_total_tokens": str(
-                        int(usage.get("last_total_tokens", 0) or 0)
-                    ),
-                    "llm_last_model": str(usage.get("last_model", "") or ""),
-                    "llm_last_delegation_usage": json.dumps(
-                        delegation_usage,
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ),
-                    "llm_last_updated_at": str(time.time()),
-                },
-            )
-            self._pipeline_touch(pipeline, key)
-            await pipeline.execute()
+        for name in counters:
+            value = int(usage.get(name, 0) or 0)
+            if value:
+                pipeline.hincrby(key, f"llm_{name}", value)
+        delegation_usage = usage.get("delegation_usage", {})
+        if isinstance(delegation_usage, dict):
+            for bucket in delegation_usage.values():
+                if not isinstance(bucket, dict):
+                    continue
+                level = str(bucket.get("level", "") or "unknown")
+                model = str(bucket.get("model", "") or "unknown")
+                for name in counters:
+                    value = int(bucket.get(name, 0) or 0)
+                    if value:
+                        pipeline.hincrby(
+                            key,
+                            f"llm_delegation:{level}:{model}:{name}",
+                            value,
+                        )
+        pipeline.hset(
+            key,
+            mapping={
+                "llm_last_prompt_tokens": str(
+                    int(usage.get("last_prompt_tokens", 0) or 0)
+                ),
+                "llm_last_cached_prompt_tokens": str(
+                    int(usage.get("last_cached_prompt_tokens", 0) or 0)
+                ),
+                "llm_last_completion_tokens": str(
+                    int(usage.get("last_completion_tokens", 0) or 0)
+                ),
+                "llm_last_total_tokens": str(
+                    int(usage.get("last_total_tokens", 0) or 0)
+                ),
+                "llm_last_model": str(usage.get("last_model", "") or ""),
+                "llm_last_delegation_usage": json.dumps(
+                    delegation_usage,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+                "llm_last_updated_at": str(updated_at),
+            },
+        )
 
     async def clear(self, thread_id: str) -> None:
         await self.redis.delete(

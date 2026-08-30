@@ -9,14 +9,15 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
+
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from nerdush.config import ConversationSegmentSettings, SessionLifecycleSettings
 from nerdush.context_budget import (
     InputBudget,
     complete_turn_overlap,
-    fit_fifo_catalog,
     estimate_tokens,
+    fit_fifo_catalog,
     input_budget_utilization,
     prompt_fits,
 )
@@ -33,6 +34,7 @@ from .conversation_segments import (
     build_summary_schema,
     transcript_content_hash,
 )
+from .outbox import PersistenceOutbox
 from .sessions import SessionRepository
 
 logger = logging.getLogger(__name__)
@@ -86,6 +88,7 @@ class ConversationSegmentManager:
         settings: ConversationSegmentSettings,
         lifecycle: SessionLifecycleSettings,
         session_passport_store: SessionPassportStore | None = None,
+        outbox: PersistenceOutbox | None = None,
     ) -> None:
         self.sessions = sessions
         self.store = store
@@ -98,6 +101,7 @@ class ConversationSegmentManager:
         # warning instead of raising — the rest of the lifecycle (segment
         # rollover, thread rotation) is unaffected.
         self.session_passport_store = session_passport_store
+        self.outbox = outbox
 
     @asynccontextmanager
     async def session_operation(self, thread_id: str):
@@ -241,7 +245,14 @@ class ConversationSegmentManager:
             input_budget_utilization(proposed, extras, budget=budget, settings=self.settings)
             >= self.settings.rollover_utilization_ratio
         ):
-            await self.archive_open_segment(thread_id, reason="context_budget")
+            if self.outbox is None:
+                await self.archive_open_segment(thread_id, reason="context_budget")
+            else:
+                await self.sessions.queue_segment_archive(
+                    thread_id,
+                    reason="context_budget",
+                    outbox=self.outbox,
+                )
             overlap = complete_turn_overlap(current_messages, self.settings.overlap_turns)
             proposed = [*overlap, user_message]
             rolled = True
@@ -265,6 +276,78 @@ class ConversationSegmentManager:
             retrieval_context=retrieval,
             rolled_over=rolled,
             budget=budget,
+        )
+
+    async def process_segment_archive(self, payload: dict[str, object]) -> None:
+        """Build one immutable L3 segment from an outbox-frozen audit range."""
+
+        thread_id = str(payload["thread_id"])
+        seq_from = int(payload["message_seq_from"])
+        seq_to = int(payload["message_seq_to"])
+        chunk_no = int(payload["chunk_no"])
+        chunk_id = str(payload["chunk_id"])
+        reason = str(payload["reason"])
+        if reason not in {
+            "context_budget",
+            "explicit_end",
+            "inactivity",
+            "new_session",
+        }:
+            raise ValueError(f"invalid segment close reason: {reason}")
+        records = await self.sessions.load_records(
+            thread_id,
+            seq_from - 1,
+            seq_to - 1,
+        )
+        if not records or records[0].seq != seq_from or records[-1].seq != seq_to:
+            raise RuntimeError("frozen segment transcript range is incomplete")
+        meta = await self.sessions.metadata(thread_id)
+        identity = session_identity(thread_id, meta)
+        expected_chunk_id = f"{identity.session_id}:{chunk_no:04d}"
+        if chunk_id != expected_chunk_id:
+            raise RuntimeError("segment archive chunk identity mismatch")
+        existing = await self.store.get(chunk_id)
+        if existing is not None:
+            if existing.content_hash != transcript_content_hash(records):
+                raise RuntimeError(
+                    f"existing chunk content hash conflicts with audit range: {chunk_id}"
+                )
+            await self.sessions.mark_segment_archive_completed(
+                thread_id,
+                chunk_id=chunk_id,
+            )
+            return
+        summary, origin, archive_status = await self.summarizer.summarize(records)
+        passport = build_passport(
+            records=records,
+            tenant_id=identity.tenant_id,
+            user_id=identity.user_id,
+            session_id=identity.session_id,
+            thread_id=thread_id,
+            chunk_no=chunk_no,
+            close_reason=reason,
+            summary=summary,
+            summary_origin=origin,
+            archive_status=archive_status,
+        )
+        await self.store.upsert(passport, records)
+        await self.sessions.mark_segment_archive_completed(
+            thread_id,
+            chunk_id=chunk_id,
+        )
+        logger.info(
+            "CONVERSATION_SEGMENT_ARCHIVED_BACKGROUND %s",
+            json.dumps(
+                {
+                    "chunk_id": chunk_id,
+                    "thread_id": thread_id,
+                    "message_seq_from": seq_from,
+                    "message_seq_to": seq_to,
+                    "reason": reason,
+                    "content_hash": passport.content_hash,
+                },
+                ensure_ascii=False,
+            ),
         )
 
     async def archive_open_segment(
