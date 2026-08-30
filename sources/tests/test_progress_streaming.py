@@ -2,7 +2,6 @@ import asyncio
 import time
 
 from nerdush.agent import progress
-from nerdush.agent.service import AgentService
 from nerdush.agent.progress import (
     PROGRESS_SCHEMA,
     ProgressEvent,
@@ -10,6 +9,7 @@ from nerdush.agent.progress import (
     progress_phase_for_node,
     split_stream_part,
 )
+from nerdush.agent.service import AgentService
 
 
 def test_progress_event_round_trip_is_bounded_and_content_free() -> None:
