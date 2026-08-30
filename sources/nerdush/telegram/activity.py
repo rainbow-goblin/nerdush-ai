@@ -1,29 +1,33 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
+import time
+from typing import Self
 
 from telegram.constants import ChatAction, ChatType
 from telegram.error import TelegramError
 
+from nerdush.agent.progress import ProgressEvent
 from nerdush.config import TelegramActivitySettings
 
 logger = logging.getLogger(__name__)
 
 
 class TelegramActivity:
-    """Best-effort activity indicator for long-running agent requests.
+    """Best-effort, rate-limited progress surface for agent requests.
 
-    v0.7.7 avoids periodic Telegram API traffic and avoids visible media bubbles
-    in group chats:
+    The adapter consumes bounded graph progress events. It does not stream model
+    tokens or reasoning, and it never sends periodic heartbeat traffic:
 
-    * private chats use one ephemeral ``sendMessageDraft`` call with empty text,
-      which Telegram renders as its native ``Thinking…`` placeholder;
+    * private chats update one ephemeral ``sendMessageDraft`` draft;
     * groups/supergroups use one Bot API ephemeral text message addressed only to
       the requesting user; it is deleted when the request finishes when Telegram
       returns an ephemeral message id;
-    * if the preferred visual indicator cannot be sent, one ``typing`` action is
-      used as a short-lived fallback.
+    * group/supergroup progress edits the same user-scoped ephemeral message;
+    * updates are coalesced and rate-limited; if the preferred visual indicator
+      cannot be sent, one ``typing`` action is used as a short-lived fallback.
 
     The group/supergroup path intentionally uses ``Bot._post`` so the project can
     use newly added Bot API ephemeral-message fields even when the installed PTB
@@ -36,11 +40,19 @@ class TelegramActivity:
         self._message = message
         self._chat = chat
         self._settings = settings
+        self._draft_id: int | None = None
         self._ephemeral_message_id: int | None = None
         self._ephemeral_receiver_user_id: int | None = None
+        self._visual_started = False
+        self._progress_queue: asyncio.Queue[tuple[str, ProgressEvent]] = asyncio.Queue(
+            maxsize=1
+        )
+        self._progress_task: asyncio.Task | None = None
+        self._last_progress_text = ""
+        self._last_progress_update = 0.0
         self._stopped = False
 
-    async def __aenter__(self) -> "TelegramActivity":
+    async def __aenter__(self) -> Self:
         await self.start()
         return self
 
@@ -58,15 +70,50 @@ class TelegramActivity:
             elif self._is_group_chat() and self._settings.group_ephemeral_enabled:
                 visual_started = await self._send_group_ephemeral()
 
-        # Do not keep a heartbeat. One fallback action is intentionally the only
-        # extra API call when the preferred visual indicator is unavailable.
+        self._visual_started = visual_started
+        if visual_started and self._settings.progress_enabled:
+            self._progress_task = asyncio.create_task(
+                self._progress_worker(),
+                name="telegram-progress",
+            )
+
+        # One fallback action is intentionally the only extra API call when the
+        # preferred visual indicator is unavailable.
         if not visual_started and self._settings.typing_enabled:
             await self._send_typing_once()
+
+    def publish(self, event: ProgressEvent) -> None:
+        """Queue the latest safe user-facing phase without blocking the graph."""
+
+        if (
+            self._stopped
+            or not self._settings.enabled
+            or not self._settings.progress_enabled
+        ):
+            return
+        text = self._render_progress(event)
+        if not text or text == self._last_progress_text:
+            return
+        while self._progress_queue.full():
+            try:
+                self._progress_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        self._progress_queue.put_nowait((text, event))
+        self._last_progress_text = text
 
     async def stop(self) -> None:
         if self._stopped:
             return
         self._stopped = True
+
+        if self._progress_task is not None:
+            self._progress_task.cancel()
+            try:
+                await self._progress_task
+            except asyncio.CancelledError:
+                pass
+            self._progress_task = None
 
         # sendMessageDraft is a temporary private-chat preview and has no stop
         # method. Group ephemeral messages can be explicitly deleted if Telegram
@@ -86,7 +133,7 @@ class TelegramActivity:
             "supergroup",
         }
 
-    async def _send_native_draft(self) -> bool:
+    async def _send_native_draft(self, text: str = "") -> bool:
         send_message_draft = getattr(self._chat, "send_message_draft", None)
         if not callable(send_message_draft):
             logger.debug("Telegram sendMessageDraft unavailable; using fallback activity")
@@ -94,10 +141,11 @@ class TelegramActivity:
 
         try:
             thread_id = getattr(self._message, "message_thread_id", None)
-            draft_id = secrets.randbelow(2_147_483_646) + 1
+            if self._draft_id is None:
+                self._draft_id = secrets.randbelow(2_147_483_646) + 1
             await send_message_draft(
-                draft_id=draft_id,
-                text="",
+                draft_id=self._draft_id,
+                text=text,
                 message_thread_id=thread_id,
             )
             return True
@@ -106,6 +154,81 @@ class TelegramActivity:
         except Exception:
             logger.exception("Unexpected Telegram native thinking draft failure")
         return False
+
+    async def _progress_worker(self) -> None:
+        try:
+            while True:
+                text, event = await self._progress_queue.get()
+                delay = max(
+                    0.0,
+                    self._settings.progress_min_interval_seconds
+                    - (time.monotonic() - self._last_progress_update),
+                )
+                if delay:
+                    await asyncio.sleep(delay)
+                while not self._progress_queue.empty():
+                    text, event = self._progress_queue.get_nowait()
+                updated = await self._update_visual(text)
+                if updated:
+                    self._last_progress_update = time.monotonic()
+                    latency = max(0.0, time.time() - event.emitted_at)
+                    logger.info(
+                        "TELEGRAM_PROGRESS request_id=%s phase=%s latency_seconds=%.3f",
+                        event.request_id,
+                        event.phase,
+                        latency,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Unexpected Telegram progress worker failure")
+
+    async def _update_visual(self, text: str) -> bool:
+        if self._is_private_chat() and self._draft_id is not None:
+            return await self._send_native_draft(text)
+        if (
+            self._is_group_chat()
+            and self._ephemeral_message_id is not None
+            and self._ephemeral_receiver_user_id is not None
+        ):
+            bot = self._get_bot()
+            chat_id = getattr(self._chat, "id", None)
+            post = getattr(bot, "_post", None) if bot is not None else None
+            if not callable(post) or chat_id is None:
+                return False
+            try:
+                await post(
+                    "editEphemeralMessageText",
+                    {
+                        "chat_id": chat_id,
+                        "receiver_user_id": self._ephemeral_receiver_user_id,
+                        "ephemeral_message_id": self._ephemeral_message_id,
+                        "text": text,
+                    },
+                )
+                return True
+            except TelegramError as exc:
+                logger.debug("Telegram ephemeral progress edit failed: %s", exc)
+            except Exception:
+                logger.exception("Unexpected Telegram ephemeral progress edit failure")
+        return False
+
+    @staticmethod
+    def _render_progress(event: ProgressEvent) -> str:
+        if event.status != "started":
+            return ""
+        labels = {
+            "queued": "⏳ Queued",
+            "loading_context": "📚 Loading context",
+            "routing": "🧭 Selecting route",
+            "resolving_target": "🎯 Resolving target",
+            "collecting_evidence": "🔎 Collecting evidence",
+            "delegating": "🧠 Consulting specialist model",
+            "generating_response": "✍️ Preparing response",
+            "validating": "✅ Validating response",
+            "persisting": "💾 Saving conversation",
+        }
+        return labels.get(event.phase, "")
 
     async def _send_group_ephemeral(self) -> bool:
         bot = self._get_bot()

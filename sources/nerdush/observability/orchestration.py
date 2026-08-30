@@ -12,7 +12,7 @@ from .request_timing import RequestTiming
 
 logger = logging.getLogger("nerdush.orchestration")
 
-BASELINE_SCHEMA_VERSION = 6
+BASELINE_SCHEMA_VERSION = 7
 ORCHESTRATION_PROFILE = "validated_results_v1"
 
 
@@ -36,6 +36,7 @@ class OrchestrationTrace:
     route_decision: dict[str, object] = field(default_factory=dict)
     final_response: dict[str, object] = field(default_factory=dict)
     validation_result: dict[str, object] = field(default_factory=dict)
+    resilience_events: list[dict[str, object]] = field(default_factory=list)
 
 
 _trace: ContextVar[OrchestrationTrace | None] = ContextVar(
@@ -192,6 +193,32 @@ def record_validation_result(**fields: object) -> None:
         trace.validation_result = dict(fields)
 
 
+def record_resilience_event(
+    *,
+    kind: str,
+    component: str,
+    operation: str,
+    attempt: int = 0,
+    reason: str = "",
+    delay_ms: float = 0.0,
+) -> None:
+    """Record a bounded, content-free deadline/retry observation."""
+
+    trace = _trace.get()
+    if trace is None or len(trace.resilience_events) >= 64:
+        return
+    trace.resilience_events.append(
+        {
+            "kind": str(kind)[:32],
+            "component": str(component)[:32],
+            "operation": str(operation)[:96],
+            "attempt": max(0, int(attempt)),
+            "reason": str(reason)[:64],
+            "delay_ms": max(0.0, float(delay_ms)),
+        }
+    )
+
+
 def build_orchestration_baseline(
     *,
     trace: OrchestrationTrace,
@@ -224,6 +251,7 @@ def build_orchestration_baseline(
         key: usage.get(key, default)
         for key, default in token_defaults.items()
     }
+    resilience_events = [dict(item) for item in trace.resilience_events]
     return {
         "schema_version": BASELINE_SCHEMA_VERSION,
         "orchestration_profile": ORCHESTRATION_PROFILE,
@@ -278,6 +306,19 @@ def build_orchestration_baseline(
         "persistence": {
             "completed": "persist" in timings_ms,
             "latency_ms": timings_ms.get("persist"),
+        },
+        "resilience": {
+            "events": resilience_events,
+            "retry_count": sum(
+                item.get("kind") == "retry" for item in resilience_events
+            ),
+            "deadline_count": sum(
+                item.get("kind") == "deadline" for item in resilience_events
+            ),
+            "persistence_overrun_count": sum(
+                item.get("kind") == "persistence_overrun"
+                for item in resilience_events
+            ),
         },
         "final": dict(trace.final_response),
         "validation": dict(trace.validation_result),

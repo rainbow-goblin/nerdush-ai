@@ -6,8 +6,8 @@ import json
 import logging
 import time
 import uuid
-from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 from langchain.agents import create_agent
@@ -22,7 +22,7 @@ from langchain_core.messages import (
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from nerdush.config import AgentSettings
+from nerdush.config import AgentSettings, ResilienceSettings
 from nerdush.context_budget import calculate_input_budget
 from nerdush.memory import (
     ConversationSegmentManager,
@@ -46,6 +46,7 @@ from nerdush.observability import (
     record_model_attempt,
     record_node_outcome,
     record_prefix,
+    record_resilience_event,
     record_route_decision,
     record_validation_result,
 )
@@ -78,10 +79,26 @@ from .model_pipeline import (
     ModelCallPipelineMiddleware,
     selected_model_candidate,
 )
+from .progress import (
+    ProgressCallback,
+    ProgressEvent,
+    emit_graph_progress,
+    progress_phase_for_node,
+    split_stream_part,
+)
 from .provenance import (
     build_execution_manifest,
     is_execution_provenance_query,
     render_execution_manifest,
+)
+from .resilience import (
+    RequestDeadlineExceeded,
+    RetryableToolFailure,
+    bounded_acquire,
+    classify_failure,
+    deadline_failure_answer,
+    request_deadline_scope,
+    retry_async,
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
@@ -257,6 +274,7 @@ class AgentService:
         checkpointer=None,
     ) -> None:
         self.settings = settings
+        self.resilience = getattr(settings, "resilience", ResilienceSettings())
         self.models = models
         self.sessions = sessions
         self.tools = tools
@@ -270,7 +288,9 @@ class AgentService:
         self.request_timings = request_timings or RequestTimingRegistry()
         self.system_prompt = models.defaults.system_prompt
         self._agents: dict[str, object] = {}
-        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._lock_users: dict[str, int] = {}
+        self._locks_guard = asyncio.Lock()
         self._request_semaphore = asyncio.Semaphore(
             getattr(settings, "max_concurrent_requests", 2)
         )
@@ -376,9 +396,69 @@ class AgentService:
     ) -> Callable[[AgentState], Awaitable[dict]]:
         async def observed(state: AgentState) -> dict:
             started = time.perf_counter()
+            phase = progress_phase_for_node(name)
+            if phase is not None:
+                emit_graph_progress(
+                    ProgressEvent.create(
+                        request_id=state["request_id"],
+                        phase=phase,
+                        status="started",
+                        node=name,
+                    )
+                )
             try:
-                result = await handler(state)
+                deadlines = self.resilience.deadlines
+                retries = self.resilience.retries
+                if name == "persist":
+                    # Once canonical persistence starts it is allowed to finish.
+                    # Cancelling an unknown Redis transaction outcome and then
+                    # retrying would risk a duplicate append.
+                    result = await handler(state)
+                    elapsed = time.perf_counter() - started
+                    if (
+                        deadlines.enabled
+                        and elapsed > deadlines.persistence_warning_seconds
+                    ):
+                        record_resilience_event(
+                            kind="persistence_overrun",
+                            component="persistence",
+                            operation="node.persist",
+                            reason="warning_threshold_exceeded",
+                        )
+                        logger.warning(
+                            "PERSISTENCE_OVERRUN request_id=%s seconds=%.3f",
+                            state["request_id"],
+                            elapsed,
+                        )
+                else:
+                    retryable_node = name in set(retries.retryable_nodes)
+                    result = await retry_async(
+                        lambda: handler(state),
+                        operation_name=f"node.{name}",
+                        component="node",
+                        max_attempts=(
+                            retries.node_max_attempts
+                            if retries.enabled and retryable_node
+                            else 1
+                        ),
+                        initial_delay_seconds=retries.initial_delay_seconds,
+                        max_delay_seconds=retries.max_delay_seconds,
+                        timeout_seconds=(
+                            deadlines.for_node(name) if deadlines.enabled else None
+                        ),
+                        jitter=retries.jitter,
+                    )
             except Exception as exc:
+                if phase is not None:
+                    emit_graph_progress(
+                        ProgressEvent.create(
+                            request_id=state["request_id"],
+                            phase=phase,
+                            status="failed",
+                            node=name,
+                            detail=type(exc).__name__,
+                        )
+                    )
                 record_node_outcome(
                     name=name,
                     outcome="failed",
@@ -387,6 +467,15 @@ class AgentService:
                 raise
             else:
                 record_node_outcome(name=name, outcome="success")
+                if phase is not None:
+                    emit_graph_progress(
+                        ProgressEvent.create(
+                            request_id=state["request_id"],
+                            phase=phase,
+                            status="completed",
+                            node=name,
+                        )
+                    )
                 return result
             finally:
                 self.request_timings.add(
@@ -400,6 +489,35 @@ class AgentService:
     async def initialize(self) -> None:
         if self.checkpointer is not None:
             await self.checkpointer.asetup()
+
+    @asynccontextmanager
+    async def _thread_execution_lock(self, thread_id: str):
+        """Serialize a thread and remove idle lock objects after the last waiter."""
+
+        async with self._locks_guard:
+            lock = self._locks.setdefault(thread_id, asyncio.Lock())
+            self._lock_users[thread_id] = self._lock_users.get(thread_id, 0) + 1
+        try:
+            deadlines = self.resilience.deadlines
+            async with bounded_acquire(
+                lock,
+                operation_name="thread_lock_wait",
+                timeout_seconds=(
+                    deadlines.thread_lock_timeout_seconds
+                    if deadlines.enabled
+                    else None
+                ),
+            ):
+                yield
+        finally:
+            async with self._locks_guard:
+                remaining = self._lock_users.get(thread_id, 1) - 1
+                if remaining <= 0:
+                    self._lock_users.pop(thread_id, None)
+                    if self._locks.get(thread_id) is lock and not lock.locked():
+                        self._locks.pop(thread_id, None)
+                else:
+                    self._lock_users[thread_id] = remaining
 
     async def _route_request_node(self, state: AgentState) -> dict:
         """Resolve the active route from the Path Map and deterministic gates."""
@@ -711,8 +829,12 @@ class AgentService:
             }
         arguments = {"host": candidate}
         try:
-            with tool_call_origin("runtime-evidence"):
-                await resolver.ainvoke({**arguments, "force_refresh": True})
+            await self._invoke_retryable_tool(
+                "get_host_context",
+                {**arguments, "force_refresh": True},
+                cache_arguments=arguments,
+                origin="runtime-evidence",
+            )
             entry = lookup_entry("get_host_context", arguments)
             payload = json.loads(entry.payload) if entry is not None else {}
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -744,6 +866,52 @@ class AgentService:
                 "source": "checkmk",
             }
         }
+
+    async def _invoke_retryable_tool(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        cache_arguments: dict[str, object] | None = None,
+        origin: str,
+    ):
+        """Retry only explicitly allow-listed read-only tool operations."""
+
+        tool = self._tools_by_name[name]
+        retries = self.resilience.retries
+        retryable = retries.enabled and name in set(retries.retryable_tools)
+        canonical_arguments = cache_arguments or arguments
+
+        async def invoke():
+            with tool_call_origin(origin):
+                result = await tool.ainvoke(arguments)
+            try:
+                envelope = json.loads(_content_text(result))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                envelope = None
+            if (
+                isinstance(envelope, dict)
+                and envelope.get("error")
+                and envelope.get("retryable") is True
+            ):
+                raise RetryableToolFailure(
+                    str(envelope.get("error_type", "transient_tool_failure"))[:64]
+                )
+            return result
+
+        return await retry_async(
+            invoke,
+            operation_name=f"tool.{name}",
+            component="tool",
+            max_attempts=retries.tool_max_attempts if retryable else 1,
+            initial_delay_seconds=retries.initial_delay_seconds,
+            max_delay_seconds=retries.max_delay_seconds,
+            completion_check=lambda: bool(
+                (entry := lookup_entry(name, canonical_arguments)) is not None
+                and entry.status == "ok"
+            ),
+            jitter=retries.jitter,
+        )
 
     async def _collect_evidence_node(self, state: AgentState) -> dict:
         """Collect the mandatory fresh Check_MK baseline for one verified host."""
@@ -966,6 +1134,7 @@ class AgentService:
                     ModelCallPipelineMiddleware(
                         pipeline,
                         budget_settings=self.settings.conversation_segments,
+                        retry_settings=self.resilience.retries,
                         tools=self.tools,
                     ),
                 ],
@@ -1099,8 +1268,12 @@ class AgentService:
 
         async def invoke_one(item):
             try:
-                with tool_call_origin("prefetch"):
-                    await self._tools_by_name[item.name].ainvoke(item.arguments)
+                await self._invoke_retryable_tool(
+                    item.name,
+                    item.arguments,
+                    cache_arguments=item.arguments,
+                    origin="prefetch",
+                )
                 entry = lookup_entry(item.name, item.arguments)
                 return item, entry, None
             except Exception as exc:
@@ -1305,10 +1478,12 @@ class AgentService:
 
         async def invoke_one(name: str) -> None:
             try:
-                with tool_call_origin("runtime-evidence"):
-                    await self._tools_by_name[name].ainvoke(
-                        {**baseline[name], "force_refresh": True}
-                    )
+                await self._invoke_retryable_tool(
+                    name,
+                    {**baseline[name], "force_refresh": True},
+                    cache_arguments=baseline[name],
+                    origin="runtime-evidence",
+                )
             except Exception as exc:
                 failures.append({"tool": name, "error": type(exc).__name__})
                 logger.warning(
@@ -2044,12 +2219,27 @@ class AgentService:
         )
 
         if mode == "plain_chat":
-            return await self.models.chat(
+            model = self.models.chat(
                 candidate.model_name,
                 candidate.connection_name,
                 options=options,
                 log_profile=log_profile,
-            ).ainvoke(prompt_messages)
+            )
+            retries = self.resilience.retries
+            return await retry_async(
+                lambda: model.ainvoke(prompt_messages),
+                operation_name=f"provider.{candidate.label}",
+                component="provider",
+                max_attempts=(
+                    retries.provider_max_attempts if retries.enabled else 1
+                ),
+                initial_delay_seconds=retries.initial_delay_seconds,
+                max_delay_seconds=retries.max_delay_seconds,
+                retry_predicate=lambda exc: classify_failure(
+                    exc, component="provider"
+                ).retryable,
+                jitter=retries.jitter,
+            )
         if mode == "tool_agent":
             agent = self._agent(
                 pipeline_candidates or [candidate],
@@ -2130,140 +2320,274 @@ class AgentService:
             return None
         return SystemMessage(content="\n\n".join(blocks))
 
+    @staticmethod
+    def _publish_progress(
+        callback: ProgressCallback | None,
+        event: ProgressEvent,
+    ) -> None:
+        if callback is None:
+            return
+        try:
+            callback(event)
+        except Exception:
+            logger.exception(
+                "Progress callback failed request_id=%s phase=%s",
+                event.request_id,
+                event.phase,
+            )
+
+    async def _invoke_graph_with_progress(
+        self,
+        inputs: dict[str, object],
+        *,
+        config: dict[str, object],
+        callback: ProgressCallback,
+    ) -> dict[str, object]:
+        """Drain LangGraph updates/custom streams and retain only final text."""
+
+        answer = ""
+        async for part in self.graph.astream(
+            inputs,
+            config=config,
+            stream_mode=["updates", "custom"],
+        ):
+            mode, payload = split_stream_part(part)
+            if mode == "custom":
+                event = ProgressEvent.from_payload(payload)
+                if event is not None and event.request_id == inputs["request_id"]:
+                    self._publish_progress(callback, event)
+                continue
+            if mode != "updates" or not isinstance(payload, Mapping):
+                continue
+            for update in payload.values():
+                if isinstance(update, Mapping) and update.get("answer"):
+                    answer = str(update["answer"])
+        if not answer:
+            raise RuntimeError("graph stream completed without a final answer")
+        return {"answer": answer}
+
     async def respond(
         self,
         thread_id: str,
         user_text: str,
         *,
         request_id: str | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> str:
         request_id = request_id or str(uuid.uuid4())
         self.request_timings.start(request_id, thread_id)
+        self._publish_progress(
+            progress_callback,
+            ProgressEvent.create(request_id=request_id, phase="queued"),
+        )
         success = False
         failure_type = ""
-        lock_started = time.perf_counter()
-        async with self._locks[thread_id]:
+        deadlines = self.resilience.deadlines
+        request_timeout = deadlines.request_timeout_seconds if deadlines.enabled else None
+        with (
+            llm_request_context(request_id),
+            orchestration_trace_context(request_id),
+            request_deadline_scope(request_timeout),
+        ):
+            try:
+                lock_started = time.perf_counter()
+                async with self._thread_execution_lock(thread_id):
+                    self.request_timings.add(
+                        request_id,
+                        "thread_lock_wait",
+                        time.perf_counter() - lock_started,
+                    )
+                    logger.info(
+                        "Agent request started request_id=%s thread_id=%s",
+                        request_id,
+                        thread_id,
+                    )
+                    answer = await self._execute_request(
+                        request_id=request_id,
+                        thread_id=thread_id,
+                        user_text=user_text,
+                        progress_callback=progress_callback,
+                    )
+                logger.info("Agent request completed request_id=%s", request_id)
+                success = True
+                self._publish_progress(
+                    progress_callback,
+                    ProgressEvent.create(
+                        request_id=request_id,
+                        phase="completed",
+                        status="completed",
+                    ),
+                )
+                return answer
+            except RequestDeadlineExceeded as exc:
+                failure_type = exc.code
+                await self._discard_active_observation(request_id)
+                answer = deadline_failure_answer(user_text)
+                record_final_response(
+                    model="runtime",
+                    connection="",
+                    response_chars=len(answer),
+                    delegated_final=False,
+                    delegation_level="",
+                    delegation_profile="",
+                    delegation_error=exc.code,
+                    deadline_operation=exc.operation,
+                )
+                self._publish_progress(
+                    progress_callback,
+                    ProgressEvent.create(
+                        request_id=request_id,
+                        phase="completed",
+                        status="failed",
+                        detail=exc.code,
+                    ),
+                )
+                logger.warning(
+                    "REQUEST_DEADLINE_EXCEEDED request_id=%s operation=%s",
+                    request_id,
+                    exc.operation,
+                )
+                return answer
+            except Exception as exc:
+                failure_type = type(exc).__name__
+                self._publish_progress(
+                    progress_callback,
+                    ProgressEvent.create(
+                        request_id=request_id,
+                        phase="completed",
+                        status="failed",
+                        detail=failure_type,
+                    ),
+                )
+                await self._discard_active_observation(request_id)
+                logger.exception("Agent request failed request_id=%s", request_id)
+                raise
+            finally:
+                timing = self.request_timings.finish(request_id, success=success)
+                emit_orchestration_baseline(
+                    timing=timing,
+                    usage=current_llm_usage(),
+                    success=success,
+                    failure_type=failure_type,
+                )
+
+    async def _execute_request(
+        self,
+        *,
+        request_id: str,
+        thread_id: str,
+        user_text: str,
+        progress_callback: ProgressCallback | None,
+    ) -> str:
+        with tool_request_scope(
+            request_id,
+            user_text=user_text,
+            evidence_ttl_seconds=getattr(
+                getattr(self.settings, "tool_cache", None),
+                "live_freshness_seconds",
+                120.0,
+            ),
+        ):
+            semaphore_started = time.perf_counter()
+            deadlines = self.resilience.deadlines
+            async with bounded_acquire(
+                self._request_semaphore,
+                operation_name="agent_slot_wait",
+                timeout_seconds=(
+                    deadlines.request_slot_timeout_seconds
+                    if deadlines.enabled
+                    else None
+                ),
+            ):
+                self.request_timings.add(
+                    request_id,
+                    "agent_slot_wait",
+                    time.perf_counter() - semaphore_started,
+                )
+                graph_started = time.perf_counter()
+                try:
+                    graph_inputs = {
+                        "request_id": request_id,
+                        "thread_id": thread_id,
+                        "user_text": user_text,
+                        "user_received_at": time.time(),
+                    }
+                    graph_config = {"configurable": {"thread_id": thread_id}}
+                    if progress_callback is None:
+                        result = await self.graph.ainvoke(
+                            graph_inputs,
+                            config=graph_config,
+                        )
+                    else:
+                        result = await self._invoke_graph_with_progress(
+                            graph_inputs,
+                            config=graph_config,
+                            callback=progress_callback,
+                        )
+                finally:
+                    self.request_timings.add(
+                        request_id,
+                        "graph_total",
+                        time.perf_counter() - graph_started,
+                    )
+
+            snapshot = request_snapshot()
+            snapshot["calls"] = [
+                call
+                for call in snapshot["calls"]
+                if call.get("name") != "consult_model"
+            ]
+            snapshot["entries"] = [
+                entry
+                for entry in snapshot["entries"]
+                if entry.get("name") != "consult_model"
+            ]
+            await self._complete_tool_experience(request_id, snapshot)
+            return str(result["answer"])
+
+    async def _complete_tool_experience(
+        self,
+        request_id: str,
+        snapshot: dict[str, object],
+    ) -> None:
+        if self.tool_experience is None or not self.settings.tool_prefetch.enabled:
+            return
+        observation_id = self._active_tool_observations.pop(request_id, None)
+        if not observation_id:
+            return
+        memory_started = time.perf_counter()
+        try:
+            await self.tool_experience.complete(observation_id, snapshot)
+        except Exception:
+            logger.exception(
+                "Tool experience persistence failed request_id=%s",
+                request_id,
+            )
+            try:
+                await self.tool_experience.discard(observation_id)
+            except Exception:
+                logger.exception(
+                    "Failed to discard incomplete tool experience request_id=%s",
+                    request_id,
+                )
+        finally:
             self.request_timings.add(
                 request_id,
-                "thread_lock_wait",
-                time.perf_counter() - lock_started,
+                "tool_experience_store",
+                time.perf_counter() - memory_started,
             )
-            logger.info(
-                "Agent request started request_id=%s thread_id=%s",
+
+    async def _discard_active_observation(self, request_id: str) -> None:
+        observation_id = self._active_tool_observations.pop(request_id, None)
+        if self.tool_experience is None or not observation_id:
+            return
+        try:
+            await self.tool_experience.discard(observation_id)
+        except Exception:
+            logger.exception(
+                "Failed to discard incomplete tool experience request_id=%s",
                 request_id,
-                thread_id,
             )
-            with llm_request_context(request_id), orchestration_trace_context(request_id):
-                try:
-                    semaphore_started = time.perf_counter()
-                    with tool_request_scope(
-                        request_id,
-                        user_text=user_text,
-                        evidence_ttl_seconds=getattr(
-                            getattr(self.settings, "tool_cache", None),
-                            "live_freshness_seconds",
-                            120.0,
-                        ),
-                    ):
-                        async with self._request_semaphore:
-                            self.request_timings.add(
-                                request_id,
-                                "agent_slot_wait",
-                                time.perf_counter() - semaphore_started,
-                            )
-                            graph_started = time.perf_counter()
-                            result = await self.graph.ainvoke(
-                                {
-                                    "request_id": request_id,
-                                    "thread_id": thread_id,
-                                    "user_text": user_text,
-                                    "user_received_at": time.time(),
-                                },
-                                config={"configurable": {"thread_id": thread_id}},
-                            )
-                            self.request_timings.add(
-                                request_id,
-                                "graph_total",
-                                time.perf_counter() - graph_started,
-                            )
-                        snapshot = request_snapshot()
-                        # Delegated-final output is request-local analysis. It
-                        # must not become a future prefetch signal or semantic
-                        # tool-memory entry; ordinary read-only tool calls stay
-                        # eligible for the existing experience memory.
-                        snapshot["calls"] = [
-                            call
-                            for call in snapshot["calls"]
-                            if call.get("name") != "consult_model"
-                        ]
-                        snapshot["entries"] = [
-                            entry
-                            for entry in snapshot["entries"]
-                            if entry.get("name") != "consult_model"
-                        ]
-                        if (
-                            self.tool_experience is not None
-                            and self.settings.tool_prefetch.enabled
-                        ):
-                            observation_id = self._active_tool_observations.pop(
-                                request_id, None
-                            )
-                            # Compatibility path for tests or alternate wiring
-                            # without a durable outbox. Production observations
-                            # are registered atomically by _persist and already
-                            # removed from this map.
-                            if observation_id:
-                                memory_started = time.perf_counter()
-                                try:
-                                    await self.tool_experience.complete(
-                                        observation_id, snapshot
-                                    )
-                                except Exception:
-                                    logger.exception(
-                                        "Tool experience persistence failed request_id=%s",
-                                        request_id,
-                                    )
-                                    try:
-                                        await self.tool_experience.discard(
-                                            observation_id
-                                        )
-                                    except Exception:
-                                        logger.exception(
-                                            "Failed to discard incomplete tool experience request_id=%s",
-                                            request_id,
-                                        )
-                                finally:
-                                    self.request_timings.add(
-                                        request_id,
-                                        "tool_experience_store",
-                                        time.perf_counter() - memory_started,
-                                    )
-                    logger.info("Agent request completed request_id=%s", request_id)
-                    success = True
-                    return result["answer"]
-                except Exception as exc:
-                    failure_type = type(exc).__name__
-                    observation_id = self._active_tool_observations.pop(
-                        request_id, None
-                    )
-                    if self.tool_experience is not None and observation_id:
-                        try:
-                            await self.tool_experience.discard(observation_id)
-                        except Exception:
-                            logger.exception(
-                                "Failed to discard incomplete tool experience request_id=%s",
-                                request_id,
-                            )
-                    logger.exception("Agent request failed request_id=%s", request_id)
-                    raise
-                finally:
-                    timing = self.request_timings.finish(request_id, success=success)
-                    emit_orchestration_baseline(
-                        timing=timing,
-                        usage=current_llm_usage(),
-                        success=success,
-                        failure_type=failure_type,
-                    )
 
     async def clear_thread(self, thread_id: str) -> None:
         await self.sessions.clear(thread_id)

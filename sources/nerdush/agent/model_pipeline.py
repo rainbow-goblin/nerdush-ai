@@ -10,7 +10,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.errors import GraphBubbleUp
 
-from nerdush.config import ConversationSegmentSettings
+from nerdush.config import ConversationSegmentSettings, RetrySettings
 from nerdush.observability import (
     begin_model_call,
     current_request_id,
@@ -19,6 +19,7 @@ from nerdush.observability import (
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
 from .delegation import contains_hidden_reasoning
+from .resilience import classify_failure, retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -128,24 +129,15 @@ def _retryable_model_failure(exc: Exception) -> bool:
         return False
     if isinstance(exc, (AssertionError, TypeError, ValueError)):
         return False
-    status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int):
-        return status_code in {408, 409, 425, 429} or status_code >= 500
-    name = type(exc).__name__.casefold()
-    if any(
-        marker in name
-        for marker in (
-            "timeout",
-            "ratelimit",
-            "connection",
-            "unavailable",
-            "resourceexhausted",
-            "internalserver",
-        )
-    ):
-        return True
-    # Provider adapters commonly expose transport failures as RuntimeError.
-    return isinstance(exc, (ConnectionError, OSError, RuntimeError))
+    return classify_failure(exc, component="provider").retryable
+
+
+def _retry_same_provider(exc: BaseException) -> bool:
+    """Retry transport/provider availability only, never output/policy guards."""
+
+    if isinstance(exc, (ModelOutputRejected, ModelInputBudgetExceeded)):
+        return False
+    return classify_failure(exc, component="provider").retryable
 
 
 class ModelCallPipelineMiddleware(AgentMiddleware):
@@ -157,11 +149,13 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         *,
         budget_settings: ConversationSegmentSettings,
         tools: list,
+        retry_settings: RetrySettings | None = None,
     ) -> None:
         super().__init__()
         if not candidates:
             raise ValueError("model call pipeline requires at least one candidate")
         self.candidates = list(candidates)
+        self.retry_settings = retry_settings or RetrySettings(provider_max_attempts=1)
         self._budgets = {
             candidate.label: ModelInputBudgetMiddleware(
                 budget_settings,
@@ -205,9 +199,28 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                     sort_keys=True,
                 ),
             )
-            try:
-                response = await handler(candidate_request)
+            async def invoke_candidate(
+                bound_request: ModelRequest = candidate_request,
+            ) -> ModelResponse:
+                response = await handler(bound_request)
                 _validate_response(response)
+                return response
+
+            try:
+                response = await retry_async(
+                    invoke_candidate,
+                    operation_name=f"provider.{candidate.label}",
+                    component="provider",
+                    max_attempts=(
+                        self.retry_settings.provider_max_attempts
+                        if self.retry_settings.enabled
+                        else 1
+                    ),
+                    initial_delay_seconds=self.retry_settings.initial_delay_seconds,
+                    max_delay_seconds=self.retry_settings.max_delay_seconds,
+                    retry_predicate=_retry_same_provider,
+                    jitter=self.retry_settings.jitter,
+                )
             except GraphBubbleUp:
                 raise
             except Exception as exc:

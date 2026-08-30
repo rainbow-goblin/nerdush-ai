@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
+
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
     DelegationSettings,
@@ -48,6 +49,7 @@ from .delegation import (
     explicit_delegation_level,
     extract_host_candidate,
 )
+from .resilience import classify_failure
 
 logger = logging.getLogger(__name__)
 
@@ -254,11 +256,12 @@ async def _execute_tool(
         # Tool failures are evidence failures, not model failures. Returning a
         # bounded envelope keeps the current agent turn alive and prevents each
         # fallback model from repeating the same failing operation.
+        disposition = classify_failure(exc, component="tool")
         result = {
             "error": "tool_execution_failed",
             "tool": name,
             "error_type": type(exc).__name__,
-            "retryable": False,
+            "retryable": disposition.retryable,
         }
 
     serialized = serialize_tool_result(result, mode=result_encoding)

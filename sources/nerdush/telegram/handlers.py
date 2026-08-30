@@ -1316,22 +1316,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                     update.effective_message,
                                     update.effective_chat,
                                     container.settings.telegram.activity,
-                                ):
+                                ) as activity:
                                     answer = await container.agent.respond(
                                         request.thread_id,
                                         text,
                                         request_id=request.request_id,
+                                        progress_callback=activity.publish,
                                     )
                         else:
                             async with TelegramActivity(
                                 update.effective_message,
                                 update.effective_chat,
                                 container.settings.telegram.activity,
-                            ):
+                            ) as activity:
                                 answer = await container.agent.respond(
                                     request.thread_id,
                                     text,
                                     request_id=request.request_id,
+                                    progress_callback=activity.publish,
                                 )
                         break
                     except SessionLifecycleRace:
