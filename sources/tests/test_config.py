@@ -120,6 +120,10 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.tool_prefetch.enabled is True
     assert settings.agent.tool_prefetch.embedding_route == "knowledge"
     assert settings.agent.tool_prefetch.similarity_threshold == 0.80
+    assert settings.agent.persistence.enabled is True
+    assert settings.agent.persistence.worker_interval_seconds == 1.0
+    assert settings.agent.persistence.batch_size == 8
+    assert settings.agent.persistence.max_attempts == 5
     assert settings.agent.tool_cache.enabled is True
     assert settings.agent.tool_cache.live_freshness_seconds == 120.0
     assert "Adaptive task behavior" in settings.llm.defaults.system_prompt
@@ -216,7 +220,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.57"
+    assert __version__ == "0.7.58"
 
 
 def test_shadow_routing_uses_a_configured_embedding_route(monkeypatch) -> None:

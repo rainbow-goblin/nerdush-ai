@@ -7,6 +7,8 @@ from .conversation_segments import (
     SessionPassportStore,
 )
 from .incidents import IncidentMemory
+from .l2_profile import L2ProfileStore
+from .outbox import OutboxJob, PersistenceOutbox, PersistenceWorker
 from .redis_clients import RedisClients
 from .session_records import SessionMessageRecord
 from .sessions import SessionRepository
@@ -17,6 +19,10 @@ __all__ = [
     "ConversationSegmentManager",
     "ConversationSegmentStore",
     "IncidentMemory",
+    "L2ProfileStore",
+    "OutboxJob",
+    "PersistenceOutbox",
+    "PersistenceWorker",
     "PrefetchLookup",
     "RedisClients",
     "SessionMessageRecord",

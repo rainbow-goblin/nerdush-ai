@@ -10,6 +10,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from nerdush.agent.delegation import (
     contains_hidden_reasoning,
@@ -106,7 +107,7 @@ def test_fireworks_request_receives_session_affinity_header() -> None:
         "x-session-affinity": service._fireworks_session_affinity(state["thread_id"])
     }
     assert result["answer"] == "ok"
-    assert [type(item).__name__ for item in result["messages"][1:]] == [
+    assert [type(item).__name__ for item in result["messages"]] == [
         "HumanMessage",
         "AIMessage",
     ]
@@ -682,3 +683,114 @@ def test_prefetch_plan_uses_unambiguous_similarity_names(caplog) -> None:
     assert payload["similarity_threshold"] == 0.8
     assert "min_similarity" not in payload
     assert "max_similarity" not in payload
+
+
+def test_canonical_checkpoint_turn_is_append_only_until_rollover() -> None:
+    service = _service("openai")
+    state = {
+        "user_text": "next",
+        "segment_rolled_over": False,
+    }
+
+    appended = service._checkpoint_turn_update(state, "answer", metadata={})
+    rolled = service._checkpoint_turn_update(
+        {**state, "segment_rolled_over": True},
+        "answer",
+        metadata={},
+        prepared_messages=[
+            HumanMessage(content="overlap"),
+            AIMessage(content="prior"),
+            HumanMessage(content="next"),
+        ],
+    )
+
+    assert [type(item).__name__ for item in appended] == [
+        "HumanMessage",
+        "AIMessage",
+    ]
+    assert getattr(rolled[0], "id", None) == REMOVE_ALL_MESSAGES
+    assert [item.content for item in rolled[1:]] == [
+        "overlap",
+        "prior",
+        "next",
+        "answer",
+    ]
+
+
+def test_load_context_does_not_rewrite_canonical_checkpoint() -> None:
+    sessions = SimpleNamespace(load_context=AsyncMock(return_value={}))
+    service = AgentService(
+        settings=AgentSettings(),
+        models=FakeModels("openai"),
+        sessions=sessions,
+        tools=[],
+    )
+    messages = [HumanMessage(content="one"), AIMessage(content="two")]
+
+    update = asyncio.run(
+        service._load_context(
+            {
+                "request_id": "request-load",
+                "thread_id": "thread-load",
+                "user_text": "three",
+                "messages": messages,
+            }
+        )
+    )
+
+    assert "messages" not in update
+
+
+def test_persist_registers_tool_experience_in_durable_outbox() -> None:
+    sessions = SimpleNamespace(persist_turn=AsyncMock())
+    experience = SimpleNamespace(
+        prepare_completion=lambda snapshot: {
+            "agent_tools": [{"name": "get_problem_services"}],
+            "prefetched_tools": [],
+        }
+    )
+    outbox = SimpleNamespace()
+    service = AgentService(
+        settings=AgentSettings(),
+        models=FakeModels("openai"),
+        sessions=sessions,
+        tools=[],
+        tool_experience=experience,
+        persistence_outbox=outbox,
+    )
+    service._active_tool_observations["request-persist"] = "obs-7"
+    state = {
+        "request_id": "request-persist",
+        "thread_id": "thread-persist",
+        "user_text": "question",
+        "user_received_at": 10.0,
+        "answer": "answer",
+        "context": {},
+        "messages": [HumanMessage(content="question"), AIMessage(content="answer")],
+        "route_decision": {},
+        "validation": {"ok": True},
+    }
+
+    with tool_request_scope("request-persist", user_text="question"):
+        asyncio.run(service._persist(state))
+
+    kwargs = sessions.persist_turn.await_args.kwargs
+    assert kwargs["outbox"] is outbox
+    assert len(kwargs["outbox_jobs"]) == 2
+    l2_job = next(
+        item for item in kwargs["outbox_jobs"] if item.kind == "l2_profile_update"
+    )
+    assert l2_job.payload == {"thread_id": "thread-persist"}
+    job = next(
+        item
+        for item in kwargs["outbox_jobs"]
+        if item.kind == "tool_experience_complete"
+    )
+    assert job.job_id == "tool-experience:obs-7"
+    assert job.kind == "tool_experience_complete"
+    assert job.payload == {
+        "observation_id": "obs-7",
+        "agent_tools": [{"name": "get_problem_services"}],
+        "prefetched_tools": [],
+    }
+    assert "request-persist" not in service._active_tool_observations

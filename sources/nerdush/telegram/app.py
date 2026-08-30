@@ -49,11 +49,30 @@ def build_telegram_application(container: Container) -> Application:
         await container.redis.ping()
         await container.agent.initialize()
         await container.conversation_segments.ensure_index()
+        persistence = container.settings.agent.persistence
+        if persistence.enabled:
+            await container.persistence_worker.initialize()
         if not container.settings.session_lifecycle.retention_cleanup_enabled:
             # Remove legacy TTLs before the first scheduled janitor run so old
             # conversations cannot expire during the preservation rollout.
             await container.sessions.run_janitor()
         await set_commands(application)
+        if persistence.enabled:
+            if application.job_queue is None:
+                raise RuntimeError(
+                    "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
+                )
+            application.job_queue.run_repeating(
+                persistence_worker_job,
+                interval=persistence.worker_interval_seconds,
+                first=persistence.worker_first_run_seconds,
+                name="persistence-outbox",
+            )
+            logger.info(
+                "Persistence outbox scheduled interval_seconds=%s batch_size=%s",
+                persistence.worker_interval_seconds,
+                persistence.batch_size,
+            )
         chat_warmup = container.settings.llm.chat_warmup
         if chat_warmup.enabled:
             if application.job_queue is None:
@@ -218,6 +237,14 @@ def build_telegram_application(container: Container) -> Application:
                 logger.info("Session janitor skipped: lock is held by another instance")
         except Exception:
             logger.exception("Session janitor failed")
+
+    async def persistence_worker_job(context) -> None:
+        try:
+            stats = await container.persistence_worker.run_once()
+            if stats["claimed"]:
+                logger.info("Persistence outbox completed stats=%s", stats)
+        except Exception:
+            logger.exception("Persistence outbox worker failed")
 
     async def weekly_network_discovery_job(context) -> None:
         started = time.perf_counter()

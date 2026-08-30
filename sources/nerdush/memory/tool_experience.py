@@ -253,8 +253,28 @@ class ToolExperienceMemory:
     ) -> None:
         if not observation_id:
             return
-        descriptor = self._descriptor()
+        prepared = self.prepare_completion(snapshot)
+        await self.complete_prepared(observation_id, prepared)
+
+    def prepare_completion(self, snapshot: dict[str, Any]) -> dict[str, object]:
+        """Return the bounded, payload-free part safe to place in the outbox."""
+
         agent_tools, prefetched_tools = self._experience_lists(snapshot)
+        return {
+            "agent_tools": agent_tools,
+            "prefetched_tools": prefetched_tools,
+        }
+
+    async def complete_prepared(
+        self,
+        observation_id: str,
+        prepared: dict[str, object],
+    ) -> None:
+        descriptor = self._descriptor()
+        agent_tools = prepared.get("agent_tools", [])
+        prefetched_tools = prepared.get("prefetched_tools", [])
+        if not isinstance(agent_tools, list) or not isinstance(prefetched_tools, list):
+            raise TypeError("invalid prepared tool experience payload")
         key = f"{self._prefix(descriptor)}{observation_id}"
         await self.redis.hset(
             key,
@@ -279,6 +299,12 @@ class ToolExperienceMemory:
                 ensure_ascii=False,
             ),
         )
+
+    async def process_completion_job(self, payload: dict[str, object]) -> None:
+        observation_id = str(payload.get("observation_id", "")).strip()
+        if not observation_id:
+            raise ValueError("tool experience job has no observation_id")
+        await self.complete_prepared(observation_id, payload)
 
     async def discard(self, observation_id: str | None) -> None:
         if not observation_id:
