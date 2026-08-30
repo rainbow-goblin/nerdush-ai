@@ -19,6 +19,7 @@ from .orchestration import (
     record_model_attempt,
     record_node_outcome,
     record_prefix,
+    record_resilience_event,
     record_route_decision,
     record_validation_result,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "record_model_attempt",
     "record_node_outcome",
     "record_prefix",
+    "record_resilience_event",
     "record_route_decision",
     "record_validation_result",
     "redact_log_content",

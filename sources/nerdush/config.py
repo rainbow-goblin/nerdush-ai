@@ -879,6 +879,109 @@ class PersistenceSettings(BaseModel):
     done_ttl_seconds: int = Field(default=2_592_000, ge=3600)
 
 
+class DeadlineSettings(BaseModel):
+    """Hierarchical request limits with a non-cancelling persistence boundary."""
+
+    enabled: bool = True
+    request_timeout_seconds: float = Field(default=900.0, ge=30.0, le=3600.0)
+    thread_lock_timeout_seconds: float = Field(default=300.0, ge=1.0, le=1800.0)
+    request_slot_timeout_seconds: float = Field(default=120.0, ge=1.0, le=1800.0)
+    default_node_timeout_seconds: float = Field(default=300.0, ge=0.001, le=1800.0)
+    node_timeout_seconds: dict[str, float] = Field(
+        default_factory=lambda: {
+            "load_context": 60.0,
+            "route_request": 30.0,
+            "resolve_target": 30.0,
+            "collect_evidence": 120.0,
+            "prefetch": 120.0,
+            "plan_response": 30.0,
+            "prepare_prompt": 120.0,
+            "respond": 600.0,
+            "delegate": 600.0,
+            "validate_result": 30.0,
+            "repair_final": 300.0,
+            "report_provenance": 30.0,
+            "fail_closed": 30.0,
+        }
+    )
+    persistence_warning_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
+
+    def for_node(self, name: str) -> float:
+        return float(
+            self.node_timeout_seconds.get(name, self.default_node_timeout_seconds)
+        )
+
+    @model_validator(mode="after")
+    def node_timeouts_are_valid(self) -> "DeadlineSettings":
+        invalid = sorted(
+            name
+            for name, seconds in self.node_timeout_seconds.items()
+            if not str(name).strip() or not 0 < float(seconds) <= 1800
+        )
+        if invalid:
+            raise ValueError(
+                "agent.resilience.deadlines.node_timeout_seconds contains invalid "
+                "entries: " + ", ".join(invalid)
+            )
+        return self
+
+
+class RetrySettings(BaseModel):
+    """Strict retry allowlists; values count the initial attempt."""
+
+    enabled: bool = True
+    node_max_attempts: int = Field(default=2, ge=1, le=4)
+    provider_max_attempts: int = Field(default=2, ge=1, le=4)
+    tool_max_attempts: int = Field(default=2, ge=1, le=4)
+    initial_delay_seconds: float = Field(default=0.25, ge=0.0, le=30.0)
+    max_delay_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
+    jitter: bool = True
+    retryable_nodes: tuple[str, ...] = (
+        "load_context",
+        "route_request",
+        "resolve_target",
+        "collect_evidence",
+    )
+    retryable_tools: tuple[str, ...] = (
+        "find_monitored_objects",
+        "get_critical_services",
+        "get_downtime_problems",
+        "get_group_problems",
+        "get_host_context",
+        "get_monitoring_summary",
+        "get_problem_hosts",
+        "get_problem_services",
+        "get_recent_state_changes",
+        "get_service_context",
+        "get_junos_system",
+        "get_junos_chassis",
+        "get_junos_interfaces",
+        "get_junos_diagnostics",
+        "get_junos_committed_config",
+        "get_linux_system",
+        "get_linux_hardware",
+        "get_linux_interfaces",
+        "get_linux_storage",
+        "get_linux_diagnostics",
+        "search_linux_log_anomalies",
+        "get_pfsense_config",
+    )
+
+    @model_validator(mode="after")
+    def retry_backoff_is_valid(self) -> "RetrySettings":
+        if self.max_delay_seconds < self.initial_delay_seconds:
+            raise ValueError(
+                "agent.resilience.retries.max_delay_seconds must be greater "
+                "than or equal to initial_delay_seconds"
+            )
+        return self
+
+
+class ResilienceSettings(BaseModel):
+    deadlines: DeadlineSettings = Field(default_factory=DeadlineSettings)
+    retries: RetrySettings = Field(default_factory=RetrySettings)
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -896,6 +999,7 @@ class AgentSettings(BaseModel):
     )
     tool_prefetch: ToolPrefetchSettings = Field(default_factory=ToolPrefetchSettings)
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
+    resilience: ResilienceSettings = Field(default_factory=ResilienceSettings)
 
 
 class LLMLoggingSettings(BaseModel):

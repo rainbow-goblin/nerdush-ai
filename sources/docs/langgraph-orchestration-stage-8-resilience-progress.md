@@ -25,7 +25,11 @@ and remains deferred until immediately before the first state-changing tool.
 - Persistence cancellation semantics must be proven before a request deadline can
   interrupt the persistence boundary.
 
-## Increment plan
+## Integrated delivery scope
+
+Stages 8.1–8.4 are delivered as one `0.7.59` change set and one release gate.
+The numbered sections remain design boundaries and test groupings; they are not
+separate releases.
 
 ### Stage 8.1 — structured progress foundation
 
@@ -77,8 +81,14 @@ measured separately. Persistence receives a specifically reviewed boundary so a
 timeout cannot create an ambiguous canonical-turn result.
 
 Required failure outcomes include `request_deadline_exceeded` and a safe,
-non-provider-specific user response. No timeout value is selected without
-production latency measurements.
+non-provider-specific user response. Conservative upper bounds are configuration
+defaults; production measurements may tune them without changing code.
+
+The request deadline includes thread-lock and global request-slot waits. Each
+non-persistence node receives the smaller of its configured timeout and remaining
+request budget. Once canonical persistence begins, it is not cancelled or retried:
+an unknown Redis transaction result cannot be safely replayed because canonical
+turn append is not idempotent. Slow persistence emits an overrun event instead.
 
 ### Stage 8.3 — allow-listed transient retries
 
@@ -94,12 +104,38 @@ Do not automatically retry validation/authorization/context-budget errors, full
 agent nodes, whole delegations, programming defects, or non-idempotent actions.
 Tests must prove completed tool/evidence calls are not duplicated.
 
+The implementation retries only typed provider transport/availability failures,
+safe read-only orchestration nodes, and explicitly named read-only evidence tools.
+`consult_model`, validation, repair, full agent execution and canonical persistence
+are excluded. A visible cache/evidence completion suppresses another tool attempt.
+
 ### Stage 8.4 — measured concurrency refinement
 
 Use recorded request, lock, semaphore, provider, Check_MK, SSH/NETCONF, and
 delegation timings to decide whether separate resource budgets are justified.
 Retain the per-thread lock and avoid double throttling existing tool-level
 semaphores. Clean up unused thread locks only after lifecycle tests.
+
+No speculative resource-specific semaphore is introduced. The existing per-thread
+and global request limits remain in force, wait times stay separate from execution
+times, and idle per-thread locks are reclaimed after their last holder/waiter.
+
+## Release checkpoint
+
+The release gate requires:
+
+- compilation and the exact targeted lint matrix;
+- the complete repository test suite, not the earlier selected CI subset;
+- tests for provider retry, strict failure classification, deadline propagation,
+  persistence non-cancellation, completion-aware tool retry suppression and lock
+  reclamation;
+- green GitHub CI on the final branch head;
+- one merge/release only after the integrated gate passes.
+
+Production rollout remains a separate operational verification because GitHub CI
+cannot measure real Check_MK, SSH/NETCONF, provider or Redis latency. That smoke
+test may tune configuration values but does not constitute another development
+substage.
 
 ## Stage 8 exit criteria
 

@@ -16,7 +16,11 @@ from nerdush.agent.model_pipeline import (
     ModelCallPipelineMiddleware,
     selected_model_candidate,
 )
-from nerdush.config import ConversationSegmentSettings, SessionPassportSettings
+from nerdush.config import (
+    ConversationSegmentSettings,
+    RetrySettings,
+    SessionPassportSettings,
+)
 from nerdush.observability import (
     build_orchestration_baseline,
     orchestration_trace_context,
@@ -115,6 +119,49 @@ def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
     assert [
         item["model_call_index"] for item in baseline["models"]["attempts"]
     ] == [1, 1]
+
+
+def test_transient_provider_retry_stays_inside_one_model_call() -> None:
+    primary = _candidate("primary@openai")
+    middleware = ModelCallPipelineMiddleware(
+        [primary],
+        budget_settings=_settings(),
+        tools=[],
+        retry_settings=RetrySettings(
+            provider_max_attempts=2,
+            node_max_attempts=1,
+            tool_max_attempts=1,
+            initial_delay_seconds=0,
+            max_delay_seconds=0,
+            jitter=False,
+        ),
+    )
+    request = ModelRequest(
+        model=primary.model,
+        messages=[HumanMessage(content="hello")],
+    )
+    calls = 0
+
+    async def handler(_request: ModelRequest) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("temporary")
+        return ModelResponse(result=[AIMessage(content="ok")])
+
+    with orchestration_trace_context("provider-retry") as trace:
+        response = asyncio.run(middleware.awrap_model_call(request, handler))
+        baseline = build_orchestration_baseline(
+            trace=trace,
+            timing=None,
+            usage={},
+            success=True,
+        )
+
+    assert calls == 2
+    assert response.result[-1].text == "ok"
+    assert baseline["models"]["model_call_count"] == 1
+    assert baseline["resilience"]["retry_count"] == 1
 
 
 class _ScriptedToolModel(BaseChatModel):
