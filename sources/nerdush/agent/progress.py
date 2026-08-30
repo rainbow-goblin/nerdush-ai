@@ -75,7 +75,7 @@ class ProgressEvent:
         status: ProgressStatus = "started",
         node: str = "",
         detail: str = "",
-    ) -> "ProgressEvent":
+    ) -> ProgressEvent:
         return cls(
             request_id=str(request_id)[:128],
             phase=phase,
@@ -97,7 +97,7 @@ class ProgressEvent:
         }
 
     @classmethod
-    def from_payload(cls, payload: object) -> "ProgressEvent | None":
+    def from_payload(cls, payload: object) -> ProgressEvent | None:
         if not isinstance(payload, Mapping):
             return None
         if payload.get("schema") != PROGRESS_SCHEMA:
