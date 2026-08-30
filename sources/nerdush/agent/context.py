@@ -10,6 +10,7 @@ class ConversationContext:
     open_threads: list[dict] = field(default_factory=list)
     turns_since_guiding_question: int = 3
     guiding_question_in_last_reply: bool = False
+    last_execution_manifest: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, value: dict) -> "ConversationContext":
