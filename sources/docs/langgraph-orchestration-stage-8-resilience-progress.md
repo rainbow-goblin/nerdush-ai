@@ -9,7 +9,9 @@ persistence/outbox work shipped as Stage 7.
 The original target-state document called resilience/progress “Stage 7” and
 combined validation with persistence in Stage 6. Delivery split those concerns:
 validation remained Stage 6, persistence/outbox became Stage 7, and the original
-resilience/progress scope therefore becomes Stage 8. Future HITL moves to Stage 9
+resilience scope therefore becomes Stage 8, with the initial structured progress
+foundation delivered in the same control point. Stage 9 completes streaming over
+real inner tool/delegation phases. Future HITL moves to Stage 10
 and remains deferred until immediately before the first state-changing tool.
 
 ## Invariants
