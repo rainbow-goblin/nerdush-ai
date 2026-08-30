@@ -7,7 +7,7 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from langchain.agents import create_agent
@@ -82,6 +82,13 @@ from .provenance import (
     build_execution_manifest,
     is_execution_provenance_query,
     render_execution_manifest,
+)
+from .progress import (
+    ProgressCallback,
+    ProgressEvent,
+    emit_graph_progress,
+    progress_phase_for_node,
+    split_stream_part,
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
@@ -376,9 +383,29 @@ class AgentService:
     ) -> Callable[[AgentState], Awaitable[dict]]:
         async def observed(state: AgentState) -> dict:
             started = time.perf_counter()
+            phase = progress_phase_for_node(name)
+            if phase is not None:
+                emit_graph_progress(
+                    ProgressEvent.create(
+                        request_id=state["request_id"],
+                        phase=phase,
+                        status="started",
+                        node=name,
+                    )
+                )
             try:
                 result = await handler(state)
             except Exception as exc:
+                if phase is not None:
+                    emit_graph_progress(
+                        ProgressEvent.create(
+                            request_id=state["request_id"],
+                            phase=phase,
+                            status="failed",
+                            node=name,
+                            detail=type(exc).__name__,
+                        )
+                    )
                 record_node_outcome(
                     name=name,
                     outcome="failed",
@@ -387,6 +414,15 @@ class AgentService:
                 raise
             else:
                 record_node_outcome(name=name, outcome="success")
+                if phase is not None:
+                    emit_graph_progress(
+                        ProgressEvent.create(
+                            request_id=state["request_id"],
+                            phase=phase,
+                            status="completed",
+                            node=name,
+                        )
+                    )
                 return result
             finally:
                 self.request_timings.add(
@@ -2130,15 +2166,66 @@ class AgentService:
             return None
         return SystemMessage(content="\n\n".join(blocks))
 
+    @staticmethod
+    def _publish_progress(
+        callback: ProgressCallback | None,
+        event: ProgressEvent,
+    ) -> None:
+        if callback is None:
+            return
+        try:
+            callback(event)
+        except Exception:
+            logger.exception(
+                "Progress callback failed request_id=%s phase=%s",
+                event.request_id,
+                event.phase,
+            )
+
+    async def _invoke_graph_with_progress(
+        self,
+        inputs: dict[str, object],
+        *,
+        config: dict[str, object],
+        callback: ProgressCallback,
+    ) -> dict[str, object]:
+        """Drain LangGraph updates/custom streams and retain only final text."""
+
+        answer = ""
+        async for part in self.graph.astream(
+            inputs,
+            config=config,
+            stream_mode=["updates", "custom"],
+        ):
+            mode, payload = split_stream_part(part)
+            if mode == "custom":
+                event = ProgressEvent.from_payload(payload)
+                if event is not None and event.request_id == inputs["request_id"]:
+                    self._publish_progress(callback, event)
+                continue
+            if mode != "updates" or not isinstance(payload, Mapping):
+                continue
+            for update in payload.values():
+                if isinstance(update, Mapping) and update.get("answer"):
+                    answer = str(update["answer"])
+        if not answer:
+            raise RuntimeError("graph stream completed without a final answer")
+        return {"answer": answer}
+
     async def respond(
         self,
         thread_id: str,
         user_text: str,
         *,
         request_id: str | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> str:
         request_id = request_id or str(uuid.uuid4())
         self.request_timings.start(request_id, thread_id)
+        self._publish_progress(
+            progress_callback,
+            ProgressEvent.create(request_id=request_id, phase="queued"),
+        )
         success = False
         failure_type = ""
         lock_started = time.perf_counter()
@@ -2172,15 +2259,26 @@ class AgentService:
                                 time.perf_counter() - semaphore_started,
                             )
                             graph_started = time.perf_counter()
-                            result = await self.graph.ainvoke(
-                                {
-                                    "request_id": request_id,
-                                    "thread_id": thread_id,
-                                    "user_text": user_text,
-                                    "user_received_at": time.time(),
-                                },
-                                config={"configurable": {"thread_id": thread_id}},
-                            )
+                            graph_inputs = {
+                                "request_id": request_id,
+                                "thread_id": thread_id,
+                                "user_text": user_text,
+                                "user_received_at": time.time(),
+                            }
+                            graph_config = {
+                                "configurable": {"thread_id": thread_id}
+                            }
+                            if progress_callback is None:
+                                result = await self.graph.ainvoke(
+                                    graph_inputs,
+                                    config=graph_config,
+                                )
+                            else:
+                                result = await self._invoke_graph_with_progress(
+                                    graph_inputs,
+                                    config=graph_config,
+                                    callback=progress_callback,
+                                )
                             self.request_timings.add(
                                 request_id,
                                 "graph_total",
@@ -2240,9 +2338,26 @@ class AgentService:
                                     )
                     logger.info("Agent request completed request_id=%s", request_id)
                     success = True
+                    self._publish_progress(
+                        progress_callback,
+                        ProgressEvent.create(
+                            request_id=request_id,
+                            phase="completed",
+                            status="completed",
+                        ),
+                    )
                     return result["answer"]
                 except Exception as exc:
                     failure_type = type(exc).__name__
+                    self._publish_progress(
+                        progress_callback,
+                        ProgressEvent.create(
+                            request_id=request_id,
+                            phase="completed",
+                            status="failed",
+                            detail=failure_type,
+                        ),
+                    )
                     observation_id = self._active_tool_observations.pop(
                         request_id, None
                     )

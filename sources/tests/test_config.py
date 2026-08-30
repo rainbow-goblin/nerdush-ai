@@ -129,6 +129,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert "Adaptive task behavior" in settings.llm.defaults.system_prompt
     assert "route or style labels" in settings.llm.defaults.system_prompt
     assert settings.telegram.activity.typing_enabled is True
+    assert settings.telegram.activity.progress_enabled is True
+    assert settings.telegram.activity.progress_min_interval_seconds == 1.5
     assert settings.telegram.reply_timeout_seconds == 30.0
     assert settings.telegram.reply_file_threshold_chars == 4096
     assert settings.agent.tool_result_encoding == "compact"
@@ -220,7 +222,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.7.58"
+    assert __version__ == "0.7.59"
 
 
 def test_shadow_routing_uses_a_configured_embedding_route(monkeypatch) -> None:

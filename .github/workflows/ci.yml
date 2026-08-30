@@ -45,6 +45,8 @@ jobs:
           ruff check sources/nerdush/agent/budget_middleware.py
           ruff check sources/nerdush/agent/validation.py
           ruff check sources/nerdush/agent/provenance.py
+          ruff check sources/nerdush/agent/progress.py
+          ruff check sources/nerdush/telegram/activity.py
           ruff check sources/nerdush/memory/outbox.py
           ruff check sources/nerdush/memory/l2_profile.py
           ruff check sources/nerdush/tool_runtime.py
@@ -65,6 +67,8 @@ jobs:
           ruff check sources/tests/test_execution_provenance.py
           ruff check sources/tests/test_persistence_outbox.py
           ruff check sources/tests/test_l2_profile.py
+          ruff check sources/tests/test_progress_streaming.py
+          ruff check sources/tests/test_telegram_activity.py
       - name: Test
         working-directory: sources
         run: |
@@ -87,6 +91,8 @@ jobs:
             tests/test_execution_provenance.py \
             tests/test_persistence_outbox.py \
             tests/test_l2_profile.py \
+            tests/test_progress_streaming.py \
+            tests/test_telegram_activity.py \
             tests/test_session_repository.py \
             tests/test_segment_manager.py \
             tests/test_pfsense_config.py \

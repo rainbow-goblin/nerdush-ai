@@ -32,6 +32,8 @@ class TelegramActivitySettings(BaseModel):
     group_ephemeral_text: str = Field(default="⏳", min_length=1, max_length=32)
     typing_enabled: bool = True
     spinner_enabled: bool = True
+    progress_enabled: bool = True
+    progress_min_interval_seconds: float = Field(default=1.5, ge=0.1, le=30.0)
 
     # Legacy activity fields remain accepted so existing runtime config.yml
     # files do not need modification. They are intentionally no longer used to

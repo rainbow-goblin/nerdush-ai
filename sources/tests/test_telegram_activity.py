@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
+from nerdush.agent.progress import ProgressEvent
 from nerdush.config import TelegramActivitySettings
 from nerdush.telegram.activity import TelegramActivity
 from telegram.constants import ChatAction, ChatType
@@ -164,5 +165,99 @@ def test_activity_can_be_disabled_without_telegram_calls() -> None:
         chat.send_message_draft.assert_not_awaited()
         chat.send_action.assert_not_awaited()
         bot._post.assert_not_awaited()
+
+    asyncio.run(exercise())
+
+
+def test_private_activity_coalesces_graph_progress_into_one_draft() -> None:
+    async def exercise() -> None:
+        source_message = SimpleNamespace(message_thread_id=77)
+        chat = SimpleNamespace(
+            type=ChatType.PRIVATE,
+            send_message_draft=AsyncMock(return_value=True),
+            send_action=AsyncMock(),
+        )
+        settings = TelegramActivitySettings(progress_min_interval_seconds=0.1)
+
+        async with TelegramActivity(source_message, chat, settings) as activity:
+            activity.publish(
+                ProgressEvent.create(request_id="request-1", phase="queued")
+            )
+            activity.publish(
+                ProgressEvent.create(
+                    request_id="request-1", phase="loading_context"
+                )
+            )
+            await asyncio.sleep(0.02)
+
+        assert chat.send_message_draft.await_count == 2
+        first, progress_call = chat.send_message_draft.await_args_list
+        assert first.kwargs["text"] == ""
+        assert progress_call.kwargs["text"] == "📚 Loading context"
+        assert progress_call.kwargs["draft_id"] == first.kwargs["draft_id"]
+
+    asyncio.run(exercise())
+
+
+def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
+    async def exercise() -> None:
+        bot = SimpleNamespace(
+            _post=AsyncMock(
+                side_effect=[
+                    {"ephemeral_message_id": 12345},
+                    True,
+                    True,
+                ]
+            )
+        )
+        source_message = SimpleNamespace(
+            message_thread_id=None,
+            from_user=SimpleNamespace(id=392865341),
+            get_bot=lambda: bot,
+        )
+        chat = SimpleNamespace(
+            id=-1002297313639,
+            type=ChatType.SUPERGROUP,
+            send_action=AsyncMock(),
+        )
+        settings = TelegramActivitySettings(progress_min_interval_seconds=0.1)
+
+        async with TelegramActivity(source_message, chat, settings) as activity:
+            activity.publish(
+                ProgressEvent.create(request_id="request-1", phase="queued")
+            )
+            activity.publish(
+                ProgressEvent.create(request_id="request-1", phase="routing")
+            )
+            await asyncio.sleep(0.02)
+
+        assert bot._post.await_args_list == [
+            call(
+                "sendMessage",
+                {
+                    "chat_id": -1002297313639,
+                    "receiver_user_id": 392865341,
+                    "text": "⏳",
+                    "disable_notification": True,
+                },
+            ),
+            call(
+                "editEphemeralMessageText",
+                {
+                    "chat_id": -1002297313639,
+                    "receiver_user_id": 392865341,
+                    "ephemeral_message_id": 12345,
+                    "text": "🧭 Selecting route",
+                },
+            ),
+            call(
+                "deleteEphemeralMessage",
+                {
+                    "chat_id": -1002297313639,
+                    "receiver_user_id": 392865341,
+                    "ephemeral_message_id": 12345,
+                },
+            ),
+        ]
 
     asyncio.run(exercise())
