@@ -982,6 +982,14 @@ class ResilienceSettings(BaseModel):
     retries: RetrySettings = Field(default_factory=RetrySettings)
 
 
+class HitlSettings(BaseModel):
+    enabled: bool = True
+    allowed_user_ids: set[int] = Field(default_factory=set)
+    approval_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
+    audit_ttl_seconds: int = Field(default=31_536_000, ge=86_400)
+    max_description_chars: int = Field(default=2000, ge=100, le=10_000)
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -1000,6 +1008,7 @@ class AgentSettings(BaseModel):
     tool_prefetch: ToolPrefetchSettings = Field(default_factory=ToolPrefetchSettings)
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
     resilience: ResilienceSettings = Field(default_factory=ResilienceSettings)
+    hitl: HitlSettings = Field(default_factory=HitlSettings)
 
 
 class LLMLoggingSettings(BaseModel):
