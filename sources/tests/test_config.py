@@ -222,7 +222,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.8.04"
+    assert __version__ == "0.8.05"
 
 
 def test_shadow_routing_uses_a_configured_embedding_route(monkeypatch) -> None:
