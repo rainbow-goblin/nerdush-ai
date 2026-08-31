@@ -1,6 +1,10 @@
 import json
 
-from nerdush.tool_serialization import (\n    SEMANTIC_SUMMARY_FORMAT,\n    TABLE_FORMAT,\n    serialize_tool_result,\n)
+from nerdush.tool_serialization import (
+    SEMANTIC_SUMMARY_FORMAT,
+    TABLE_FORMAT,
+    serialize_tool_result,
+)
 
 
 def _expand(value):
