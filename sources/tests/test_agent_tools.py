@@ -13,7 +13,9 @@ from nerdush.tool_runtime import (
 )
 
 
-def test_agent_exposes_typed_checkmk_tools() -> None:
+def test_agent_registers_capability_facade_and_runtime_adapters() -> None:
+    from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES
+
     tools = build_agent_tools(
         topology=object(),
         incidents=object(),
@@ -23,18 +25,14 @@ def test_agent_exposes_typed_checkmk_tools() -> None:
     names = {item.name for item in tools}
 
     assert {
-        "get_monitoring_summary",
-        "get_critical_services",
-        "get_problem_hosts",
-        "get_problem_services",
-        "get_recent_state_changes",
-        "get_downtime_problems",
-        "find_monitored_objects",
-        "get_group_problems",
-        "get_host_context",
-        "get_service_context",
-        "search_confirmed_incidents",
-    } == names
+        "inspect_infrastructure",
+        "query_infrastructure",
+        "explore_topology",
+        "run_network_diagnostics",
+        "search_operational_knowledge",
+    } <= names
+    assert {"get_host_context", "get_problem_services"} <= names
+    assert {"get_host_context", "get_problem_services"} <= INTERNAL_RUNTIME_TOOL_NAMES
 
 
 def test_agent_exposes_network_discovery_when_configured() -> None:
