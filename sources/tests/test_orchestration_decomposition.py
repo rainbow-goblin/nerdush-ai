@@ -179,6 +179,7 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
         "requested_delegation_level": "",
         "delegation_evidence_required": False,
         "route_decision": {},
+        "route_plan": [],
         "resolved_target": {},
         "evidence_bundle": {},
         "response_plan": {},
@@ -240,6 +241,7 @@ def test_persist_clears_transitional_request_local_planning_fields() -> None:
     assert result["prepared_messages"] == []
     assert result["dynamic_context"] == ""
     assert result["route_decision"] == {}
+    assert result["route_plan"] == []
     assert result["resolved_target"] == {}
     assert result["evidence_bundle"] == {}
 
