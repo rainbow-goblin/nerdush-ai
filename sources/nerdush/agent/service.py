@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -53,6 +54,7 @@ from nerdush.observability import (
 from nerdush.routing import PathMapRouter
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
+    bind_target,
     current_tool_state,
     entry_is_fresh,
     evidence_manifest,
@@ -107,6 +109,13 @@ from .tools import _content_text
 from .validation import validate_final_answer
 
 logger = logging.getLogger(__name__)
+
+_IMPLICIT_PHYSICAL_LINUX_TARGET_RE = re.compile(
+    r"(?:\bany\b|любой|люб[а-я]+|какой[- ]?нибудь).{0,100}"
+    r"(?:hardware|host|server|желез|физичес)"
+    r"|(?:not|не)\s*(?:virtual|виртуаль)",
+    re.IGNORECASE,
+)
 
 
 def _message_fingerprint(message) -> dict:
@@ -324,6 +333,10 @@ class AgentService:
             "prefetch", self._observed_node("prefetch", self._prefetch_node)
         )
         builder.add_node(
+            "select_tool_target",
+            self._observed_node("select_tool_target", self._select_tool_target_node),
+        )
+        builder.add_node(
             "plan_response",
             self._observed_node("plan_response", self._plan_response_node),
         )
@@ -350,11 +363,17 @@ class AgentService:
             {
                 "conversation": "plan_response",
                 "tools": "prefetch",
+                "implicit_tool_target": "select_tool_target",
                 "infra": "resolve_target",
                 "delegation": "resolve_target",
                 "provenance": "report_provenance",
                 "legacy": "prefetch",
             },
+        )
+        builder.add_conditional_edges(
+            "select_tool_target",
+            self._route_after_tool_target_selection,
+            {"tools": "prefetch", "failure": "fail_closed"},
         )
         builder.add_conditional_edges(
             "resolve_target",
@@ -617,6 +636,8 @@ class AgentService:
             and decision.get("path_id") == "execution_provenance"
         ):
             return "provenance"
+        if self._requires_implicit_physical_linux_target(state["user_text"]):
+            return "implicit_tool_target"
         if not self._routing_is_active():
             return "legacy"
         if decision.get("decision_status") != "selected":
@@ -631,6 +652,76 @@ class AgentService:
         if path_id == "explicit_escalation":
             return "delegation"
         return "legacy"
+
+    @staticmethod
+    def _requires_implicit_physical_linux_target(user_text: str) -> bool:
+        """Recognize an explicit instruction to choose one physical host."""
+
+        return bool(_IMPLICIT_PHYSICAL_LINUX_TARGET_RE.search(str(user_text)))
+
+    async def _select_tool_target_node(self, state: AgentState) -> dict:
+        """Select and bind one physical Linux target before the tool agent runs."""
+
+        selector = self._tools_by_name.get("select_physical_linux_host")
+        if selector is None:
+            return {
+                "tool_target": {
+                    "status": "unavailable",
+                    "reason": "physical_linux_target_selector_unavailable",
+                }
+            }
+        arguments: dict[str, object] = {}
+        try:
+            await self._invoke_retryable_tool(
+                "select_physical_linux_host",
+                arguments,
+                origin="runtime-target-selection",
+            )
+            entry = lookup_entry("select_physical_linux_host", arguments)
+            payload = json.loads(entry.payload) if entry is not None else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+        selected = payload.get("selected") if isinstance(payload, dict) else None
+        canonical_host = (
+            str(selected.get("canonical_host") or "").strip()
+            if isinstance(selected, dict)
+            else ""
+        )
+        execution_host = (
+            str(selected.get("execution_host") or "").strip()
+            if isinstance(selected, dict)
+            else ""
+        )
+        if not canonical_host or not execution_host:
+            return {
+                "tool_target": {
+                    "status": "unavailable",
+                    "reason": (
+                        str(payload.get("error") or "physical_linux_target_not_available")
+                        if isinstance(payload, dict)
+                        else "physical_linux_target_not_available"
+                    ),
+                }
+            }
+        bind_target(canonical_host=canonical_host, execution_host=execution_host)
+        return {
+            "tool_target": {
+                "status": "verified",
+                "canonical_host": canonical_host,
+                "execution_host": execution_host,
+                "address": str(selected.get("address") or ""),
+                "inventory_id": str(selected.get("inventory_id") or ""),
+                "selection": str(payload.get("selection") or ""),
+            }
+        }
+
+    @staticmethod
+    def _route_after_tool_target_selection(state: AgentState) -> str:
+        return (
+            "tools"
+            if state.get("tool_target", {}).get("status") == "verified"
+            else "failure"
+        )
 
     async def _report_provenance_node(self, state: AgentState) -> dict:
         """Answer from durable execution metadata without model inference."""
@@ -1034,6 +1125,7 @@ class AgentService:
         failure = str(
             state.get("evidence_bundle", {}).get("error")
             or state.get("resolved_target", {}).get("reason")
+            or state.get("tool_target", {}).get("reason")
             or "route_not_available"
         )
         level = str(state.get("route_decision", {}).get("hard_override", ""))
@@ -1664,6 +1756,24 @@ class AgentService:
         retrieval_context = ""
         prepared_messages = [*messages, HumanMessage(content=state["user_text"])]
         dynamic_context = context.prompt_context()
+        tool_target = state.get("tool_target", {})
+        if tool_target.get("status") == "verified":
+            dynamic_context = "\n\n".join(
+                block
+                for block in (
+                    dynamic_context,
+                    (
+                        "[Runtime target binding]\n"
+                        f"Canonical host: {tool_target['canonical_host']}\n"
+                        "Exact Linux tool host argument: "
+                        f"{tool_target['execution_host']}\n"
+                        "For this request, all Linux single-host tools must use the exact "
+                        "Linux tool host argument above. Do not substitute an IP address, "
+                        "alias, or another host. Report only this canonical host as scanned."
+                    ),
+                )
+                if block
+            )
         if state.get("evidence_bundle", {}).get("ok"):
             dynamic_context = "\n\n".join(
                 block
@@ -2140,6 +2250,7 @@ class AgentService:
             "context": persisted_context,
             "route_decision": {},
             "resolved_target": {},
+            "tool_target": {},
             "evidence_bundle": {},
             "response_plan": {},
             "prepared_messages": [],
