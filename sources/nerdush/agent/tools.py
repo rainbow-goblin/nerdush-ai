@@ -54,6 +54,51 @@ from .resilience import classify_failure
 
 logger = logging.getLogger(__name__)
 
+# Source adapters are retained for deterministic runtime evidence, caching and
+# provenance. They are deliberately excluded from the model-visible tool catalog.
+INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
+    {
+        "get_monitoring_summary",
+        "get_critical_services",
+        "get_problem_hosts",
+        "get_problem_services",
+        "get_recent_state_changes",
+        "get_downtime_problems",
+        "find_monitored_objects",
+        "get_group_problems",
+        "get_host_context",
+        "get_service_context",
+        "search_confirmed_incidents",
+        "discover_network_hosts",
+        "resolve_host_identity",
+        "get_topology_asset",
+        "search_topology_assets",
+        "get_topology_subgraph",
+        "get_topology_blast_radius",
+        "get_unaccounted_hosts",
+        "get_topology_changes",
+        "get_host_details",
+        "list_hardware_inventory",
+        "get_hardware_inventory",
+        "query_hardware_inventory",
+        "search_infrastructure_inventory",
+        "get_network_inventory",
+        "get_junos_system",
+        "get_junos_chassis",
+        "get_junos_interfaces",
+        "get_junos_diagnostics",
+        "get_junos_committed_config",
+        "get_linux_system",
+        "get_linux_hardware",
+        "get_linux_interfaces",
+        "get_linux_storage",
+        "get_linux_diagnostics",
+        "search_linux_log_anomalies",
+        "get_pfsense_config",
+        "run_network_probe",
+    }
+)
+
 
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
@@ -1781,6 +1826,598 @@ def build_agent_tools(
 
         result.append(consult_model)
 
+    internal_tools = {item.name: item for item in result}
+
+    async def _invoke_internal(
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        selected = internal_tools.get(name)
+        if selected is None:
+            return {"source_tool": name, "error": "source_not_available"}
+        call_arguments = dict(arguments)
+        if force_refresh and name in {
+            "get_host_context",
+            "get_problem_services",
+            "get_recent_state_changes",
+            "get_downtime_problems",
+            "get_junos_system",
+            "get_junos_chassis",
+            "get_junos_interfaces",
+            "get_junos_diagnostics",
+            "get_junos_committed_config",
+            "get_linux_system",
+            "get_linux_hardware",
+            "get_linux_interfaces",
+            "get_linux_storage",
+            "get_linux_diagnostics",
+            "search_linux_log_anomalies",
+            "get_pfsense_config",
+            "run_network_probe",
+            "discover_network_hosts",
+        }:
+            call_arguments["force_refresh"] = True
+        try:
+            raw = await selected.ainvoke(call_arguments)
+            try:
+                payload: object = json.loads(_content_text(raw))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                payload = _content_text(raw)
+            return {"source_tool": name, "result": payload}
+        except Exception as exc:  # noqa: BLE001 - capability boundary
+            return {
+                "source_tool": name,
+                "error": "source_execution_failed",
+                "error_type": type(exc).__name__,
+            }
+
+    def _selected_sections(value: str) -> tuple[list[str], list[str]]:
+        requested = [
+            item.strip().lower()
+            for item in str(value or "summary").split(",")
+            if item.strip()
+        ]
+        if not requested:
+            requested = ["summary"]
+        expanded: list[str] = []
+        for item in requested:
+            if item == "summary":
+                expanded.extend(
+                    ["status", "problems", "changes", "downtime", "topology"]
+                )
+            else:
+                expanded.append(item)
+        known = {
+            "status",
+            "problems",
+            "changes",
+            "downtime",
+            "hardware",
+            "interfaces",
+            "storage",
+            "os",
+            "virtualization",
+            "diagnostics",
+            "logs",
+            "topology",
+            "configuration",
+        }
+        return list(dict.fromkeys(item for item in expanded if item in known)), [
+            item for item in requested if item != "summary" and item not in known
+        ]
+
+    @tool
+    async def inspect_infrastructure(
+        targets: str = "",
+        sections: str = "summary",
+        time_range_minutes: int = 60,
+        depth: int = 1,
+        selector: str = "",
+        detail: Literal["summary", "details"] = "summary",
+        force_refresh: bool = False,
+    ) -> str:
+        """Inspect current infrastructure through one capability-oriented interface.
+
+        Targets accepts canonical names, aliases, DNS names, non-loopback IPs or
+        MAC addresses. Every target is resolved to its canonical identity before
+        source access. Sections is a comma-separated allow-list: status, problems,
+        changes, downtime, hardware, interfaces, storage, os, virtualization,
+        diagnostics, logs, topology, configuration; summary is the default
+        monitoring-and-topology baseline. The tool selects the suitable read-only
+        source internally (Check_MK, topology, stored discovery, Linux, Junos or
+        pfSense), returns source provenance per section, and never changes state.
+        """
+        requested_sections, unknown_sections = _selected_sections(sections)
+        bounded_minutes = max(5, min(int(time_range_minutes), 10_080))
+        bounded_depth = max(1, min(int(depth), 3))
+        arguments = {
+            "targets": targets,
+            "sections": ",".join(requested_sections),
+            "time_range_minutes": bounded_minutes,
+            "depth": bounded_depth,
+            "selector": selector,
+            "detail": detail,
+        }
+
+        async def operation() -> object:
+            if unknown_sections:
+                return {
+                    "error": "unsupported_inspection_sections",
+                    "unsupported": unknown_sections,
+                }
+            raw_targets = [
+                item.strip() for item in str(targets).split(",") if item.strip()
+            ]
+            if not raw_targets:
+                overview = await _invoke_internal("get_monitoring_summary", {})
+                problems = await _invoke_internal(
+                    "get_problem_hosts", {"limit": 100}
+                )
+                return {
+                    "scope": "infrastructure",
+                    "sections": {
+                        "monitoring_overview": overview,
+                        "problem_hosts": problems,
+                    },
+                    "coverage": {"complete": True},
+                }
+
+            async def inspect_one(requested: str) -> dict[str, Any]:
+                topology = await _invoke_internal(
+                    "get_topology_asset", {"query": requested}
+                )
+                topology_result = topology.get("result")
+                platform = ""
+                if isinstance(topology_result, dict):
+                    platform = str(
+                        topology_result.get("platform", {}).get("family") or ""
+                    ).lower()
+                canonical, _, identity_error = await _host_locator(
+                    requested,
+                    backend=(
+                        "checkmk"
+                        if {"status", "problems", "changes", "downtime"}
+                        & set(requested_sections)
+                        else "inventory"
+                    ),
+                )
+                if identity_error is not None:
+                    return {
+                        "requested_target": requested,
+                        "error": identity_error,
+                        "topology": topology,
+                    }
+                calls: list[tuple[str, str, dict[str, Any]]] = []
+                if "status" in requested_sections:
+                    calls.append(("status", "get_host_context", {"host": canonical}))
+                if "problems" in requested_sections:
+                    calls.append(
+                        (
+                            "problems",
+                            "get_problem_services",
+                            {
+                                "host": canonical,
+                                "hard_state_only": False,
+                                "unacknowledged_only": False,
+                                "exclude_downtime": False,
+                                "limit": 100,
+                            },
+                        )
+                    )
+                if "changes" in requested_sections:
+                    calls.append(
+                        (
+                            "changes",
+                            "get_recent_state_changes",
+                            {
+                                "host": canonical,
+                                "minutes": bounded_minutes,
+                                "problems_only": True,
+                                "limit": 100,
+                            },
+                        )
+                    )
+                if "downtime" in requested_sections:
+                    calls.append(
+                        ("downtime", "get_downtime_problems", {"host": canonical, "limit": 100})
+                    )
+                if "topology" in requested_sections:
+                    calls.append(
+                        (
+                            "topology",
+                            "get_topology_subgraph",
+                            {"asset": canonical, "depth": bounded_depth},
+                        )
+                    )
+                inventory_sections = {
+                    "hardware": "summary",
+                    "interfaces": "network",
+                    "storage": "storage",
+                    "os": "os",
+                    "virtualization": "virtualization",
+                }
+                for section, inventory_section in inventory_sections.items():
+                    if section in requested_sections:
+                        calls.append(
+                            (
+                                section,
+                                "get_hardware_inventory",
+                                {"host": canonical, "section": inventory_section},
+                            )
+                        )
+                if "diagnostics" in requested_sections:
+                    if platform == "junos":
+                        calls.append(
+                            (
+                                "diagnostics",
+                                "get_junos_diagnostics",
+                                {
+                                    "host": canonical,
+                                    "diagnostic": selector or "environment",
+                                    "selector": "",
+                                },
+                            )
+                        )
+                    elif platform == "linux":
+                        calls.append(
+                            (
+                                "diagnostics",
+                                "get_linux_diagnostics",
+                                {
+                                    "host": canonical,
+                                    "diagnostic": selector or "pressure",
+                                },
+                            )
+                        )
+                if "logs" in requested_sections and platform == "linux":
+                    calls.append(
+                        (
+                            "logs",
+                            "search_linux_log_anomalies",
+                            {
+                                "host": canonical,
+                                "since_minutes": bounded_minutes,
+                                "query": selector,
+                                "max_events": 100 if detail == "details" else 50,
+                            },
+                        )
+                    )
+                if "configuration" in requested_sections:
+                    if platform == "junos":
+                        calls.append(
+                            (
+                                "configuration",
+                                "get_junos_committed_config",
+                                {
+                                    "host": canonical,
+                                    "hierarchy": selector or "system",
+                                },
+                            )
+                        )
+                    elif platform == "pfsense":
+                        calls.append(
+                            (
+                                "configuration",
+                                "get_pfsense_config",
+                                {
+                                    "host": canonical,
+                                    "section": selector or "summary",
+                                },
+                            )
+                        )
+                outcomes = await asyncio.gather(
+                    *(
+                        _invoke_internal(
+                            source_name,
+                            source_arguments,
+                            force_refresh=force_refresh,
+                        )
+                        for _, source_name, source_arguments in calls
+                    )
+                )
+                return {
+                    "requested_target": requested,
+                    "canonical_host": canonical,
+                    "platform": platform or "unknown",
+                    "sections": {
+                        section: outcome
+                        for (section, _, _), outcome in zip(calls, outcomes)
+                    },
+                    "available_sections": requested_sections,
+                    "topology_identity": topology,
+                }
+
+            inspected = await asyncio.gather(*(inspect_one(item) for item in raw_targets))
+            return {
+                "scope": "targets",
+                "requested_sections": requested_sections,
+                "records": inspected,
+                "coverage": {
+                    "complete": True,
+                    "requested_targets": len(raw_targets),
+                    "returned_targets": len(inspected),
+                },
+            }
+
+        return await _execute_tool(
+            "inspect_infrastructure",
+            arguments,
+            operation,
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def query_infrastructure(
+        operation: Literal["list", "search", "fields", "compare", "changes", "monitoring_overview"],
+        targets: str = "",
+        query: str = "",
+        fields: str = "",
+        view: Literal["summary", "details"] = "summary",
+        include_dependencies: bool = False,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> str:
+        """Query, filter or compare retained infrastructure data across sources.
+
+        Use list for complete compact asset coverage, search for an unknown
+        identifier such as an IP/MAC/serial, fields for allow-listed fact-path
+        selection, compare for the same fields across named targets, changes for
+        topology generations, and monitoring_overview for live fleet counts.
+        Results are bounded and always include coverage/truncation information.
+        """
+        bounded_limit = max(1, min(int(limit), 500))
+        bounded_offset = max(0, int(offset))
+        arguments = {
+            "operation": operation,
+            "targets": targets,
+            "query": query,
+            "fields": fields,
+            "view": view,
+            "include_dependencies": include_dependencies,
+            "limit": bounded_limit,
+            "offset": bounded_offset,
+        }
+
+        async def operation_impl() -> object:
+            if operation == "list":
+                return await _invoke_internal(
+                    "get_network_inventory",
+                    {
+                        "hosts": targets,
+                        "view": view,
+                        "include_dependencies": include_dependencies,
+                        "limit": bounded_limit,
+                        "offset": bounded_offset,
+                    },
+                )
+            if operation == "search":
+                if not str(query).strip():
+                    return {"error": "search_query_required"}
+                return await _invoke_internal(
+                    "search_infrastructure_inventory",
+                    {
+                        "query": query,
+                        "host": targets,
+                        "include_hardware": True,
+                        "include_topology": True,
+                        "limit": bounded_limit,
+                    },
+                )
+            if operation in {"fields", "compare"}:
+                if not str(fields).strip():
+                    return {"error": "field_paths_required"}
+                return await _invoke_internal(
+                    "query_hardware_inventory",
+                    {
+                        "paths": fields,
+                        "hosts": targets,
+                        "limit": bounded_limit,
+                        "offset": bounded_offset,
+                    },
+                )
+            if operation == "changes":
+                return await _invoke_internal("get_topology_changes", {})
+            if operation == "monitoring_overview":
+                return await _invoke_internal("get_monitoring_summary", {})
+            return {"error": "unsupported_query_operation"}
+
+        return await _execute_tool(
+            "query_infrastructure",
+            arguments,
+            operation_impl,
+            tool_logging,
+            tool_result_encoding,
+        )
+
+    @tool
+    async def explore_topology(
+        operation: Literal["resolve", "search", "neighborhood", "impact", "unaccounted"],
+        target: str = "",
+        query: str = "",
+        relations: str = "",
+        depth: int = 1,
+        limit: int = 100,
+    ) -> str:
+        """Resolve identities and explore canonical topology without source-specific tools.
+
+        Resolve accepts a name, DNS alias, IP or MAC and returns the canonical host.
+        Search finds assets, neighborhood follows bounded relations, impact follows
+        only causal dependencies, and unaccounted lists observations without a
+        verified canonical owner.
+        """
+        bounded_depth = max(1, min(int(depth), 3))
+        bounded_limit = max(1, min(int(limit), 500))
+        arguments = {
+            "operation": operation,
+            "target": target,
+            "query": query,
+            "relations": relations,
+            "depth": bounded_depth,
+            "limit": bounded_limit,
+        }
+
+        async def operation_impl() -> object:
+            if operation == "resolve":
+                value = target or query
+                if not value:
+                    return {"error": "target_required"}
+                return await _invoke_internal(
+                    "resolve_host_identity", {"query": value}
+                )
+            if operation == "search":
+                if not query:
+                    return {"error": "search_query_required"}
+                return await _invoke_internal(
+                    "search_topology_assets",
+                    {"query": query, "limit": bounded_limit},
+                )
+            if operation == "neighborhood":
+                if not target:
+                    return {"error": "target_required"}
+                return await _invoke_internal(
+                    "get_topology_subgraph",
+                    {
+                        "asset": target,
+                        "depth": bounded_depth,
+                        "relations": relations,
+                    },
+                )
+            if operation == "impact":
+                if not target:
+                    return {"error": "target_required"}
+                return await _invoke_internal(
+                    "get_topology_blast_radius",
+                    {"asset": target, "depth": bounded_depth},
+                )
+            if operation == "unaccounted":
+                return await _invoke_internal(
+                    "get_unaccounted_hosts", {"limit": bounded_limit}
+                )
+            return {"error": "unsupported_topology_operation"}
+
+        return await _execute_tool(
+            "explore_topology",
+            arguments,
+            operation_impl,
+            tool_logging,
+            tool_result_encoding,
+        )
+
+    @tool
+    async def run_network_diagnostics(
+        operation: Literal["probe", "discover"],
+        target: str = "",
+        probe: Literal["ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"] = "ping",
+        source: str = "monitoring",
+        network_id: str = "",
+        port: int = 0,
+        path: str = "/",
+        force_refresh: bool = False,
+    ) -> str:
+        """Run a bounded read-only network probe or discovery operation.
+
+        Probe uses allow-listed ping, path, TCP, HTTP, TLS or DNS checks. Discover
+        runs only in configured allow-listed networks. No arbitrary command,
+        address range, port, credential or configuration change is accepted.
+        """
+        arguments = {
+            "operation": operation,
+            "target": target,
+            "probe": probe,
+            "source": source,
+            "network_id": network_id,
+            "port": port,
+            "path": path,
+        }
+
+        async def operation_impl() -> object:
+            if operation == "discover":
+                return await _invoke_internal(
+                    "discover_network_hosts",
+                    {"network_id": network_id},
+                    force_refresh=force_refresh,
+                )
+            if operation == "probe":
+                if not target:
+                    return {"error": "target_required"}
+                return await _invoke_internal(
+                    "run_network_probe",
+                    {
+                        "target": target,
+                        "probe": probe,
+                        "source": source,
+                        "port": port,
+                        "path": path,
+                    },
+                    force_refresh=force_refresh,
+                )
+            return {"error": "unsupported_network_operation"}
+
+        return await _execute_tool(
+            "run_network_diagnostics",
+            arguments,
+            operation_impl,
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    @tool
+    async def search_operational_knowledge(
+        query: str,
+        target: str = "",
+        service: str = "",
+        limit: int = 5,
+    ) -> str:
+        """Search confirmed incident knowledge, optionally scoped to one target or service.
+
+        This is historical supporting evidence only. It never substitutes for
+        current live monitoring or infrastructure evidence.
+        """
+        bounded_limit = max(1, min(int(limit), 10))
+        arguments = {
+            "query": query,
+            "target": target,
+            "service": service,
+            "limit": bounded_limit,
+        }
+
+        async def operation_impl() -> object:
+            return await _invoke_internal(
+                "search_confirmed_incidents",
+                {
+                    "query": query,
+                    "host": target,
+                    "service": service,
+                    "limit": bounded_limit,
+                },
+            )
+
+        return await _execute_tool(
+            "search_operational_knowledge",
+            arguments,
+            operation_impl,
+            tool_logging,
+            tool_result_encoding,
+        )
+
+    result.extend(
+        [
+            inspect_infrastructure,
+            query_infrastructure,
+            explore_topology,
+            run_network_diagnostics,
+            search_operational_knowledge,
+        ]
+    )
     return result
 
 
