@@ -29,7 +29,7 @@ from nerdush.memory import (
 from nerdush.models import EmbeddingRegistry, ModelRegistry
 from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import ProfilerService, RequestTimingRegistry
-from nerdush.routing import PathMapRouter
+from nerdush.routing import NlpRouter
 from nerdush.topology import TopologyRepository
 
 
@@ -52,7 +52,7 @@ class Container:
     pfsense_config: PfSenseConfigService | None
     models: ModelRegistry
     embeddings: EmbeddingRegistry
-    shadow_router: PathMapRouter
+    nlp_router: NlpRouter
     profiler: ProfilerService
     request_timings: RequestTimingRegistry
     conversation_segments: ConversationSegmentStore
@@ -75,11 +75,7 @@ def build_container(settings: Settings) -> Container:
         settings.llm.models,
         settings.llm.embeddings,
     )
-    shadow_router = PathMapRouter(
-        redis.vectors,
-        embeddings,
-        settings.agent.shadow_routing,
-    )
+    nlp_router = NlpRouter(settings.agent.nlp_routing)
     sessions = SessionRepository(
         redis.sessions,
         ttl_seconds=settings.redis.session_ttl_seconds,
@@ -207,7 +203,7 @@ def build_container(settings: Settings) -> Container:
         persistence_outbox=(
             persistence_outbox if settings.agent.persistence.enabled else None
         ),
-        shadow_router=shadow_router,
+        nlp_router=nlp_router,
         checkpointer=checkpointer,
     )
     return Container(
@@ -228,7 +224,7 @@ def build_container(settings: Settings) -> Container:
         pfsense_config=pfsense_config,
         models=models,
         embeddings=embeddings,
-        shadow_router=shadow_router,
+        nlp_router=nlp_router,
         profiler=profiler,
         request_timings=request_timings,
         conversation_segments=conversation_segments,
