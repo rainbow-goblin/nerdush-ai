@@ -43,6 +43,12 @@ _LABELED_HOST_RE = re.compile(
     r"([A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?)",
     re.IGNORECASE,
 )
+_IPV4_SELECTOR_RE = re.compile(
+    r"(?<![0-9.])((?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?)(?![0-9.])"
+)
+_MAC_SELECTOR_RE = re.compile(
+    r"(?<![0-9A-Fa-f])((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})(?![0-9A-Fa-f])"
+)
 _HOSTLIKE_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9._-])"
     r"([A-Za-z][A-Za-z0-9._-]{0,126}\d[A-Za-z0-9._-]{0,126})"
@@ -97,6 +103,9 @@ def extract_host_candidate(user_text: str) -> str | None:
     """Extract an explicit host-like identifier without inventing a resolution."""
 
     text = str(user_text)
+    for pattern in (_IPV4_SELECTOR_RE, _MAC_SELECTOR_RE):
+        if match := pattern.search(text):
+            return match.group(1)
     for match in _HOSTLIKE_TOKEN_RE.finditer(text):
         candidate = match.group(1).rstrip(".,;:!?)]}-–—")
         if candidate.casefold() not in _NON_HOST_TOKENS:
