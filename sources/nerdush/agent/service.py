@@ -103,7 +103,7 @@ from .resilience import (
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
-from .tools import _content_text
+from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
 from .validation import validate_final_answer
 
 logger = logging.getLogger(__name__)
@@ -278,8 +278,10 @@ class AgentService:
         self.resilience = getattr(settings, "resilience", ResilienceSettings())
         self.models = models
         self.sessions = sessions
-        self.tools = tools
         self._tools_by_name = {tool.name: tool for tool in tools}
+        self.tools = [
+            tool for tool in tools if tool.name not in INTERNAL_RUNTIME_TOOL_NAMES
+        ]
         self.tool_experience = tool_experience
         self.segment_manager = segment_manager
         self.persistence_outbox = persistence_outbox
