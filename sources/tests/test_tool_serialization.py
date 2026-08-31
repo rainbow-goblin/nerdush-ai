@@ -1,6 +1,6 @@
 import json
 
-from nerdush.tool_serialization import TABLE_FORMAT, serialize_tool_result
+from nerdush.tool_serialization import (\n    SEMANTIC_SUMMARY_FORMAT,\n    TABLE_FORMAT,\n    serialize_tool_result,\n)
 
 
 def _expand(value):
@@ -116,3 +116,21 @@ def test_json_mode_is_exact_v070_representation() -> None:
     assert serialized.payload == json.dumps(source, ensure_ascii=False, default=str)
     assert serialized.payload_chars == serialized.baseline_chars
     assert serialized.chars_saved == 0
+
+
+def test_oversized_result_uses_explicit_semantic_safety_summary() -> None:
+    source = {
+        "hosts": [
+            {"host": f"node-{index}", "raw": "x" * 1_000}
+            for index in range(40)
+        ]
+    }
+
+    serialized = serialize_tool_result(source, max_model_chars=1_000)
+    decoded = json.loads(serialized.payload)
+
+    assert serialized.encoding == SEMANTIC_SUMMARY_FORMAT
+    assert serialized.payload_chars <= 1_000
+    assert decoded["coverage"]["complete"] is False
+    assert decoded["coverage"]["reason"] == "model_result_budget"
+    assert decoded["summary"]["hosts"]["count"] == 40
