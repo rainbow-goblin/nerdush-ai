@@ -256,6 +256,120 @@ def _identity_index(
     return names, ips, macs
 
 
+def _is_checkmk_host(node: Mapping[str, Any]) -> bool:
+    attributes = node.get("attributes", {})
+    return (
+        node.get("type") == "host"
+        and "checkmk_livestatus" in node.get("sources", [])
+        and not bool(attributes.get("unaccounted"))
+    )
+
+
+def _host_interface_identities(builder: GraphBuilder) -> dict[str, dict[str, set[str]]]:
+    """Collect host and interface identifiers after inventory enrichment."""
+
+    identities: dict[str, dict[str, set[str]]] = {}
+    for node_id, node in builder.nodes.items():
+        if node.get("type") != "host":
+            continue
+        attributes = node.get("attributes", {})
+        identities[node_id] = {
+            "ips": {
+                address
+                for value in (attributes.get("address"), attributes.get("ansible_host"))
+                if (address := _ip(value))
+            },
+            "macs": {
+                mac
+                for value in attributes.get("macs", [])
+                if (mac := _mac(value))
+            },
+        }
+    owners = {
+        str(edge.get("from")): str(edge.get("to"))
+        for edge in builder.edges.values()
+        if edge.get("relation") == "part_of"
+    }
+    for interface_id, host_id_value in owners.items():
+        interface = builder.nodes.get(interface_id, {})
+        if interface.get("type") != "interface" or host_id_value not in identities:
+            continue
+        attributes = interface.get("attributes", {})
+        if mac := _mac(attributes.get("mac")):
+            identities[host_id_value]["macs"].add(mac)
+        for value in (attributes.get("ipv4"), attributes.get("addresses")):
+            if isinstance(value, list):
+                for item in value:
+                    candidate = item.get("address") if isinstance(item, Mapping) else item
+                    if address := _ip(candidate):
+                        identities[host_id_value]["ips"].add(address)
+            elif address := _ip(value):
+                identities[host_id_value]["ips"].add(address)
+    return identities
+
+
+def _rewire_host_edges(builder: GraphBuilder, old_id: str, new_id: str) -> None:
+    """Move evidence edges from a reconciled observation to its host."""
+
+    existing = list(builder.edges.values())
+    builder.edges.clear()
+    for edge in existing:
+        source_id = new_id if edge.get("from") == old_id else str(edge.get("from"))
+        target_id = new_id if edge.get("to") == old_id else str(edge.get("to"))
+        evidence = {
+            str(item.get("source")): float(item.get("confidence", 1.0))
+            for item in edge.get("evidence", [])
+            if isinstance(item, Mapping) and item.get("source")
+        }
+        for source in edge.get("sources", []):
+            builder.edge(
+                str(edge.get("relation")),
+                source_id,
+                target_id,
+                source=str(source),
+                directed=bool(edge.get("directed", True)),
+                attributes=edge.get("attributes", {}),
+                confidence=evidence.get(str(source), 1.0),
+            )
+
+
+def _reconcile_unaccounted_observations(builder: GraphBuilder) -> None:
+    """Attach Nmap observations to a unique Check_MK host after facts arrive."""
+
+    identities = _host_interface_identities(builder)
+    for node_id, node in list(builder.nodes.items()):
+        attributes = node.get("attributes", {})
+        if node.get("type") != "host" or not bool(attributes.get("unaccounted")):
+            continue
+        observed = identities.get(node_id, {"ips": set(), "macs": set()})
+        candidates = [
+            candidate_id
+            for candidate_id, candidate in builder.nodes.items()
+            if _is_checkmk_host(candidate)
+            and (
+                observed["ips"].intersection(identities.get(candidate_id, {}).get("ips", set()))
+                or observed["macs"].intersection(identities.get(candidate_id, {}).get("macs", set()))
+            )
+        ]
+        if len(candidates) != 1:
+            continue
+        canonical_id = candidates[0]
+        retained = dict(attributes)
+        for key in ("address", "criticality", "unaccounted", "discovery_network", "macs"):
+            retained.pop(key, None)
+        builder.node(
+            canonical_id,
+            "host",
+            builder.nodes[canonical_id]["name"],
+            attributes=retained,
+            aliases=node.get("aliases", []),
+            source="nmap",
+            confidence=0.9,
+        )
+        _rewire_host_edges(builder, node_id, canonical_id)
+        builder.nodes.pop(node_id, None)
+
+
 def _nvdct_parts(connection: Any) -> tuple[Any, Any, dict[str, Any]] | None:
     if not isinstance(connection, list):
         return None
@@ -303,13 +417,11 @@ def _nvdct_owner(
         return names.get(core.lower().split(".", 1)[0]) or host_id(core)
     if isinstance(core, list) and core:
         return names.get(str(core[0]).lower().split(".", 1)[0]) or host_id(str(core[0]))
-    values = [object_id, obj.get("name")]
-    for value in values:
-        if ip := _ip(value):
-            if ip in ips:
+        values = [object_id, obj.get("name")]
+        for value in values:
+            if (ip := _ip(value)) and ip in ips:
                 return ips[ip]
-        if mac := _mac(value):
-            if mac in macs:
+            if (mac := _mac(value)) and mac in macs:
                 return macs[mac]
         normalized = str(value or "").lower().split(".", 1)[0].split("@", 1)[0]
         if normalized in names:
@@ -648,6 +760,11 @@ def build_canonical_graph(
                 },
                 confidence=0.9,
             )
+
+    # Nmap runs before Ansible facts, so a secondary IP may initially be a
+    # standalone observation.  Reconcile only when later interface evidence
+    # proves it belongs to exactly one Check_MK-owned host.
+    _reconcile_unaccounted_observations(builder)
 
     # pfSense configuration is retained as a normalized document outside the
     # graph.  The canonical graph receives only the operationally meaningful
