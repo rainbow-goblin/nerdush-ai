@@ -303,14 +303,6 @@ class LinuxProcService:
         self.prefix = f"{settings.redis_prefix.rstrip(':')}:linux-proc-tools:v1"
         self._semaphore = asyncio.Semaphore(settings.linux_proc_tool_global_concurrency)
 
-    async def inventory_targets(self) -> list[LinuxTarget]:
-        """Return exact generated-inventory Linux targets without opening SSH."""
-
-        return await asyncio.to_thread(
-            inventory_linux_targets,
-            self.settings.runtime_inventory_path,
-        )
-
     async def query(
         self,
         host: str,
