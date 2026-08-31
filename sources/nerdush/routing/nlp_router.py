@@ -1,0 +1,309 @@
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from nerdush.config import NlpRoutingSettings
+
+logger = logging.getLogger(__name__)
+
+_HEBREW_RE = re.compile(r"[\u0590-\u05ff]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u052f]")
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledRule:
+    rule_id: str
+    path_id: str
+    destination: str
+    language: str
+    priority: int
+    pattern: tuple[dict[str, Any], ...]
+    evidence_profile: str
+    tool_group: str
+    delegation_policy: str
+
+
+@dataclass(frozen=True, slots=True)
+class RouteDecision:
+    """Content-free decision emitted by the deterministic NLP router."""
+
+    path_id: str = "fallback_conversation"
+    path_map_version: str = "nlp-v1"
+    destination: str = "conversation"
+    similarity: float | None = None
+    second_best_similarity: float | None = None
+    decision_margin: float | None = None
+    matched_record_ids: tuple[str, ...] = ()
+    evidence_profile: str = "none"
+    tool_group: str = "none"
+    delegation_policy: str = "disallowed"
+    hard_override: str = ""
+    decision_status: str = "fallback"
+    reason: str = "no_pattern_matched"
+    language: str = "xx"
+    language_confidence: float | None = None
+    route_plan: tuple[dict[str, object], ...] = ()
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "path_id": self.path_id,
+            "path_map_version": self.path_map_version,
+            "destination": self.destination,
+            "similarity": self.similarity,
+            "second_best_similarity": self.second_best_similarity,
+            "decision_margin": self.decision_margin,
+            "matched_record_ids": list(self.matched_record_ids),
+            "evidence_profile": self.evidence_profile,
+            "tool_group": self.tool_group,
+            "delegation_policy": self.delegation_policy,
+            "hard_override": self.hard_override,
+            "decision_status": self.decision_status,
+            "reason": self.reason,
+            "language": self.language,
+            "language_confidence": self.language_confidence,
+            "route_plan": list(self.route_plan),
+        }
+
+
+class NlpRouter:
+    """Versioned, dataset-compiled multilingual routing without RedisSearch."""
+
+    def __init__(
+        self,
+        settings: NlpRoutingSettings,
+        *,
+        compiled_rules_file: Path | None = None,
+    ) -> None:
+        self.settings = settings
+        self.compiled_rules_file = compiled_rules_file or (
+            Path(__file__).resolve().parents[2] / settings.compiled_rules_file
+        )
+        self._rules: dict[str, CompiledRule] | None = None
+        self._matchers: dict[str, object] = {}
+        self._nlp_by_language: dict[str, object] = {}
+        self._detector = None
+
+    @staticmethod
+    def _text(value: object) -> str:
+        return str(value).strip()
+
+    def _load_rules(self) -> dict[str, CompiledRule]:
+        if self._rules is not None:
+            return self._rules
+        if not self.compiled_rules_file.is_file():
+            logger.warning(
+                "NLP routing rules file is unavailable path=%s",
+                self.compiled_rules_file,
+            )
+            self._rules = {}
+            return self._rules
+        raw = yaml.safe_load(self.compiled_rules_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise TypeError("Compiled NLP routing rules must be a mapping")
+        if self._text(raw.get("rules_version")) != self.settings.rules_version:
+            raise RuntimeError("Compiled NLP rules version does not match config")
+        rules: dict[str, CompiledRule] = {}
+        for item in raw.get("rules", []):
+            if not isinstance(item, dict):
+                raise TypeError("Compiled NLP rule must be a mapping")
+            rule_id = self._text(item.get("rule_id"))
+            path_id = self._text(item.get("path_id"))
+            destination = self._text(item.get("destination"))
+            language = self._text(item.get("language")).lower()
+            pattern = item.get("pattern")
+            if (
+                not rule_id
+                or rule_id in rules
+                or not path_id
+                or not destination
+                or not language
+                or not isinstance(pattern, list)
+                or not pattern
+                or not all(isinstance(token, dict) for token in pattern)
+            ):
+                raise RuntimeError(f"Invalid compiled NLP rule: {rule_id or '<missing>'}")
+            rules[rule_id] = CompiledRule(
+                rule_id=rule_id,
+                path_id=path_id,
+                destination=destination,
+                language=language,
+                priority=int(item.get("priority", 0)),
+                pattern=tuple(dict(token) for token in pattern),
+                evidence_profile=self._text(item.get("evidence_profile")) or "none",
+                tool_group=self._text(item.get("tool_group")) or "none",
+                delegation_policy=self._text(item.get("delegation_policy")) or "disallowed",
+            )
+        self._rules = rules
+        return rules
+
+    def _language_detector(self):
+        if self._detector is not None:
+            return self._detector
+        try:
+            import spacy
+            import spacy_fastlang  # noqa: F401 -- registers the factory
+
+            detector = spacy.blank("xx")
+            detector.add_pipe("language_detector")
+        except Exception as exc:  # noqa: BLE001 - deterministic script fallback
+            logger.warning("NLP language detector unavailable error_type=%s", type(exc).__name__)
+            detector = False
+        self._detector = detector
+        return detector
+
+    def _detect_language(self, text: str) -> tuple[str, float | None]:
+        # Script gates make short Hebrew and Cyrillic operational requests
+        # deterministic even when a statistical detector has low confidence.
+        if _HEBREW_RE.search(text):
+            return "he", 1.0
+        if _CYRILLIC_RE.search(text):
+            return "ru", 1.0
+        detector = self._language_detector()
+        if detector:
+            doc = detector(text)
+            language = self._text(getattr(doc._, "language", "xx")).lower()
+            score = getattr(doc._, "language_score", None)
+            try:
+                confidence = round(float(score), 6)
+            except (TypeError, ValueError):
+                confidence = None
+            if (
+                language in self.settings.supported_languages
+                and (
+                    confidence is None
+                    or confidence >= self.settings.language_confidence_threshold
+                )
+            ):
+                return language, confidence
+        return "en" if text.strip() else "xx", None
+
+    def _nlp_for(self, language: str):
+        existing = self._nlp_by_language.get(language)
+        if existing is not None:
+            return existing
+        import spacy
+
+        model_name = self.settings.language_models.get(language, "")
+        try:
+            nlp = spacy.load(model_name) if model_name else spacy.blank(language)
+        except Exception as exc:  # noqa: BLE001 - exact patterns still work
+            logger.warning(
+                "NLP model unavailable language=%s model=%s error_type=%s; using tokenizer",
+                language,
+                model_name,
+                type(exc).__name__,
+            )
+            nlp = spacy.blank(language if language != "xx" else "en")
+        self._nlp_by_language[language] = nlp
+        return nlp
+
+    def _matcher_for(self, language: str):
+        existing = self._matchers.get(language)
+        if existing is not None:
+            return existing
+        from spacy.matcher import Matcher
+
+        nlp = self._nlp_for(language)
+        matcher = Matcher(nlp.vocab, validate=True)
+        for rule in self._load_rules().values():
+            if rule.language == language:
+                matcher.add(rule.rule_id, [list(rule.pattern)])
+        self._matchers[language] = matcher
+        return matcher
+
+    async def initialize(self) -> None:
+        """Load and validate compiled routing rules before accepting requests."""
+
+        if not self.settings.enabled:
+            return
+        for language in {rule.language for rule in self._load_rules().values()}:
+            self._matcher_for(language)
+
+    async def route(self, user_text: str, _messages: list | None = None) -> RouteDecision:
+        if not self.settings.enabled:
+            return RouteDecision(
+                path_id="fallback_conversation",
+                path_map_version=self.settings.rules_version,
+                reason="nlp_routing_disabled",
+            )
+        try:
+            rules = self._load_rules()
+            language, confidence = self._detect_language(user_text)
+            language_rules = [rule for rule in rules.values() if rule.language == language]
+            if not language_rules:
+                return RouteDecision(
+                    path_id="fallback_conversation",
+                    path_map_version=self.settings.rules_version,
+                    reason="no_rules_for_language",
+                    language=language,
+                    language_confidence=confidence,
+                )
+            nlp = self._nlp_for(language)
+            doc = nlp(user_text)
+            matches = self._matcher_for(language)(doc)
+            candidates: list[tuple[CompiledRule, int, int]] = []
+            for match_id, start, end in matches:
+                rule_id = nlp.vocab.strings[match_id]
+                rule = rules.get(rule_id)
+                if rule is not None:
+                    candidates.append((rule, start, end))
+            candidates.sort(key=lambda item: (-item[0].priority, -(item[2] - item[1]), item[0].rule_id))
+
+            selected: list[tuple[CompiledRule, int, int]] = []
+            occupied: list[tuple[int, int]] = []
+            for candidate in candidates:
+                _, start, end = candidate
+                if any(start < taken_end and end > taken_start for taken_start, taken_end in occupied):
+                    continue
+                selected.append(candidate)
+                occupied.append((start, end))
+                if len(selected) >= self.settings.max_route_clauses:
+                    break
+            if not selected:
+                return RouteDecision(
+                    path_id="fallback_conversation",
+                    path_map_version=self.settings.rules_version,
+                    reason="no_pattern_matched",
+                    language=language,
+                    language_confidence=confidence,
+                )
+            primary, _, _ = selected[0]
+            plan = tuple(
+                {
+                    "path_id": rule.path_id,
+                    "destination": rule.destination,
+                    "rule_id": rule.rule_id,
+                    "span_start": start,
+                    "span_end": end,
+                }
+                for rule, start, end in selected
+            )
+            return RouteDecision(
+                path_id=primary.path_id,
+                path_map_version=self.settings.rules_version,
+                destination=primary.destination,
+                matched_record_ids=tuple(rule.rule_id for rule, _, _ in selected),
+                evidence_profile=primary.evidence_profile,
+                tool_group=primary.tool_group,
+                delegation_policy=primary.delegation_policy,
+                decision_status="selected",
+                reason="compiled_pattern_match",
+                language=language,
+                language_confidence=confidence,
+                route_plan=plan,
+            )
+        except Exception as exc:  # noqa: BLE001 - generic fallback must stay available
+            logger.warning("NLP routing unavailable error_type=%s", type(exc).__name__)
+            return RouteDecision(
+                path_id="fallback_conversation",
+                path_map_version=self.settings.rules_version,
+                decision_status="fallback",
+                reason=f"router_unavailable:{type(exc).__name__}",
+            )

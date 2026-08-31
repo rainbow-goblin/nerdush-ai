@@ -1,0 +1,3 @@
+# Optional production profile for multilingual Latin-script language detection.
+# The base router remains available without it and retains deterministic Hebrew/Russian script gates.
+spacy-fastlang>=0.1,<1

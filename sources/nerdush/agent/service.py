@@ -50,7 +50,7 @@ from nerdush.observability import (
     record_route_decision,
     record_validation_result,
 )
-from nerdush.routing import PathMapRouter
+from nerdush.routing import NlpRouter, RouteDecision
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
@@ -271,7 +271,8 @@ class AgentService:
         request_timings: RequestTimingRegistry | None = None,
         segment_manager: ConversationSegmentManager | None = None,
         persistence_outbox: PersistenceOutbox | None = None,
-        shadow_router: PathMapRouter | None = None,
+        nlp_router: NlpRouter | None = None,
+        shadow_router: NlpRouter | None = None,  # backward-compatible injection alias
         checkpointer=None,
     ) -> None:
         self.settings = settings
@@ -285,7 +286,7 @@ class AgentService:
         self.tool_experience = tool_experience
         self.segment_manager = segment_manager
         self.persistence_outbox = persistence_outbox
-        self.shadow_router = shadow_router
+        self.nlp_router = nlp_router or shadow_router
         self.checkpointer = checkpointer
         self._active_tool_observations: dict[str, str] = {}
         self.request_timings = request_timings or RequestTimingRegistry()
@@ -304,6 +305,10 @@ class AgentService:
         )
         builder.add_node(
             "route_request", self._observed_node("route_request", self._route_request_node)
+        )
+        builder.add_node(
+            "clarify_request",
+            self._observed_node("clarify_request", self._clarify_request_node),
         )
         builder.add_node(
             "resolve_target", self._observed_node("resolve_target", self._resolve_target_node)
@@ -355,6 +360,7 @@ class AgentService:
                 "infra": "resolve_target",
                 "delegation": "resolve_target",
                 "provenance": "report_provenance",
+                "clarification": "clarify_request",
                 "legacy": "prefetch",
             },
         )
@@ -388,6 +394,7 @@ class AgentService:
         )
         builder.add_edge("repair_final", "validate_result")
         builder.add_edge("report_provenance", "validate_result")
+        builder.add_edge("clarify_request", "validate_result")
         builder.add_edge("fail_closed", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
@@ -492,6 +499,8 @@ class AgentService:
     async def initialize(self) -> None:
         if self.checkpointer is not None:
             await self.checkpointer.asetup()
+        if self.nlp_router is not None:
+            await self.nlp_router.initialize()
 
     @asynccontextmanager
     async def _thread_execution_lock(self, thread_id: str):
@@ -523,82 +532,68 @@ class AgentService:
                     self._lock_users[thread_id] = remaining
 
     async def _route_request_node(self, state: AgentState) -> dict:
-        """Resolve the active route from the Path Map and deterministic gates."""
+        """Apply non-bypassable gates, then the compiled NLP route catalog."""
 
         if is_execution_provenance_query(state["user_text"]):
-            observation = {
-                "path_id": "execution_provenance",
-                "path_map_version": "runtime-v1",
-                "destination": "execution_provenance",
-                "similarity": None,
-                "second_best_similarity": None,
-                "decision_margin": None,
-                "matched_record_ids": [],
-                "evidence_profile": "previous_turn_manifest",
-                "tool_group": "none",
-                "delegation_policy": "disallowed",
-                "hard_override": "execution_provenance",
-                "decision_status": "selected",
-                "reason": "execution_provenance_query",
-            }
+            observation = RouteDecision(
+                path_id="execution_provenance",
+                path_map_version="runtime-v1",
+                destination="execution_provenance",
+                evidence_profile="previous_turn_manifest",
+                hard_override="execution_provenance",
+                decision_status="selected",
+                reason="execution_provenance_query",
+            ).as_dict()
             record_route_decision(observation)
             return {"route_decision": observation}
 
         explicit_level = str(state.get("requested_delegation_level", ""))
         if explicit_level:
-            observation = {
-                "path_id": "explicit_escalation",
-                "path_map_version": getattr(
-                    getattr(self.settings, "shadow_routing", None),
-                    "path_map_version",
-                    "",
+            observation = RouteDecision(
+                path_id="explicit_escalation",
+                path_map_version=getattr(
+                    getattr(self.settings, "nlp_routing", None), "rules_version", ""
                 ),
-                "destination": "explicit_escalation",
-                "similarity": None,
-                "second_best_similarity": None,
-                "decision_margin": None,
-                "matched_record_ids": [],
-                "evidence_profile": "mandatory_live_monitoring",
-                "tool_group": "monitoring_read_only",
-                "delegation_policy": "mandatory_after_evidence",
-                "hard_override": explicit_level,
-                "decision_status": "selected",
-                "reason": "explicit_delegation_level",
-            }
+                destination="explicit_escalation",
+                evidence_profile="mandatory_live_monitoring",
+                tool_group="monitoring_read_only",
+                delegation_policy="mandatory_after_evidence",
+                hard_override=explicit_level,
+                decision_status="selected",
+                reason="explicit_delegation_level",
+            ).as_dict()
             record_route_decision(observation)
             return {"route_decision": observation}
-        # An explicit request for the current state through Check_MK is a
-        # factual policy gate.  Do not let a low-confidence semantic match send
-        # it through the unrestricted tool loop, where an interface match can
-        # be mistaken for the requested monitored host.
+
         candidate = extract_host_candidate(state["user_text"])
         if candidate and delegation_requires_live_evidence(state["user_text"]):
-            observation = {
-                "path_id": "infra_evidence",
-                "path_map_version": getattr(
-                    getattr(self.settings, "shadow_routing", None),
-                    "path_map_version",
-                    "",
+            observation = RouteDecision(
+                path_id="infra_evidence",
+                path_map_version=getattr(
+                    getattr(self.settings, "nlp_routing", None), "rules_version", ""
                 ),
-                "destination": "infra_evidence",
-                "similarity": None,
-                "second_best_similarity": None,
-                "decision_margin": None,
-                "matched_record_ids": [],
-                "evidence_profile": "live_monitoring",
-                "tool_group": "monitoring_read_only",
-                "delegation_policy": "evidence_required",
-                "hard_override": "live_monitoring_request",
-                "decision_status": "selected",
-                "reason": "explicit_current_monitoring_request",
-            }
+                destination="infra_evidence",
+                evidence_profile="live_monitoring",
+                tool_group="monitoring_read_only",
+                delegation_policy="evidence_required",
+                hard_override="live_monitoring_request",
+                decision_status="selected",
+                reason="explicit_current_monitoring_request",
+            ).as_dict()
             record_route_decision(observation)
             return {"route_decision": observation}
-        if self.shadow_router is None:
-            return {"route_decision": {}}
-        decision = await self.shadow_router.route(
-            state["user_text"], list(state.get("messages", []))
-        )
+
+        if self.nlp_router is None:
+            decision = RouteDecision(
+                path_map_version=getattr(
+                    getattr(self.settings, "nlp_routing", None), "rules_version", ""
+                ),
+                reason="nlp_router_not_configured",
+            )
+        else:
+            decision = await self.nlp_router.route(
+                state["user_text"], list(state.get("messages", []))
+            )
         observation = decision.as_dict()
         record_route_decision(observation)
         logger.info(
@@ -606,33 +601,70 @@ class AgentService:
             state["request_id"],
             json.dumps(observation, sort_keys=True),
         )
-        return {"route_decision": observation}
+        return {"route_decision": observation, "route_plan": observation["route_plan"]}
 
     def _routing_is_active(self) -> bool:
-        settings = getattr(self.settings, "shadow_routing", None)
-        return bool(settings is not None and settings.enabled and settings.active)
+        settings = getattr(self.settings, "nlp_routing", None)
+        return bool(settings is not None and settings.enabled)
 
     def _route_after_decision(self, state: AgentState) -> str:
         decision = state.get("route_decision", {})
+        path_id = str(decision.get("path_id", ""))
+        destination = str(decision.get("destination", ""))
         if (
             decision.get("decision_status") == "selected"
-            and decision.get("path_id") == "execution_provenance"
+            and path_id == "execution_provenance"
         ):
             return "provenance"
         if not self._routing_is_active():
             return "legacy"
-        if decision.get("decision_status") != "selected":
-            return "legacy"
-        path_id = str(decision.get("path_id", ""))
-        if path_id == "conversation":
+        if (
+            decision.get("decision_status") != "selected"
+            and not path_id.startswith("fallback_")
+        ):
             return "conversation"
-        if path_id == "tools":
-            return "tools"
-        if path_id == "infra_evidence":
-            return "infra"
-        if path_id == "explicit_escalation":
-            return "delegation"
-        return "legacy"
+        routes = {
+            "conversation": "conversation",
+            "tool_agent": "tools",
+            "tools": "tools",
+            "infra_evidence": "infra",
+            "explicit_escalation": "delegation",
+            "delegation": "delegation",
+            "clarification": "clarification",
+            "fallback_conversation": "conversation",
+            "fallback_investigation": "tools",
+            "fallback_clarification": "clarification",
+        }
+        return routes.get(destination) or routes.get(path_id, "conversation")
+
+    async def _clarify_request_node(self, state: AgentState) -> dict:
+        """Return a deterministic request for the missing routing scope."""
+
+        language = str(state.get("route_decision", {}).get("language", ""))
+        answers = {
+            "he": "נא פרט את היעד, הפעולה או טווח הנתונים הנדרש.",
+            "en": "Please specify the target, requested operation, or data scope.",
+            "es": "Indique el destino, la operación solicitada o el alcance de los datos.",
+            "pt": "Especifique o alvo, a operação solicitada ou o escopo dos dados.",
+        }
+        answer = answers.get(
+            language,
+            "Пожалуйста, уточните целевой объект, требуемое действие или область данных.",
+        )
+        record_final_response(
+            model="runtime",
+            connection="",
+            response_chars=len(answer),
+            delegated_final=False,
+            delegation_level="",
+            delegation_profile="",
+            delegation_error="clarification_required",
+            delegation_enforced=False,
+            delegation_evidence_required=False,
+        )
+        return self._runtime_answer_update(
+            state, answer, metadata={"clarification_required": True}
+        )
 
     async def _report_provenance_node(self, state: AgentState) -> dict:
         """Answer from durable execution metadata without model inference."""
@@ -1205,6 +1237,7 @@ class AgentService:
                 state["user_text"]
             ),
             "route_decision": {},
+            "route_plan": [],
             "resolved_target": {},
             "evidence_bundle": {},
             "validation": {},

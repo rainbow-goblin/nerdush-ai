@@ -641,6 +641,30 @@ class ShadowRoutingSettings(BaseModel):
         return self
 
 
+class NlpRoutingSettings(BaseModel):
+    """Controlled multilingual NLP routing compiled from user-owned datasets."""
+
+    enabled: bool = True
+    rules_version: str = "v1"
+    compiled_rules_file: str = "routing/nlp/compiled/routes.v1.yml"
+    supported_languages: set[str] = Field(
+        default_factory=lambda: {"ru", "en", "he", "es", "pt"}
+    )
+    language_models: dict[str, str] = Field(default_factory=dict)
+    language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    max_route_clauses: int = Field(default=3, ge=1, le=8)
+
+    @model_validator(mode="after")
+    def nlp_routing_is_valid(self) -> "NlpRoutingSettings":
+        if not self.rules_version.strip():
+            raise ValueError("agent.nlp_routing.rules_version cannot be empty")
+        if not self.compiled_rules_file.strip():
+            raise ValueError("agent.nlp_routing.compiled_rules_file cannot be empty")
+        if not self.supported_languages:
+            raise ValueError("agent.nlp_routing.supported_languages cannot be empty")
+        return self
+
+
 class ToolCacheSettings(BaseModel):
     enabled: bool = True
     live_freshness_seconds: float = Field(default=120.0, ge=0.0, le=300.0)
@@ -1002,6 +1026,7 @@ class AgentSettings(BaseModel):
     shadow_routing: ShadowRoutingSettings = Field(
         default_factory=ShadowRoutingSettings
     )
+    nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
     conversation_segments: ConversationSegmentSettings = Field(
         default_factory=ConversationSegmentSettings
     )

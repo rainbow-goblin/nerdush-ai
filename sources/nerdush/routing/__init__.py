@@ -1,3 +1,3 @@
-from .path_map import PathMapRouter, RouteDecision
+from .nlp_router import NlpRouter, RouteDecision
 
-__all__ = ["PathMapRouter", "RouteDecision"]
+__all__ = ["NlpRouter", "RouteDecision"]
