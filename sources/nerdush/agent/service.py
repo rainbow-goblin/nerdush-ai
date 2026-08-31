@@ -618,6 +618,11 @@ class AgentService:
             return "provenance"
         if not self._routing_is_active():
             return "legacy"
+        if (
+            decision.get("decision_status") != "selected"
+            and not path_id.startswith("fallback_")
+        ):
+            return "conversation"
         routes = {
             "conversation": "conversation",
             "tool_agent": "tools",
