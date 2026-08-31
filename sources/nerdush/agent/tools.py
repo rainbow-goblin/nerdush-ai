@@ -959,11 +959,22 @@ def build_agent_tools(
         @tool
         async def get_network_inventory(
             hosts: str = "",
-            include_dependencies: bool = True,
+            include_dependencies: bool = False,
             offset: int = 0,
-            limit: int = 50,
+            limit: int = 500,
+            view: Literal["summary", "details"] = "summary",
         ) -> str:
-            """Return stored network facts—every discovered NIC/interface fact, MAC, IP addressing, default routes, DNS/domain data—and canonical topology relationships for selected hosts or the whole infrastructure. Use this for requests such as 'show every NIC on host X', 'all network information for these hosts', or 'network inventory across the infrastructure with dependencies'. hosts is an optional comma-separated list of exact names; empty means every canonical topology host, including network/pfSense/unsupported hosts without an Ansible hardware snapshot. Each result states hardware_inventory_available. include_dependencies adds LLDP connected_to, Check_MK reachability_parent and explicit causal relations, each labelled causal true/false. Results are paginated with offset/limit; follow next_offset until null for complete infrastructure-wide requests. Use search_infrastructure_inventory when locating one MAC/IP/identifier rather than enumerating network state."""
+            """Return an inventory view with explicit coverage.
+
+            The default summary covers every selected canonical host using only
+            canonical name, primary IP, OS, asset kind, virtualization and
+            monitoring fields. It is the correct tool for requests such as
+            "show servers" or "full server list". Use details only for a bounded
+            host set when raw NIC, route, DNS and topology facts are required.
+            Details are cursor-paginated; summary pagination is used only when
+            more than 500 selected hosts exist. Dependencies are off by default
+            because they are orthogonal to a server list.
+            """
             bounded_offset = max(0, int(offset))
             bounded_limit = max(1, min(int(limit), 500))
             arguments = {
@@ -971,6 +982,7 @@ def build_agent_tools(
                 "include_dependencies": include_dependencies,
                 "offset": bounded_offset,
                 "limit": bounded_limit,
+                "view": view,
             }
             return await _execute_tool(
                 "get_network_inventory",
