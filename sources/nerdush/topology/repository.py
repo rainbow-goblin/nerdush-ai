@@ -286,6 +286,83 @@ class TopologyRepository:
             },
         }
 
+    async def select_physical_linux_host(
+        self,
+        inventory_hosts: list[str],
+    ) -> dict[str, Any]:
+        """Select one stable physical Linux host with an exact SSH inventory name."""
+
+        available = {
+            str(host).strip().lower(): str(host).strip()
+            for host in inventory_hosts
+            if str(host).strip()
+        }
+        if not available:
+            return {"error": "linux_inventory_no_eligible_hosts"}
+
+        candidates: list[dict[str, Any]] = []
+        rejected = {"not_linux": 0, "virtual_guest": 0, "not_in_inventory": 0}
+        for entry in sorted(
+            await self._hardware_index(),
+            key=lambda item: str(item.get("name") or "").lower(),
+        ):
+            document = await self._hardware_document(str(entry.get("id") or ""))
+            if not document or str(document.get("source")) != "ansible_setup":
+                rejected["not_linux"] += 1
+                continue
+            facts = document.get("facts")
+            facts = facts if isinstance(facts, Mapping) else {}
+            if str(facts.get("ansible_system") or "").strip().lower() != "linux":
+                rejected["not_linux"] += 1
+                continue
+            if str(facts.get("ansible_virtualization_role") or "").strip().lower() == "guest":
+                rejected["virtual_guest"] += 1
+                continue
+            host = document.get("host")
+            host = host if isinstance(host, Mapping) else {}
+            selectors = [
+                document.get("collector_host"),
+                host.get("name"),
+                host.get("address"),
+                *(host.get("aliases") if isinstance(host.get("aliases"), list) else []),
+            ]
+            execution_host = next(
+                (
+                    available[str(value).strip().lower()]
+                    for value in selectors
+                    if str(value or "").strip().lower() in available
+                ),
+                "",
+            )
+            if not execution_host:
+                rejected["not_in_inventory"] += 1
+                continue
+            candidates.append(
+                {
+                    "canonical_host": str(host.get("name") or execution_host),
+                    "execution_host": execution_host,
+                    "address": str(host.get("address") or ""),
+                    "inventory_id": str(host.get("id") or entry.get("id") or ""),
+                    "observed_at": document.get("observed_at"),
+                    "virtualization_role": str(
+                        facts.get("ansible_virtualization_role") or ""
+                    ),
+                }
+            )
+        if not candidates:
+            return {
+                "error": "physical_linux_target_not_available",
+                "inventory_host_count": len(available),
+                "rejected": rejected,
+            }
+        selected = candidates[0]
+        return {
+            "selected": selected,
+            "candidate_count": len(candidates),
+            "selection": "stable_canonical_host_order",
+            "rejected": rejected,
+        }
+
     async def get_hardware_inventory(
         self,
         query: str,
