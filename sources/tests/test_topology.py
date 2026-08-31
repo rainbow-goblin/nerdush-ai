@@ -352,12 +352,9 @@ def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
 def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     baseline_path = tmp_path / "hosts"
     baseline_path.write_text(
-        "[all]
-"
-        "node3 ansible_host=192.0.2.3 ansible_python_interpreter=/opt/python3
-"
-        "#old-switch ansible_host=192.0.2.9 ansible_connection=disabled
-",
+        "[all]\n"
+        "node3 ansible_host=192.0.2.3 ansible_python_interpreter=/opt/python3\n"
+        "#old-switch ansible_host=192.0.2.9 ansible_connection=disabled\n",
         encoding="utf-8",
     )
     baseline, disabled = parse_inventory_baseline(baseline_path)
@@ -375,11 +372,9 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
 def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
     baseline_path = tmp_path / "hosts"
     baseline_path.write_text(
-        "[pfsense]
-"
+        "[pfsense]\n"
         "pf01 ansible_host=192.0.2.10 ansible_user=root "
-        "ansible_private_key_file=/keys/pf01
-",
+        "ansible_private_key_file=/keys/pf01\n",
         encoding="utf-8",
     )
     baseline, disabled = parse_inventory_baseline(baseline_path)
@@ -389,13 +384,9 @@ def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
     content = render_inventory(graph, baseline, disabled)
 
     assert baseline["pf01"]["nerdush_platform"] == "pfsense"
-    assert "[pfsense]
-pf01 ansible_host=192.0.2.10" in content
+    assert "[pfsense]\npf01 ansible_host=192.0.2.10" in content
     assert "ansible_private_key_file=/keys/pf01" in content
-    assert "[all:children]
-linux
-juniper_netconf
-pfsense" in content
+    assert "[all:children]\nlinux\njuniper_netconf\npfsense" in content
 
 
 def test_inventory_excludes_logical_hosts_without_connectable_addresses():
@@ -648,12 +639,7 @@ def test_probe_targets_include_all_real_network_hosts():
 
 def test_checkmk_agent_parser_keeps_metadata_not_raw_output():
     parsed = parse_checkmk_agent_output(
-        b"<<<check_mk>>>
-Version: 2.3.0
-AgentOS: linux
-<<<df>>>
-/dev/sda1
-",
+        b"<<<check_mk>>>\nVersion: 2.3.0\nAgentOS: linux\n<<<df>>>\n/dev/sda1\n",
         65_536,
     )
     assert parsed["available"] is True
@@ -667,10 +653,7 @@ def test_checkmk_agent_probe_uses_native_asyncio_tcp():
         import asyncio
 
         async def handler(_reader, writer):
-            writer.write(b"<<<check_mk>>>
-AgentOS: linux
-<<<df>>>
-")
+            writer.write(b"<<<check_mk>>>\nAgentOS: linux\n<<<df>>>\n")
             await writer.drain()
             writer.close()
 
@@ -766,9 +749,7 @@ def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
         patch("nerdush.discovery.inventory.subprocess.run", return_value=completed),
     ):
         written = write_validated_inventory(
-            "[production]
-node3 ansible_host=192.0.2.3
-",
+            "[production]\nnode3 ansible_host=192.0.2.3\n",
             output_path=target,
             lock_path=tmp_path / "lock",
         )
@@ -782,13 +763,9 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     ansible_config = tmp_path / "ansible.cfg"
     vault_vars = tmp_path / "secrets.yml"
     vault_password = tmp_path / "vault_pass.txt"
-    ansible_config.write_text("[defaults]
-remote_user=root
-", encoding="utf-8")
-    vault_vars.write_text("encrypted-placeholder
-", encoding="utf-8")
-    vault_password.write_text("password-placeholder
-", encoding="utf-8")
+    ansible_config.write_text("[defaults]\nremote_user=root\n", encoding="utf-8")
+    vault_vars.write_text("encrypted-placeholder\n", encoding="utf-8")
+    vault_password.write_text("password-placeholder\n", encoding="utf-8")
     captured = {}
 
     def fake_run(**kwargs):
