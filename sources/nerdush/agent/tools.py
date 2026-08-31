@@ -1042,12 +1042,13 @@ def build_agent_tools(
         @tool
         async def get_junos_system(host: str, force_refresh: bool = False) -> str:
             """Get read-only live Junos system identity/version information for one exact generated-inventory host. Results are Redis-cached across requests. force_refresh bypasses data cache but never the per-device safety cooldown."""
-            arguments = {"host": host, "operation": "system"}
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "operation": "system"}
             return await _execute_tool(
                 "get_junos_system",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host, "system", force_refresh=force_refresh
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host, "system", force_refresh=force_refresh
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1059,12 +1060,13 @@ def build_agent_tools(
         @tool
         async def get_junos_chassis(host: str, force_refresh: bool = False) -> str:
             """Get read-only Junos chassis hardware inventory, including installed components and serial numbers. Uses a long-lived Redis cache; force_refresh cannot bypass the device cooldown."""
-            arguments = {"host": host, "operation": "chassis"}
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "operation": "chassis"}
             return await _execute_tool(
                 "get_junos_chassis",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host, "chassis", force_refresh=force_refresh
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host, "chassis", force_refresh=force_refresh
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1084,16 +1086,17 @@ def build_agent_tools(
             if detail and not interface.strip():
                 return _json({"error": "detail_requires_exact_interface", "host": host})
             operation = "interface_detail" if detail else "interfaces"
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
-                "host": host,
+                "host": canonical or host,
                 "operation": operation,
                 "selector": interface,
             }
             return await _execute_tool(
                 "get_junos_interfaces",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host,
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
                     operation,
                     selector=interface,
                     force_refresh=force_refresh,
@@ -1131,8 +1134,9 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Run one allow-listed read-only Junos diagnostic. Health operations cover alarms, chassis environment, routing-engine load/memory and storage. Protocol operations cover LLDP, LACP, BGP, OSPF, IS-IS, route summary and VLANs. selector is an exact interface for optics/LACP/optional LLDP, neighbor IP for BGP, destination prefix for route, IP for ARP, or exact MAC for mac_table. Large unfiltered route, ARP and MAC tables are prohibited. Redis cache, single-flight and per-device cooldown always apply."""
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
-                "host": host,
+                "host": canonical or host,
                 "operation": diagnostic,
                 "selector": selector,
                 "table": table,
@@ -1140,8 +1144,8 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_junos_diagnostics",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host,
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
                     diagnostic,
                     selector=selector,
                     table=table,
@@ -1173,16 +1177,17 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Get one allow-listed hierarchy from the committed Junos configuration in display-set form. Candidate configuration and write operations are inaccessible. Credentials, communities and key material are redacted before caching or model exposure."""
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
-                "host": host,
+                "host": canonical or host,
                 "operation": "config",
                 "selector": hierarchy,
             }
             return await _execute_tool(
                 "get_junos_committed_config",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host,
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
                     "config",
                     selector=hierarchy,
                     force_refresh=force_refresh,
@@ -1390,12 +1395,13 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
-            arguments = {"host": host, "section": section, "selector": selector}
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "section": section, "selector": selector}
             return await _execute_tool(
                 "get_pfsense_config",
                 arguments,
-                lambda: pfsense_config.query(
-                    host,
+                lambda: identity_error or pfsense_config.query(
+                    inventory_host,
                     section,
                     selector=selector,
                     force_refresh=force_refresh,
