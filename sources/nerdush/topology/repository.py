@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import socket
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -717,14 +719,51 @@ class TopologyRepository:
                 identities[owner]["ips"].update(addresses_from_interface(value))
         return identities
 
+    @staticmethod
+    async def _resolve_dns_ipv4(name: str) -> set[str]:
+        """Resolve a qualified DNS name within a short, fail-closed budget.
+
+        DNS is only a bridge to a topology identity that is already confirmed by
+        Check_MK and inventory evidence.  It can never create a new target.
+        """
+
+        try:
+            records = await asyncio.wait_for(
+                asyncio.to_thread(
+                    socket.getaddrinfo,
+                    name,
+                    None,
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                ),
+                timeout=0.75,
+            )
+        except (OSError, TimeoutError):
+            return set()
+        return {
+            address
+            for *_, sockaddr in records
+            if isinstance(sockaddr, tuple)
+            and (address := normalize_ipv4(sockaddr[0])) is not None
+        }
+
+    @staticmethod
+    def _is_authoritative_host(node: Mapping[str, Any]) -> bool:
+        attributes = node.get("attributes")
+        attributes = attributes if isinstance(attributes, Mapping) else {}
+        return (
+            "checkmk_livestatus" in node.get("sources", [])
+            and not bool(attributes.get("unaccounted"))
+        )
+
     async def resolve_host_identity(
         self, selector: str, generation: str = "current"
     ) -> dict[str, Any]:
         """Resolve a host name, DNS alias, IPv4/CIDR or MAC to one host.
 
-        Check_MK owns the returned canonical name.  DNS is accepted only when
-        present in the versioned graph as source-attributed evidence; this avoids
-        silently trusting a transient or stale resolver answer.
+        Check_MK owns the returned canonical name.  A qualified DNS name may be
+        resolved only to join it to an already authoritative topology identity;
+        a DNS answer alone never becomes a tool target.
         """
 
         graph = await self.get_graph(generation)
@@ -748,12 +787,49 @@ class TopologyRepository:
             for node in graph.get("nodes", [])
             if isinstance(node, Mapping) and node.get("type") == "host"
         }
-        if not matched:
-            return {"status": "not_found", "error": "host_identity_not_found", "query": requested}
-        if len(matched) != 1:
+
+        dns_addresses: set[str] = set()
+        if (
+            not normalized_ip
+            and not normalized_mac
+            and "." in normalized_name
+        ):
+            dns_addresses = await self._resolve_dns_ipv4(normalized_name)
+            for node_id, values in identities.items():
+                if dns_addresses.intersection(values["ips"]):
+                    matched[node_id].add("dns_ipv4")
+
+        # Nmap can observe a secondary address before it is joined to the
+        # canonical host, producing an unaccounted host node.  Its IP/MAC is
+        # useful evidence, but it must not compete with a Check_MK-owned host.
+        # Join that observation to a matching authoritative identity instead.
+        for node_id in list(matched):
+            node = nodes.get(node_id)
+            if not node or not bool(node.get("attributes", {}).get("unaccounted")):
+                continue
+            for candidate_id, values in identities.items():
+                if candidate_id == node_id:
+                    continue
+                if identities[node_id]["ips"].intersection(values["ips"]):
+                    matched[candidate_id].add("linked_ipv4")
+                if identities[node_id]["macs"].intersection(values["macs"]):
+                    matched[candidate_id].add("linked_mac")
+
+        authoritative = [
+            node_id
+            for node_id in matched
+            if node_id in nodes and self._is_authoritative_host(nodes[node_id])
+        ]
+        if len(authoritative) != 1:
+            if not authoritative and len(matched) <= 1:
+                return {
+                    "status": "not_found",
+                    "error": "host_identity_not_authoritative",
+                    "query": requested,
+                }
             candidates = sorted(
                 str(nodes[node_id].get("name"))
-                for node_id in matched
+                for node_id in (authoritative or matched)
                 if node_id in nodes
             )
             return {
@@ -762,7 +838,7 @@ class TopologyRepository:
                 "query": requested,
                 "candidates": candidates,
             }
-        node_id = next(iter(matched))
+        node_id = authoritative[0]
         node = nodes[node_id]
         attributes = node.get("attributes")
         attributes = attributes if isinstance(attributes, Mapping) else {}
@@ -788,7 +864,12 @@ class TopologyRepository:
                 "address": str(attributes.get("address") or ""),
             },
             "identity": {
-                "aliases": sorted(identities[node_id]["names"]),
+                "aliases": sorted(
+                    {
+                        *identities[node_id]["names"],
+                        *({normalized_name} if "dns_ipv4" in matched[node_id] else set()),
+                    }
+                ),
                 "ipv4": sorted(identities[node_id]["ips"]),
                 "macs": sorted(identities[node_id]["macs"]),
             },
