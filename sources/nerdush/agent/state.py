@@ -44,7 +44,6 @@ class RequestLocalState(TypedDict):
     delegation_evidence_required: Annotated[bool, UntrackedValue(bool)]
     route_decision: Annotated[dict, UntrackedValue(dict)]
     resolved_target: Annotated[dict, UntrackedValue(dict)]
-    tool_target: Annotated[dict, UntrackedValue(dict)]
     evidence_bundle: Annotated[dict, UntrackedValue(dict)]
     response_plan: Annotated[dict, UntrackedValue(dict)]
     prepared_messages: Annotated[list, UntrackedValue(list)]
