@@ -1,6 +1,6 @@
 # Deterministic NLP routing
 
-The router uses **only** compiled SpaCy Matcher rules at runtime. It does not query
+The router uses **only** compiled SpaCy Matcher rules at runtime. Install\n\`requirements-nlp-language-detection.txt\` in production to enable FastText-backed\ndetection for Latin-script languages; the base profile retains deterministic Hebrew\nand Cyrillic script gates. It does not query
 RedisSearch, embeddings, L3, or user message history to choose an execution path.
 
 ## Authoring a route dataset
