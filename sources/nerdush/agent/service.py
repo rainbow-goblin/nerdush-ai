@@ -1237,6 +1237,7 @@ class AgentService:
                 state["user_text"]
             ),
             "route_decision": {},
+            "route_plan": [],
             "resolved_target": {},
             "evidence_bundle": {},
             "validation": {},
