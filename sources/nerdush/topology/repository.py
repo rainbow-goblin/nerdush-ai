@@ -537,15 +537,28 @@ class TopologyRepository:
         self,
         *,
         hosts: str = "",
-        include_dependencies: bool = True,
+        include_dependencies: bool = False,
         offset: int = 0,
-        limit: int = 50,
+        limit: int = 500,
+        view: str = "summary",
     ) -> dict[str, Any]:
-        """Return stored network facts plus canonical relationships."""
+        """Return a bounded inventory view with explicit coverage metadata.
 
+        The default summary is a semantic projection: it covers every selected
+        canonical host while exposing only list-level fields. Details is the
+        explicit opt-in for raw network facts and remains cursor-paginated.
+        """
         graph = await self.get_graph()
         if not graph:
             return {"error": "topology_unavailable"}
+        selected_view = str(view or "summary").strip().lower()
+        if selected_view not in {"summary", "details"}:
+            return {
+                "error": "unsupported_inventory_view",
+                "view": selected_view,
+                "supported_views": ["summary", "details"],
+            }
+
         all_nodes = list(graph.get("nodes", []))
         host_nodes = [node for node in all_nodes if node.get("type") == "host"]
         selection_errors: list[dict[str, str]] = []
@@ -562,6 +575,7 @@ class TopologyRepository:
                 else:
                     selected_nodes.append(node)
             host_nodes = selected_nodes
+
         bounded_offset = max(0, int(offset))
         bounded_limit = max(1, min(int(limit), 500))
         page = host_nodes[bounded_offset : bounded_offset + bounded_limit]
@@ -577,16 +591,43 @@ class TopologyRepository:
             interface = nodes.get(interface_id)
             if interface and interface.get("type") == "interface":
                 interfaces_by_owner.setdefault(owner_id, []).append(interface)
+
         results: list[dict[str, Any]] = []
         for node in page:
             node_id = str(node.get("id"))
+            attributes = node.get("attributes", {})
+            if selected_view == "summary":
+                summary = compact_node(node)
+                identity = summary.get("identity", {})
+                platform = summary.get("platform", {})
+                capacity = summary.get("capacity", {})
+                management = summary.get("management", {})
+                collection = summary.get("collection", {})
+                results.append(
+                    {
+                        "canonical_host": node.get("name"),
+                        "primary_ip": identity.get("address"),
+                        "os": platform.get("os_name") or platform.get("family"),
+                        "asset_kind": platform.get("kind"),
+                        "virtualization": capacity.get("virtualization_role"),
+                        "monitoring": (
+                            "checkmk"
+                            if management.get("monitored")
+                            else "not_monitored"
+                        ),
+                        "hardware_inventory_available": collection.get(
+                            "facts_available"
+                        ),
+                    }
+                )
+                continue
+
             document = await self._hardware_document(node_id)
             network = (
                 select_hardware_section(document, "network")
                 if document
                 else {"facts": {}}
             )
-            attributes = node.get("attributes", {})
             results.append(
                 {
                     "host": {
@@ -612,6 +653,7 @@ class TopologyRepository:
                     ),
                 }
             )
+
         relationships: list[dict[str, Any]] = []
         if include_dependencies:
             for edge in graph.get("edges", []):
@@ -622,6 +664,16 @@ class TopologyRepository:
                 source_owner = owners.get(source, source)
                 target_owner = owners.get(target, target)
                 if source_owner not in node_ids and target_owner not in node_ids:
+                    continue
+                if selected_view == "summary":
+                    relationships.append(
+                        {
+                            "relation": edge.get("relation"),
+                            "from": nodes.get(source_owner, {}).get("name"),
+                            "to": nodes.get(target_owner, {}).get("name"),
+                            "causal": bool(edge.get("causal")),
+                        }
+                    )
                     continue
                 relationships.append(
                     {
@@ -642,16 +694,39 @@ class TopologyRepository:
                         "sources": edge.get("sources", []),
                     }
                 )
+
         next_offset = bounded_offset + len(page)
-        return {
+        complete = next_offset >= len(host_nodes)
+        result: dict[str, Any] = {
+            "view": selected_view,
             "available_hosts": len(host_nodes),
             "offset": bounded_offset,
             "count": len(results),
-            "next_offset": next_offset if next_offset < len(host_nodes) else None,
+            "next_offset": None if complete else next_offset,
             "hosts": results,
             "relationships": relationships,
             "selection_errors": selection_errors,
+            "coverage": {
+                "complete": complete,
+                "returned_hosts": len(results),
+                "available_hosts": len(host_nodes),
+            },
         }
+        if selected_view == "summary":
+            result["projection"] = {
+                "format": "network-inventory-summary/v1",
+                "compression": "semantic",
+                "fields": [
+                    "canonical_host",
+                    "primary_ip",
+                    "os",
+                    "asset_kind",
+                    "virtualization",
+                    "monitoring",
+                    "hardware_inventory_available",
+                ],
+            }
+        return result
 
     async def get_node(
         self, node_id: str, generation: str = "current"
