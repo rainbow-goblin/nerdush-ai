@@ -29,6 +29,7 @@ from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
     argument_fingerprint,
     current_origin,
+    current_target_binding,
     current_tool_state,
     delegation_is_mandatory,
     entry_age_seconds,
@@ -57,6 +58,16 @@ logger = logging.getLogger(__name__)
 
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
+_TARGET_BOUND_LINUX_TOOLS = frozenset(
+    {
+        "get_linux_system",
+        "get_linux_hardware",
+        "get_linux_interfaces",
+        "get_linux_storage",
+        "get_linux_diagnostics",
+        "search_linux_log_anomalies",
+    }
+)
 
 
 def _origin_exposes_evidence(origin: str) -> bool:
@@ -308,33 +319,48 @@ async def _execute_tool(
         _tool_progress_completed(name, arguments)
         return payload
 
-    try:
-        result = await operation()
-    except Exception as exc:
-        if settings.enabled:
-            logger.exception(
-                "TOOL_ERROR %s",
-                _json(
-                    {
-                        "name": name,
-                        "request_id": current_request_id(),
-                        "origin": origin,
-                        "arguments": logged_arguments,
-                        "argument_fingerprint": fingerprint,
-                        "force_refresh": force_refresh,
-                    }
-                ),
-            )
-        # Tool failures are evidence failures, not model failures. Returning a
-        # bounded envelope keeps the current agent turn alive and prevents each
-        # fallback model from repeating the same failing operation.
-        disposition = classify_failure(exc, component="tool")
+    binding = current_target_binding()
+    requested_host = str(arguments.get("host") or "").strip()
+    expected_host = str(binding.get("execution_host") or "").strip()
+    if (
+        name in _TARGET_BOUND_LINUX_TOOLS
+        and expected_host
+        and requested_host != expected_host
+    ):
         result = {
-            "error": "tool_execution_failed",
+            "error": "target_binding_violation",
             "tool": name,
-            "error_type": type(exc).__name__,
-            "retryable": disposition.retryable,
+            "requested_host": requested_host,
+            "bound_host": expected_host,
         }
+    else:
+        try:
+            result = await operation()
+        except Exception as exc:
+            if settings.enabled:
+                logger.exception(
+                    "TOOL_ERROR %s",
+                    _json(
+                        {
+                            "name": name,
+                            "request_id": current_request_id(),
+                            "origin": origin,
+                            "arguments": logged_arguments,
+                            "argument_fingerprint": fingerprint,
+                            "force_refresh": force_refresh,
+                        }
+                    ),
+                )
+            # Tool failures are evidence failures, not model failures. Returning a
+            # bounded envelope keeps the current agent turn alive and prevents each
+            # fallback model from repeating the same failing operation.
+            disposition = classify_failure(exc, component="tool")
+            result = {
+                "error": "tool_execution_failed",
+                "tool": name,
+                "error_type": type(exc).__name__,
+                "retryable": disposition.retryable,
+            }
 
     serialized = serialize_tool_result(result, mode=result_encoding)
     payload = serialized.payload
@@ -1281,6 +1307,35 @@ def build_agent_tools(
                 force_refresh=force_refresh,
             )
 
+    if topology_repository is not None and linux_proc is not None:
+
+        @tool
+        async def select_physical_linux_host() -> str:
+            """Select one stable physical Linux host that is present exactly once in the generated [linux] inventory. Use only when the user explicitly asks the assistant to choose any non-virtual Linux host for a single-host diagnostic. The result binds all subsequent Linux tools in this request to the returned execution_host."""
+
+            arguments: dict[str, Any] = {}
+
+            async def operation() -> object:
+                try:
+                    targets = await linux_proc.inventory_targets()
+                except OSError as exc:
+                    return {
+                        "error": "linux_inventory_unavailable",
+                        "detail": str(exc)[:300],
+                    }
+                return await topology_repository.select_physical_linux_host(
+                    [target.name for target in targets]
+                )
+
+            return await _execute_tool(
+                "select_physical_linux_host",
+                arguments,
+                operation,
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=False,
+            )
+
     if pfsense_config is not None:
 
         @tool
@@ -1400,6 +1455,8 @@ def build_agent_tools(
                 get_network_inventory,
             ]
         )
+    if topology_repository is not None and linux_proc is not None:
+        result.append(select_physical_linux_host)
     if juniper_netconf is not None:
         result.extend(
             [
