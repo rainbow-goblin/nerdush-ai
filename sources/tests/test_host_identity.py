@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 from nerdush.agent.delegation import extract_host_candidate
+from nerdush.topology.graph import build_canonical_graph
 from nerdush.topology.repository import TopologyRepository
 
 
@@ -89,6 +90,96 @@ def test_host_identity_text_resolution_keeps_one_canonical_target() -> None:
 
     assert result["status"] == "verified"
     assert result["canonical_name"] == "node3"
+
+
+def _add_unaccounted_nmap_observation(repository: TopologyRepository) -> None:
+    graph = asyncio.run(repository.get_graph())
+    graph["nodes"].append(
+        {
+            "id": "host:unaccounted:192.168.75.163",
+            "type": "host",
+            "name": "192.168.75.163",
+            "aliases": ["192.168.75.163", "node3.ocp4.internal"],
+            "attributes": {
+                "address": "192.168.75.163",
+                "unaccounted": True,
+            },
+            "sources": ["nmap"],
+        }
+    )
+    repository.get_graph = AsyncMock(return_value=graph)
+
+
+def test_unaccounted_nmap_observation_does_not_compete_with_canonical_host() -> None:
+    repository = _repository()
+    _add_unaccounted_nmap_observation(repository)
+
+    result = asyncio.run(repository.resolve_host_identity("192.168.75.163"))
+
+    assert result["status"] == "verified"
+    assert result["canonical_name"] == "node3"
+    assert "ipv4" in result["matched"]["kinds"]
+
+
+def test_nmap_dns_alias_is_joined_to_its_canonical_host_by_shared_ip() -> None:
+    repository = _repository()
+    _add_unaccounted_nmap_observation(repository)
+
+    result = asyncio.run(repository.resolve_host_identity("node3.ocp4.internal"))
+
+    assert result["status"] == "verified"
+    assert result["canonical_name"] == "node3"
+    assert "linked_ipv4" in result["matched"]["kinds"]
+
+
+def test_dns_alias_is_accepted_only_when_its_address_matches_known_host() -> None:
+    repository = _repository()
+    repository._resolve_dns_ipv4 = AsyncMock(return_value={"192.168.75.163"})
+
+    result = asyncio.run(repository.resolve_host_identity("node3.ocp4.internal"))
+
+    assert result["status"] == "verified"
+    assert result["canonical_name"] == "node3"
+    assert "dns_ipv4" in result["matched"]["kinds"]
+
+
+def test_graph_reconciles_secondary_nmap_ip_after_ansible_facts() -> None:
+    graph = build_canonical_graph(
+        checkmk={"hosts": [{"name": "node3", "address": "192.168.22.163"}]},
+        nmap={
+            "networks": [
+                {
+                    "network_id": "ocp4",
+                    "hosts": [
+                        {
+                            "ip": "192.168.75.163",
+                            "hostnames": ["node3.ocp4.internal"],
+                            "ports": [{"state": "open", "protocol": "tcp", "port": 22}],
+                        }
+                    ],
+                }
+            ]
+        },
+        ansible_facts={
+            "node3": {
+                "ansible_default_ipv4": {"address": "192.168.22.163"},
+                "ansible_interfaces": ["bond0"],
+                "ansible_bond0": {
+                    "ipv4": {"address": "192.168.75.163"},
+                    "addresses": [{"address": "192.168.75.163/22"}],
+                },
+            }
+        },
+    )
+
+    hosts = [node for node in graph["nodes"] if node["type"] == "host"]
+    assert [node["name"] for node in hosts] == ["node3"]
+    assert "node3.ocp4.internal" in hosts[0]["aliases"]
+    assert graph["summary"]["unaccounted_hosts"] == 0
+    assert any(
+        edge["relation"] == "runs_on" and edge["to"] == "host:node3"
+        for edge in graph["edges"]
+    )
 
 
 def test_host_identity_fails_closed_on_conflicting_matches() -> None:
