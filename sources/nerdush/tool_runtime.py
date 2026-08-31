@@ -64,7 +64,6 @@ class ToolRequestState:
     next_evidence_number: int = 1
     progress_active_tools: int = 0
     progress_completed_tools: int = 0
-    target_binding: dict[str, str] = field(default_factory=dict)
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -156,27 +155,6 @@ def current_origin() -> str:
 
 def current_tool_state() -> ToolRequestState | None:
     return _current_state.get()
-
-
-def bind_target(*, canonical_host: str, execution_host: str) -> None:
-    """Bind single-host tools to one runtime-verified execution target."""
-
-    state = current_tool_state()
-    if state is None:
-        raise RuntimeError("target binding requires an active tool request scope")
-    canonical = str(canonical_host).strip()
-    execution = str(execution_host).strip()
-    if not canonical or not execution:
-        raise ValueError("target binding requires canonical and execution hosts")
-    state.target_binding = {
-        "canonical_host": canonical,
-        "execution_host": execution,
-    }
-
-
-def current_target_binding() -> dict[str, str]:
-    state = current_tool_state()
-    return dict(state.target_binding) if state is not None else {}
 
 
 def lookup_entry(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
