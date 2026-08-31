@@ -43,6 +43,7 @@ class RequestLocalState(TypedDict):
     requested_delegation_level: Annotated[str, UntrackedValue(str)]
     delegation_evidence_required: Annotated[bool, UntrackedValue(bool)]
     route_decision: Annotated[dict, UntrackedValue(dict)]
+    route_plan: Annotated[list[dict], UntrackedValue(list)]
     resolved_target: Annotated[dict, UntrackedValue(dict)]
     evidence_bundle: Annotated[dict, UntrackedValue(dict)]
     response_plan: Annotated[dict, UntrackedValue(dict)]
