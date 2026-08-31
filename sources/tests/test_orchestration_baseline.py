@@ -100,7 +100,10 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     assert payload["models"]["fallback_count"] == 0
     assert payload["models"]["attempts"][0]["outcome"] == "success"
     assert payload["tools"]["total_calls"] == 0
-    assert payload["routing"] == {}
+    assert payload["routing"]["path_id"] == "fallback_conversation"
+    assert payload["routing"]["destination"] == "conversation"
+    assert payload["routing"]["decision_status"] == "fallback"
+    assert payload["routing"]["reason"] == "nlp_router_not_configured"
     assert payload["persistence"]["completed"] is True
     assert payload["validation"] == {
         "ok": True,
