@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -11,6 +11,12 @@ from .hardware import (
     search_inventory_value,
     select_fact_paths,
     select_hardware_section,
+)
+from .identity import (
+    addresses_from_interface,
+    host_selector_tokens,
+    normalize_ipv4,
+    normalize_mac,
 )
 from .projection import compact_diff, compact_graph, compact_node
 
@@ -658,9 +664,171 @@ class TopologyRepository:
         )
         return json.loads(raw) if raw else None
 
+    @staticmethod
+    def _host_identity_index(graph: Mapping[str, Any]) -> dict[str, dict[str, set[str]]]:
+        """Return exact identity values indexed by canonical host node id.
+
+        The graph is the source of truth for host membership.  Interface IP/MAC
+        facts are joined through ``part_of`` rather than treated as standalone
+        assets, so one multi-homed host resolves to one identity.
+        """
+
+        hosts = {
+            str(node.get("id")): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping) and node.get("type") == "host"
+        }
+        identities = {
+            node_id: {"names": set(), "ips": set(), "macs": set()}
+            for node_id in hosts
+        }
+        for node_id, node in hosts.items():
+            values = [node.get("name"), *node.get("aliases", [])]
+            attributes = node.get("attributes")
+            if isinstance(attributes, Mapping):
+                values.extend((attributes.get("address"), attributes.get("ansible_host")))
+            for value in values:
+                text = str(value or "").strip().rstrip(".")
+                if not text:
+                    continue
+                identities[node_id]["names"].add(text.casefold())
+                if address := normalize_ipv4(text):
+                    identities[node_id]["ips"].add(address)
+        owners = {
+            str(edge.get("from")): str(edge.get("to"))
+            for edge in graph.get("edges", [])
+            if isinstance(edge, Mapping) and edge.get("relation") == "part_of"
+        }
+        for node in graph.get("nodes", []):
+            if not isinstance(node, Mapping) or node.get("type") != "interface":
+                continue
+            owner = owners.get(str(node.get("id")))
+            if owner not in identities:
+                continue
+            attributes = node.get("attributes")
+            if not isinstance(attributes, Mapping):
+                continue
+            if mac := normalize_mac(attributes.get("mac")):
+                identities[owner]["macs"].add(mac)
+            for value in (
+                attributes.get("ipv4"),
+                attributes.get("addresses"),
+            ):
+                identities[owner]["ips"].update(addresses_from_interface(value))
+        return identities
+
+    async def resolve_host_identity(
+        self, selector: str, generation: str = "current"
+    ) -> dict[str, Any]:
+        """Resolve a host name, DNS alias, IPv4/CIDR or MAC to one host.
+
+        Check_MK owns the returned canonical name.  DNS is accepted only when
+        present in the versioned graph as source-attributed evidence; this avoids
+        silently trusting a transient or stale resolver answer.
+        """
+
+        graph = await self.get_graph(generation)
+        requested = str(selector or "").strip()
+        if not graph or not requested:
+            return {"status": "not_found", "error": "host_identity_not_found", "query": requested}
+        normalized_ip = normalize_ipv4(requested)
+        normalized_mac = normalize_mac(requested)
+        normalized_name = requested.rstrip(".").casefold()
+        identities = self._host_identity_index(graph)
+        matched: dict[str, set[str]] = defaultdict(set)
+        for node_id, values in identities.items():
+            if normalized_ip and normalized_ip in values["ips"]:
+                matched[node_id].add("ipv4")
+            if normalized_mac and normalized_mac in values["macs"]:
+                matched[node_id].add("mac")
+            if normalized_name and normalized_name in values["names"]:
+                matched[node_id].add("name")
+        nodes = {
+            str(node.get("id")): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping) and node.get("type") == "host"
+        }
+        if not matched:
+            return {"status": "not_found", "error": "host_identity_not_found", "query": requested}
+        if len(matched) != 1:
+            candidates = sorted(
+                str(nodes[node_id].get("name"))
+                for node_id in matched
+                if node_id in nodes
+            )
+            return {
+                "status": "ambiguous",
+                "error": "host_identity_ambiguous",
+                "query": requested,
+                "candidates": candidates,
+            }
+        node_id = next(iter(matched))
+        node = nodes[node_id]
+        attributes = node.get("attributes")
+        attributes = attributes if isinstance(attributes, Mapping) else {}
+        hardware = await self._hardware_document(node_id) or {}
+        hardware_host = hardware.get("host")
+        hardware_host = hardware_host if isinstance(hardware_host, Mapping) else {}
+        inventory_name = str(hardware.get("collector_host") or "").strip()
+        if not inventory_name:
+            for value in [hardware_host.get("name"), *hardware_host.get("aliases", [])]:
+                candidate = str(value or "").strip()
+                if candidate:
+                    inventory_name = candidate
+                    break
+        canonical_name = str(node.get("name") or "").strip()
+        return {
+            "status": "verified",
+            "canonical_name": canonical_name,
+            "asset_id": node_id,
+            "matched": {"selector": requested, "kinds": sorted(matched[node_id])},
+            "locators": {
+                "checkmk_host": canonical_name if "checkmk_livestatus" in node.get("sources", []) else "",
+                "inventory_host": inventory_name,
+                "address": str(attributes.get("address") or ""),
+            },
+            "identity": {
+                "aliases": sorted(identities[node_id]["names"]),
+                "ipv4": sorted(identities[node_id]["ips"]),
+                "macs": sorted(identities[node_id]["macs"]),
+            },
+        }
+
+    async def resolve_host_identity_from_text(
+        self, text: str, generation: str = "current"
+    ) -> dict[str, Any]:
+        """Resolve exactly one known host identity explicitly mentioned in text."""
+
+        verified: dict[str, dict[str, Any]] = {}
+        ambiguous: list[dict[str, Any]] = []
+        for selector in host_selector_tokens(text):
+            resolved = await self.resolve_host_identity(selector, generation)
+            if resolved.get("status") == "verified":
+                verified[str(resolved.get("asset_id"))] = resolved
+            elif resolved.get("status") == "ambiguous":
+                ambiguous.append(resolved)
+        if len(verified) == 1:
+            return next(iter(verified.values()))
+        if len(verified) > 1:
+            return {
+                "status": "ambiguous",
+                "error": "multiple_host_identities_in_request",
+                "candidates": sorted(
+                    str(value.get("canonical_name")) for value in verified.values()
+                ),
+            }
+        if ambiguous:
+            return ambiguous[0]
+        return {"status": "not_found", "error": "target_not_identified"}
+
     async def resolve_asset(
         self, query: str, generation: str = "current"
     ) -> dict[str, Any] | None:
+        host = await self.resolve_host_identity(query, generation)
+        if host.get("status") == "verified":
+            node = await self.get_node(str(host["asset_id"]), generation)
+            if node is not None:
+                return node
         graph = await self.get_graph(generation)
         if not graph:
             return None

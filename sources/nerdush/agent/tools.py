@@ -58,7 +58,6 @@ logger = logging.getLogger(__name__)
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
 
-
 def _origin_exposes_evidence(origin: str) -> bool:
     return origin in {"agent", "runtime-evidence"}
 
@@ -419,6 +418,66 @@ def build_agent_tools(
     tool_logging = tool_logging or ToolLoggingSettings()
     tool_cache = tool_cache or ToolCacheSettings()
 
+    async def _host_locator(
+        host: str, *, backend: Literal["checkmk", "inventory"]
+    ) -> tuple[str, str, dict[str, str] | None]:
+        """Resolve every non-empty host input to a canonical backend locator."""
+
+        requested = str(host or "").strip()
+        if not requested or topology_repository is None:
+            return requested, requested, None
+        resolved = await topology_repository.resolve_host_identity(requested)
+        if resolved.get("status") != "verified":
+            return "", "", {
+                "error": str(resolved.get("error") or "host_identity_not_found"),
+                "query": requested,
+            }
+        canonical = str(resolved.get("canonical_name") or "").strip()
+        locators = resolved.get("locators")
+        locators = locators if isinstance(locators, dict) else {}
+        locator = str(locators.get(f"{backend}_host") or "").strip()
+        if not locator:
+            return "", "", {
+                "error": f"{backend}_locator_unavailable",
+                "canonical_host": canonical,
+            }
+        return canonical, locator, None
+
+    async def _linux_query(
+        host: str,
+        operation: str,
+        *,
+        selector: str = "",
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve logical identity before using the exact SSH inventory locator."""
+
+        if linux_proc is None:
+            return {"error": "linux_proc_unavailable"}
+        canonical, execution, error = await _host_locator(host, backend="inventory")
+        if error is not None:
+            return error
+        query_arguments: dict[str, Any] = {"force_refresh": force_refresh}
+        if selector:
+            query_arguments["selector"] = selector
+        result = await linux_proc.query(execution, operation, **query_arguments)
+        if isinstance(result, dict):
+            result["canonical_host"] = canonical
+        return result
+
+    async def _canonical_checkmk_arguments(
+        arguments: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, str] | None]:
+        """Replace an optional Check_MK host selector with its canonical name."""
+
+        selected = str(arguments.get("host") or "").strip()
+        if not selected:
+            return arguments, None
+        canonical, _, error = await _host_locator(selected, backend="checkmk")
+        if error is not None:
+            return arguments, error
+        return {**arguments, "host": canonical}, None
+
     @tool
     async def get_monitoring_summary(force_refresh: bool = False) -> str:
         """Get live Check_MK host/service counts by state. Use when high-level counts themselves answer or materially frame an overview. Do not use as a mandatory first step before detailed diagnosis; for broad diagnosis call the relevant problem/change/downtime tools directly in one parallel batch. Set force_refresh=true only to bypass still-fresh request-local evidence when a deliberate re-check is required."""
@@ -450,10 +509,11 @@ def build_agent_tools(
             "exclude_downtime": exclude_downtime,
             "limit": limit,
         }
+        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
         return await _execute_tool(
             "get_critical_services",
             arguments,
-            lambda: topology.critical_services(**arguments),
+            lambda: identity_error or topology.critical_services(**arguments),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -478,10 +538,11 @@ def build_agent_tools(
             "exclude_downtime": exclude_downtime,
             "limit": limit,
         }
+        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
         return await _execute_tool(
             "get_problem_hosts",
             arguments,
-            lambda: topology.problem_hosts(**arguments),
+            lambda: identity_error or topology.problem_hosts(**arguments),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -506,10 +567,11 @@ def build_agent_tools(
             "exclude_downtime": exclude_downtime,
             "limit": limit,
         }
+        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
         return await _execute_tool(
             "get_problem_services",
             arguments,
-            lambda: topology.problem_services(**arguments),
+            lambda: identity_error or topology.problem_services(**arguments),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -532,10 +594,11 @@ def build_agent_tools(
             "problems_only": problems_only,
             "limit": limit,
         }
+        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
         return await _execute_tool(
             "get_recent_state_changes",
             arguments,
-            lambda: topology.recent_state_changes(**arguments),
+            lambda: identity_error or topology.recent_state_changes(**arguments),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -549,10 +612,11 @@ def build_agent_tools(
     ) -> str:
         """Get current non-OK hosts and services that are inside scheduled downtime. Use to distinguish maintenance from actionable incidents. Set force_refresh=true only when a deliberate re-check of current state is required."""
         arguments = {"host": host, "limit": limit}
+        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
         return await _execute_tool(
             "get_downtime_problems",
             arguments,
-            lambda: topology.downtime_problems(**arguments),
+            lambda: identity_error or topology.downtime_problems(**arguments),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -604,11 +668,12 @@ def build_agent_tools(
     @tool
     async def get_host_context(host: str, force_refresh: bool = False) -> str:
         """Get detailed live Check_MK context for one exact host: status, services, parents, groups, and child hosts. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {"host": host}
+        canonical, checkmk_host, error = await _host_locator(host, backend="checkmk")
+        arguments = {"host": canonical or host}
         return await _execute_tool(
             "get_host_context",
             arguments,
-            lambda: topology.host_context(**arguments),
+            lambda: error or topology.host_context(host=checkmk_host),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -622,10 +687,11 @@ def build_agent_tools(
     ) -> str:
         """Get detailed live Check_MK data for one exact host/service, including long output, metrics, state age, attempts, acknowledgment, and downtime. Set force_refresh=true only when a deliberate re-check of current state is required."""
         arguments = {"host": host, "service": service}
+        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
         return await _execute_tool(
             "get_service_context",
             arguments,
-            lambda: topology.service_context(**arguments),
+            lambda: identity_error or topology.service_context(**arguments),
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -687,6 +753,22 @@ def build_agent_tools(
             )
 
     if topology_repository is not None:
+
+        @tool
+        async def resolve_host_identity(query: str, from_text: bool = False) -> str:
+            """Resolve one explicit host identity to its canonical Check_MK name. query may be an exact Check_MK name, internal hostname, DNS name, non-loopback IPv4 address (with optional CIDR prefix), or MAC address. The resolver verifies all known source-attributed identities in the canonical topology and fails closed on absent or ambiguous matches. Use this before any single-host tool when the user did not provide an exact canonical name."""
+            arguments = {"query": query, "from_text": bool(from_text)}
+            return await _execute_tool(
+                "resolve_host_identity",
+                arguments,
+                lambda: (
+                    topology_repository.resolve_host_identity_from_text(query)
+                    if from_text
+                    else topology_repository.resolve_host_identity(query)
+                ),
+                tool_logging,
+                tool_result_encoding,
+            )
 
         @tool
         async def get_topology_asset(query: str) -> str:
@@ -960,12 +1042,13 @@ def build_agent_tools(
         @tool
         async def get_junos_system(host: str, force_refresh: bool = False) -> str:
             """Get read-only live Junos system identity/version information for one exact generated-inventory host. Results are Redis-cached across requests. force_refresh bypasses data cache but never the per-device safety cooldown."""
-            arguments = {"host": host, "operation": "system"}
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "operation": "system"}
             return await _execute_tool(
                 "get_junos_system",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host, "system", force_refresh=force_refresh
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host, "system", force_refresh=force_refresh
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -977,12 +1060,13 @@ def build_agent_tools(
         @tool
         async def get_junos_chassis(host: str, force_refresh: bool = False) -> str:
             """Get read-only Junos chassis hardware inventory, including installed components and serial numbers. Uses a long-lived Redis cache; force_refresh cannot bypass the device cooldown."""
-            arguments = {"host": host, "operation": "chassis"}
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "operation": "chassis"}
             return await _execute_tool(
                 "get_junos_chassis",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host, "chassis", force_refresh=force_refresh
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host, "chassis", force_refresh=force_refresh
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1002,16 +1086,17 @@ def build_agent_tools(
             if detail and not interface.strip():
                 return _json({"error": "detail_requires_exact_interface", "host": host})
             operation = "interface_detail" if detail else "interfaces"
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
-                "host": host,
+                "host": canonical or host,
                 "operation": operation,
                 "selector": interface,
             }
             return await _execute_tool(
                 "get_junos_interfaces",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host,
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
                     operation,
                     selector=interface,
                     force_refresh=force_refresh,
@@ -1049,8 +1134,9 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Run one allow-listed read-only Junos diagnostic. Health operations cover alarms, chassis environment, routing-engine load/memory and storage. Protocol operations cover LLDP, LACP, BGP, OSPF, IS-IS, route summary and VLANs. selector is an exact interface for optics/LACP/optional LLDP, neighbor IP for BGP, destination prefix for route, IP for ARP, or exact MAC for mac_table. Large unfiltered route, ARP and MAC tables are prohibited. Redis cache, single-flight and per-device cooldown always apply."""
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
-                "host": host,
+                "host": canonical or host,
                 "operation": diagnostic,
                 "selector": selector,
                 "table": table,
@@ -1058,8 +1144,8 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_junos_diagnostics",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host,
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
                     diagnostic,
                     selector=selector,
                     table=table,
@@ -1091,16 +1177,17 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Get one allow-listed hierarchy from the committed Junos configuration in display-set form. Candidate configuration and write operations are inaccessible. Credentials, communities and key material are redacted before caching or model exposure."""
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
-                "host": host,
+                "host": canonical or host,
                 "operation": "config",
                 "selector": hierarchy,
             }
             return await _execute_tool(
                 "get_junos_committed_config",
                 arguments,
-                lambda: juniper_netconf.query(
-                    host,
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
                     "config",
                     selector=hierarchy,
                     force_refresh=force_refresh,
@@ -1121,7 +1208,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_linux_system",
                 arguments,
-                lambda: linux_proc.query(host, "system", force_refresh=force_refresh),
+                lambda: _linux_query(host, "system", force_refresh=force_refresh),
                 tool_logging,
                 tool_result_encoding,
                 cache_enabled=tool_cache.enabled,
@@ -1136,7 +1223,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_linux_hardware",
                 arguments,
-                lambda: linux_proc.query(host, "hardware", force_refresh=force_refresh),
+                lambda: _linux_query(host, "hardware", force_refresh=force_refresh),
                 tool_logging,
                 tool_result_encoding,
                 cache_enabled=tool_cache.enabled,
@@ -1161,7 +1248,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_linux_interfaces",
                 arguments,
-                lambda: linux_proc.query(
+                lambda: _linux_query(
                     host,
                     operation,
                     selector=interface,
@@ -1189,7 +1276,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_linux_storage",
                 arguments,
-                lambda: linux_proc.query(
+                lambda: _linux_query(
                     host,
                     "storage",
                     selector=device,
@@ -1227,7 +1314,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_linux_diagnostics",
                 arguments,
-                lambda: linux_proc.query(host, diagnostic, force_refresh=force_refresh),
+                lambda: _linux_query(host, diagnostic, force_refresh=force_refresh),
                 tool_logging,
                 tool_result_encoding,
                 cache_enabled=tool_cache.enabled,
@@ -1268,7 +1355,7 @@ def build_agent_tools(
             return await _execute_tool(
                 "search_linux_log_anomalies",
                 arguments,
-                lambda: linux_proc.query(
+                lambda: _linux_query(
                     host,
                     "log_anomalies",
                     selector=selector,
@@ -1308,12 +1395,13 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
-            arguments = {"host": host, "section": section, "selector": selector}
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "section": section, "selector": selector}
             return await _execute_tool(
                 "get_pfsense_config",
                 arguments,
-                lambda: pfsense_config.query(
-                    host,
+                lambda: identity_error or pfsense_config.query(
+                    inventory_host,
                     section,
                     selector=selector,
                     force_refresh=force_refresh,
@@ -1386,6 +1474,7 @@ def build_agent_tools(
     if topology_repository is not None:
         result.extend(
             [
+                resolve_host_identity,
                 get_topology_asset,
                 search_topology_assets,
                 get_topology_subgraph,

@@ -812,12 +812,41 @@ class AgentService:
     async def _resolve_target_node(self, state: AgentState) -> dict:
         """Verify a host through live Check_MK before any evidence fan-out."""
 
-        candidate = extract_host_candidate(state["user_text"])
-        if not candidate:
+        identity_resolver = self._tools_by_name.get("resolve_host_identity")
+        identity: dict = {}
+        if identity_resolver is not None:
+            identity_arguments = {"query": state["user_text"], "from_text": True}
+            try:
+                await self._invoke_retryable_tool(
+                    "resolve_host_identity",
+                    identity_arguments,
+                    origin="runtime-target-resolution",
+                )
+                identity_entry = lookup_entry(
+                    "resolve_host_identity", identity_arguments
+                )
+                identity = (
+                    json.loads(identity_entry.payload)
+                    if identity_entry is not None
+                    else {}
+                )
+            except (TypeError, ValueError, json.JSONDecodeError):
+                identity = {}
+            canonical_host = (
+                str(identity.get("canonical_name") or "").strip()
+                if identity.get("status") == "verified"
+                else ""
+            )
+        else:
+            # Compatibility for deployments that have not yet published a
+            # canonical topology.  It retains the old live Check_MK gate; new
+            # topology-enabled deployments always use the identity resolver.
+            canonical_host = extract_host_candidate(state["user_text"]) or ""
+        if not canonical_host:
             return {
                 "resolved_target": {
-                    "status": "not_identified",
-                    "reason": "target_not_identified",
+                    "status": str(identity.get("status") or "not_identified"),
+                    "reason": str(identity.get("error") or "target_not_identified"),
                 }
             }
         resolver = self._tools_by_name.get("get_host_context")
@@ -828,7 +857,7 @@ class AgentService:
                     "reason": "target_resolution_tool_unavailable",
                 }
             }
-        arguments = {"host": candidate}
+        arguments = {"host": canonical_host}
         try:
             await self._invoke_retryable_tool(
                 "get_host_context",
@@ -859,12 +888,13 @@ class AgentService:
             str(host_data.get("name", "")).strip()
             if isinstance(host_data, dict)
             else ""
-        ) or candidate
+        ) or canonical_host
         return {
             "resolved_target": {
                 "status": "verified",
                 "target": resolved_host,
                 "source": "checkmk",
+                "identity": identity,
             }
         }
 
