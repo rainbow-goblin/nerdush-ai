@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 
 TABLE_FORMAT = "table-v1"
+SEMANTIC_SUMMARY_FORMAT = "semantic-summary-v1"
+DEFAULT_MAX_MODEL_RESULT_CHARS = 16_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,48 +74,121 @@ def _compact_structure(value: object) -> object:
     return value
 
 
+def _semantic_value(value: object, *, depth: int = 0) -> object:
+    """Return a bounded, explicitly lossy description of arbitrary tool data.
+
+    This is a universal safety fuse, not the normal representation for inventory
+    tools. Domain tools should normally return complete compact projections first.
+    """
+    if isinstance(value, dict):
+        keys = list(value)
+        if depth >= 2:
+            return {
+                "kind": "object",
+                "field_count": len(keys),
+                "fields": [str(key) for key in keys[:24]],
+                "omitted_fields": max(0, len(keys) - 24),
+            }
+        selected = keys[:24]
+        result = {
+            str(key): _semantic_value(value[key], depth=depth + 1)
+            for key in selected
+        }
+        if len(keys) > len(selected):
+            result["_omitted_fields"] = len(keys) - len(selected)
+        return result
+
+    if isinstance(value, list):
+        sample = value[:6]
+        return {
+            "kind": "collection",
+            "count": len(value),
+            "sample": [_semantic_value(item, depth=depth + 1) for item in sample],
+            "omitted_items": max(0, len(value) - len(sample)),
+        }
+
+    if isinstance(value, str) and len(value) > 512:
+        return {
+            "kind": "text",
+            "chars": len(value),
+            "prefix": value[:512],
+            "truncated": True,
+        }
+    return value
+
+
+def _semantic_summary(value: object, *, baseline_chars: int, max_chars: int) -> str:
+    envelope = {
+        "format": SEMANTIC_SUMMARY_FORMAT,
+        "coverage": {
+            "complete": False,
+            "reason": "model_result_budget",
+            "source_chars": baseline_chars,
+        },
+        "summary": _semantic_value(value),
+        "guidance": (
+            "This is a lossy safety summary. Use a more specific tool/query or "
+            "a compact inventory view for record-level evidence."
+        ),
+    }
+    payload = _json(envelope, compact=True)
+    if len(payload) <= max_chars:
+        return payload
+
+    minimal = {
+        "format": SEMANTIC_SUMMARY_FORMAT,
+        "coverage": {
+            "complete": False,
+            "reason": "model_result_budget",
+            "source_chars": baseline_chars,
+        },
+        "summary": {
+            "kind": type(value).__name__,
+            "note": "result exceeded the bounded model representation",
+        },
+    }
+    return _json(minimal, compact=True)[:max_chars]
+
+
 def serialize_tool_result(
     value: object,
     *,
     mode: Literal["json", "compact"] = "compact",
+    max_model_chars: int | None = DEFAULT_MAX_MODEL_RESULT_CHARS,
 ) -> SerializedToolResult:
-    """Serialize a tool result compactly without discarding information.
+    """Serialize tool evidence for a model without admitting unbounded payloads.
 
-    Baseline size is measured using the v0.7.0 JSON representation. ``mode=json``
-    returns that representation byte-for-byte at the text level. ``mode=compact``
-    keeps ordinary JSON unchanged and only substitutes ``table-v1`` for homogeneous
-    lists of objects when the table representation is shorter.
+    Compact mode first applies the lossless table-v1 structural encoding. If even
+    that representation exceeds max_model_chars, an explicitly lossy semantic
+    summary is emitted instead. The summary declares incomplete coverage, so
+    callers cannot mistake it for complete record-level evidence.
     """
     baseline_payload = _json(value, compact=False)
     if mode == "json":
-        return SerializedToolResult(
-            payload=baseline_payload,
-            encoding="json",
-            baseline_chars=len(baseline_payload),
-            payload_chars=len(baseline_payload),
-        )
+        payload = baseline_payload
+        encoding = "json"
+    else:
+        compacted = _compact_structure(value)
+        candidate = _json(compacted, compact=False)
+        if compacted == value or len(candidate) >= len(baseline_payload):
+            payload = baseline_payload
+            encoding = "json"
+        else:
+            payload = candidate
+            encoding = TABLE_FORMAT
 
-    compacted = _compact_structure(value)
-    if compacted == value:
-        return SerializedToolResult(
-            payload=baseline_payload,
-            encoding="json",
+    bounded = None if max_model_chars is None else max(256, int(max_model_chars))
+    if bounded is not None and len(payload) > bounded:
+        payload = _semantic_summary(
+            value,
             baseline_chars=len(baseline_payload),
-            payload_chars=len(baseline_payload),
+            max_chars=bounded,
         )
-
-    payload = _json(compacted, compact=False)
-    if len(payload) >= len(baseline_payload):
-        return SerializedToolResult(
-            payload=baseline_payload,
-            encoding="json",
-            baseline_chars=len(baseline_payload),
-            payload_chars=len(baseline_payload),
-        )
+        encoding = SEMANTIC_SUMMARY_FORMAT
 
     return SerializedToolResult(
         payload=payload,
-        encoding=TABLE_FORMAT,
+        encoding=encoding,
         baseline_chars=len(baseline_payload),
         payload_chars=len(payload),
     )

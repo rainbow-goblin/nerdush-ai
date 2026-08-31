@@ -1027,7 +1027,9 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
         searched = await repository.search_infrastructure_inventory(
             "0011.2233.4455"
         )
-        network = await repository.get_network_inventory(hosts="node1")
+        network = await repository.get_network_inventory(
+            hosts="node1", include_dependencies=True, view="details"
+        )
         all_network = await repository.get_network_inventory()
         topology_only = await repository.search_infrastructure_inventory(
             "switch1",
@@ -1070,9 +1072,10 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
     )
     assert network["relationships"][0]["relation"] == "connected_to"
     assert all_network["available_hosts"] == 2
+    assert all_network["view"] == "summary"
+    assert all_network["coverage"]["complete"] is True
     assert any(
-        item["host"]["name"] == "switch1"
-        and item["hardware_inventory_available"] is False
+        item["canonical_host"] == "switch1"
         for item in all_network["hosts"]
     )
     assert topology_only["selection_errors"] == []
