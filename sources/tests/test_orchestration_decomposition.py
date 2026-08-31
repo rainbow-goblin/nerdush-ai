@@ -72,6 +72,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         "__start__",
         "load_context",
         "route_request",
+        "clarify_request",
         "resolve_target",
         "collect_evidence",
         "delegate",
@@ -90,6 +91,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("__start__", "load_context"),
         ("load_context", "route_request"),
         ("route_request", "plan_response"),
+        ("route_request", "clarify_request"),
         ("route_request", "prefetch"),
         ("route_request", "resolve_target"),
         ("route_request", "report_provenance"),
@@ -105,6 +107,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("respond", "validate_result"),
         ("delegate", "validate_result"),
         ("report_provenance", "validate_result"),
+        ("clarify_request", "validate_result"),
         ("validate_result", "persist"),
         ("validate_result", "repair_final"),
         ("validate_result", "fail_closed"),
@@ -132,14 +135,13 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     assert node_names == [
         "load_context",
         "route_request",
-        "prefetch",
         "plan_response",
         "prepare_prompt",
         "respond",
         "validate_result",
         "persist",
     ]
-    assert payload["nodes"]["completed_count"] == 8
+    assert payload["nodes"]["completed_count"] == 7
     assert payload["nodes"]["failed_count"] == 0
     assert all(
         item["outcome"] == "success" for item in payload["nodes"]["outcomes"]
@@ -147,13 +149,13 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     assert {
         "node.load_context",
         "node.route_request",
-        "node.prefetch",
         "node.plan_response",
         "node.prepare_prompt",
         "node.respond",
         "node.persist",
     } <= payload["timings_ms"].keys()
-    assert payload["routing"] == {}
+    assert payload["routing"]["path_id"] == "fallback_conversation"
+    assert payload["routing"]["decision_status"] == "fallback"
     assert payload["models"]["attempt_count"] == 1
     assert payload["tools"]["total_calls"] == 0
     assert payload["persistence"]["completed"] is True
