@@ -49,13 +49,15 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
     )
     router = NlpRouter(NlpRoutingSettings(), compiled_rules_file=compiled)
 
-    decision = asyncio.run(router.route("Покажи статус node3."))
+    with caplog.at_level(logging.INFO, logger="nerdush.routing.nlp_router"):
+        decision = asyncio.run(router.route("Покажи статус node3."))
 
     assert decision.path_id == "infra_evidence"
     assert decision.destination == "infra_evidence"
     assert decision.language == "ru"
     assert decision.matched_record_ids == ("infra:ru:1",)
     assert decision.policy == {"requires_live_evidence": True}
+    assert "NLP_MATCHER" in caplog.text
     # Matcher internals log no query text, tokens or entities.
     assert "Покажи статус node3" not in caplog.text
 
