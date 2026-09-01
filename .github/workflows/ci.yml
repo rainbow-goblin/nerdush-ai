@@ -42,6 +42,12 @@ jobs:
           ruff check sources/nerdush/agent/state.py
           ruff check sources/nerdush/agent/model_pipeline.py
           ruff check sources/nerdush/routing/path_map.py
+          ruff check sources/nerdush/routing/nlp_compile.py
+          ruff check sources/nerdush/routing/nlp_router.py
+          ruff check sources/nerdush/routing/hebspacy_worker.py
+          ruff check sources/nerdush/linguistic_models.py
+          ruff check sources/scripts/prepare_nlp_models.py
+          ruff check sources/tests/test_nlp_routing.py
           ruff check sources/nerdush/agent/budget_middleware.py
           ruff check sources/nerdush/agent/validation.py
           ruff check sources/nerdush/agent/provenance.py

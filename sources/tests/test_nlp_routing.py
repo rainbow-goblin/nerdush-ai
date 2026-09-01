@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import yaml
-
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing import NlpRouter
 from nerdush.routing.nlp_compile import compile_datasets
@@ -92,8 +90,14 @@ examples:
     result = compile_datasets(source.parent, output, rules_version="v1")
 
     assert len(result["rules"]) == 1
-    assert result["rules"][0]["pattern"][0] == {"LOWER": "объясни"}
-    assert yaml.safe_load(output.read_text(encoding="utf-8"))["rules_version"] == "v1"
+    assert set(result["rules"][0]["pattern"][0]) == {"LEMMA"}
+    assert result["rules"][0]["pattern"][0]["LEMMA"]
+    artifact = yaml.safe_load(output.read_text(encoding="utf-8"))
+    assert artifact["rules_version"] == "v1"
+    assert artifact["linguistic_backends"]["ru"] == {
+        "backend": "spacy",
+        "model": "ru_core_news_sm",
+    }
 
 
 def test_compiler_preserves_route_policy_metadata(tmp_path: Path) -> None:

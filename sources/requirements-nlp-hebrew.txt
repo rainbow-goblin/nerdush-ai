@@ -3,4 +3,5 @@
 # Nerdush's primary SpaCy 3.8+ runtime.
 spacy==3.2.2
 hebspacy
+hebpipe==4.0.2.0
 https://github.com/8400TheHealthNetwork/HebSpacy/releases/download/he_ner_news_trf-3.2.1/he_ner_news_trf-3.2.1-py3-none-any.whl
