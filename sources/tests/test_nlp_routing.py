@@ -92,8 +92,8 @@ examples:
     result = compile_datasets(source.parent, output, rules_version="v1")
 
     assert len(result["rules"]) == 1
-    assert result["rules"][0]["pattern"][0] == {"LOWER": "объясни"}
-    assert yaml.safe_load(output.read_text(encoding="utf-8"))["rules_version"] == "v1"
+    assert result["rules"][0]["pattern"][0] == {"LEMMA": "объяснить"}
+    artifact = yaml.safe_load(output.read_text(encoding="utf-8"))\n    assert artifact["rules_version"] == "v1"\n    assert artifact["linguistic_backends"]["ru"] == {\n        "backend": "spacy",\n        "model": "ru_core_news_sm",\n    }
 
 
 def test_compiler_preserves_route_policy_metadata(tmp_path: Path) -> None:
