@@ -21,14 +21,17 @@ examples:
       - {LOWER: "node2"}
 ```
 
+Hebrew datasets use exactly the same schema. Their token stream comes from the
+isolated HebSpaCy `he_ner_news_trf` pipeline and is then matched by SpaCy
+Matcher in Nerdush. This keeps Hebrew tokenization and NER model compatibility
+separate from the primary SpaCy runtime.
+
 A delegation route supplies its parameters in the same reviewed dataset:
 
 ```yaml
 path_id: delegated_e3_analysis
 destination: explicit_escalation
 priority: 100
-evidence_profile: mandatory_live_monitoring
-delegation_policy: mandatory_after_evidence
 policy:
   delegation_level: E3
   requires_live_evidence: true
