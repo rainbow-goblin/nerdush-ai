@@ -11,9 +11,40 @@ dataset is therefore the sole authority for selecting provenance, live evidence,
 delegation and clarification routes. RedisSearch, embeddings, L3 and user-message
 history are not queried to choose a route.
 
+## Hebrew: SpaCy and HebSpaCy
+
+Nerdush uses both frameworks:
+
+- the primary process runs current SpaCy and its `Matcher` for every language;
+- Hebrew text is tokenized by HebSpaCy's `he_ner_news_trf` transformer model
+  in an isolated compatible Python environment;
+- the resulting Hebrew token stream is passed back to the primary SpaCy Matcher.
+
+Isolation is required because the upstream HebSpaCy package pins `spacy==3.2.2`,
+while Nerdush's primary runtime uses SpaCy 3.8+.
+
+Create the worker environment once:
+
+```bash
+python3.11 -m venv /opt/nerdush/hebrew-nlp
+/opt/nerdush/hebrew-nlp/bin/pip install -U pip
+/opt/nerdush/hebrew-nlp/bin/pip install -r requirements-nlp-hebrew.txt
+```
+
+The profile installs `hebspacy` and:
+
+```text
+https://github.com/8400TheHealthNetwork/HebSpacy/releases/download/he_ner_news_trf-3.2.1/he_ner_news_trf-3.2.1-py3-none-any.whl
+```
+
+The default `agent.nlp_routing.hebrew_worker_python` is
+`/opt/nerdush/hebrew-nlp/bin/python`; set it to the actual worker interpreter
+when deployment uses another location. With `require_hebrew_backend: true`, a
+Hebrew rule cannot match when the worker or model is unavailable.
+
 Install `requirements-nlp-language-detection.txt` in production to enable
-FastText-backed detection for Latin-script languages. The base profile retains
-deterministic Hebrew and Cyrillic script gates.
+FastText-backed detection for Latin-script languages. Hebrew and Cyrillic retain
+deterministic script detection.
 
 ## Authoring a route dataset
 

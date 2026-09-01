@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import yaml
 
@@ -112,3 +113,33 @@ examples:
         "delegation_level": "E3",
         "requires_live_evidence": True,
     }
+
+
+def test_hebrew_rules_consume_tokens_from_hebspacy_worker(tmp_path: Path) -> None:
+    compiled = tmp_path / "routes.yml"
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "conversation:he:1",
+                "path_id": "hebrew_conversation",
+                "destination": "conversation",
+                "language": "he",
+                "priority": 10,
+                "pattern": [{"LOWER": "הצג"}, {"LOWER": "סטטוס"}],
+            }
+        ],
+    )
+    router = NlpRouter(NlpRoutingSettings(), compiled_rules_file=compiled)
+    nlp = router._nlp_for("he")
+    from spacy.tokens import Doc
+
+    hebspacy_doc = Doc(nlp.vocab, words=["הצג", "סטטוס"])
+    router._hebspacy_doc = AsyncMock(return_value=hebspacy_doc)
+
+    decision = asyncio.run(
+        router.route("הצג סטטוס", language="he", language_confidence=1.0)
+    )
+
+    assert decision.path_id == "hebrew_conversation"
+    router._hebspacy_doc.assert_awaited_once_with("הצג סטטוס", nlp)
