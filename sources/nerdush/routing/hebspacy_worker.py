@@ -111,7 +111,7 @@ def _result(text: str, model_name: str, *, prepare: bool) -> dict[str, Any]:
 def main() -> int:
     payload = json.loads(sys.stdin.read())
     if not isinstance(payload, dict):
-        raise ValueError("Hebrew worker input must be a JSON object")
+        raise TypeError("Hebrew worker input must be a JSON object")
     text = str(payload.get("text", ""))
     model_name = str(payload.get("model", "he_ner_news_trf"))
     prepare = bool(payload.get("prepare", False))
