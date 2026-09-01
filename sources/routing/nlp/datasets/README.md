@@ -1,20 +1,39 @@
 # Controlled NLP routing datasets
 
-Create one YAML dataset for each route and language, for example `ru/inspect_current_state.yml`.
+Create one YAML dataset for each route and language, for example
+`ru/inspect_current_state.yml`. These files are the only source of routing
+policy after language detection.
 
 ```yaml
-path_id: infra_evidence
+path_id: inspect_current_state
 destination: infra_evidence
 priority: 80
 evidence_profile: live_monitoring
 tool_group: monitoring_read_only
 delegation_policy: evidence_required
+policy:
+  requires_live_evidence: true
 examples:
   - Покажи текущее состояние node3 через Check_MK.
   - text: Проверь node2 по актуальным данным.
     pattern:
       - {LOWER: "проверь"}
       - {LOWER: "node2"}
+```
+
+A delegation route supplies its parameters in the same reviewed dataset:
+
+```yaml
+path_id: delegated_e3_analysis
+destination: explicit_escalation
+priority: 100
+evidence_profile: mandatory_live_monitoring
+delegation_policy: mandatory_after_evidence
+policy:
+  delegation_level: E3
+  requires_live_evidence: true
+examples:
+  - Проведи E3-анализ node3.
 ```
 
 The compiler emits exact `LOWER` token patterns by default. A manually supplied
