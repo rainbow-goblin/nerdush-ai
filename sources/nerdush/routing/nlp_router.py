@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -211,7 +210,7 @@ class NlpRouter:
                 raise RuntimeError(f"full_nlp_model_not_configured:{language}")
             try:
                 nlp = spacy.load(model_name)
-            except Exception as exc:  # noqa: BLE001 - never downgrade to blank NLP
+            except Exception as exc:
                 raise RuntimeError(
                     f"full_nlp_model_unavailable:{language}:{model_name}"
                 ) from exc
@@ -294,7 +293,7 @@ class NlpRouter:
             return nlp(text)
         try:
             return await self._hebspacy_doc(text, nlp)
-        except Exception as exc:  # noqa: BLE001 - configured fallback below
+        except Exception as exc:
             logger.warning(
                 "HEBSPACY_ANALYSIS_FAILED error_type=%s",
                 type(exc).__name__,
