@@ -46,6 +46,20 @@ Install `requirements-nlp-language-detection.txt` in production to enable
 FastText-backed detection for Latin-script languages. Hebrew and Cyrillic retain
 deterministic script detection.
 
+
+## Operational logging
+
+Nerdush emits one content-free record per routing stage:
+
+- `NLP_LANGUAGE`: request ID, detected language, confidence and backend;
+- `NLP_ROUTE`: selected path/destination, matched rule IDs, RoutePlan size and
+  policy keys;
+- `HEBSPACY_ANALYSIS`: model name, token/entity counts and latency;
+- `HEBSPACY_ANALYSIS_FAILED`: only the error type.
+
+The original request, Hebrew tokens, matched entity text and tool payloads are
+never written into these records.
+
 ## Authoring a route dataset
 
 Create a YAML file under `sources/routing/nlp/datasets/<language>/`. The author
