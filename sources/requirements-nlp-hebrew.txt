@@ -2,5 +2,4 @@
 # HebSpaCy upstream pins SpaCy 3.2.2 and must not be resolved together with
 # Nerdush's primary SpaCy 3.8+ runtime.
 spacy==3.2.2
-hebspacy
-https://github.com/8400TheHealthNetwork/HebSpacy/releases/download/he_ner_news_trf-3.2.1/he_ner_news_trf-3.2.1-py3-none-any.whl
+hebspacy\nhebpipe==4.0.2.0\nhttps://github.com/8400TheHealthNetwork/HebSpacy/releases/download/he_ner_news_trf-3.2.1/he_ner_news_trf-3.2.1-py3-none-any.whl
