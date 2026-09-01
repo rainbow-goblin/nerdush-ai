@@ -71,6 +71,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     assert list(graph.nodes) == [
         "__start__",
         "load_context",
+        "detect_language",
         "route_request",
         "clarify_request",
         "resolve_target",
@@ -89,7 +90,8 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     ]
     assert {(edge.source, edge.target) for edge in graph.edges} == {
         ("__start__", "load_context"),
-        ("load_context", "route_request"),
+        ("load_context", "detect_language"),
+        ("detect_language", "route_request"),
         ("route_request", "plan_response"),
         ("route_request", "clarify_request"),
         ("route_request", "prefetch"),
@@ -134,6 +136,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     assert answer == "Короткий ответ."
     assert node_names == [
         "load_context",
+        "detect_language",
         "route_request",
         "plan_response",
         "prepare_prompt",
@@ -141,13 +144,14 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "validate_result",
         "persist",
     ]
-    assert payload["nodes"]["completed_count"] == 7
+    assert payload["nodes"]["completed_count"] == 8
     assert payload["nodes"]["failed_count"] == 0
     assert all(
         item["outcome"] == "success" for item in payload["nodes"]["outcomes"]
     )
     assert {
         "node.load_context",
+        "node.detect_language",
         "node.route_request",
         "node.plan_response",
         "node.prepare_prompt",
