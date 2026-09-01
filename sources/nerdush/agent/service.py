@@ -1086,20 +1086,21 @@ class AgentService:
     async def _fail_closed_node(self, state: AgentState) -> dict:
         """Return a deterministic route/evidence failure without model inference."""
 
-        route = str(state.get("route_decision", {}).get("path_id", ""))
+        decision = state.get("route_decision", {})
+        destination = str(decision.get("destination", ""))
         failure = str(
             state.get("evidence_bundle", {}).get("error")
             or state.get("resolved_target", {}).get("reason")
             or "route_not_available"
         )
-        policy = state.get("route_decision", {}).get("policy", {})
+        policy = decision.get("policy", {})
         level = str(
             state.get("requested_delegation_level")
             or policy.get("delegation_level", "")
         )
         answer = (
             delegation_failure_answer(state["user_text"], level, failure)
-            if route == "explicit_escalation" and level
+            if destination in {"explicit_escalation", "delegation"} and level
             else operational_failure_answer(state["user_text"], failure)
         )
         record_final_response(
@@ -1111,7 +1112,8 @@ class AgentService:
             delegation_profile="",
             delegation_error=failure,
             delegation_enforced=bool(level),
-            delegation_evidence_required=route == "explicit_escalation",
+            delegation_evidence_required=destination
+            in {"explicit_escalation", "delegation"},
         )
         return self._runtime_answer_update(
             state,
