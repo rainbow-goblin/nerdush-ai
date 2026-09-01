@@ -1036,7 +1036,12 @@ class AgentService:
     async def _delegate_node(self, state: AgentState) -> dict:
         """Consult the requested level after the complete evidence contract."""
 
-        level = str(state["route_decision"].get("hard_override", ""))
+        level = str(
+            state.get("requested_delegation_level")
+            or state.get("route_decision", {}).get("policy", {}).get(
+                "delegation_level", ""
+            )
+        )
         outcome = await self._mandatory_consultation(
             level=level,
             user_text=state["user_text"],
@@ -1087,7 +1092,11 @@ class AgentService:
             or state.get("resolved_target", {}).get("reason")
             or "route_not_available"
         )
-        level = str(state.get("route_decision", {}).get("hard_override", ""))
+        policy = state.get("route_decision", {}).get("policy", {})
+        level = str(
+            state.get("requested_delegation_level")
+            or policy.get("delegation_level", "")
+        )
         answer = (
             delegation_failure_answer(state["user_text"], level, failure)
             if route == "explicit_escalation" and level
