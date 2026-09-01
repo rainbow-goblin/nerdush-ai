@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from pathlib import Path
 
-from nerdush.config import NlpRoutingSettings
+from nerdush.config import load_nlp_routing_settings
 from nerdush.routing import NlpRouter
 
 
-async def _run(hebrew_worker_python: str) -> None:
-    settings = NlpRoutingSettings(hebrew_worker_python=hebrew_worker_python)
-    router = NlpRouter(settings)
+async def _run(config_path: Path) -> None:
+    router = NlpRouter(load_nlp_routing_settings(config_path))
     await router.prepare_linguistic_backends()
     print("linguistic_models_ready")
 
@@ -20,12 +20,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Download and verify full SpaCy, HebPipe and HebSpaCy routing models."
     )
-    parser.add_argument(
-        "--hebrew-worker-python",
-        default="/opt/nerdush/hebrew-nlp/bin/python",
-    )
+    parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
-    asyncio.run(_run(args.hebrew_worker_python))
+    asyncio.run(_run(args.config))
     return 0
 
 

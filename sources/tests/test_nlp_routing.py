@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import yaml
-from nerdush.config import NlpRoutingSettings
+from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
 from nerdush.routing.nlp_compile import compile_datasets
 
@@ -87,7 +87,7 @@ examples:
     )
     output = tmp_path / "compiled" / "routes.v1.yml"
 
-    result = compile_datasets(source.parent, output, rules_version="v1")
+    result = compile_datasets(source.parent, output, settings=NlpRoutingSettings())
 
     assert len(result["rules"]) == 1
     assert set(result["rules"][0]["pattern"][0]) == {"LEMMA"}
@@ -117,7 +117,7 @@ examples:
         encoding="utf-8",
     )
 
-    compiled = compile_datasets(source.parent, tmp_path / "routes.yml", rules_version="v1")
+    compiled = compile_datasets(source.parent, tmp_path / "routes.yml", settings=NlpRoutingSettings())
 
     assert compiled["rules"][0]["policy"] == {
         "delegation_level": "E3",
@@ -153,3 +153,23 @@ def test_hebrew_rules_consume_tokens_from_hebspacy_worker(tmp_path: Path) -> Non
 
     assert decision.path_id == "hebrew_conversation"
     router._hebspacy_doc.assert_awaited_once_with("הצג סטטוס", nlp)
+
+
+def test_compiler_settings_are_loaded_from_config(tmp_path: Path) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text(
+        """
+agent:
+  nlp_routing:
+    hebrew_worker_python: /srv/nerdush/hebrew/bin/python
+    hebrew_model: custom_hebrew_ner
+    hebrew_worker_timeout_seconds: 75
+""".strip(),
+        encoding="utf-8",
+    )
+
+    settings = load_nlp_routing_settings(config)
+
+    assert settings.hebrew_worker_python == "/srv/nerdush/hebrew/bin/python"
+    assert settings.hebrew_model == "custom_hebrew_ner"
+    assert settings.hebrew_worker_timeout_seconds == 75
