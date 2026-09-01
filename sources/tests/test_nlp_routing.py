@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import yaml
-
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
 from nerdush.routing.nlp_compile import compile_datasets

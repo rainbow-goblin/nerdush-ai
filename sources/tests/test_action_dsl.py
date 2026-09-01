@@ -7,13 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from pydantic import BaseModel
-
 from nerdush.agent.service import AgentService
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing import ActionExecutor, NlpRouter
 from nerdush.routing.action_dsl import ActionDefinitionError
 from nerdush.routing.nlp_compile import compile_action_catalog
+from pydantic import BaseModel
 
 
 class _QueryArguments(BaseModel):

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage
-
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
