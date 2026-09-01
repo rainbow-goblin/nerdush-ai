@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -200,7 +202,14 @@ class NlpRouter:
 
         model_name = self.settings.language_models.get(language, "")
         try:
-            nlp = spacy.load(model_name) if model_name else spacy.blank(language)
+            # HebSpaCy is installed in its own compatible interpreter.  The
+            # main process only owns a Hebrew Matcher vocabulary; actual Hebrew
+            # tokenization is obtained from the HebSpaCy worker below.
+            nlp = (
+                spacy.blank("he")
+                if language == "he" and self.settings.hebrew_backend == "hebspacy"
+                else (spacy.load(model_name) if model_name else spacy.blank(language))
+            )
         except Exception as exc:  # noqa: BLE001 - exact patterns still work
             logger.warning(
                 "NLP model unavailable language=%s model=%s error_type=%s; using tokenizer",
@@ -211,6 +220,57 @@ class NlpRouter:
             nlp = spacy.blank(language if language != "xx" else "en")
         self._nlp_by_language[language] = nlp
         return nlp
+
+    async def _hebspacy_doc(self, text: str, nlp):
+        """Tokenize Hebrew with the isolated HebSpaCy transformer pipeline."""
+
+        worker = Path(self.settings.hebrew_worker_python)
+        script = Path(__file__).with_name("hebspacy_worker.py")
+        process = await asyncio.create_subprocess_exec(
+            str(worker),
+            str(script),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        payload = json.dumps(
+            {"text": text, "model": self.settings.hebrew_model},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            stdout, _ = await asyncio.wait_for(
+                process.communicate(payload),
+                timeout=self.settings.hebrew_worker_timeout_seconds,
+            )
+        except TimeoutError:
+            process.kill()
+            await process.communicate()
+            raise RuntimeError("hebspacy_worker_timeout") from None
+        if process.returncode != 0:
+            raise RuntimeError("hebspacy_worker_failed")
+        result = json.loads(stdout.decode("utf-8"))
+        tokens = result.get("tokens") if isinstance(result, dict) else None
+        if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
+            raise RuntimeError("hebspacy_worker_invalid_response")
+        if text.strip() and not tokens:
+            raise RuntimeError("hebspacy_worker_empty_tokens")
+        from spacy.tokens import Doc
+
+        return Doc(nlp.vocab, words=tokens)
+
+    async def _document_for(self, language: str, text: str, nlp):
+        if language != "he" or self.settings.hebrew_backend != "hebspacy":
+            return nlp(text)
+        try:
+            return await self._hebspacy_doc(text, nlp)
+        except Exception as exc:  # noqa: BLE001 - configured fallback below
+            if self.settings.require_hebrew_backend:
+                raise RuntimeError("hebspacy_backend_unavailable") from exc
+            logger.warning(
+                "HebSpaCy backend unavailable error_type=%s; using SpaCy tokenizer",
+                type(exc).__name__,
+            )
+            return nlp(text)
 
     def _matcher_for(self, language: str):
         existing = self._matchers.get(language)
@@ -231,8 +291,11 @@ class NlpRouter:
 
         if not self.settings.enabled:
             return
-        for language in {rule.language for rule in self._load_rules().values()}:
+        languages = {rule.language for rule in self._load_rules().values()}
+        for language in languages:
             self._matcher_for(language)
+        if "he" in languages and self.settings.hebrew_backend == "hebspacy":
+            await self._hebspacy_doc("", self._nlp_for("he"))
 
     async def route(
         self,
@@ -265,7 +328,7 @@ class NlpRouter:
                     language_confidence=confidence,
                 )
             nlp = self._nlp_for(language)
-            doc = nlp(user_text)
+            doc = await self._document_for(language, user_text, nlp)
             matches = self._matcher_for(language)(doc)
             candidates: list[tuple[CompiledRule, int, int]] = []
             for match_id, start, end in matches:
