@@ -379,7 +379,7 @@ def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> N
         "catalog_context": "",
         "retrieval_context": "",
         "requested_delegation_level": "E3",
-        "delegation_evidence_required": True,
+        "delegation_evidence_required": False,
         "answer": "",
     }
 
