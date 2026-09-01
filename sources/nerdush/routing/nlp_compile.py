@@ -42,7 +42,7 @@ def _spacy_doc(text: str, language: str, models: dict[str, object]):
         model_name = SPACY_LANGUAGE_MODELS[language]
         try:
             nlp = spacy.load(model_name)
-        except Exception as exc:  # noqa: BLE001 - compilation must fail closed
+        except Exception as exc:
             raise RuntimeError(
                 f"Full SpaCy model is unavailable for {language}: {model_name}"
             ) from exc
@@ -180,7 +180,7 @@ def compile_datasets(
         source_hash.update(path.read_bytes())
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            raise ValueError(f"Dataset must be a mapping: {path}")
+            raise TypeError(f"Dataset must be a mapping: {path}")
         path_id = str(raw.get("path_id", "")).strip()
         destination = str(raw.get("destination", "")).strip()
         priority = int(raw.get("priority", 0))
@@ -201,7 +201,7 @@ def compile_datasets(
                 pattern = example.get("pattern")
                 pattern_mode = str(example.get("pattern_mode") or pattern_mode_default).strip().lower()
             else:
-                raise ValueError(f"Invalid example in {path}")
+                raise TypeError(f"Invalid example in {path}")
             if not text or not language:
                 raise ValueError(f"Example requires text and language: {path}")
             if pattern is None:
