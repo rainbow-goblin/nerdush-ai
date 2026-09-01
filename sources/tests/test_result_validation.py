@@ -19,7 +19,7 @@ def _evidence(*, fresh_until: float = 200.0) -> list[dict]:
 
 
 def test_infra_result_requires_complete_fresh_evidence() -> None:
-    route = {"path_id": "infra_evidence", "decision_status": "selected"}
+    route = {"destination": "infra_evidence", "decision_status": "selected"}
 
     missing = validate_final_answer(
         answer="node3 is UP",
@@ -55,7 +55,7 @@ def test_invalid_evidence_freshness_fails_closed() -> None:
     result = validate_final_answer(
         answer="node3 is UP",
         user_text="Show node3",
-        route_decision={"path_id": "infra_evidence", "decision_status": "selected"},
+        route_decision={"destination": "infra_evidence", "decision_status": "selected"},
         evidence_records=records,
         now=100.0,
     )
@@ -91,8 +91,8 @@ def test_explicit_delegation_requires_matching_final_envelope() -> None:
         answer="Analysis",
         user_text="Run E3 for node3",
         route_decision={
-            "path_id": "explicit_escalation",
-            "hard_override": "E3",
+            "destination": "explicit_escalation",
+            "policy": {"delegation_level": "E3", "requires_live_evidence": True},
             "decision_status": "selected",
         },
         evidence_records=_evidence(),
