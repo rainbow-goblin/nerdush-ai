@@ -10,9 +10,8 @@ from typing import Any
 
 import yaml
 
-from nerdush.linguistic_models import SPACY_LANGUAGE_MODELS
+from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 
-_HEBREW_WORKER_DEFAULT = "/opt/nerdush/hebrew-nlp/bin/python"
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
 
 
@@ -24,7 +23,11 @@ def _language_from_path(path: Path, root: Path) -> str:
 def _is_literal(token: object) -> bool:
     text = str(token["text"]) if isinstance(token, dict) else str(token.text)
     return bool(
-        (bool(getattr(token, "like_num", False)) if not isinstance(token, dict) else text.isdigit())
+        (
+            bool(getattr(token, "like_num", False))
+            if not isinstance(token, dict)
+            else text.isdigit()
+        )
         or _LITERAL_TOKEN.fullmatch(text)
         or text.startswith(("/", "--"))
         or "." in text
@@ -32,14 +35,19 @@ def _is_literal(token: object) -> bool:
     )
 
 
-def _spacy_doc(text: str, language: str, models: dict[str, object]):
+def _spacy_doc(
+    text: str,
+    language: str,
+    models: dict[str, object],
+    language_models: dict[str, str],
+):
     import spacy
 
-    if language not in SPACY_LANGUAGE_MODELS:
-        raise ValueError(f"No full SpaCy model is registered for language: {language}")
+    model_name = language_models.get(language, "").strip()
+    if not model_name:
+        raise ValueError(f"No full SpaCy model is configured for language: {language}")
     nlp = models.get(language)
     if nlp is None:
-        model_name = SPACY_LANGUAGE_MODELS[language]
         try:
             nlp = spacy.load(model_name)
         except Exception as exc:
@@ -53,21 +61,24 @@ def _spacy_doc(text: str, language: str, models: dict[str, object]):
 def _hebrew_tokens(
     text: str,
     *,
-    worker_python: str,
-    hebrew_model: str,
+    settings: NlpRoutingSettings,
 ) -> list[dict[str, str]]:
     script = Path(__file__).with_name("hebspacy_worker.py")
     payload = json.dumps(
-        {"text": text, "model": hebrew_model, "prepare": False},
+        {
+            "text": text,
+            "model": settings.hebrew_model,
+            "prepare": False,
+        },
         ensure_ascii=False,
     )
     try:
         completed = subprocess.run(
-            [worker_python, str(script)],
+            [settings.hebrew_worker_python, str(script)],
             input=payload,
             text=True,
             capture_output=True,
-            timeout=120,
+            timeout=settings.hebrew_worker_timeout_seconds,
             check=False,
         )
     except OSError as exc:
@@ -91,14 +102,18 @@ def _hebrew_tokens(
     return [dict(token) for token in tokens]
 
 
+def _is_punctuation(token: object) -> bool:
+    return bool(
+        getattr(token, "is_space", False)
+        or getattr(token, "is_punct", False)
+        or (isinstance(token, dict) and token.get("pos") == "PUNCT")
+    )
+
+
 def _lemma_pattern(tokens: list[dict[str, str]] | object) -> list[dict[str, str]]:
     pattern: list[dict[str, str]] = []
     for token in tokens:
-        if (
-            bool(getattr(token, "is_space", False))
-            or bool(getattr(token, "is_punct", False))
-            or (isinstance(token, dict) and token.get("pos") == "PUNCT")
-        ):
+        if _is_punctuation(token):
             continue
         text = str(token["text"]) if isinstance(token, dict) else str(token.text)
         lemma = str(token["lemma"]) if isinstance(token, dict) else str(token.lemma_)
@@ -110,32 +125,20 @@ def _lemma_pattern(tokens: list[dict[str, str]] | object) -> list[dict[str, str]
     return pattern
 
 
-def _exact_pattern(text: str, language: str, *, models: dict[str, object]) -> list[dict[str, str]]:
-    """Compile a default example with a full model; no blank-language fallback."""
-
-    if language == "he":
-        raise ValueError("Hebrew patterns must be compiled through the Hebrew worker")
-    return _lemma_pattern(_spacy_doc(text, language, models))
-
-
 def _pattern_for(
     text: str,
     language: str,
     *,
     pattern_mode: str,
     models: dict[str, object],
-    hebrew_worker_python: str,
-    hebrew_model: str,
+    settings: NlpRoutingSettings,
 ) -> list[dict[str, str]]:
+    if language == "he":
+        tokens: object = _hebrew_tokens(text, settings=settings)
+    else:
+        tokens = _spacy_doc(text, language, models, settings.language_models)
+
     if pattern_mode == "exact":
-        if language == "he":
-            tokens: object = _hebrew_tokens(
-                text,
-                worker_python=hebrew_worker_python,
-                hebrew_model=hebrew_model,
-            )
-        else:
-            tokens = _spacy_doc(text, language, models)
         return [
             {
                 "LOWER": (
@@ -145,37 +148,25 @@ def _pattern_for(
                 )
             }
             for token in tokens
-            if not (
-                bool(getattr(token, "is_space", False))
-                or bool(getattr(token, "is_punct", False))
-                or (isinstance(token, dict) and token.get("pos") == "PUNCT")
-            )
+            if not _is_punctuation(token)
         ]
     if pattern_mode != "lemma":
         raise ValueError(f"Unsupported pattern_mode: {pattern_mode}")
-    if language == "he":
-        return _lemma_pattern(
-            _hebrew_tokens(
-                text,
-                worker_python=hebrew_worker_python,
-                hebrew_model=hebrew_model,
-            )
-        )
-    return _exact_pattern(text, language, models=models)
+    return _lemma_pattern(tokens)
 
 
 def compile_datasets(
     source_dir: Path,
     output_file: Path,
     *,
-    rules_version: str,
-    hebrew_worker_python: str = _HEBREW_WORKER_DEFAULT,
-    hebrew_model: str = "he_ner_news_trf",
+    settings: NlpRoutingSettings | None = None,
 ) -> dict[str, Any]:
+    settings = settings or NlpRoutingSettings()
     rules: list[dict[str, Any]] = []
     source_hash = hashlib.sha256()
     models: dict[str, object] = {}
     used_languages: set[str] = set()
+
     for path in sorted(source_dir.rglob("*.yml")):
         source_hash.update(path.read_bytes())
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -187,19 +178,26 @@ def compile_datasets(
         pattern_mode_default = str(raw.get("pattern_mode", "lemma")).strip().lower()
         if not path_id or not destination:
             raise ValueError(f"Dataset requires path_id and destination: {path}")
-        language_default = str(raw.get("language") or _language_from_path(path, source_dir)).strip().lower()
+        language_default = str(
+            raw.get("language") or _language_from_path(path, source_dir)
+        ).strip().lower()
         examples = raw.get("examples", [])
         if not isinstance(examples, list) or not examples:
             raise ValueError(f"Dataset requires one or more examples: {path}")
+
         for number, example in enumerate(examples, start=1):
             if isinstance(example, str):
                 text, language, pattern = example, language_default, None
                 pattern_mode = pattern_mode_default
             elif isinstance(example, dict):
                 text = str(example.get("text", "")).strip()
-                language = str(example.get("language") or language_default).strip().lower()
+                language = str(
+                    example.get("language") or language_default
+                ).strip().lower()
                 pattern = example.get("pattern")
-                pattern_mode = str(example.get("pattern_mode") or pattern_mode_default).strip().lower()
+                pattern_mode = str(
+                    example.get("pattern_mode") or pattern_mode_default
+                ).strip().lower()
             else:
                 raise TypeError(f"Invalid example in {path}")
             if not text or not language:
@@ -210,12 +208,15 @@ def compile_datasets(
                     language,
                     pattern_mode=pattern_mode,
                     models=models,
-                    hebrew_worker_python=hebrew_worker_python,
-                    hebrew_model=hebrew_model,
+                    settings=settings,
                 )
             else:
                 pattern_mode = "manual"
-            if not isinstance(pattern, list) or not pattern or not all(isinstance(token, dict) for token in pattern):
+            if (
+                not isinstance(pattern, list)
+                or not pattern
+                or not all(isinstance(token, dict) for token in pattern)
+            ):
                 raise ValueError(f"Invalid SpaCy pattern in {path}")
             used_languages.add(language)
             rules.append(
@@ -229,7 +230,9 @@ def compile_datasets(
                     "pattern": pattern,
                     "evidence_profile": str(raw.get("evidence_profile", "none")),
                     "tool_group": str(raw.get("tool_group", "none")),
-                    "delegation_policy": str(raw.get("delegation_policy", "disallowed")),
+                    "delegation_policy": str(
+                        raw.get("delegation_policy", "disallowed")
+                    ),
                     "policy": (
                         dict(raw.get("policy"))
                         if isinstance(raw.get("policy"), dict)
@@ -237,6 +240,7 @@ def compile_datasets(
                     ),
                 }
             )
+
     rules.sort(
         key=lambda rule: (
             str(rule["language"]),
@@ -246,39 +250,49 @@ def compile_datasets(
         )
     )
     compiled = {
-        "rules_version": rules_version,
+        "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "linguistic_backends": {
             language: (
-                {"backend": "hebpipe+hebspacy", "model": "hebpipe-v4"}
+                {
+                    "backend": (
+                        f"{settings.hebrew_morphology_backend}+"
+                        f"{settings.hebrew_backend}"
+                    ),
+                    "model": settings.hebrew_morphology_model,
+                }
                 if language == "he"
-                else {"backend": "spacy", "model": SPACY_LANGUAGE_MODELS[language]}
+                else {
+                    "backend": "spacy",
+                    "model": settings.language_models[language],
+                }
             )
             for language in sorted(used_languages)
         },
         "rules": rules,
     }
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(yaml.safe_dump(compiled, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    output_file.write_text(
+        yaml.safe_dump(compiled, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
     return compiled
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Compile controlled NLP routing datasets into SpaCy Matcher rules.")
-    parser.add_argument("--source-dir", type=Path, required=True)
-    parser.add_argument("--output-file", type=Path, required=True)
-    parser.add_argument("--rules-version", default="v1")
-    parser.add_argument("--hebrew-worker-python", default=_HEBREW_WORKER_DEFAULT)
-    parser.add_argument("--hebrew-model", default="he_ner_news_trf")
-    args = parser.parse_args()
-    result = compile_datasets(
-        args.source_dir,
-        args.output_file,
-        rules_version=args.rules_version,
-        hebrew_worker_python=args.hebrew_worker_python,
-        hebrew_model=args.hebrew_model,
+    parser = argparse.ArgumentParser(
+        description="Compile controlled NLP routing datasets into SpaCy Matcher rules."
     )
-    print(f"compiled_rules={len(result['rules'])} output={args.output_file}")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--source-dir", type=Path, required=True)
+    args = parser.parse_args()
+
+    settings = load_nlp_routing_settings(args.config)
+    output_file = Path(settings.compiled_rules_file)
+    if not output_file.is_absolute():
+        output_file = args.config.parent / output_file
+    result = compile_datasets(args.source_dir, output_file, settings=settings)
+    print(f"compiled_rules={len(result['rules'])} output={output_file}")
     return 0
 
 
