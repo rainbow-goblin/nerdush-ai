@@ -172,8 +172,7 @@ Prepare the worker once:
 python3.11 -m venv /opt/nerdush/hebrew-nlp
 /opt/nerdush/hebrew-nlp/bin/pip install -U pip
 /opt/nerdush/hebrew-nlp/bin/pip install -r requirements-nlp-hebrew.txt
-python3 scripts/prepare_nlp_models.py \
-  --hebrew-worker-python /opt/nerdush/hebrew-nlp/bin/python
+python3 scripts/prepare_nlp_models.py --config config.yml
 ```
 
 The worker executable, model names and timeout all come from `config.yml`.
