@@ -651,7 +651,13 @@ class NlpRoutingSettings(BaseModel):
     supported_languages: set[str] = Field(
         default_factory=lambda: {"ru", "en", "he", "es", "pt"}
     )
-    language_models: dict[str, str] = Field(\n        default_factory=lambda: dict(SPACY_LANGUAGE_MODELS)\n    )\n    hebrew_backend: Literal["hebspacy"] = "hebspacy"\n    hebrew_morphology_backend: Literal["hebpipe"] = "hebpipe"\n    hebrew_morphology_model: str = "hebpipe-v4"\n    hebrew_worker_python: str = "/opt/nerdush/hebrew-nlp/bin/python"
+    language_models: dict[str, str] = Field(
+        default_factory=lambda: dict(SPACY_LANGUAGE_MODELS)
+    )
+    hebrew_backend: Literal["hebspacy"] = "hebspacy"
+    hebrew_morphology_backend: Literal["hebpipe"] = "hebpipe"
+    hebrew_morphology_model: str = "hebpipe-v4"
+    hebrew_worker_python: str = "/opt/nerdush/hebrew-nlp/bin/python"
     hebrew_model: str = "he_ner_news_trf"
     hebrew_worker_timeout_seconds: float = Field(default=90.0, gt=0.0, le=300.0)
     require_hebrew_backend: bool = True
@@ -666,7 +672,22 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError("agent.nlp_routing.compiled_rules_file cannot be empty")
         if not self.supported_languages:
             raise ValueError("agent.nlp_routing.supported_languages cannot be empty")
-        missing_models = sorted(\n            language\n            for language in self.supported_languages\n            if language != "he" and not self.language_models.get(language, "").strip()\n        )\n        if missing_models:\n            raise ValueError(\n                "agent.nlp_routing.language_models is required for: " + ", ".join(missing_models)\n            )\n        if not self.hebrew_worker_python.strip():\n            raise ValueError("agent.nlp_routing.hebrew_worker_python cannot be empty")\n        if not self.hebrew_model.strip():\n            raise ValueError("agent.nlp_routing.hebrew_model cannot be empty")\n        if not self.hebrew_morphology_model.strip():\n            raise ValueError("agent.nlp_routing.hebrew_morphology_model cannot be empty")\n        return self
+        missing_models = sorted(
+            language
+            for language in self.supported_languages
+            if language != "he" and not self.language_models.get(language, "").strip()
+        )
+        if missing_models:
+            raise ValueError(
+                "agent.nlp_routing.language_models is required for: " + ", ".join(missing_models)
+            )
+        if not self.hebrew_worker_python.strip():
+            raise ValueError("agent.nlp_routing.hebrew_worker_python cannot be empty")
+        if not self.hebrew_model.strip():
+            raise ValueError("agent.nlp_routing.hebrew_model cannot be empty")
+        if not self.hebrew_morphology_model.strip():
+            raise ValueError("agent.nlp_routing.hebrew_morphology_model cannot be empty")
+        return self
 
 
 class ToolCacheSettings(BaseModel):
