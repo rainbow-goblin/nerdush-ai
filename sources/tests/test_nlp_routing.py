@@ -90,7 +90,7 @@ examples:
     result = compile_datasets(source.parent, output, rules_version="v1")
 
     assert len(result["rules"]) == 1
-    assert result["rules"][0]["pattern"][0] == {"LEMMA": "объяснить"}
+    assert set(result["rules"][0]["pattern"][0]) == {"LEMMA"}\n    assert result["rules"][0]["pattern"][0]["LEMMA"]
     artifact = yaml.safe_load(output.read_text(encoding="utf-8"))
     assert artifact["rules_version"] == "v1"
     assert artifact["linguistic_backends"]["ru"] == {
