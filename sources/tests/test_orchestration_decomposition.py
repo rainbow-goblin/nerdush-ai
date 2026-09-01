@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -303,3 +303,38 @@ def test_failed_node_is_identified_without_error_content(caplog) -> None:
     }
     assert payload["nodes"]["failed_count"] == 1
     assert "No configured chat model" not in json.dumps(payload)
+
+
+def test_explicit_escalation_text_requires_a_compiled_nlp_policy(caplog) -> None:
+    router = SimpleNamespace(
+        detect_language=Mock(return_value=("ru", 1.0)),
+        route=AsyncMock(
+            return_value=RouteDecision(
+                path_id="fallback_conversation",
+                path_map_version="v1",
+                destination="conversation",
+                decision_status="fallback",
+                reason="no_pattern_matched",
+                language="ru",
+                language_confidence=1.0,
+            )
+        ),
+    )
+    service = _service(shadow_router=router)
+    service._invoke = AsyncMock(return_value=AIMessage(content="Обычный ответ."))
+
+    with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
+        answer = asyncio.run(
+            service.respond(
+                "thread-no-e3-policy",
+                "Сделай E3-анализ node3.",
+                request_id="r-no-e3-policy",
+            )
+        )
+
+    payload = _baseline_record(caplog)
+    assert answer == "Обычный ответ."
+    assert payload["routing"]["path_id"] == "fallback_conversation"
+    assert payload["models"]["attempt_count"] == 1
+    router.route.assert_awaited_once()
+    assert router.route.await_args.kwargs["language"] == "ru"
