@@ -202,6 +202,10 @@ def compile_datasets(
                 raise TypeError(f"Invalid example in {path}")
             if not text or not language:
                 raise ValueError(f"Example requires text and language: {path}")
+            if language != "he" and not settings.language_models.get(language, "").strip():
+                raise ValueError(
+                    f"No full SpaCy model is configured for dataset language: {language}"
+                )
             if pattern is None:
                 pattern = _pattern_for(
                     text,
