@@ -653,7 +653,7 @@ class NlpRoutingSettings(BaseModel):
     )
     language_models: dict[str, str] = Field(\n        default_factory=lambda: dict(SPACY_LANGUAGE_MODELS)\n    )\n    hebrew_backend: Literal["hebspacy"] = "hebspacy"\n    hebrew_morphology_backend: Literal["hebpipe"] = "hebpipe"\n    hebrew_morphology_model: str = "hebpipe-v4"\n    hebrew_worker_python: str = "/opt/nerdush/hebrew-nlp/bin/python"
     hebrew_model: str = "he_ner_news_trf"
-    hebrew_worker_timeout_seconds: float = Field(default=20.0, gt=0.0, le=120.0)
+    hebrew_worker_timeout_seconds: float = Field(default=90.0, gt=0.0, le=300.0)
     require_hebrew_backend: bool = True
     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     max_route_clauses: int = Field(default=3, ge=1, le=8)
