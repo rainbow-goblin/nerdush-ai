@@ -40,6 +40,8 @@ class RequestLocalState(TypedDict):
     prefetch_context: Annotated[str, UntrackedValue(str)]
     catalog_context: Annotated[str, UntrackedValue(str)]
     retrieval_context: Annotated[str, UntrackedValue(str)]
+    detected_language: Annotated[str, UntrackedValue(str)]
+    language_confidence: Annotated[float | None, UntrackedValue(lambda: None)]
     requested_delegation_level: Annotated[str, UntrackedValue(str)]
     delegation_evidence_required: Annotated[bool, UntrackedValue(bool)]
     route_decision: Annotated[dict, UntrackedValue(dict)]

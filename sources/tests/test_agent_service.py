@@ -378,6 +378,8 @@ def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> N
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
+        "requested_delegation_level": "E3",
+        "delegation_evidence_required": False,
         "answer": "",
     }
 
@@ -501,6 +503,8 @@ def test_explicit_live_e4_collects_runtime_baseline_before_consultation() -> Non
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
+        "requested_delegation_level": "E4",
+        "delegation_evidence_required": True,
         "answer": "",
     }
 
@@ -541,6 +545,8 @@ def test_explicit_live_e4_does_not_consult_when_baseline_is_incomplete() -> None
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
+        "requested_delegation_level": "E4",
+        "delegation_evidence_required": True,
         "answer": "",
     }
 

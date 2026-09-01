@@ -103,7 +103,10 @@ def _tools(
 
 
 def _service(decision: RouteDecision, tools: list) -> AgentService:
-    router = SimpleNamespace(route=AsyncMock(return_value=decision))
+    router = SimpleNamespace(
+        detect_language=lambda _text: ("ru", 1.0),
+        route=AsyncMock(return_value=decision),
+    )
     return AgentService(
         settings=AgentSettings(),
         models=_Models(),
@@ -122,9 +125,9 @@ def test_explicit_e2_collects_evidence_before_delegation_without_primary() -> No
             path_id="explicit_escalation",
             path_map_version="v1",
             destination="explicit_escalation",
-            hard_override="E2",
             decision_status="selected",
-            reason="explicit_delegation_level",
+            reason="compiled_pattern_match",
+            policy={"delegation_level": "E2", "requires_live_evidence": True},
         ),
         tools,
     )
@@ -158,9 +161,9 @@ def test_partial_baseline_failure_stops_delegation_and_primary_model() -> None:
             path_id="explicit_escalation",
             path_map_version="v1",
             destination="explicit_escalation",
-            hard_override="E3",
             decision_status="selected",
-            reason="explicit_delegation_level",
+            reason="compiled_pattern_match",
+            policy={"delegation_level": "E3", "requires_live_evidence": True},
         ),
         tools,
     )
@@ -250,14 +253,15 @@ def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:
     assert service._invoke.await_count == 1
 
 
-def test_current_checkmk_request_uses_target_gate_before_semantic_route() -> None:
+def test_selected_nlp_live_evidence_route_uses_target_resolution() -> None:
     service = _service(
         RouteDecision(
-            path_id="tools",
+            path_id="inspect_current_state",
             path_map_version="v1",
-            destination="tool_agent",
+            destination="infra_evidence",
             decision_status="selected",
-            reason="semantic_match",
+            reason="compiled_pattern_match",
+            policy={"requires_live_evidence": True},
         ),
         _tools(host_found=False),
     )

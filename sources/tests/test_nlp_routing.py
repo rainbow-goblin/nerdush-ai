@@ -40,6 +40,7 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path) -> None:
                 "evidence_profile": "live_monitoring",
                 "tool_group": "monitoring_read_only",
                 "delegation_policy": "evidence_required",
+                "policy": {"requires_live_evidence": True},
             },
         ],
     )
@@ -51,6 +52,7 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path) -> None:
     assert decision.destination == "infra_evidence"
     assert decision.language == "ru"
     assert decision.matched_record_ids == ("infra:ru:1",)
+    assert decision.policy == {"requires_live_evidence": True}
 
 
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:
@@ -85,3 +87,28 @@ examples:
     assert len(result["rules"]) == 1
     assert result["rules"][0]["pattern"][0] == {"LOWER": "объясни"}
     assert yaml.safe_load(output.read_text(encoding="utf-8"))["rules_version"] == "v1"
+
+
+def test_compiler_preserves_route_policy_metadata(tmp_path: Path) -> None:
+    source = tmp_path / "datasets" / "ru"
+    source.mkdir(parents=True)
+    (source / "e3.yml").write_text(
+        """
+path_id: delegated_e3_analysis
+destination: explicit_escalation
+priority: 100
+policy:
+  delegation_level: E3
+  requires_live_evidence: true
+examples:
+  - Проведи E3-анализ node3.
+""".strip(),
+        encoding="utf-8",
+    )
+
+    compiled = compile_datasets(source.parent, tmp_path / "routes.yml", rules_version="v1")
+
+    assert compiled["rules"][0]["policy"] == {
+        "delegation_level": "E3",
+        "requires_live_evidence": True,
+    }

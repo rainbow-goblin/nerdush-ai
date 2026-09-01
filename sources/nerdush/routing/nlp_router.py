@@ -28,6 +28,7 @@ class CompiledRule:
     evidence_profile: str
     tool_group: str
     delegation_policy: str
+    policy: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class RouteDecision:
     language: str = "xx"
     language_confidence: float | None = None
     route_plan: tuple[dict[str, object], ...] = ()
+    policy: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -69,6 +71,7 @@ class RouteDecision:
             "language": self.language,
             "language_confidence": self.language_confidence,
             "route_plan": list(self.route_plan),
+            "policy": dict(self.policy or {}),
         }
 
 
@@ -139,6 +142,11 @@ class NlpRouter:
                 evidence_profile=self._text(item.get("evidence_profile")) or "none",
                 tool_group=self._text(item.get("tool_group")) or "none",
                 delegation_policy=self._text(item.get("delegation_policy")) or "disallowed",
+                policy=(
+                    dict(item.get("policy"))
+                    if isinstance(item.get("policy"), dict)
+                    else {}
+                ),
             )
         self._rules = rules
         return rules
@@ -158,7 +166,7 @@ class NlpRouter:
         self._detector = detector
         return detector
 
-    def _detect_language(self, text: str) -> tuple[str, float | None]:
+    def detect_language(self, text: str) -> tuple[str, float | None]:
         # Script gates make short Hebrew and Cyrillic operational requests
         # deterministic even when a statistical detector has low confidence.
         if _HEBREW_RE.search(text):
@@ -226,7 +234,14 @@ class NlpRouter:
         for language in {rule.language for rule in self._load_rules().values()}:
             self._matcher_for(language)
 
-    async def route(self, user_text: str, _messages: list | None = None) -> RouteDecision:
+    async def route(
+        self,
+        user_text: str,
+        _messages: list | None = None,
+        *,
+        language: str | None = None,
+        language_confidence: float | None = None,
+    ) -> RouteDecision:
         if not self.settings.enabled:
             return RouteDecision(
                 path_id="fallback_conversation",
@@ -235,7 +250,11 @@ class NlpRouter:
             )
         try:
             rules = self._load_rules()
-            language, confidence = self._detect_language(user_text)
+            if language is None:
+                language, confidence = self.detect_language(user_text)
+            else:
+                language = language.lower()
+                confidence = language_confidence
             language_rules = [rule for rule in rules.values() if rule.language == language]
             if not language_rules:
                 return RouteDecision(
@@ -282,6 +301,7 @@ class NlpRouter:
                     "rule_id": rule.rule_id,
                     "span_start": start,
                     "span_end": end,
+                    "policy": dict(rule.policy),
                 }
                 for rule, start, end in selected
             )
@@ -298,6 +318,7 @@ class NlpRouter:
                 language=language,
                 language_confidence=confidence,
                 route_plan=plan,
+                policy=dict(primary.policy),
             )
         except Exception as exc:  # noqa: BLE001 - generic fallback must stay available
             logger.warning("NLP routing unavailable error_type=%s", type(exc).__name__)

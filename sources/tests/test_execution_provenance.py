@@ -12,6 +12,7 @@ from nerdush.agent.provenance import (
 )
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
+from nerdush.routing import RouteDecision
 
 
 class _Models:
@@ -155,11 +156,26 @@ def test_manifest_is_aggregated_and_contains_no_payload_or_request_identity() ->
 def test_provenance_answer_is_runtime_backed_and_preserves_previous_manifest() -> None:
     manifest = _manifest()
     sessions = _sessions(manifest)
+    nlp_router = SimpleNamespace(
+        detect_language=lambda _text: ("ru", 1.0),
+        route=AsyncMock(
+            return_value=RouteDecision(
+                path_id="previous_execution_provenance",
+                path_map_version="v1",
+                destination="execution_provenance",
+                decision_status="selected",
+                reason="compiled_pattern_match",
+                language="ru",
+                language_confidence=1.0,
+            )
+        ),
+    )
     service = AgentService(
         settings=AgentSettings(),
         models=_Models(),
         sessions=sessions,
         tools=[],
+        nlp_router=nlp_router,
     )
     service._invoke = AsyncMock()
 

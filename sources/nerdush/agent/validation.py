@@ -61,10 +61,14 @@ def validate_final_answer(
         return ValidationResult(False, "response_language_mismatch", repairable=True)
 
     route = route_decision or {}
-    path_id = str(route.get("path_id", ""))
+    destination = str(route.get("destination", ""))
+    policy = route.get("policy", {})
     route_selected = route.get("decision_status") == "selected"
     records = evidence_records or []
-    if route_selected and path_id in {"infra_evidence", "explicit_escalation"}:
+    if route_selected and (
+        destination in {"infra_evidence", "explicit_escalation", "delegation"}
+        or bool(policy.get("requires_live_evidence", False))
+    ):
         valid_records = [
             record
             for record in records
@@ -88,9 +92,9 @@ def validate_final_answer(
         if _MANDATORY_MONITORING_TOOLS - fresh_tools:
             return ValidationResult(False, "mandatory_evidence_stale")
 
-    if route_selected and path_id == "explicit_escalation":
+    if route_selected and destination in {"explicit_escalation", "delegation"}:
         metadata = final_metadata or {}
-        requested = str(route.get("hard_override", ""))
+        requested = str(policy.get("delegation_level", ""))
         delegation_error = str(metadata.get("delegation_error", ""))
         if not delegation_error and (
             metadata.get("delegated_final") is not True

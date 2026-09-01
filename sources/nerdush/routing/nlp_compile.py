@@ -66,6 +66,11 @@ def compile_datasets(source_dir: Path, output_file: Path, *, rules_version: str)
                     "evidence_profile": str(raw.get("evidence_profile", "none")),
                     "tool_group": str(raw.get("tool_group", "none")),
                     "delegation_policy": str(raw.get("delegation_policy", "disallowed")),
+                    "policy": (
+                        dict(raw.get("policy"))
+                        if isinstance(raw.get("policy"), dict)
+                        else {}
+                    ),
                 }
             )
     compiled = {

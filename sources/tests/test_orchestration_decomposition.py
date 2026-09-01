@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -71,6 +71,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     assert list(graph.nodes) == [
         "__start__",
         "load_context",
+        "detect_language",
         "route_request",
         "clarify_request",
         "resolve_target",
@@ -89,7 +90,8 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     ]
     assert {(edge.source, edge.target) for edge in graph.edges} == {
         ("__start__", "load_context"),
-        ("load_context", "route_request"),
+        ("load_context", "detect_language"),
+        ("detect_language", "route_request"),
         ("route_request", "plan_response"),
         ("route_request", "clarify_request"),
         ("route_request", "prefetch"),
@@ -134,6 +136,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     assert answer == "Короткий ответ."
     assert node_names == [
         "load_context",
+        "detect_language",
         "route_request",
         "plan_response",
         "prepare_prompt",
@@ -141,13 +144,14 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "validate_result",
         "persist",
     ]
-    assert payload["nodes"]["completed_count"] == 7
+    assert payload["nodes"]["completed_count"] == 8
     assert payload["nodes"]["failed_count"] == 0
     assert all(
         item["outcome"] == "success" for item in payload["nodes"]["outcomes"]
     )
     assert {
         "node.load_context",
+        "node.detect_language",
         "node.route_request",
         "node.plan_response",
         "node.prepare_prompt",
@@ -176,8 +180,8 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
-        "requested_delegation_level": "",
-        "delegation_evidence_required": False,
+        "requested_delegation_level": "E3",
+        "delegation_evidence_required": True,
         "route_decision": {},
         "route_plan": [],
         "resolved_target": {},
@@ -299,3 +303,38 @@ def test_failed_node_is_identified_without_error_content(caplog) -> None:
     }
     assert payload["nodes"]["failed_count"] == 1
     assert "No configured chat model" not in json.dumps(payload)
+
+
+def test_explicit_escalation_text_requires_a_compiled_nlp_policy(caplog) -> None:
+    router = SimpleNamespace(
+        detect_language=Mock(return_value=("ru", 1.0)),
+        route=AsyncMock(
+            return_value=RouteDecision(
+                path_id="fallback_conversation",
+                path_map_version="v1",
+                destination="conversation",
+                decision_status="fallback",
+                reason="no_pattern_matched",
+                language="ru",
+                language_confidence=1.0,
+            )
+        ),
+    )
+    service = _service(shadow_router=router)
+    service._invoke = AsyncMock(return_value=AIMessage(content="Обычный ответ."))
+
+    with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
+        answer = asyncio.run(
+            service.respond(
+                "thread-no-e3-policy",
+                "Сделай E3-анализ node3.",
+                request_id="r-no-e3-policy",
+            )
+        )
+
+    payload = _baseline_record(caplog)
+    assert answer == "Обычный ответ."
+    assert payload["routing"]["path_id"] == "fallback_conversation"
+    assert payload["models"]["attempt_count"] == 1
+    router.route.assert_awaited_once()
+    assert router.route.await_args.kwargs["language"] == "ru"
