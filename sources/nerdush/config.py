@@ -1318,6 +1318,23 @@ def _read_prompt_file(path_value: str, *, relative_to: Path, description: str) -
         raise RuntimeError(f"Invalid {description.lower()} in {path}: {exc}") from exc
 
 
+
+def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
+    """Load only the deterministic NLP routing section without LLM credentials."""
+
+    config_path = Path(path)
+    with config_path.open("r", encoding="utf-8") as stream:
+        data = yaml.safe_load(stream) or {}
+    if not isinstance(data, dict):
+        raise TypeError(f"Configuration must be a mapping: {config_path}")
+    agent = data.get("agent", {})
+    if not isinstance(agent, dict):
+        raise TypeError("agent configuration must be a mapping")
+    nlp_routing = agent.get("nlp_routing", {})
+    if not isinstance(nlp_routing, dict):
+        raise TypeError("agent.nlp_routing configuration must be a mapping")
+    return NlpRoutingSettings.model_validate(nlp_routing)
+
 def load_settings(path: str | Path | None = None) -> Settings:
     config_path = Path(
         path
