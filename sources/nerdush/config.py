@@ -651,6 +651,11 @@ class NlpRoutingSettings(BaseModel):
         default_factory=lambda: {"ru", "en", "he", "es", "pt"}
     )
     language_models: dict[str, str] = Field(default_factory=dict)
+    hebrew_backend: Literal["hebspacy"] = "hebspacy"
+    hebrew_worker_python: str = "/opt/nerdush/hebrew-nlp/bin/python"
+    hebrew_model: str = "he_ner_news_trf"
+    hebrew_worker_timeout_seconds: float = Field(default=20.0, gt=0.0, le=120.0)
+    require_hebrew_backend: bool = True
     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     max_route_clauses: int = Field(default=3, ge=1, le=8)
 
@@ -662,6 +667,10 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError("agent.nlp_routing.compiled_rules_file cannot be empty")
         if not self.supported_languages:
             raise ValueError("agent.nlp_routing.supported_languages cannot be empty")
+        if not self.hebrew_worker_python.strip():
+            raise ValueError("agent.nlp_routing.hebrew_worker_python cannot be empty")
+        if not self.hebrew_model.strip():
+            raise ValueError("agent.nlp_routing.hebrew_model cannot be empty")
         return self
 
 
