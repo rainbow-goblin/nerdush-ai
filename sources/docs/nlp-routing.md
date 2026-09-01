@@ -3,90 +3,89 @@
 The runtime path is strictly:
 
 ```text
-load_context → detect_language → compiled SpaCy Matcher → route destination
+load_context → detect_language → full linguistic analysis → SpaCy Matcher → route destination
 ```
 
-There are no phrase-specific hard policy gates before the matcher. The controlled
-dataset is therefore the sole authority for selecting provenance, live evidence,
-delegation and clarification routes. RedisSearch, embeddings, L3 and user-message
-history are not queried to choose a route.
+The controlled YAML dataset remains the only authority for choosing a route. RedisSearch,
+embeddings, L3 and user-message history do not choose the route.
 
-## Hebrew: SpaCy and HebSpaCy
+## Mandatory linguistic models
 
-Nerdush uses both frameworks:
+The primary runtime installs and loads full trained SpaCy pipelines:
 
-- the primary process runs current SpaCy and its `Matcher` for every language;
-- Hebrew text is tokenized by HebSpaCy's `he_ner_news_trf` transformer model
-  in an isolated compatible Python environment;
-- the resulting Hebrew token stream is passed back to the primary SpaCy Matcher.
+| Language | Model | Routing annotations |
+|---|---|---|
+| English | `en_core_web_sm` | lemma, POS, morphology, dependencies |
+| Russian | `ru_core_news_sm` | lemma, POS, morphology, dependencies |
+| Spanish | `es_core_news_sm` | lemma, POS, morphology, dependencies |
+| Portuguese | `pt_core_news_sm` | lemma, POS, morphology, dependencies |
 
-Isolation is required because the upstream HebSpaCy package pins `spacy==3.2.2`,
-while Nerdush's primary runtime uses SpaCy 3.8+.
+They are direct dependencies in `requirements.txt`. If a configured model is absent,
+NLP startup fails; it never silently falls back to `spacy.blank()`.
 
-Create the worker environment once:
+Hebrew uses two isolated, mandatory components in
+`/opt/nerdush/hebrew-nlp`:
+
+- **HebPipe 4.0.2.0** — morphological segmentation, POS, morphology, lemma and
+  dependency parsing;
+- **HebSpaCy `he_ner_news_trf`** — transformer NER.
+
+HebPipe's segmented tokens, lemmas, POS and morphology are returned to the main
+process and used to build the `Doc` consumed by the primary SpaCy `Matcher`.
+HebSpaCy entity output remains available for telemetry and later entity-aware rules.
+The isolation is required because HebSpaCy pins SpaCy 3.2.2, while the main runtime
+uses SpaCy 3.8.x.
+
+Create the Hebrew worker once, then download and verify model data before accepting
+Hebrew traffic:
 
 ```bash
 python3.11 -m venv /opt/nerdush/hebrew-nlp
 /opt/nerdush/hebrew-nlp/bin/pip install -U pip
 /opt/nerdush/hebrew-nlp/bin/pip install -r requirements-nlp-hebrew.txt
+python3 scripts/prepare_nlp_models.py \
+  --hebrew-worker-python /opt/nerdush/hebrew-nlp/bin/python
 ```
 
-The profile installs `hebspacy` and:
+The preparation command is the only path permitted to let HebPipe obtain its model
+data. Request handling never performs an interactive or background model download.
 
-```text
-https://github.com/8400TheHealthNetwork/HebSpacy/releases/download/he_ner_news_trf-3.2.1/he_ner_news_trf-3.2.1-py3-none-any.whl
-```
+## Dataset authoring
 
-The default `agent.nlp_routing.hebrew_worker_python` is
-`/opt/nerdush/hebrew-nlp/bin/python`; set it to the actual worker interpreter
-when deployment uses another location. With `require_hebrew_backend: true`, a
-Hebrew rule cannot match when the worker or model is unavailable.
-
-Install `requirements-nlp-language-detection.txt` in production to enable
-FastText-backed detection for Latin-script languages. Hebrew and Cyrillic retain
-deterministic script detection.
-
-
-## Operational logging
-
-Nerdush emits one content-free record per routing stage:
-
-- `NLP_LANGUAGE`: request ID, detected language, confidence and backend;
-- `NLP_MATCHER`: language, rule count, matched rule IDs and selected
-  destination;
-- `NLP_ROUTE`: selected path/destination, matched rule IDs, RoutePlan size and
-  policy keys;
-- `HEBSPACY_ANALYSIS`: model name, token/entity counts and latency;
-- `HEBSPACY_ANALYSIS_FAILED`: only the error type.
-
-The original request, Hebrew tokens, matched entity text and tool payloads are
-never written into these records.
-
-## Authoring a route dataset
-
-Create a YAML file under `sources/routing/nlp/datasets/<language>/`. The author
-owns the examples, patterns, priority and policy metadata. A route selects one of
-the current execution destinations:
-
-- `conversation` — direct E0 response;
-- `tools` — bounded read-only tool-agent;
-- `infra_evidence` — target resolution and current Check_MK evidence;
-- `explicit_escalation` — mandatory evidence followed by E2/E3/E4 delegation;
-- `execution_provenance` — report the previous execution manifest;
-- `clarification` — deterministic scope question.
-
-Use `policy` to pass reviewed route parameters. For example:
+Create a YAML file under `sources/routing/nlp/datasets/<language>/`. Unannotated
+examples default to `pattern_mode: lemma`, compiled with the full model for that
+language:
 
 ```yaml
-path_id: delegated_e3_analysis
-destination: explicit_escalation
-priority: 100
-policy:
-  delegation_level: E3
-  requires_live_evidence: true
+path_id: inspect_host
+destination: infra_evidence
+priority: 80
+pattern_mode: lemma
 examples:
-  - Проведи E3-анализ node3.
+  - Покажи состояние node3.
 ```
+
+This produces a mixed Matcher pattern such as:
+
+```yaml
+- LEMMA: показать
+- LEMMA: состояние
+- LOWER: node3
+```
+
+Punctuation is not made mandatory. Identifiers containing digits, dots, underscores,
+paths or options remain literal `LOWER` matches. This prevents hostnames, IPs,
+MACs, versions and command switches from being altered by a lemmatizer.
+
+Use `pattern_mode: exact` when literal wording is actually required. A manually
+authored `pattern` remains authoritative and is recorded as
+`pattern_mode: manual`. Each compiled rule retains both a unique `rule_id` for
+auditability and its shared `path_id` intent.
+
+The compiled artifact records the linguistic backend/model used for every language.
+Rules are written deterministically by language, priority descending, path ID and
+rule ID. Runtime selection independently uses priority, matched span length and rule
+ID, so file ordering cannot select a route.
 
 ## Compile
 
@@ -94,17 +93,23 @@ examples:
 python3 scripts/compile_nlp_routing.py \
   --source-dir routing/nlp/datasets \
   --output-file routing/nlp/compiled/routes.v1.yml \
-  --rules-version v1
+  --rules-version v1 \
+  --hebrew-worker-python /opt/nerdush/hebrew-nlp/bin/python
 ```
 
-The compiler emits exact `LOWER` token patterns for an unannotated example. A
-dataset may supply an explicit SpaCy Matcher `pattern` after linguistic review.
-Patterns using `LEMMA`, `POS` or `MORPH` require a configured model that
-actually provides those annotations.
+Compilation fails if a full language model or the Hebrew worker is unavailable. This
+prevents an artifact from containing misleading lemma patterns.
 
-Every start calls `NlpRouter.initialize()`, which validates the generated YAML
-and builds matchers in memory. A missing or empty compiled rule set is valid and
-sends requests to `fallback_conversation`; malformed compiled YAML fails startup.
+## Operational logging
 
-Unmatched text never alters datasets or rules. Its destination remains visible in
-content-free route telemetry, so the author can promote real phrases deliberately.
+Nerdush emits content-free records:
+
+- `NLP_LANGUAGE`: request ID, detected language, confidence and backend;
+- `NLP_MATCHER`: language, matched rule IDs and selected destination;
+- `NLP_ROUTE`: selected path/destination, matched rule IDs, RoutePlan size and
+  policy keys;
+- `HEBSPACY_ANALYSIS`: NER model, morphology backend/model, token/entity counts
+  and latency;
+- `HEBSPACY_ANALYSIS_FAILED`: error type only.
+
+Original requests, tokens, lemmas, entity text and tool payloads are never logged.
