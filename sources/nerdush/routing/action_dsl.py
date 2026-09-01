@@ -1,0 +1,773 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+logger = logging.getLogger(__name__)
+
+ACTION_SCHEMA = "nerdush-action/v2"
+CATALOG_SCHEMA = "nerdush-action-catalog/v2"
+SUPPORTED_STEP_TYPES = {
+    "branch",
+    "clarify",
+    "fail",
+    "foreach",
+    "llm",
+    "parallel",
+    "renderer",
+    "resolver",
+    "tool",
+    "transform",
+}
+SUPPORTED_TRANSFORMS = {"aggregate", "filter", "project", "sort"}
+SUPPORTED_RENDERERS = {
+    "host_status_v1",
+    "json_pretty",
+    "markdown_table_v1",
+    "monitoring_summary_table_v1",
+}
+_REFERENCE = re.compile(
+    r"^\$(?P<root>slots|context|steps|vars)(?P<path>(?:\.[A-Za-z_][\w-]*|\[\*\])*)$"
+)
+_PATH_PART = re.compile(r"\.([A-Za-z_][\w-]*)|(\[\*\])")
+
+
+class ActionDefinitionError(ValueError):
+    """An action definition is invalid or cannot be executed safely."""
+
+
+class ActionExecutionError(RuntimeError):
+    """A deterministic action failed without a user-facing clarification."""
+
+
+class ActionClarification(ActionExecutionError):
+    """A deterministic action needs additional user input."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActionExecutionResult:
+    status: str
+    answer: str
+    action_ids: tuple[str, ...]
+    trace: tuple[dict[str, Any], ...]
+    error: str = ""
+
+
+def _mapping(value: object, *, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ActionDefinitionError(f"{label} must be a mapping")
+    return dict(value)
+
+
+def _sequence(value: object, *, label: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ActionDefinitionError(f"{label} must be a list")
+    return list(value)
+
+
+def load_tool_catalog(path: Path) -> dict[str, dict[str, Any]]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    root = _mapping(raw, label=f"tool catalog {path}")
+    if str(root.get("schema", "")) != "nerdush-action-tool-catalog/v1":
+        raise ActionDefinitionError(f"tool catalog uses an invalid schema: {path}")
+    tools = _mapping(root.get("tools"), label=f"tool catalog tools {path}")
+    return {
+        str(name): _mapping(spec, label=f"tool catalog entry {name}")
+        for name, spec in tools.items()
+    }
+
+
+def _references(value: object) -> list[str]:
+    if isinstance(value, str) and value.startswith("$"):
+        return [value]
+    if isinstance(value, dict):
+        return [item for child in value.values() for item in _references(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _references(child)]
+    return []
+
+
+def _validate_reference(
+    reference: str,
+    *,
+    slots: set[str],
+    prior_steps: set[str],
+    variables: set[str],
+) -> None:
+    match = _REFERENCE.fullmatch(reference)
+    if match is None:
+        raise ActionDefinitionError(f"unsupported action reference: {reference}")
+    parts = [left for left, _ in _PATH_PART.findall(match.group("path")) if left]
+    if match.group("root") == "slots" and (not parts or parts[0] not in slots):
+        raise ActionDefinitionError(f"unknown slot reference: {reference}")
+    if match.group("root") == "steps" and (not parts or parts[0] not in prior_steps):
+        raise ActionDefinitionError(f"step reference is not available yet: {reference}")
+    if match.group("root") == "vars" and (not parts or parts[0] not in variables):
+        raise ActionDefinitionError(f"unknown foreach variable: {reference}")
+
+
+def _validate_tool_arguments(
+    step: dict[str, Any],
+    *,
+    tool_catalog: Mapping[str, dict[str, Any]],
+) -> None:
+    tool_name = str(step.get("tool", "")).strip()
+    if not tool_name or tool_name not in tool_catalog:
+        raise ActionDefinitionError(f"unknown action tool: {tool_name or '<missing>'}")
+    arguments = _mapping(step.get("arguments", {}), label=f"arguments for {tool_name}")
+    specification = tool_catalog[tool_name]
+    declared = _mapping(
+        specification.get("arguments", {}), label=f"catalog arguments for {tool_name}"
+    )
+    unexpected = sorted(set(arguments) - set(declared))
+    if unexpected:
+        raise ActionDefinitionError(
+            f"unsupported arguments for {tool_name}: {', '.join(unexpected)}"
+        )
+    missing = sorted(
+        name
+        for name, definition in declared.items()
+        if isinstance(definition, dict)
+        and definition.get("required") is True
+        and name not in arguments
+    )
+    if missing:
+        raise ActionDefinitionError(
+            f"missing required arguments for {tool_name}: {', '.join(missing)}"
+        )
+    for name, value in arguments.items():
+        definition = declared.get(name)
+        if not isinstance(definition, dict) or _references(value):
+            continue
+        allowed = definition.get("enum")
+        if isinstance(allowed, list) and value not in allowed:
+            choices = ", ".join(repr(item) for item in allowed)
+            raise ActionDefinitionError(
+                f"unsupported value for {tool_name}.{name}: {value!r}; "
+                f"expected one of {choices}"
+            )
+
+
+def _validate_steps(
+    steps: list[Any],
+    *,
+    slots: set[str],
+    tool_catalog: Mapping[str, dict[str, Any]],
+    prior_steps: set[str] | None = None,
+    variables: set[str] | None = None,
+) -> set[str]:
+    available = set(prior_steps or ())
+    scoped_variables = set(variables or ())
+    for position, raw_step in enumerate(steps, start=1):
+        step = _mapping(raw_step, label=f"step {position}")
+        step_id = str(step.get("id", "")).strip()
+        step_type = str(step.get("type", "")).strip()
+        if not step_id or step_id in available:
+            raise ActionDefinitionError(f"step id is missing or duplicated: {step_id}")
+        if step_type not in SUPPORTED_STEP_TYPES:
+            raise ActionDefinitionError(f"unsupported step type: {step_type}")
+        reference_source = dict(step)
+        for nested_key in ("steps", "then", "else"):
+            reference_source.pop(nested_key, None)
+        for reference in _references(reference_source):
+            _validate_reference(
+                reference,
+                slots=slots,
+                prior_steps=available,
+                variables=scoped_variables,
+            )
+        if step_type in {"tool", "llm"}:
+            _validate_tool_arguments(step, tool_catalog=tool_catalog)
+        elif step_type == "resolver":
+            if str(step.get("resolver", "")) != "canonical_asset":
+                raise ActionDefinitionError("only canonical_asset resolver is supported")
+        elif step_type == "transform":
+            if str(step.get("operation", "")) not in SUPPORTED_TRANSFORMS:
+                raise ActionDefinitionError("unsupported transform operation")
+        elif step_type == "renderer":
+            if str(step.get("renderer", "")) not in SUPPORTED_RENDERERS:
+                raise ActionDefinitionError("unsupported action renderer")
+        elif step_type in {"parallel", "branch"}:
+            nested_groups = (
+                [step.get("steps", [])]
+                if step_type == "parallel"
+                else [step.get("then", []), step.get("else", [])]
+            )
+            for nested in nested_groups:
+                _validate_steps(
+                    _sequence(nested, label=f"nested steps for {step_id}"),
+                    slots=slots,
+                    tool_catalog=tool_catalog,
+                    prior_steps=available,
+                    variables=scoped_variables,
+                )
+        elif step_type == "foreach":
+            variable = str(step.get("as", "item")).strip()
+            if not variable:
+                raise ActionDefinitionError("foreach variable cannot be empty")
+            maximum = int(step.get("max_items", 0))
+            if maximum < 1 or maximum > 500:
+                raise ActionDefinitionError("foreach max_items must be between 1 and 500")
+            _validate_steps(
+                _sequence(step.get("steps", []), label=f"foreach steps for {step_id}"),
+                slots=slots,
+                tool_catalog=tool_catalog,
+                prior_steps=available,
+                variables={*scoped_variables, variable},
+            )
+        available.add(step_id)
+    return available
+
+
+def _contains_step_type(steps: object, expected: str) -> bool:
+    for raw_step in _sequence(steps, label="action steps"):
+        step = _mapping(raw_step, label="action step")
+        if str(step.get("type", "")) == expected:
+            return True
+        if any(
+            key in step and _contains_step_type(step[key], expected)
+            for key in ("steps", "then", "else")
+        ):
+            return True
+    return False
+
+
+def validate_action_definition(
+    raw: object,
+    *,
+    expected_action_id: str,
+    tool_catalog: Mapping[str, dict[str, Any]],
+) -> dict[str, Any]:
+    action = _mapping(raw, label=f"action {expected_action_id}")
+    if str(action.get("schema", "")) != ACTION_SCHEMA:
+        raise ActionDefinitionError(f"action {expected_action_id} uses an invalid schema")
+    action_id = str(action.get("action_id", "")).strip()
+    if action_id != expected_action_id:
+        raise ActionDefinitionError(
+            f"action id {action_id!r} does not match filename {expected_action_id!r}"
+        )
+    slot_definitions = _mapping(action.get("slots", {}), label=f"slots for {action_id}")
+    for slot_name, raw_slot in slot_definitions.items():
+        slot = _mapping(raw_slot, label=f"slot {slot_name}")
+        if not str(slot.get("type", "")).strip():
+            raise ActionDefinitionError(f"slot type is required: {slot_name}")
+        maximum = int(slot.get("max_tokens", 3))
+        if maximum < 1 or maximum > 32:
+            raise ActionDefinitionError(f"slot max_tokens is invalid: {slot_name}")
+    steps = _sequence(action.get("steps"), label=f"steps for {action_id}")
+    if not steps:
+        raise ActionDefinitionError(f"action requires steps: {action_id}")
+    available = _validate_steps(
+        steps,
+        slots={str(name) for name in slot_definitions},
+        tool_catalog=tool_catalog,
+    )
+    result = _mapping(action.get("result"), label=f"result for {action_id}")
+    for reference in _references(result):
+        _validate_reference(
+            reference,
+            slots={str(name) for name in slot_definitions},
+            prior_steps=available,
+            variables=set(),
+        )
+    if _contains_step_type(steps, "llm") and result.get("allow_llm") is not True:
+        raise ActionDefinitionError(
+            f"action {action_id} contains an llm step but result.allow_llm is not true"
+        )
+    limits = _mapping(action.get("limits", {}), label=f"limits for {action_id}")
+    maximum_calls = int(limits.get("max_tool_calls", 16))
+    if maximum_calls < 0 or maximum_calls > 500:
+        raise ActionDefinitionError(f"action max_tool_calls is invalid: {action_id}")
+    timeout = float(limits.get("timeout_seconds", 60.0))
+    if timeout <= 0 or timeout > 3600:
+        raise ActionDefinitionError(f"action timeout_seconds is invalid: {action_id}")
+    return action
+
+
+def load_action_definitions(
+    actions_dir: Path,
+    *,
+    tool_catalog: Mapping[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    actions: dict[str, dict[str, Any]] = {}
+    for path in sorted(actions_dir.glob("*.yml")):
+        action_id = path.stem
+        actions[action_id] = validate_action_definition(
+            yaml.safe_load(path.read_text(encoding="utf-8")),
+            expected_action_id=action_id,
+            tool_catalog=tool_catalog,
+        )
+    return actions
+
+
+def _content_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    content = getattr(value, "content", value)
+    if isinstance(content, str):
+        return content
+    return json.dumps(content, ensure_ascii=False, default=str)
+
+
+def _decoded(value: object) -> object:
+    text = _content_text(value).strip()
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return text
+
+
+def _path_parts(path: str) -> list[str]:
+    parts: list[str] = []
+    for name, wildcard in _PATH_PART.findall(path):
+        parts.append("*" if wildcard else name)
+    return parts
+
+
+def _select(value: object, parts: list[str]) -> object:
+    if not parts:
+        return value
+    head, *tail = parts
+    if head == "*":
+        if not isinstance(value, list):
+            return []
+        return [_select(item, tail) for item in value]
+    if isinstance(value, dict):
+        return _select(value.get(head), tail)
+    return None
+
+
+def resolve_value(value: object, environment: Mapping[str, object]) -> object:
+    if isinstance(value, str) and value.startswith("$"):
+        match = _REFERENCE.fullmatch(value)
+        if match is None:
+            raise ActionExecutionError(f"invalid action reference: {value}")
+        return _select(
+            environment.get(match.group("root")),
+            _path_parts(match.group("path")),
+        )
+    if isinstance(value, dict):
+        return {key: resolve_value(item, environment) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_value(item, environment) for item in value]
+    return value
+
+
+def _condition(raw: object, environment: Mapping[str, object]) -> bool:
+    condition = _mapping(raw, label="condition")
+    left = resolve_value(condition.get("left"), environment)
+    right = resolve_value(condition.get("right"), environment)
+    operator = str(condition.get("operator", "truthy"))
+    if operator == "truthy":
+        return bool(left)
+    if operator == "falsy":
+        return not left
+    if operator == "equals":
+        return left == right
+    if operator == "not_equals":
+        return left != right
+    if operator == "contains":
+        return right in left if isinstance(left, (str, list, tuple, set)) else False
+    if operator == "greater_than":
+        return bool(left is not None and right is not None and left > right)
+    if operator == "less_than":
+        return bool(left is not None and right is not None and left < right)
+    raise ActionExecutionError(f"unsupported condition operator: {operator}")
+
+
+def _rows(value: object) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [dict(item) for item in value if isinstance(item, dict)]
+    if isinstance(value, dict):
+        for key in ("items", "records", "rows"):
+            if isinstance(value.get(key), list):
+                return [dict(item) for item in value[key] if isinstance(item, dict)]
+    return []
+
+
+def _transform(operation: str, value: object, arguments: dict[str, Any]) -> object:
+    rows = _rows(value)
+    if operation == "filter":
+        condition = _mapping(arguments.get("condition"), label="filter condition")
+        return [
+            row
+            for row in rows
+            if _condition(condition, {"slots": {}, "context": {}, "steps": {}, "vars": row})
+        ]
+    if operation == "project":
+        fields = [str(item) for item in arguments.get("fields", [])]
+        return [{field: row.get(field) for field in fields} for row in rows]
+    if operation == "sort":
+        field = str(arguments.get("field", ""))
+        reverse = str(arguments.get("direction", "ascending")) == "descending"
+        return sorted(rows, key=lambda row: (row.get(field) is None, row.get(field)), reverse=reverse)
+    if operation == "aggregate":
+        group_by = str(arguments.get("group_by", ""))
+        counts: dict[str, int] = {}
+        for row in rows:
+            key = str(row.get(group_by, "unknown"))
+            counts[key] = counts.get(key, 0) + 1
+        return {"count": len(rows), "groups": counts}
+    raise ActionExecutionError(f"unsupported transform operation: {operation}")
+
+
+def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
+    def cell(value: object) -> str:
+        return str(value if value is not None else "").replace("\n", " ")
+
+    matrix = [[cell(item) for item in headers], *[[cell(item) for item in row] for row in rows]]
+    widths = [max(len(row[index]) for row in matrix) for index in range(len(headers))]
+
+    def line(row: list[str]) -> str:
+        return "  ".join(
+            value.ljust(widths[index]) for index, value in enumerate(row)
+        ).rstrip()
+
+    output = [line(matrix[0]), line(["─" * width for width in widths])]
+    output.extend(line(row) for row in matrix[1:])
+    return "```text\n" + "\n".join(output) + "\n```"
+
+
+def _render(name: str, arguments: dict[str, Any]) -> str:
+    if name == "json_pretty":
+        return "```json\n" + json.dumps(
+            arguments.get("data"), ensure_ascii=False, indent=2, default=str
+        ) + "\n```"
+    if name == "monitoring_summary_table_v1":
+        data = arguments.get("data")
+        data = data if isinstance(data, dict) else {}
+        hosts = data.get("hosts") if isinstance(data.get("hosts"), dict) else {}
+        services = data.get("services") if isinstance(data.get("services"), dict) else {}
+        language = str(arguments.get("language", "en"))
+        labels = {
+            "en": ("Monitoring summary", "Scope", "Hosts", "Services", "Problems"),
+            "ru": ("Сводка мониторинга", "Область", "Хосты", "Сервисы", "Проблемы"),
+            "he": ("סיכום ניטור", "תחום", "מארחים", "שירותים", "תקלות"),
+            "pt": ("Resumo do monitoramento", "Escopo", "Hosts", "Serviços", "Problemas"),
+            "es": ("Resumen de monitorización", "Ámbito", "Hosts", "Servicios", "Problemas"),
+        }
+        title, scope, host_label, service_label, problems = labels.get(language, labels["en"])
+        rows = [
+            [host_label, hosts.get("up", 0), "—", hosts.get("down", 0), hosts.get("unreachable", 0), hosts.get("problem", 0)],
+            [service_label, services.get("ok", 0), services.get("warn", 0), services.get("crit", 0), services.get("unknown", 0), services.get("problem", 0)],
+        ]
+        return f"### {title}\n\n" + _markdown_table(
+            [scope, "OK/UP", "WARN", "CRIT/DOWN", "UNKNOWN", problems], rows
+        )
+    if name == "markdown_table_v1":
+        rows = _rows(arguments.get("rows"))
+        columns = _sequence(arguments.get("columns", []), label="renderer columns")
+        headers = [str(_mapping(column, label="column").get("header", "")) for column in columns]
+        fields = [str(_mapping(column, label="column").get("field", "")) for column in columns]
+        return _markdown_table(headers, [[row.get(field) for field in fields] for row in rows])
+    if name == "host_status_v1":
+        data = arguments.get("data")
+        if not isinstance(data, dict):
+            return str(data)
+        records = data.get("records") if isinstance(data.get("records"), list) else []
+        if not records or not isinstance(records[0], dict):
+            return "```json\n" + json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n```"
+        record = records[0]
+        host = record.get("canonical_host") or record.get("requested_target") or "host"
+        sections = record.get("sections") if isinstance(record.get("sections"), dict) else {}
+        blocks = [f"### {host}"]
+        for section, payload in sections.items():
+            blocks.append(
+                f"#### {section}\n\n```json\n"
+                + json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+                + "\n```"
+            )
+        return "\n\n".join(blocks)
+    raise ActionExecutionError(f"unsupported renderer: {name}")
+
+
+class ActionExecutor:
+    """Execute reviewed Action DSL without arbitrary code evaluation."""
+
+    def __init__(self, actions: Mapping[str, dict[str, Any]], tools: Mapping[str, object]):
+        self.actions = {str(name): dict(action) for name, action in actions.items()}
+        self.tools = dict(tools)
+
+    def validate_runtime_tools(self) -> None:
+        for action in self.actions.values():
+            self._validate_runtime_steps(action.get("steps", []))
+
+    def _validate_runtime_steps(self, steps: object) -> None:
+        for raw in _sequence(steps, label="runtime action steps"):
+            step = _mapping(raw, label="runtime action step")
+            step_type = str(step.get("type", ""))
+            if step_type in {"tool", "llm"}:
+                name = str(step.get("tool", ""))
+                tool = self.tools.get(name)
+                if tool is None:
+                    raise ActionDefinitionError(f"runtime action tool is unavailable: {name}")
+                schema = getattr(tool, "args_schema", None)
+                fields = getattr(schema, "model_fields", {}) if schema is not None else {}
+                unexpected = sorted(set(step.get("arguments", {})) - set(fields)) if fields else []
+                if unexpected:
+                    raise ActionDefinitionError(
+                        f"runtime tool arguments do not match {name}: {', '.join(unexpected)}"
+                    )
+                missing = sorted(
+                    field_name
+                    for field_name, field in fields.items()
+                    if field.is_required() and field_name not in step.get("arguments", {})
+                )
+                if missing:
+                    raise ActionDefinitionError(
+                        f"runtime tool arguments are missing for {name}: {', '.join(missing)}"
+                    )
+            elif step_type == "resolver" and "resolve_host_identity" not in self.tools:
+                raise ActionDefinitionError(
+                    "runtime action resolver is unavailable: resolve_host_identity"
+                )
+            for key in ("steps", "then", "else"):
+                if key in step:
+                    self._validate_runtime_steps(step[key])
+
+    async def execute(
+        self,
+        route_plan: list[dict[str, Any]],
+        *,
+        language: str,
+        context: Mapping[str, object] | None = None,
+    ) -> ActionExecutionResult:
+        action_ids = tuple(str(item.get("action_id") or item.get("path_id") or "") for item in route_plan)
+        actions = [self.actions.get(action_id) for action_id in action_ids]
+        if not action_ids or any(action is None for action in actions):
+            return ActionExecutionResult("failed", "", action_ids, (), "action_not_found")
+        if len(actions) > 1 and any(not bool(action.get("composable", False)) for action in actions if action):
+            return ActionExecutionResult(
+                "clarification",
+                "The matched actions cannot be executed together. Please split the request.",
+                action_ids,
+                (),
+                "actions_not_composable",
+            )
+        answers: list[str] = []
+        trace: list[dict[str, Any]] = []
+        try:
+            for plan_item, action in zip(route_plan, actions):
+                assert action is not None
+                slots = dict(plan_item.get("slots", {}))
+                missing = [
+                    name
+                    for name, spec in action.get("slots", {}).items()
+                    if isinstance(spec, dict)
+                    and spec.get("required", False)
+                    and not slots.get(name)
+                    and "default" not in spec
+                ]
+                if missing:
+                    raise ActionClarification("missing slots: " + ", ".join(missing))
+                for name, spec in action.get("slots", {}).items():
+                    if name not in slots and isinstance(spec, dict) and "default" in spec:
+                        slots[name] = spec["default"]
+                answer, action_trace = await self._execute_action(
+                    action,
+                    slots=slots,
+                    language=language,
+                    context=context or {},
+                )
+                answers.append(answer)
+                trace.extend(action_trace)
+        except ActionClarification as exc:
+            return ActionExecutionResult(
+                "clarification", str(exc), action_ids, tuple(trace), type(exc).__name__
+            )
+        except Exception as exc:
+            logger.exception(
+                "ACTION_EXECUTION_FAILED action_ids=%s error_type=%s",
+                list(action_ids),
+                type(exc).__name__,
+            )
+            return ActionExecutionResult(
+                "failed", "", action_ids, tuple(trace), type(exc).__name__
+            )
+        return ActionExecutionResult(
+            "completed", "\n\n".join(answer for answer in answers if answer), action_ids, tuple(trace)
+        )
+
+    async def _execute_action(
+        self,
+        action: dict[str, Any],
+        *,
+        slots: dict[str, Any],
+        language: str,
+        context: Mapping[str, object],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        limits = action.get("limits") if isinstance(action.get("limits"), dict) else {}
+        environment: dict[str, object] = {
+            "slots": slots,
+            "context": {**context, "language": language},
+            "steps": {},
+            "vars": {},
+        }
+        budget = {"tool_calls": 0, "max_tool_calls": int(limits.get("max_tool_calls", 16))}
+        timeout = float(limits.get("timeout_seconds", 60.0))
+        trace: list[dict[str, Any]] = []
+        await asyncio.wait_for(
+            self._execute_steps(
+                action["steps"],
+                environment=environment,
+                budget=budget,
+                trace=trace,
+                action_id=str(action["action_id"]),
+            ),
+            timeout=timeout,
+        )
+        answer = resolve_value(action["result"]["source"], environment)
+        if not isinstance(answer, str):
+            answer = json.dumps(answer, ensure_ascii=False, indent=2, default=str)
+        return answer, trace
+
+    async def _execute_steps(
+        self,
+        raw_steps: object,
+        *,
+        environment: dict[str, object],
+        budget: dict[str, int],
+        trace: list[dict[str, Any]],
+        action_id: str,
+    ) -> None:
+        steps_output = environment["steps"]
+        assert isinstance(steps_output, dict)
+        for raw_step in _sequence(raw_steps, label="action steps"):
+            step = _mapping(raw_step, label="action step")
+            step_id = str(step["id"])
+            step_type = str(step["type"])
+            started = time.perf_counter()
+            status = "completed"
+            try:
+                result = await self._execute_step(
+                    step,
+                    environment=environment,
+                    budget=budget,
+                    trace=trace,
+                    action_id=action_id,
+                )
+                steps_output[step_id] = result
+            except Exception:
+                status = "failed"
+                raise
+            finally:
+                event = {
+                    "action_id": action_id,
+                    "step_id": step_id,
+                    "step_type": step_type,
+                    "tool": str(step.get("tool", "")),
+                    "argument_keys": sorted(step.get("arguments", {})),
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                }
+                trace.append(event)
+                logger.info("ACTION_STEP %s", json.dumps(event, sort_keys=True))
+
+    async def _execute_step(
+        self,
+        step: dict[str, Any],
+        *,
+        environment: dict[str, object],
+        budget: dict[str, int],
+        trace: list[dict[str, Any]],
+        action_id: str,
+    ) -> object:
+        step_type = str(step["type"])
+        if step_type in {"tool", "llm"}:
+            return await self._invoke_tool(step, environment=environment, budget=budget)
+        if step_type == "resolver":
+            candidate = resolve_value(step.get("arguments", {}).get("candidate"), environment)
+            resolver_step = {
+                "tool": "resolve_host_identity",
+                "arguments": {"query": candidate, "from_text": False},
+            }
+            result = await self._invoke_tool(resolver_step, environment=environment, budget=budget)
+            if not isinstance(result, dict) or result.get("status") != "verified":
+                status = str(result.get("status", "")) if isinstance(result, dict) else ""
+                behavior = str(
+                    step.get("on_not_found", "fail")
+                    if status in {"not_found", "absent"}
+                    else step.get("on_ambiguous", "clarify")
+                )
+                if behavior == "clarify":
+                    raise ActionClarification("Target identity is missing or ambiguous.")
+                raise ActionExecutionError("canonical_asset_resolution_failed")
+            return result
+        if step_type == "transform":
+            source = resolve_value(step.get("input"), environment)
+            arguments = resolve_value(step.get("arguments", {}), environment)
+            return _transform(str(step.get("operation")), source, dict(arguments))
+        if step_type == "renderer":
+            arguments = resolve_value(step.get("arguments", {}), environment)
+            return {"output": _render(str(step.get("renderer")), dict(arguments))}
+        if step_type == "branch":
+            branch = step.get("then", []) if _condition(step.get("when"), environment) else step.get("else", [])
+            nested = {**environment, "steps": dict(environment["steps"])}
+            await self._execute_steps(
+                branch, environment=nested, budget=budget, trace=trace, action_id=action_id
+            )
+            return {"steps": nested["steps"]}
+        if step_type == "parallel":
+            async def run(raw: object) -> dict[str, object]:
+                nested = {**environment, "steps": dict(environment["steps"])}
+                await self._execute_steps(
+                    [raw], environment=nested, budget=budget, trace=trace, action_id=action_id
+                )
+                return dict(nested["steps"])
+
+            return {"steps": await asyncio.gather(*(run(item) for item in step.get("steps", [])))}
+        if step_type == "foreach":
+            items = resolve_value(step.get("input"), environment)
+            if not isinstance(items, list):
+                raise ActionExecutionError("foreach input is not a list")
+            maximum = int(step.get("max_items", 1))
+            if len(items) > maximum:
+                raise ActionExecutionError("foreach input exceeds max_items")
+            variable = str(step.get("as", "item"))
+            outputs = []
+            for item in items:
+                nested = {
+                    **environment,
+                    "steps": dict(environment["steps"]),
+                    "vars": {**dict(environment.get("vars", {})), variable: item},
+                }
+                await self._execute_steps(
+                    step.get("steps", []),
+                    environment=nested,
+                    budget=budget,
+                    trace=trace,
+                    action_id=action_id,
+                )
+                outputs.append(nested["steps"])
+            return {"items": outputs}
+        if step_type == "clarify":
+            raise ActionClarification(str(step.get("message", "Additional input is required.")))
+        if step_type == "fail":
+            raise ActionExecutionError(str(step.get("error", "action_failed")))
+        raise ActionExecutionError(f"unsupported action step: {step_type}")
+
+    async def _invoke_tool(
+        self,
+        step: Mapping[str, object],
+        *,
+        environment: Mapping[str, object],
+        budget: dict[str, int],
+    ) -> object:
+        budget["tool_calls"] += 1
+        if budget["tool_calls"] > budget["max_tool_calls"]:
+            raise ActionExecutionError("action tool call budget exceeded")
+        name = str(step.get("tool", ""))
+        tool = self.tools.get(name)
+        if tool is None:
+            raise ActionExecutionError(f"action tool is unavailable: {name}")
+        arguments = resolve_value(step.get("arguments", {}), environment)
+        return _decoded(await tool.ainvoke(dict(arguments)))

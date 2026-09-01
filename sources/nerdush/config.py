@@ -646,8 +646,14 @@ class NlpRoutingSettings(BaseModel):
     """Controlled multilingual NLP routing compiled from user-owned datasets."""
 
     enabled: bool = True
-    rules_version: str = "v1"
-    compiled_rules_file: str = "routing/nlp/compiled/routes.v1.yml"
+    rules_version: str = "v2"
+    compiled_rules_file: str = "routing/nlp/compiled/actions.v2.yml"
+    actions_dir: str = "routing/nlp/actions"
+    datasets_dir: str = "routing/nlp/datasets"
+    tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
+    compilation_report_file: str = "routing/nlp/compiled/compilation-report.v2.json"
+    compile_on_startup: bool = False
+    fail_on_compile_error: bool = True
     supported_languages: set[str] = Field(
         default_factory=lambda: {"ru", "en", "he", "es", "pt"}
     )
@@ -670,6 +676,14 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError("agent.nlp_routing.rules_version cannot be empty")
         if not self.compiled_rules_file.strip():
             raise ValueError("agent.nlp_routing.compiled_rules_file cannot be empty")
+        if not self.actions_dir.strip():
+            raise ValueError("agent.nlp_routing.actions_dir cannot be empty")
+        if not self.datasets_dir.strip():
+            raise ValueError("agent.nlp_routing.datasets_dir cannot be empty")
+        if not self.tool_catalog_file.strip():
+            raise ValueError("agent.nlp_routing.tool_catalog_file cannot be empty")
+        if not self.compilation_report_file.strip():
+            raise ValueError("agent.nlp_routing.compilation_report_file cannot be empty")
         if not self.supported_languages:
             raise ValueError("agent.nlp_routing.supported_languages cannot be empty")
         missing_models = sorted(

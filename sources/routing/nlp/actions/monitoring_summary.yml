@@ -1,0 +1,30 @@
+schema: nerdush-action/v2
+action_id: monitoring_summary
+description: Compact live Check_MK monitoring totals rendered as a table
+priority: 80
+composable: true
+slots: {}
+steps:
+  - id: collect
+    type: tool
+    tool: query_infrastructure
+    arguments:
+      operation: monitoring_overview
+      view: summary
+      limit: 500
+      offset: 0
+  - id: render
+    type: renderer
+    renderer: monitoring_summary_table_v1
+    arguments:
+      data: $steps.collect
+      language: $context.language
+result:
+  source: $steps.render.output
+  allow_llm: false
+limits:
+  max_tool_calls: 1
+  timeout_seconds: 30
+policy:
+  require_fresh_data: true
+  preserve_provenance: true

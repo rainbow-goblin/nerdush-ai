@@ -222,7 +222,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.8.11"
+    assert __version__ == "0.9.00"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
@@ -232,8 +232,11 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     settings = load_settings(_config_path())
 
     assert settings.agent.nlp_routing.enabled is True
-    assert settings.agent.nlp_routing.rules_version == "v1"
-    assert settings.agent.nlp_routing.compiled_rules_file == "routing/nlp/compiled/routes.v1.yml"
+    assert settings.agent.nlp_routing.rules_version == "v2"
+    assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
+    assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
+    assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
+    assert settings.agent.nlp_routing.compiled_rules_file == "routing/nlp/compiled/actions.v2.yml"
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
     assert settings.agent.nlp_routing.hebrew_backend == "hebspacy"
     assert settings.agent.nlp_routing.hebrew_model == "he_ner_news_trf"

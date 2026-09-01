@@ -1,0 +1,6 @@
+schema: nerdush-intent-dataset/v2
+action_id: host_group_report
+language: es
+phrases:
+  - Muestra los hosts con {selector}
+  - Encuentra el grupo de hosts con {selector}

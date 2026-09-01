@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from nerdush.agent.service import AgentService
+from nerdush.config import NlpRoutingSettings
+from nerdush.routing import ActionExecutor, NlpRouter
+from nerdush.routing.action_dsl import ActionDefinitionError
+from nerdush.routing.nlp_compile import compile_action_catalog
+from pydantic import BaseModel
+
+
+class _QueryArguments(BaseModel):
+    operation: str
+    view: str = "summary"
+
+
+class _QueryTool:
+    name = "query_infrastructure"
+    args_schema = _QueryArguments
+
+    async def ainvoke(self, arguments: dict) -> str:
+        assert arguments == {"operation": "monitoring_overview", "view": "summary"}
+        return json.dumps(
+            {
+                "hosts": {"up": 9, "down": 1, "unreachable": 0, "problem": 1},
+                "services": {"ok": 90, "warn": 2, "crit": 1, "unknown": 0, "problem": 3},
+            }
+        )
+
+
+def _monitoring_action() -> dict:
+    return {
+        "schema": "nerdush-action/v2",
+        "action_id": "monitoring_summary",
+        "priority": 80,
+        "composable": True,
+        "slots": {},
+        "steps": [
+            {
+                "id": "collect",
+                "type": "tool",
+                "tool": "query_infrastructure",
+                "arguments": {"operation": "monitoring_overview", "view": "summary"},
+            },
+            {
+                "id": "render",
+                "type": "renderer",
+                "renderer": "monitoring_summary_table_v1",
+                "arguments": {"data": "$steps.collect", "language": "$context.language"},
+            },
+        ],
+        "result": {"source": "$steps.render.output", "allow_llm": False},
+        "limits": {"max_tool_calls": 1, "timeout_seconds": 10},
+    }
+
+
+def test_action_executor_calls_declared_tool_and_renders_without_llm() -> None:
+    executor = ActionExecutor(
+        {"monitoring_summary": _monitoring_action()},
+        {"query_infrastructure": _QueryTool()},
+    )
+    executor.validate_runtime_tools()
+
+    result = asyncio.run(
+        executor.execute(
+            [{"action_id": "monitoring_summary", "slots": {}}],
+            language="ru",
+        )
+    )
+
+    assert result.status == "completed"
+    assert "Сводка мониторинга" in result.answer
+    assert "Хосты    9" in result.answer
+    assert "```text" in result.answer
+    assert [item["step_id"] for item in result.trace] == ["collect", "render"]
+    assert result.trace[0]["argument_keys"] == ["operation", "view"]
+
+
+class _Token:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.lemma_ = text.lower()
+        self.lower_ = text.lower()
+        self.is_space = False
+        self.is_punct = False
+        self.like_num = False
+        self.pos_ = "NOUN"
+        self.morph = ""
+        self.dep_ = "dep"
+
+
+def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Path, Path]:
+    actions = root / "actions"
+    datasets = root / "datasets"
+    actions.mkdir()
+    (root / "tool-catalog.yml").write_text(
+        yaml.safe_dump(
+            {
+                "schema": "nerdush-action-tool-catalog/v1",
+                "tools": {
+                    "query_infrastructure": {
+                        "arguments": {"operation": {"required": True}, "query": {}}
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (actions / "host_status.yml").write_text(
+        yaml.safe_dump(
+            {
+                "schema": "nerdush-action/v2",
+                "action_id": "host_status",
+                "priority": 90,
+                "composable": True,
+                "slots": {"host": {"type": "asset_ref", "required": True, "max_tokens": 2}},
+                "steps": [
+                    {
+                        "id": "query",
+                        "type": "tool",
+                        "tool": "query_infrastructure",
+                        "arguments": {"operation": "search", "query": "$slots.host"},
+                    },
+                    {
+                        "id": "render",
+                        "type": "renderer",
+                        "renderer": "json_pretty",
+                        "arguments": {"data": "$steps.query"},
+                    },
+                ],
+                "result": {"source": "$steps.render.output"},
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    for language in languages:
+        folder = datasets / language
+        folder.mkdir(parents=True)
+        (folder / "host_status.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "schema": "nerdush-intent-dataset/v2",
+                    "action_id": "host_status",
+                    "language": language,
+                    "phrases": ["Show status of {host}"],
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+    return actions, datasets, root / "tool-catalog.yml"
+
+
+def test_action_compiler_preserves_typed_slot_alignment(tmp_path: Path, monkeypatch) -> None:
+    actions, datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
+
+    def fake_doc(text: str, *_args, **_kwargs):
+        return [_Token(item) for item in text.split()]
+
+    monkeypatch.setattr("nerdush.routing.nlp_compile._spacy_doc", fake_doc)
+    settings = NlpRoutingSettings(supported_languages={"en"}, rules_version="v2")
+    output = tmp_path / "compiled" / "actions.yml"
+    report = tmp_path / "compiled" / "report.json"
+
+    compiled = compile_action_catalog(
+        datasets,
+        actions,
+        output,
+        tool_catalog_file=tools,
+        report_file=report,
+        settings=settings,
+    )
+
+    rule = compiled["rules"][0]
+    assert rule["destination"] == "deterministic_action"
+    assert rule["action_id"] == "host_status"
+    assert rule["slot_bindings"]["host"] == {
+        "pattern_index": 3,
+        "type": "asset_ref",
+        "required": True,
+        "max_tokens": 2,
+    }
+    assert rule["pattern"][3] == {"IS_PUNCT": False, "OP": "{1,2}"}
+    assert json.loads(report.read_text(encoding="utf-8"))["rules"] == 1
+
+
+def test_action_compiler_requires_same_action_file_for_every_language(
+    tmp_path: Path, monkeypatch
+) -> None:
+    actions, datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
+    monkeypatch.setattr(
+        "nerdush.routing.nlp_compile._spacy_doc",
+        lambda text, *_args, **_kwargs: [_Token(item) for item in text.split()],
+    )
+
+    with pytest.raises(ActionDefinitionError, match="missing language datasets: ru"):
+        compile_action_catalog(
+            datasets,
+            actions,
+            tmp_path / "actions.yml",
+            tool_catalog_file=tools,
+            settings=NlpRoutingSettings(
+                supported_languages={"en", "ru"}, rules_version="v2"
+            ),
+        )
+
+
+def test_action_definition_rejects_unknown_constant_tool_enum(tmp_path: Path) -> None:
+    actions, _datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
+    catalog = yaml.safe_load(tools.read_text(encoding="utf-8"))
+    catalog["tools"]["query_infrastructure"]["arguments"]["operation"]["enum"] = [
+        "search"
+    ]
+    tools.write_text(yaml.safe_dump(catalog), encoding="utf-8")
+    action_file = actions / "host_status.yml"
+    action = yaml.safe_load(action_file.read_text(encoding="utf-8"))
+    action["steps"][0]["arguments"]["operation"] = "unsupported"
+    action_file.write_text(yaml.safe_dump(action), encoding="utf-8")
+
+    with pytest.raises(ActionDefinitionError, match="unsupported value"):
+        compile_action_catalog(
+            tmp_path / "datasets",
+            actions,
+            tmp_path / "actions.yml",
+            tool_catalog_file=tools,
+            settings=NlpRoutingSettings(supported_languages={"en"}, rules_version="v2"),
+        )
+
+
+def test_router_extracts_slot_from_spacy_match_alignment(tmp_path: Path) -> None:
+    compiled = tmp_path / "actions.yml"
+    compiled.write_text(
+        yaml.safe_dump(
+            {
+                "schema": "nerdush-action-catalog/v2",
+                "rules_version": "v2",
+                "actions": [_monitoring_action() | {"action_id": "host_status"}],
+                "rules": [
+                    {
+                        "rule_id": "host_status:en:1",
+                        "path_id": "host_status",
+                        "action_id": "host_status",
+                        "destination": "deterministic_action",
+                        "language": "en",
+                        "priority": 90,
+                        "pattern": [
+                            {"LOWER": "show"},
+                            {"LOWER": "status"},
+                            {"LOWER": "of"},
+                            {"IS_PUNCT": False, "OP": "{1,2}"},
+                        ],
+                        "slot_bindings": {
+                            "host": {"pattern_index": 3, "type": "asset_ref"}
+                        },
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    router = NlpRouter(
+        NlpRoutingSettings(supported_languages={"en"}, rules_version="v2"),
+        compiled_rules_file=compiled,
+    )
+
+    decision = asyncio.run(
+        router.route("Show status of node3", language="en", language_confidence=1.0)
+    )
+
+    assert decision.destination == "deterministic_action"
+    assert decision.route_plan[0]["action_id"] == "host_status"
+    assert decision.route_plan[0]["slots"] == {"host": "node3"}
+
+
+def test_langgraph_routes_deterministic_action_to_executor_and_validation() -> None:
+    service = AgentService.__new__(AgentService)
+    service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=True))
+
+    assert service._route_after_decision(
+        {
+            "route_decision": {
+                "decision_status": "selected",
+                "path_id": "host_status",
+                "destination": "deterministic_action",
+            }
+        }
+    ) == "action"
+    assert service._route_after_action_execution(
+        {"action_execution": {"status": "completed"}}
+    ) == "validate"
+    assert service._route_after_action_execution(
+        {"action_execution": {"status": "failed"}}
+    ) == "failure"

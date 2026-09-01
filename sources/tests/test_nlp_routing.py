@@ -45,7 +45,7 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
             },
         ],
     )
-    router = NlpRouter(NlpRoutingSettings(), compiled_rules_file=compiled)
+    router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
 
     with caplog.at_level(logging.INFO, logger="nerdush.routing.nlp_router"):
         decision = asyncio.run(router.route("Покажи статус node3."))
@@ -63,7 +63,7 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:
     compiled = tmp_path / "routes.yml"
     _write_rules(compiled, [])
-    router = NlpRouter(NlpRoutingSettings(), compiled_rules_file=compiled)
+    router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
 
     decision = asyncio.run(router.route("What is the latest design option?"))
 
@@ -87,7 +87,9 @@ examples:
     )
     output = tmp_path / "compiled" / "routes.v1.yml"
 
-    result = compile_datasets(source.parent, output, settings=NlpRoutingSettings())
+    result = compile_datasets(
+        source.parent, output, settings=NlpRoutingSettings(rules_version="v1")
+    )
 
     assert len(result["rules"]) == 1
     assert set(result["rules"][0]["pattern"][0]) == {"LEMMA"}
@@ -117,7 +119,11 @@ examples:
         encoding="utf-8",
     )
 
-    compiled = compile_datasets(source.parent, tmp_path / "routes.yml", settings=NlpRoutingSettings())
+    compiled = compile_datasets(
+        source.parent,
+        tmp_path / "routes.yml",
+        settings=NlpRoutingSettings(rules_version="v1"),
+    )
 
     assert compiled["rules"][0]["policy"] == {
         "delegation_level": "E3",
@@ -140,7 +146,7 @@ def test_hebrew_rules_consume_tokens_from_hebspacy_worker(tmp_path: Path) -> Non
             }
         ],
     )
-    router = NlpRouter(NlpRoutingSettings(), compiled_rules_file=compiled)
+    router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
     nlp = router._nlp_for("he")
     from spacy.tokens import Doc
 

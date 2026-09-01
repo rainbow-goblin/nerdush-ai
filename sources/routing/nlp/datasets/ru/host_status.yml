@@ -1,0 +1,6 @@
+schema: nerdush-intent-dataset/v2
+action_id: host_status
+language: ru
+phrases:
+  - Покажи состояние {host}
+  - Проверь текущее состояние {host}

@@ -1,0 +1,6 @@
+schema: nerdush-intent-dataset/v2
+action_id: monitoring_summary
+language: pt
+phrases:
+  - Mostre um resumo do monitoramento
+  - Exiba o estado atual do monitoramento

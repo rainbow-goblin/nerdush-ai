@@ -1,0 +1,41 @@
+schema: nerdush-action-tool-catalog/v1
+tools:
+  query_infrastructure:
+    arguments:
+      operation:
+        required: true
+        enum: [list, search, fields, compare, changes, monitoring_overview]
+      targets: {required: false}
+      query: {required: false}
+      fields: {required: false}
+      view:
+        required: false
+        enum: [summary, details]
+      include_dependencies: {required: false}
+      limit: {required: false}
+      offset: {required: false}
+  inspect_infrastructure:
+    arguments:
+      targets: {required: false}
+      sections: {required: false}
+      time_range_minutes: {required: false}
+      depth: {required: false}
+      selector: {required: false}
+      detail:
+        required: false
+        enum: [summary, details]
+      force_refresh: {required: false}
+  search_operational_knowledge:
+    arguments:
+      query: {required: true}
+      target: {required: false}
+      service: {required: false}
+      limit: {required: false}
+  consult_model:
+    arguments:
+      level:
+        required: true
+        enum: [E2, E3, E4]
+      task: {required: true}
+      evidence: {required: false}
+      evidence_ids: {required: false}
