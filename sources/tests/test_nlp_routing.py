@@ -93,7 +93,12 @@ examples:
 
     assert len(result["rules"]) == 1
     assert result["rules"][0]["pattern"][0] == {"LEMMA": "объяснить"}
-    artifact = yaml.safe_load(output.read_text(encoding="utf-8"))\n    assert artifact["rules_version"] == "v1"\n    assert artifact["linguistic_backends"]["ru"] == {\n        "backend": "spacy",\n        "model": "ru_core_news_sm",\n    }
+    artifact = yaml.safe_load(output.read_text(encoding="utf-8"))
+    assert artifact["rules_version"] == "v1"
+    assert artifact["linguistic_backends"]["ru"] == {
+        "backend": "spacy",
+        "model": "ru_core_news_sm",
+    }
 
 
 def test_compiler_preserves_route_policy_metadata(tmp_path: Path) -> None:
