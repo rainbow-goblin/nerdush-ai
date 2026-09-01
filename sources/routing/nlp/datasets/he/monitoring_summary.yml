@@ -1,0 +1,6 @@
+schema: nerdush-intent-dataset/v2
+action_id: monitoring_summary
+language: he
+phrases:
+  - הצג סיכום קצר של הניטור
+  - הצג את מצב הניטור הנוכחי

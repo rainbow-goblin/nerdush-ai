@@ -1,0 +1,35 @@
+schema: nerdush-action/v2
+action_id: host_group_report
+description: Find a controlled group of assets and return a compact report
+priority: 85
+composable: true
+slots:
+  selector:
+    type: asset_selector
+    required: true
+    max_tokens: 8
+steps:
+  - id: select_hosts
+    type: tool
+    tool: query_infrastructure
+    arguments:
+      operation: search
+      query: $slots.selector
+      view: summary
+      include_dependencies: false
+      limit: 500
+      offset: 0
+  - id: render
+    type: renderer
+    renderer: json_pretty
+    arguments:
+      data: $steps.select_hosts
+result:
+  source: $steps.render.output
+  allow_llm: false
+limits:
+  max_tool_calls: 1
+  timeout_seconds: 45
+policy:
+  complete_coverage_preferred: true
+  preserve_provenance: true

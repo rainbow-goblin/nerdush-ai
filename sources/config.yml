@@ -488,6 +488,31 @@ agent:
   max_tool_iterations: 12
   max_model_calls: 13
   max_model_output_tokens: 2400
+  nlp_routing:
+    enabled: true
+    rules_version: v2
+    compiled_rules_file: routing/nlp/compiled/actions.v2.yml
+    actions_dir: routing/nlp/actions
+    datasets_dir: routing/nlp/datasets
+    tool_catalog_file: routing/nlp/tool-catalog.v1.yml
+    compilation_report_file: routing/nlp/compiled/compilation-report.v2.json
+    compile_on_startup: false
+    fail_on_compile_error: true
+    supported_languages: [en, ru, he, pt, es]
+    language_models:
+      en: en_core_web_sm
+      ru: ru_core_news_sm
+      es: es_core_news_sm
+      pt: pt_core_news_sm
+    hebrew_backend: hebspacy
+    hebrew_morphology_backend: hebpipe
+    hebrew_morphology_model: hebpipe-v4
+    hebrew_worker_python: /opt/nerdush/hebrew-nlp/bin/python
+    hebrew_model: he_ner_news_trf
+    hebrew_worker_timeout_seconds: 90
+    require_hebrew_backend: true
+    language_confidence_threshold: 0.70
+    max_route_clauses: 3
   persistence:
     enabled: true
     worker_interval_seconds: 1.0

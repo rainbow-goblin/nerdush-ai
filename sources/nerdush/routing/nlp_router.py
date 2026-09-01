@@ -31,6 +31,8 @@ class CompiledRule:
     tool_group: str
     delegation_policy: str
     policy: dict[str, Any]
+    action_id: str = ""
+    slot_bindings: dict[str, dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +93,7 @@ class NlpRouter:
             Path(__file__).resolve().parents[2] / settings.compiled_rules_file
         )
         self._rules: dict[str, CompiledRule] | None = None
+        self._actions: dict[str, dict[str, Any]] | None = None
         self._matchers: dict[str, object] = {}
         self._nlp_by_language: dict[str, object] = {}
         self._detector = None
@@ -114,6 +117,14 @@ class NlpRouter:
             raise TypeError("Compiled NLP routing rules must be a mapping")
         if self._text(raw.get("rules_version")) != self.settings.rules_version:
             raise RuntimeError("Compiled NLP rules version does not match config")
+        actions: dict[str, dict[str, Any]] = {}
+        for raw_action in raw.get("actions", []):
+            if not isinstance(raw_action, dict):
+                raise TypeError("Compiled NLP action must be a mapping")
+            action_id = self._text(raw_action.get("action_id"))
+            if not action_id or action_id in actions:
+                raise RuntimeError("Compiled NLP action id is missing or duplicated")
+            actions[action_id] = dict(raw_action)
         rules: dict[str, CompiledRule] = {}
         for item in raw.get("rules", []):
             if not isinstance(item, dict):
@@ -149,9 +160,31 @@ class NlpRouter:
                     if isinstance(item.get("policy"), dict)
                     else {}
                 ),
+                action_id=self._text(item.get("action_id") or ""),
+                slot_bindings=(
+                    {
+                        str(name): dict(binding)
+                        for name, binding in item.get("slot_bindings", {}).items()
+                        if isinstance(binding, dict)
+                    }
+                    if isinstance(item.get("slot_bindings"), dict)
+                    else {}
+                ),
             )
+            if rules[rule_id].action_id and rules[rule_id].action_id not in actions:
+                raise RuntimeError(f"Compiled NLP rule references an unknown action: {rule_id}")
+        self._actions = actions
         self._rules = rules
         return rules
+
+    def action_definitions(self) -> dict[str, dict[str, Any]]:
+        """Return an isolated copy of the compiled, reviewed action catalogue."""
+
+        self._load_rules()
+        return {
+            action_id: dict(action)
+            for action_id, action in (self._actions or {}).items()
+        }
 
     def _language_detector(self):
         if self._detector is not None:
@@ -325,6 +358,38 @@ class NlpRouter:
 
         if not self.settings.enabled:
             return
+        if self.settings.compile_on_startup:
+            from nerdush.routing.nlp_compile import compile_action_catalog
+
+            root = Path(__file__).resolve().parents[2]
+
+            def configured(value: str) -> Path:
+                path = Path(value)
+                return path if path.is_absolute() else root / path
+
+            try:
+                compile_action_catalog(
+                    configured(self.settings.datasets_dir),
+                    configured(self.settings.actions_dir),
+                    configured(self.settings.compiled_rules_file),
+                    tool_catalog_file=configured(self.settings.tool_catalog_file),
+                    report_file=configured(self.settings.compilation_report_file),
+                    settings=self.settings,
+                )
+                self._rules = None
+                self._actions = None
+                self._matchers.clear()
+                logger.info(
+                    "NLP_ACTION_CATALOG_COMPILED rules_version=%s",
+                    self.settings.rules_version,
+                )
+            except Exception as exc:
+                logger.exception(
+                    "NLP_ACTION_CATALOG_COMPILATION_FAILED error_type=%s",
+                    type(exc).__name__,
+                )
+                if self.settings.fail_on_compile_error:
+                    raise
         for language in sorted(self.settings.supported_languages):
             self._nlp_for(language)
             self._matcher_for(language)
@@ -371,19 +436,25 @@ class NlpRouter:
                 )
             nlp = self._nlp_for(language)
             doc = await self._document_for(language, user_text, nlp)
-            matches = self._matcher_for(language)(doc)
-            candidates: list[tuple[CompiledRule, int, int]] = []
-            for match_id, start, end in matches:
+            matcher = self._matcher_for(language)
+            try:
+                matches = matcher(doc, with_alignments=True)
+            except TypeError:  # pragma: no cover - compatibility with old SpaCy
+                matches = matcher(doc)
+            candidates: list[tuple[CompiledRule, int, int, list[int]]] = []
+            for match in matches:
+                match_id, start, end = match[:3]
+                alignments = list(match[3]) if len(match) > 3 else []
                 rule_id = nlp.vocab.strings[match_id]
                 rule = rules.get(rule_id)
                 if rule is not None:
-                    candidates.append((rule, start, end))
+                    candidates.append((rule, start, end, alignments))
             candidates.sort(key=lambda item: (-item[0].priority, -(item[2] - item[1]), item[0].rule_id))
 
-            selected: list[tuple[CompiledRule, int, int]] = []
+            selected: list[tuple[CompiledRule, int, int, list[int]]] = []
             occupied: list[tuple[int, int]] = []
             for candidate in candidates:
-                _, start, end = candidate
+                _, start, end, _ = candidate
                 if any(start < taken_end and end > taken_start for taken_start, taken_end in occupied):
                     continue
                 selected.append(candidate)
@@ -398,7 +469,26 @@ class NlpRouter:
                     language=language,
                     language_confidence=confidence,
                 )
-            primary, _, _ = selected[0]
+            primary, _, _, _ = selected[0]
+
+            def extracted_slots(
+                rule: CompiledRule,
+                start: int,
+                end: int,
+                alignments: list[int],
+            ) -> dict[str, str]:
+                slots: dict[str, str] = {}
+                for name, binding in (rule.slot_bindings or {}).items():
+                    pattern_index = int(binding.get("pattern_index", -1))
+                    positions = [
+                        start + offset
+                        for offset, aligned in enumerate(alignments)
+                        if aligned == pattern_index and start + offset < end
+                    ]
+                    if positions:
+                        slots[name] = doc[min(positions) : max(positions) + 1].text.strip()
+                return slots
+
             plan = tuple(
                 {
                     "path_id": rule.path_id,
@@ -407,14 +497,16 @@ class NlpRouter:
                     "span_start": start,
                     "span_end": end,
                     "policy": dict(rule.policy),
+                    "action_id": rule.action_id,
+                    "slots": extracted_slots(rule, start, end, alignments),
                 }
-                for rule, start, end in selected
+                for rule, start, end, alignments in selected
             )
             decision = RouteDecision(
                 path_id=primary.path_id,
                 path_map_version=self.settings.rules_version,
                 destination=primary.destination,
-                matched_record_ids=tuple(rule.rule_id for rule, _, _ in selected),
+                matched_record_ids=tuple(rule.rule_id for rule, _, _, _ in selected),
                 evidence_profile=primary.evidence_profile,
                 tool_group=primary.tool_group,
                 delegation_policy=primary.delegation_policy,

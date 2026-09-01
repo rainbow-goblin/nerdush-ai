@@ -50,7 +50,7 @@ from nerdush.observability import (
     record_route_decision,
     record_validation_result,
 )
-from nerdush.routing import NlpRouter, RouteDecision
+from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
 from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
@@ -284,6 +284,7 @@ class AgentService:
         self.segment_manager = segment_manager
         self.persistence_outbox = persistence_outbox
         self.nlp_router = nlp_router or shadow_router
+        self.action_executor: ActionExecutor | None = None
         self.checkpointer = checkpointer
         self._active_tool_observations: dict[str, str] = {}
         self.request_timings = request_timings or RequestTimingRegistry()
@@ -310,6 +311,10 @@ class AgentService:
         builder.add_node(
             "clarify_request",
             self._observed_node("clarify_request", self._clarify_request_node),
+        )
+        builder.add_node(
+            "execute_action",
+            self._observed_node("execute_action", self._execute_action_node),
         )
         builder.add_node(
             "resolve_target", self._observed_node("resolve_target", self._resolve_target_node)
@@ -363,8 +368,14 @@ class AgentService:
                 "delegation": "resolve_target",
                 "provenance": "report_provenance",
                 "clarification": "clarify_request",
+                "action": "execute_action",
                 "legacy": "prefetch",
             },
+        )
+        builder.add_conditional_edges(
+            "execute_action",
+            self._route_after_action_execution,
+            {"validate": "validate_result", "failure": "fail_closed"},
         )
         builder.add_conditional_edges(
             "resolve_target",
@@ -503,6 +514,10 @@ class AgentService:
             await self.checkpointer.asetup()
         if self.nlp_router is not None:
             await self.nlp_router.initialize()
+            self.action_executor = ActionExecutor(
+                self.nlp_router.action_definitions(), self._tools_by_name
+            )
+            self.action_executor.validate_runtime_tools()
 
     @asynccontextmanager
     async def _thread_execution_lock(self, thread_id: str):
@@ -648,8 +663,85 @@ class AgentService:
             "fallback_conversation": "conversation",
             "fallback_investigation": "tools",
             "fallback_clarification": "clarification",
+            "deterministic_action": "action",
         }
         return routes.get(destination) or routes.get(path_id, "conversation")
+
+    async def _execute_action_node(self, state: AgentState) -> dict:
+        """Execute the reviewed multilingual Action DSL without model inference."""
+
+        if self.action_executor is None:
+            return {
+                "action_execution": {
+                    "status": "failed",
+                    "error": "executor_unavailable",
+                }
+            }
+        with tool_call_origin("action-dsl"):
+            result = await self.action_executor.execute(
+                list(state.get("route_plan", [])),
+                language=str(state.get("detected_language", "xx")),
+                context={
+                    "request_id": state["request_id"],
+                    "thread_id": state["thread_id"],
+                },
+            )
+        execution = {
+            "status": result.status,
+            "action_ids": list(result.action_ids),
+            "trace": list(result.trace),
+            "error": result.error,
+        }
+        logger.info(
+            "ACTION_EXECUTION %s",
+            json.dumps(
+                {
+                    "request_id": state["request_id"],
+                    "status": result.status,
+                    "action_ids": list(result.action_ids),
+                    "step_count": len(result.trace),
+                    "error": result.error,
+                },
+                sort_keys=True,
+            ),
+        )
+        if result.status == "failed":
+            return {"action_execution": execution}
+        answer = result.answer
+        if result.status == "clarification" and not answer:
+            answer = "Please provide the missing or ambiguous action parameters."
+        record_final_response(
+            model="runtime-action",
+            connection="",
+            response_chars=len(answer),
+            delegated_final=False,
+            delegation_level="",
+            delegation_profile="",
+            delegation_error=result.error,
+            delegation_enforced=False,
+            delegation_evidence_required=False,
+        )
+        return {
+            **self._runtime_answer_update(
+                state,
+                answer,
+                metadata={
+                    "deterministic_action": True,
+                    "action_ids": list(result.action_ids),
+                    "action_status": result.status,
+                },
+            ),
+            "action_execution": execution,
+        }
+
+    @staticmethod
+    def _route_after_action_execution(state: AgentState) -> str:
+        return (
+            "validate"
+            if state.get("action_execution", {}).get("status")
+            in {"completed", "clarification"}
+            else "failure"
+        )
 
     async def _clarify_request_node(self, state: AgentState) -> dict:
         """Return a deterministic request for the missing routing scope."""
@@ -1264,6 +1356,7 @@ class AgentService:
             "delegation_evidence_required": False,
             "route_decision": {},
             "route_plan": [],
+            "action_execution": {},
             "resolved_target": {},
             "evidence_bundle": {},
             "validation": {},
@@ -2214,6 +2307,7 @@ class AgentService:
             "context": persisted_context,
             "route_decision": {},
             "route_plan": [],
+            "action_execution": {},
             "detected_language": "",
             "language_confidence": None,
             "resolved_target": {},

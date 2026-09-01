@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage
+
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
@@ -74,6 +75,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         "detect_language",
         "route_request",
         "clarify_request",
+        "execute_action",
         "resolve_target",
         "collect_evidence",
         "delegate",
@@ -94,6 +96,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("detect_language", "route_request"),
         ("route_request", "plan_response"),
         ("route_request", "clarify_request"),
+        ("route_request", "execute_action"),
         ("route_request", "prefetch"),
         ("route_request", "resolve_target"),
         ("route_request", "report_provenance"),
@@ -110,6 +113,8 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("delegate", "validate_result"),
         ("report_provenance", "validate_result"),
         ("clarify_request", "validate_result"),
+        ("execute_action", "validate_result"),
+        ("execute_action", "fail_closed"),
         ("validate_result", "persist"),
         ("validate_result", "repair_final"),
         ("validate_result", "fail_closed"),
