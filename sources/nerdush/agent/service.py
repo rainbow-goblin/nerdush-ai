@@ -69,8 +69,6 @@ from .delegation import (
     contains_hidden_reasoning,
     delegation_baseline_arguments,
     delegation_failure_answer,
-    delegation_requires_live_evidence,
-    explicit_delegation_level,
     extract_host_candidate,
     operational_failure_answer,
 )
@@ -89,7 +87,6 @@ from .progress import (
 )
 from .provenance import (
     build_execution_manifest,
-    is_execution_provenance_query,
     render_execution_manifest,
 )
 from .resilience import (
@@ -304,6 +301,10 @@ class AgentService:
             "load_context", self._observed_node("load_context", self._load_context)
         )
         builder.add_node(
+            "detect_language",
+            self._observed_node("detect_language", self._detect_language_node),
+        )
+        builder.add_node(
             "route_request", self._observed_node("route_request", self._route_request_node)
         )
         builder.add_node(
@@ -350,7 +351,8 @@ class AgentService:
         )
         builder.add_node("persist", self._observed_node("persist", self._persist))
         builder.add_edge(START, "load_context")
-        builder.add_edge("load_context", "route_request")
+        builder.add_edge("load_context", "detect_language")
+        builder.add_edge("detect_language", "route_request")
         builder.add_conditional_edges(
             "route_request",
             self._route_after_decision,
@@ -531,77 +533,62 @@ class AgentService:
                 else:
                     self._lock_users[thread_id] = remaining
 
+    async def _detect_language_node(self, state: AgentState) -> dict:
+        """Detect the input language before evaluating compiled NLP rules."""
+
+        if self.nlp_router is None:
+            return {"detected_language": "xx", "language_confidence": None}
+        try:
+            language, confidence = self.nlp_router.detect_language(state["user_text"])
+        except Exception as exc:  # noqa: BLE001 - fallback remains deterministic
+            logger.warning(
+                "NLP language detection unavailable error_type=%s",
+                type(exc).__name__,
+            )
+            language, confidence = "xx", None
+        return {
+            "detected_language": language,
+            "language_confidence": confidence,
+        }
+
     async def _route_request_node(self, state: AgentState) -> dict:
-        """Apply non-bypassable gates, then the compiled NLP route catalog."""
+        """Route solely through the compiled NLP catalog after language detection."""
 
-        if is_execution_provenance_query(state["user_text"]):
-            observation = RouteDecision(
-                path_id="execution_provenance",
-                path_map_version="runtime-v1",
-                destination="execution_provenance",
-                evidence_profile="previous_turn_manifest",
-                hard_override="execution_provenance",
-                decision_status="selected",
-                reason="execution_provenance_query",
-            ).as_dict()
-            record_route_decision(observation)
-            return {"route_decision": observation}
-
-        explicit_level = str(state.get("requested_delegation_level", ""))
-        if explicit_level:
-            observation = RouteDecision(
-                path_id="explicit_escalation",
-                path_map_version=getattr(
-                    getattr(self.settings, "nlp_routing", None), "rules_version", ""
-                ),
-                destination="explicit_escalation",
-                evidence_profile="mandatory_live_monitoring",
-                tool_group="monitoring_read_only",
-                delegation_policy="mandatory_after_evidence",
-                hard_override=explicit_level,
-                decision_status="selected",
-                reason="explicit_delegation_level",
-            ).as_dict()
-            record_route_decision(observation)
-            return {"route_decision": observation}
-
-        candidate = extract_host_candidate(state["user_text"])
-        if candidate and delegation_requires_live_evidence(state["user_text"]):
-            observation = RouteDecision(
-                path_id="infra_evidence",
-                path_map_version=getattr(
-                    getattr(self.settings, "nlp_routing", None), "rules_version", ""
-                ),
-                destination="infra_evidence",
-                evidence_profile="live_monitoring",
-                tool_group="monitoring_read_only",
-                delegation_policy="evidence_required",
-                hard_override="live_monitoring_request",
-                decision_status="selected",
-                reason="explicit_current_monitoring_request",
-            ).as_dict()
-            record_route_decision(observation)
-            return {"route_decision": observation}
-
+        language = str(state.get("detected_language", "")).strip().lower() or None
+        confidence = state.get("language_confidence")
         if self.nlp_router is None:
             decision = RouteDecision(
                 path_map_version=getattr(
                     getattr(self.settings, "nlp_routing", None), "rules_version", ""
                 ),
                 reason="nlp_router_not_configured",
+                language=language or "xx",
+                language_confidence=confidence,
             )
         else:
             decision = await self.nlp_router.route(
-                state["user_text"], list(state.get("messages", []))
+                state["user_text"],
+                list(state.get("messages", [])),
+                language=language,
+                language_confidence=confidence,
             )
         observation = decision.as_dict()
+        policy = dict(observation.get("policy", {}))
+        requested_level = str(policy.get("delegation_level", "")).upper()
         record_route_decision(observation)
         logger.info(
             "ROUTE_DECISION request_id=%s decision=%s",
             state["request_id"],
             json.dumps(observation, sort_keys=True),
         )
-        return {"route_decision": observation, "route_plan": observation["route_plan"]}
+        return {
+            "route_decision": observation,
+            "route_plan": observation["route_plan"],
+            "requested_delegation_level": requested_level,
+            "delegation_evidence_required": bool(
+                policy.get("requires_live_evidence", False)
+            ),
+        }
 
     def _routing_is_active(self) -> bool:
         settings = getattr(self.settings, "nlp_routing", None)
@@ -611,11 +598,6 @@ class AgentService:
         decision = state.get("route_decision", {})
         path_id = str(decision.get("path_id", ""))
         destination = str(decision.get("destination", ""))
-        if (
-            decision.get("decision_status") == "selected"
-            and path_id == "execution_provenance"
-        ):
-            return "provenance"
         if not self._routing_is_active():
             return "legacy"
         if (
@@ -631,6 +613,8 @@ class AgentService:
             "explicit_escalation": "delegation",
             "delegation": "delegation",
             "clarification": "clarification",
+            "execution_provenance": "provenance",
+            "provenance": "provenance",
             "fallback_conversation": "conversation",
             "fallback_investigation": "tools",
             "fallback_clarification": "clarification",
@@ -702,8 +686,11 @@ class AgentService:
         bundle = state.get("evidence_bundle", {})
         if not bundle.get("ok"):
             return "failure"
-        if str(state.get("route_decision", {}).get("path_id", "")) == (
-            "explicit_escalation"
+        decision = state.get("route_decision", {})
+        policy = decision.get("policy", {})
+        if (
+            str(decision.get("destination", "")) in {"explicit_escalation", "delegation"}
+            or str(policy.get("delegation_level", ""))
         ):
             return "delegate"
         return "tool_agent"
@@ -1230,12 +1217,10 @@ class AgentService:
             # Remove legacy dynamic SystemMessages and raw ToolMessages from
             # existing checkpoints while preserving the canonical dialogue.
             "context": context.as_dict(),
-            "requested_delegation_level": (
-                explicit_delegation_level(state["user_text"]) or ""
-            ),
-            "delegation_evidence_required": delegation_requires_live_evidence(
-                state["user_text"]
-            ),
+            "detected_language": "",
+            "language_confidence": None,
+            "requested_delegation_level": "",
+            "delegation_evidence_required": False,
             "route_decision": {},
             "route_plan": [],
             "resolved_target": {},
@@ -1665,25 +1650,8 @@ class AgentService:
         """Resolve request policy and model order without invoking a model or tool."""
 
         candidates = self.models.resolve_chat_candidates([], append_defaults=True)
-        requested_level = str(
-            state.get("requested_delegation_level")
-            or explicit_delegation_level(state["user_text"])
-            or ""
-        )
-        explicit_host = extract_host_candidate(state["user_text"])
-        evidence_required = bool(
-            requested_level
-            and (
-                state.get(
-                    "delegation_evidence_required",
-                    delegation_requires_live_evidence(state["user_text"]),
-                )
-                or (
-                    requested_level in {"E2", "E3", "E4"}
-                    and explicit_host is not None
-                )
-            )
-        )
+        requested_level = str(state.get("requested_delegation_level", ""))
+        evidence_required = bool(state.get("delegation_evidence_required", False))
         delegation_settings = getattr(self.settings, "delegation", None)
         request_max_output_tokens = (
             getattr(
@@ -2204,6 +2172,9 @@ class AgentService:
         return {
             "context": persisted_context,
             "route_decision": {},
+            "route_plan": [],
+            "detected_language": "",
+            "language_confidence": None,
             "resolved_target": {},
             "evidence_bundle": {},
             "response_plan": {},
