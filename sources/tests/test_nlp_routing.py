@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import yaml
-
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing import NlpRouter
 from nerdush.routing.nlp_compile import compile_datasets
