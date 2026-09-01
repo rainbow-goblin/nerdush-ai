@@ -201,29 +201,25 @@ class NlpRouter:
             return existing
         import spacy
 
-        model_name = self.settings.language_models.get(language, "")
-        try:
-            # HebSpaCy is installed in its own compatible interpreter.  The
-            # main process only owns a Hebrew Matcher vocabulary; actual Hebrew
-            # tokenization is obtained from the HebSpaCy worker below.
-            nlp = (
-                spacy.blank("he")
-                if language == "he" and self.settings.hebrew_backend == "hebspacy"
-                else (spacy.load(model_name) if model_name else spacy.blank(language))
-            )
-        except Exception as exc:  # noqa: BLE001 - exact patterns still work
-            logger.warning(
-                "NLP model unavailable language=%s model=%s error_type=%s; using tokenizer",
-                language,
-                model_name,
-                type(exc).__name__,
-            )
-            nlp = spacy.blank(language if language != "xx" else "en")
+        if language == "he":
+            # Hebrew morphology is provided by the isolated HebPipe worker.
+            # This vocabulary belongs to the primary SpaCy Matcher.
+            nlp = spacy.blank("he")
+        else:
+            model_name = self.settings.language_models.get(language, "")
+            if not model_name:
+                raise RuntimeError(f"full_nlp_model_not_configured:{language}")
+            try:
+                nlp = spacy.load(model_name)
+            except Exception as exc:  # noqa: BLE001 - never downgrade to blank NLP
+                raise RuntimeError(
+                    f"full_nlp_model_unavailable:{language}:{model_name}"
+                ) from exc
         self._nlp_by_language[language] = nlp
         return nlp
 
-    async def _hebspacy_doc(self, text: str, nlp):
-        """Tokenize Hebrew with the isolated HebSpaCy transformer pipeline."""
+    async def _hebspacy_doc(self, text: str, nlp, *, prepare: bool = False):
+        """Create a Hebrew SpaCy Doc with HebPipe linguistic annotations."""
 
         started = time.perf_counter()
         worker = Path(self.settings.hebrew_worker_python)
@@ -236,7 +232,11 @@ class NlpRouter:
             stderr=asyncio.subprocess.DEVNULL,
         )
         payload = json.dumps(
-            {"text": text, "model": self.settings.hebrew_model},
+            {
+                "text": text,
+                "model": self.settings.hebrew_model,
+                "prepare": prepare,
+            },
             ensure_ascii=False,
         ).encode("utf-8")
         try:
@@ -252,7 +252,14 @@ class NlpRouter:
             raise RuntimeError("hebspacy_worker_failed")
         result = json.loads(stdout.decode("utf-8"))
         tokens = result.get("tokens") if isinstance(result, dict) else None
-        if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
+        if not isinstance(tokens, list) or not all(
+            isinstance(token, dict)
+            and all(
+                isinstance(token.get(field), str) and token[field].strip()
+                for field in ("text", "lemma", "pos")
+            )
+            for token in tokens
+        ):
             raise RuntimeError("hebspacy_worker_invalid_response")
         if text.strip() and not tokens:
             raise RuntimeError("hebspacy_worker_empty_tokens")
@@ -262,7 +269,9 @@ class NlpRouter:
             "HEBSPACY_ANALYSIS %s",
             json.dumps(
                 {
-                    "model": self.settings.hebrew_model,
+                    "ner_model": self.settings.hebrew_model,
+                    "morphology_backend": self.settings.hebrew_morphology_backend,
+                    "morphology_model": self.settings.hebrew_morphology_model,
                     "token_count": len(tokens),
                     "entity_count": len(result.get("entities", []))
                     if isinstance(result, dict)
@@ -272,7 +281,13 @@ class NlpRouter:
                 sort_keys=True,
             ),
         )
-        return Doc(nlp.vocab, words=tokens)
+        return Doc(
+            nlp.vocab,
+            words=[token["text"] for token in tokens],
+            lemmas=[token["lemma"] for token in tokens],
+            pos=[token["pos"] for token in tokens],
+            morphs=[token.get("morph", "") for token in tokens],
+        )
 
     async def _document_for(self, language: str, text: str, nlp):
         if language != "he" or self.settings.hebrew_backend != "hebspacy":
@@ -311,12 +326,7 @@ class NlpRouter:
 
         if not self.settings.enabled:
             return
-        languages = {rule.language for rule in self._load_rules().values()}
-        for language in languages:
-            self._matcher_for(language)
-        if "he" in languages and self.settings.hebrew_backend == "hebspacy":
-            await self._hebspacy_doc("", self._nlp_for("he"))
-
+        for language in sorted(self.settings.supported_languages):\n            self._nlp_for(language)\n            self._matcher_for(language)\n        if self.settings.hebrew_backend == "hebspacy":\n            await self._hebspacy_doc("בדיקה", self._nlp_for("he"))\n\n    async def prepare_linguistic_backends(self) -> None:\n        """Install/verify Hebrew model data; never called by request routing."""\n\n        for language in sorted(self.settings.supported_languages):\n            self._nlp_for(language)\n        if self.settings.hebrew_backend == "hebspacy":\n            await self._hebspacy_doc("בדיקה", self._nlp_for("he"), prepare=True)\n
     async def route(
         self,
         user_text: str,
