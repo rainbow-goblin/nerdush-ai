@@ -179,6 +179,8 @@ def test_explicit_escalation_levels_preserve_delegated_final(level: str) -> None
         "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
+        "requested_delegation_level": level,
+        "delegation_evidence_required": True,
         "answer": "",
     }
 
