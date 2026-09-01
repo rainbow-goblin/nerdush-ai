@@ -22,9 +22,9 @@ def _language_from_path(path: Path, root: Path) -> str:
 
 
 def _is_literal(token: object) -> bool:
-    text = str(getattr(token, "text", ""))
+    text = str(token["text"]) if isinstance(token, dict) else str(token.text)
     return bool(
-        getattr(token, "like_num", False)
+        (bool(getattr(token, "like_num", False)) if not isinstance(token, dict) else text.isdigit())
         or _LITERAL_TOKEN.fullmatch(text)
         or text.startswith(("/", "--"))
         or "." in text
@@ -94,7 +94,11 @@ def _hebrew_tokens(
 def _lemma_pattern(tokens: list[dict[str, str]] | object) -> list[dict[str, str]]:
     pattern: list[dict[str, str]] = []
     for token in tokens:
-        if bool(getattr(token, "is_space", False)) or bool(getattr(token, "is_punct", False)):
+        if (
+            bool(getattr(token, "is_space", False))
+            or bool(getattr(token, "is_punct", False))
+            or (isinstance(token, dict) and token.get("pos") == "PUNCT")
+        ):
             continue
         text = str(token["text"]) if isinstance(token, dict) else str(token.text)
         lemma = str(token["lemma"]) if isinstance(token, dict) else str(token.lemma_)
@@ -124,16 +128,28 @@ def _pattern_for(
     hebrew_model: str,
 ) -> list[dict[str, str]]:
     if pattern_mode == "exact":
-        import spacy
-
-        try:
-            tokenizer = spacy.load(SPACY_LANGUAGE_MODELS[language]).tokenizer
-        except Exception as exc:  # noqa: BLE001 - exact mode still requires the model
-            raise RuntimeError(f"Full SpaCy model is unavailable for {language}") from exc
+        if language == "he":
+            tokens: object = _hebrew_tokens(
+                text,
+                worker_python=hebrew_worker_python,
+                hebrew_model=hebrew_model,
+            )
+        else:
+            tokens = _spacy_doc(text, language, models)
         return [
-            {"LOWER": token.lower_}
-            for token in tokenizer(text)
-            if not token.is_space and not token.is_punct
+            {
+                "LOWER": (
+                    str(token["text"]).lower()
+                    if isinstance(token, dict)
+                    else token.lower_
+                )
+            }
+            for token in tokens
+            if not (
+                bool(getattr(token, "is_space", False))
+                or bool(getattr(token, "is_punct", False))
+                or (isinstance(token, dict) and token.get("pos") == "PUNCT")
+            )
         ]
     if pattern_mode != "lemma":
         raise ValueError(f"Unsupported pattern_mode: {pattern_mode}")
