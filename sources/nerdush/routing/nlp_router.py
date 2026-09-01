@@ -388,7 +388,7 @@ class NlpRouter:
                 }
                 for rule, start, end in selected
             )
-            return RouteDecision(
+            decision = RouteDecision(
                 path_id=primary.path_id,
                 path_map_version=self.settings.rules_version,
                 destination=primary.destination,
@@ -403,6 +403,21 @@ class NlpRouter:
                 route_plan=plan,
                 policy=dict(primary.policy),
             )
+            logger.info(
+                "NLP_MATCHER %s",
+                json.dumps(
+                    {
+                        "language": language,
+                        "rule_count": len(language_rules),
+                        "matched_rule_ids": list(decision.matched_record_ids),
+                        "path_id": decision.path_id,
+                        "destination": decision.destination,
+                        "route_plan_size": len(decision.route_plan),
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return decision
         except Exception as exc:  # noqa: BLE001 - generic fallback must stay available
             logger.warning("NLP routing unavailable error_type=%s", type(exc).__name__)
             return RouteDecision(
