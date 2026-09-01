@@ -52,6 +52,8 @@ deterministic script detection.
 Nerdush emits one content-free record per routing stage:
 
 - `NLP_LANGUAGE`: request ID, detected language, confidence and backend;
+- `NLP_MATCHER`: language, rule count, matched rule IDs and selected
+  destination;
 - `NLP_ROUTE`: selected path/destination, matched rule IDs, RoutePlan size and
   policy keys;
 - `HEBSPACY_ANALYSIS`: model name, token/entity counts and latency;
