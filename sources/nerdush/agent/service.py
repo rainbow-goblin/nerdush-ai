@@ -2112,7 +2112,7 @@ class AgentService:
     async def _persist(self, state: AgentState) -> dict:
         started = time.perf_counter()
         context = ConversationContext.from_dict(state["context"])
-        if str(state.get("route_decision", {}).get("path_id", "")) != (
+        if str(state.get("route_decision", {}).get("destination", "")) != (
             "execution_provenance"
         ):
             context.last_execution_manifest = build_execution_manifest(
