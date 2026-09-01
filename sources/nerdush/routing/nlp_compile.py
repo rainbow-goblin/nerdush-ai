@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from nerdush.routing.language_models import SPACY_LANGUAGE_MODELS
+from nerdush.linguistic_models import SPACY_LANGUAGE_MODELS
 
 _HEBREW_WORKER_DEFAULT = "/opt/nerdush/hebrew-nlp/bin/python"
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
