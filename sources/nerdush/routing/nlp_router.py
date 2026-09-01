@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -224,6 +225,7 @@ class NlpRouter:
     async def _hebspacy_doc(self, text: str, nlp):
         """Tokenize Hebrew with the isolated HebSpaCy transformer pipeline."""
 
+        started = time.perf_counter()
         worker = Path(self.settings.hebrew_worker_python)
         script = Path(__file__).with_name("hebspacy_worker.py")
         process = await asyncio.create_subprocess_exec(
@@ -256,6 +258,20 @@ class NlpRouter:
             raise RuntimeError("hebspacy_worker_empty_tokens")
         from spacy.tokens import Doc
 
+        logger.info(
+            "HEBSPACY_ANALYSIS %s",
+            json.dumps(
+                {
+                    "model": self.settings.hebrew_model,
+                    "token_count": len(tokens),
+                    "entity_count": len(result.get("entities", []))
+                    if isinstance(result, dict)
+                    else 0,
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 3),
+                },
+                sort_keys=True,
+            ),
+        )
         return Doc(nlp.vocab, words=tokens)
 
     async def _document_for(self, language: str, text: str, nlp):
@@ -264,6 +280,10 @@ class NlpRouter:
         try:
             return await self._hebspacy_doc(text, nlp)
         except Exception as exc:  # noqa: BLE001 - configured fallback below
+            logger.warning(
+                "HEBSPACY_ANALYSIS_FAILED error_type=%s",
+                type(exc).__name__,
+            )
             if self.settings.require_hebrew_backend:
                 raise RuntimeError("hebspacy_backend_unavailable") from exc
             logger.warning(
@@ -368,7 +388,7 @@ class NlpRouter:
                 }
                 for rule, start, end in selected
             )
-            return RouteDecision(
+            decision = RouteDecision(
                 path_id=primary.path_id,
                 path_map_version=self.settings.rules_version,
                 destination=primary.destination,
@@ -383,6 +403,21 @@ class NlpRouter:
                 route_plan=plan,
                 policy=dict(primary.policy),
             )
+            logger.info(
+                "NLP_MATCHER %s",
+                json.dumps(
+                    {
+                        "language": language,
+                        "rule_count": len(language_rules),
+                        "matched_rule_ids": list(decision.matched_record_ids),
+                        "path_id": decision.path_id,
+                        "destination": decision.destination,
+                        "route_plan_size": len(decision.route_plan),
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return decision
         except Exception as exc:  # noqa: BLE001 - generic fallback must stay available
             logger.warning("NLP routing unavailable error_type=%s", type(exc).__name__)
             return RouteDecision(

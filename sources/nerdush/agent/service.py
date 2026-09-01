@@ -546,6 +546,20 @@ class AgentService:
                 type(exc).__name__,
             )
             language, confidence = "xx", None
+        logger.info(
+            "NLP_LANGUAGE %s",
+            json.dumps(
+                {
+                    "request_id": state["request_id"],
+                    "language": language,
+                    "confidence": confidence,
+                    "backend": "hebspacy"
+                    if language == "he"
+                    else "spacy",
+                },
+                sort_keys=True,
+            ),
+        )
         return {
             "detected_language": language,
             "language_confidence": confidence,
@@ -580,6 +594,22 @@ class AgentService:
             "ROUTE_DECISION request_id=%s decision=%s",
             state["request_id"],
             json.dumps(observation, sort_keys=True),
+        )
+        logger.info(
+            "NLP_ROUTE %s",
+            json.dumps(
+                {
+                    "request_id": state["request_id"],
+                    "language": observation["language"],
+                    "decision_status": observation["decision_status"],
+                    "path_id": observation["path_id"],
+                    "destination": observation["destination"],
+                    "matched_rule_ids": observation["matched_record_ids"],
+                    "route_plan_size": len(observation["route_plan"]),
+                    "policy_keys": sorted(policy),
+                },
+                sort_keys=True,
+            ),
         )
         return {
             "route_decision": observation,
