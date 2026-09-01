@@ -23,8 +23,24 @@ The primary runtime installs and loads full trained SpaCy pipelines:
 They are direct dependencies in `requirements.txt`. If a configured model is absent,
 NLP startup fails; it never silently falls back to `spacy.blank()`.
 
-Hebrew uses two isolated, mandatory components in
-`/opt/nerdush/hebrew-nlp`:
+Hebrew uses two isolated, mandatory components. Their worker path, model names and timeout come exclusively from `agent.nlp_routing` in `config.yml`:
+
+```yaml
+agent:
+  nlp_routing:
+    language_models:
+      en: en_core_web_sm
+      ru: ru_core_news_sm
+      es: es_core_news_sm
+      pt: pt_core_news_sm
+    hebrew_worker_python: /srv/nerdush/hebrew-nlp/bin/python
+    hebrew_model: he_ner_news_trf
+    hebrew_morphology_backend: hebpipe
+    hebrew_morphology_model: hebpipe-v4
+    hebrew_worker_timeout_seconds: 90
+```
+
+The configured Hebrew components are:
 
 - **HebPipe 4.0.2.0** — morphological segmentation, POS, morphology, lemma and
   dependency parsing;
@@ -97,8 +113,10 @@ python3 scripts/compile_nlp_routing.py \
   --hebrew-worker-python /opt/nerdush/hebrew-nlp/bin/python
 ```
 
-Compilation fails if a full language model or the Hebrew worker is unavailable. This
-prevents an artifact from containing misleading lemma patterns.
+Compilation reads `rules_version`, `compiled_rules_file`, model mapping, Hebrew worker path,
+model names and timeout from the same configuration as runtime. It fails if a full language
+model or the configured Hebrew worker is unavailable. This prevents an artifact from
+containing misleading lemma patterns.
 
 ## Operational logging
 
