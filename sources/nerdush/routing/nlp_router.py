@@ -326,7 +326,20 @@ class NlpRouter:
 
         if not self.settings.enabled:
             return
-        for language in sorted(self.settings.supported_languages):\n            self._nlp_for(language)\n            self._matcher_for(language)\n        if self.settings.hebrew_backend == "hebspacy":\n            await self._hebspacy_doc("בדיקה", self._nlp_for("he"))\n\n    async def prepare_linguistic_backends(self) -> None:\n        """Install/verify Hebrew model data; never called by request routing."""\n\n        for language in sorted(self.settings.supported_languages):\n            self._nlp_for(language)\n        if self.settings.hebrew_backend == "hebspacy":\n            await self._hebspacy_doc("בדיקה", self._nlp_for("he"), prepare=True)\n
+        for language in sorted(self.settings.supported_languages):
+            self._nlp_for(language)
+            self._matcher_for(language)
+        if self.settings.hebrew_backend == "hebspacy":
+            await self._hebspacy_doc("בדיקה", self._nlp_for("he"))
+
+    async def prepare_linguistic_backends(self) -> None:
+        """Install/verify Hebrew model data; never called by request routing."""
+
+        for language in sorted(self.settings.supported_languages):
+            self._nlp_for(language)
+        if self.settings.hebrew_backend == "hebspacy":
+            await self._hebspacy_doc("בדיקה", self._nlp_for("he"), prepare=True)
+
     async def route(
         self,
         user_text: str,
