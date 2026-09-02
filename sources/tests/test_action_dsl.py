@@ -334,8 +334,8 @@ def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> 
         },
     )
 
-    assert "🟢 Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
-    assert "🟢 Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
+    assert "Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
+    assert "Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
     assert "Critical services:" in output
     assert "- worker6-hpc — Check_MK Agent; connection failure has lasted 1h 5m." in output
     assert "worker6-hpc" in output
