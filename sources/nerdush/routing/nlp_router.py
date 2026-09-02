@@ -16,6 +16,12 @@ from nerdush.routing.linguistic_backend import StanzaHebrewBackend
 
 logger = logging.getLogger(__name__)
 
+
+class LinguisticBackendUnavailable(RuntimeError):
+    """The language backend required for deterministic routing is not usable."""
+
+
+
 _HEBREW_RE = re.compile(r"[\u0590-\u05ff]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u052f]")
 
@@ -308,17 +314,17 @@ class NlpRouter:
         try:
             return await self._stanza_doc(text, nlp)
         except Exception as exc:
-            logger.warning(
+            # A blank SpaCy pipeline fills no lemmas, so every LEMMA pattern
+            # silently returns zero matches instead of raising. Falling back to
+            # it makes a total backend outage indistinguishable from a user
+            # asking something unrelated. Fail loudly instead.
+            logger.error(
                 "STANZA_HEBREW_ANALYSIS_FAILED error_type=%s",
                 type(exc).__name__,
             )
-            if self.settings.require_hebrew_backend:
-                raise RuntimeError("stanza_hebrew_backend_unavailable") from exc
-            logger.warning(
-                "Stanza Hebrew backend unavailable error_type=%s; using SpaCy tokenizer",
-                type(exc).__name__,
-            )
-            return nlp(text)
+            raise LinguisticBackendUnavailable(
+                f"stanza_hebrew_backend_unavailable:{type(exc).__name__}"
+            ) from exc
 
     def _matcher_for(self, language: str):
         existing = self._matchers.get(language)
@@ -422,7 +428,18 @@ class NlpRouter:
                     language_confidence=confidence,
                 )
             nlp = self._nlp_for(language)
-            doc = await self._document_for(language, user_text, nlp)
+            try:
+                doc = await self._document_for(language, user_text, nlp)
+            except LinguisticBackendUnavailable:
+                if self.settings.require_hebrew_backend:
+                    raise
+                return RouteDecision(
+                    path_id="fallback_conversation",
+                    path_map_version=self.settings.rules_version,
+                    reason="linguistic_backend_unavailable",
+                    language=language,
+                    language_confidence=confidence,
+                )
             matcher = self._matcher_for(language)
             try:
                 matches = matcher(doc, with_alignments=True)
