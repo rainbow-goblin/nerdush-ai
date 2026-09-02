@@ -108,13 +108,30 @@ def _lemma_constraint(lemma: str) -> dict[str, dict[str, str]]:
     return {"LEMMA": {"REGEX": f"(?i)^{re.escape(lemma)}$"}}
 
 
+def _punctuation_bridge() -> dict[str, Any]:
+    """Tolerate punctuation that separates two matchable tokens.
+
+    Punctuation is not part of the compiled pattern, but it is still present in
+    the runtime document. Without an explicit bridge a Matcher pattern requires
+    strictly consecutive tokens and can never match a phrase with an internal
+    comma.
+    """
+
+    return {"IS_PUNCT": True, "OP": "*"}
+
+
 def _lemma_pattern(tokens: tuple[AnalyzedToken, ...]) -> list[dict[str, Any]]:
     pattern: list[dict[str, Any]] = []
+    pending_punctuation = False
     for token in tokens:
         if _is_punctuation(token):
+            pending_punctuation = bool(pattern)
             continue
         if not token.text or not token.lemma:
             raise RuntimeError("Full linguistic model returned an empty token or lemma")
+        if pending_punctuation:
+            pattern.append(_punctuation_bridge())
+            pending_punctuation = False
         pattern.append(
             {"LOWER": token.text.lower()}
             if _is_literal(token)
@@ -137,11 +154,16 @@ def _pattern_for(
     tokens = document.tokens
 
     if pattern_mode == "exact":
-        pattern = [
-            {"LOWER": token.text.lower()}
-            for token in tokens
-            if not _is_punctuation(token)
-        ]
+        pattern = []
+        pending_punctuation = False
+        for token in tokens:
+            if _is_punctuation(token):
+                pending_punctuation = bool(pattern)
+                continue
+            if pending_punctuation:
+                pattern.append(_punctuation_bridge())
+                pending_punctuation = False
+            pattern.append({"LOWER": token.text.lower()})
     elif pattern_mode == "lemma":
         pattern = _lemma_pattern(tokens)
     else:
@@ -190,11 +212,16 @@ def _template_pattern_for(
     bindings: dict[str, dict[str, Any]] = {}
     analysis: list[dict[str, Any]] = []
     seen_markers: set[str] = set()
+    pending_punctuation = False
     for token in tokens:
         if _is_punctuation(token):
+            pending_punctuation = bool(pattern)
             analysis.append(token.as_dict())
             continue
         token_text = token.text
+        if pending_punctuation:
+            pattern.append(_punctuation_bridge())
+            pending_punctuation = False
         slot_name = marker_to_slot.get(token_text)
         if slot_name is not None:
             definition = dict(slot_definitions[slot_name])
