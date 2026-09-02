@@ -647,11 +647,11 @@ class NlpRoutingSettings(BaseModel):
 
     enabled: bool = True
     rules_version: str = "v2"
-    compiled_rules_file: str = "routing/nlp/compiled/actions.v2.yml"
+    compiled_rules_file: str = "/data/nerdush/nlp-routing/actions.v2.yml"
     actions_dir: str = "routing/nlp/actions"
     datasets_dir: str = "routing/nlp/datasets"
     tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
-    compilation_report_file: str = "routing/nlp/compiled/compilation-report.v2.json"
+    compilation_report_file: str = "/data/nerdush/nlp-routing/compilation-report.v2.json"
     compile_on_startup: bool = False
     fail_on_compile_error: bool = True
     supported_languages: set[str] = Field(
