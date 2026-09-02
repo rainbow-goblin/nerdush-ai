@@ -518,44 +518,43 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
         )
         language = str(arguments.get("language", "en"))
         labels = {
-            "en": ("Critical alerts", "Host", "Service", "Duration", "Summary", "Risk outlook"),
-            "ru": ("Критические алерты", "Хост", "Сервис", "Длительность", "Краткое описание", "Оценка риска"),
-            "he": ("התראות קריטיות", "מארח", "שירות", "משך", "תיאור קצר", "הערכת סיכון"),
-            "pt": ("Alertas críticos", "Host", "Serviço", "Duração", "Resumo", "Avaliação de risco"),
-            "es": ("Alertas críticos", "Host", "Servicio", "Duración", "Resumen", "Evaluación de riesgo"),
+            "en": ("Critical alerts", "Host / service", "Duration", "Details", "No current CRIT service details were returned."),
+            "ru": ("Критические алерты", "Хост / сервис", "Длительность", "Описание", "Нет текущих подробностей по CRIT-сервисам."),
+            "he": ("התראות קריטיות", "מארח / שירות", "משך", "פרטים", "לא הוחזרו פרטים עדכניים על שירותי CRIT."),
+            "pt": ("Alertas críticos", "Host / serviço", "Duração", "Detalhes", "Não foram retornados detalhes atuais de serviços CRIT."),
+            "es": ("Alertas críticos", "Host / servicio", "Duración", "Detalles", "No se devolvieron detalles actuales de servicios CRIT."),
         }
-        title, host_label, service_label, duration_label, description_label, risk_label = labels.get(
+        title, target_label, duration_label, details_label, empty_text = labels.get(
             language, labels["en"]
         )
         summary_text = (
-            f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
-            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
-            f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
-            f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
+            f"🟢 Hosts: UP {hosts.get('up', 0)} · 🔴 DOWN {hosts.get('down', 0)} · "
+            f"🟠 UNREACHABLE {hosts.get('unreachable', 0)} · ⚪ PENDING {hosts.get('pending', 0)}\n"
+            f"🟢 Services: OK {services.get('ok', 0)} · 🟡 WARN {services.get('warn', 0)} · "
+            f"🔴 CRIT {services.get('crit', 0)} · ⚪ UNKNOWN {services.get('unknown', 0)}"
         )
         alerts = _critical_alerts(arguments.get("critical"))
         rows = [
             [
-                _compact_text(item.get("host_name") or item.get("host") or item.get("name"), limit=16),
-                _compact_text(item.get("description") or item.get("service_description"), limit=20),
+                _compact_text(
+                    f"{item.get('host_name') or item.get('host') or item.get('name') or '—'} / "
+                    f"{item.get('description') or item.get('service_description') or '—'}",
+                    limit=22,
+                ),
                 _state_age_label(item.get("state_age_seconds", item.get("state_age"))),
-                _compact_text(item.get("plugin_output") or item.get("summary") or item.get("output"), limit=28),
+                _compact_text(
+                    item.get("plugin_output") or item.get("summary") or item.get("output"),
+                    limit=22,
+                ),
             ]
             for item in alerts
         ]
         table = (
-            _markdown_table(
-                [host_label, service_label, duration_label, description_label],
-                rows,
-            )
+            _markdown_table([target_label, duration_label, details_label], rows)
             if rows
-            else "No current CRIT service details were returned."
+            else empty_text
         )
-        blocks = [summary_text, f"### {title} ({len(rows)})", table]
-        risk = _risk_text(arguments.get("risk"))
-        if risk:
-            blocks.extend([f"#### {risk_label}", risk])
-        return "\n\n".join(blocks)
+        return "\n\n".join([summary_text, f"🔴 {title} ({len(rows)})", table])
     if name == "monitoring_summary_table_v1":
         data = arguments.get("data")
         data = data if isinstance(data, dict) else {}
