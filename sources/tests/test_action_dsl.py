@@ -439,7 +439,7 @@ def test_monitoring_status_report_uses_compact_mobile_critical_table() -> None:
     assert "🔴 CRIT 1" in output
     assert "🔴 Critical alerts (1)" in output
     assert "Host / service" in output
-    assert "worker6-hpc / Check…" in output
+    assert "worker6-hpc / Check_M…" in output
     assert "1h 5m" in output
     assert "Agent connection failed…" in output
     assert "```text" in output
