@@ -524,7 +524,7 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
             "pt": ("Alertas críticos", "Host / serviço", "Duração", "Detalhes", "Não foram retornados detalhes atuais de serviços CRIT."),
             "es": ("Alertas críticos", "Host / servicio", "Duración", "Detalles", "No se devolvieron detalles actuales de servicios CRIT."),
         }
-        title, target_label, duration_label, details_label, empty_text = labels.get(
+        title, _target_label, duration_label, _details_label, empty_text = labels.get(
             language, labels["en"]
         )
         summary_text = (
