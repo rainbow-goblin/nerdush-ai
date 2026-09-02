@@ -237,7 +237,7 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
     assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
     assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
-    assert settings.agent.nlp_routing.compiled_rules_file == "routing/nlp/compiled/actions.v2.yml"
+    assert settings.agent.nlp_routing.compiled_rules_file == "/data/nerdush/nlp-routing/actions.v2.yml"
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
     assert settings.agent.nlp_routing.hebrew_backend == "stanza"
     assert settings.agent.nlp_routing.hebrew_model_package == "default_fast"
