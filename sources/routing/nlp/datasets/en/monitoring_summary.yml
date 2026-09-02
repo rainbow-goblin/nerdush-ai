@@ -5,6 +5,9 @@ source: manual
 priority: 0
 phrases:
   - Show a brief monitoring summary
+  - Show a brief monitoring
+  - Show a brief
+  - Brief
   - Display the current monitoring overview
   - Status
   - Show status
