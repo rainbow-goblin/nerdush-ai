@@ -1,11 +1,11 @@
 schema: nerdush-action/v2
 action_id: monitoring_summary
-description: Compact live Check_MK monitoring totals rendered as a table
+description: Fresh monitoring state with current CRIT services and a bounded risk outlook
 priority: 80
 composable: true
 slots: {}
 steps:
-  - id: collect
+  - id: collect_summary
     type: tool
     tool: query_infrastructure
     arguments:
@@ -13,18 +13,47 @@ steps:
       view: summary
       limit: 500
       offset: 0
+
+  - id: collect_critical
+    type: tool
+    tool: get_critical_services
+    arguments:
+      host: ""
+      hard_state_only: false
+      unacknowledged_only: false
+      exclude_downtime: false
+      limit: 50
+      force_refresh: false
+
+  - id: assess_risk
+    type: llm
+    tool: consult_model
+    arguments:
+      level: E2
+      task: >-
+        Provide only a cautious, shallow risk outlook for the monitoring summary.
+        Use only the supplied current evidence. Do not repeat the state totals or
+        alert table. Write 2 to 4 short lines in the user's request language.
+        State uncertainty explicitly with wording such as "may", "could", or
+        "appears". Do not claim root cause, do not prescribe remediation, and do
+        not invent missing facts.
+      evidence_ids: ""
+
   - id: render
     type: renderer
-    renderer: monitoring_summary_table_v1
+    renderer: monitoring_status_report_v1
     arguments:
-      data: $steps.collect.result
+      summary: $steps.collect_summary.result
+      critical: $steps.collect_critical
+      risk: $steps.assess_risk
       language: $context.language
+
 result:
   source: $steps.render.output
-  allow_llm: false
+  allow_llm: true
 limits:
-  max_tool_calls: 1
-  timeout_seconds: 30
+  max_tool_calls: 3
+  timeout_seconds: 60
 policy:
   require_fresh_data: true
   preserve_provenance: true
