@@ -359,6 +359,15 @@ class NlpRouter:
         if not self.settings.enabled:
             return
         if self.settings.compile_on_startup:
+            logger.info(
+                "NLP_LINGUISTIC_BACKENDS_PREPARING rules_version=%s",
+                self.settings.rules_version,
+            )
+            await self.prepare_linguistic_backends()
+            logger.info(
+                "NLP_LINGUISTIC_BACKENDS_READY rules_version=%s",
+                self.settings.rules_version,
+            )
             from nerdush.routing.nlp_compile import compile_action_catalog
 
             root = Path(__file__).resolve().parents[2]

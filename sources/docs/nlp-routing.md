@@ -142,9 +142,10 @@ python3 scripts/compile_nlp_routing.py --config config.yml
 ```
 
 The command reads all paths and models from `agent.nlp_routing`; no worker path is
-hard-coded in the compiler. Set `compile_on_startup: true` to recompile before the bot
-accepts traffic. The default is `false`, allowing a reviewed compiled artifact to be
-deployed unchanged.
+hard-coded in the compiler. The production default is `compile_on_startup: true`: on
+every container restart, Nerdush first prepares/verifies linguistic backends and then
+recompiles the catalog before accepting Telegram traffic. A failed preparation or
+compilation prevents startup; it never serves an old or empty catalog.
 
 English, Russian, Spanish and Portuguese use full trained SpaCy pipelines:
 
