@@ -171,14 +171,10 @@ Hebrew uses an isolated configured worker because HebSpaCy pins an older SpaCy:
 - HebSpaCy `he_ner_news_trf` provides transformer NER;
 - the main SpaCy 3.8 runtime consumes the returned annotations for matching.
 
-Prepare the worker once:
-
-```bash
-python3.11 -m venv /opt/nerdush/hebrew-nlp
-/opt/nerdush/hebrew-nlp/bin/pip install -U pip
-/opt/nerdush/hebrew-nlp/bin/pip install -r requirements-nlp-hebrew.txt
-python3 scripts/prepare_nlp_models.py --config config.yml
-```
+The container image builds this worker once with Python 3.11 at
+`/var/lib/nerdush/hebrew-nlp`; it is deliberately outside the runtime code mount.
+On every container startup Nerdush verifies and prepares the configured worker before
+compilation. Rebuild the image when `requirements-nlp-hebrew.txt` changes.
 
 The worker executable, model names and timeout all come from `config.yml`.
 
