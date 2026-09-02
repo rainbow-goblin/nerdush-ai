@@ -496,12 +496,12 @@ def _critical_alerts(value: object) -> list[dict[str, Any]]:
     return [dict(item) for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _risk_text(value: object) -> str:
+def _analysis_text(value: object) -> str:
     if isinstance(value, dict):
         value = value.get("answer", "") if value.get("delegated_final") else ""
     text = str(value or "").strip()
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return "\n".join(lines[:4])[:900]
+    return "\n".join(lines[:50])[:3_000]
 
 
 def _render(name: str, arguments: dict[str, Any]) -> str:
@@ -518,47 +518,21 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
         )
         language = str(arguments.get("language", "en"))
         labels = {
-            "en": ("Critical alerts", "Host / service", "Duration", "Details", "No current CRIT service details were returned."),
-            "ru": ("Критические алерты", "Хост / сервис", "Длительность", "Описание", "Нет текущих подробностей по CRIT-сервисам."),
-            "he": ("התראות קריטיות", "מארח / שירות", "משך", "פרטים", "לא הוחזרו פרטים עדכניים על שירותי CRIT."),
-            "pt": ("Alertas críticos", "Host / serviço", "Duração", "Detalhes", "Não foram retornados detalhes atuais de serviços CRIT."),
-            "es": ("Alertas críticos", "Host / servicio", "Duración", "Detalles", "No se devolvieron detalles actuales de servicios CRIT."),
+            "en": ("Critical services", "No current CRIT service details were returned."),
+            "ru": ("Критические сервисы", "Нет текущих подробностей по CRIT-сервисам."),
+            "he": ("שירותים קריטיים", "לא הוחזרו פרטים עדכניים על שירותי CRIT."),
+            "pt": ("Serviços críticos", "Não foram retornados detalhes atuais de serviços CRIT."),
+            "es": ("Servicios críticos", "No se devolvieron detalles actuales de servicios CRIT."),
         }
-        title, _target_label, duration_label, _details_label, empty_text = labels.get(
-            language, labels["en"]
-        )
+        title, empty_text = labels.get(language, labels["en"])
         summary_text = (
-            f"🟢 Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
+            f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
             f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
-            f"🟢 Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
+            f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
             f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
         )
-        alerts = _critical_alerts(arguments.get("critical"))
-
-        def alert_card(item: dict[str, Any]) -> str:
-            host = _compact_text(
-                item.get("host_name") or item.get("host") or item.get("name") or "—",
-                limit=40,
-            )
-            service = _compact_text(
-                item.get("description") or item.get("service_description") or "—",
-                limit=52,
-            ).replace("`", "'")
-            details = _compact_text(
-                item.get("plugin_output") or item.get("summary") or item.get("output"),
-                limit=160,
-            )
-            duration = _state_age_label(item.get("state_age_seconds", item.get("state_age")))
-            return (
-                f"**{host}** · `{service}`\n"
-                f"⏱ {duration_label}: {duration}\n"
-                f"{details}"
-            )
-
-        cards = "\n\n".join(alert_card(item) for item in alerts)
-        return "\n\n".join(
-            [summary_text, f"🔴 **{title} — {len(alerts)}**", cards or empty_text]
-        )
+        analysis = _analysis_text(arguments.get("analysis"))
+        return "\n\n".join([summary_text, f"**{title}:**", analysis or empty_text])
     if name == "monitoring_summary_table_v1":
         data = arguments.get("data")
         data = data if isinstance(data, dict) else {}

@@ -327,18 +327,22 @@ def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> 
                     "plugin_output": "Agent connection failed",
                 }
             ],
+            "analysis": {
+                "delegated_final": True,
+                "answer": "- worker6-hpc — Check_MK Agent; connection failure has lasted 1h 5m.",
+            },
         },
     )
 
-    assert "🟢 Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
-    assert "🟢 Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
-    assert "Critical alerts — 1" in output
-    assert "Duration" in output
+    assert "Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
+    assert "Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
+    assert "Critical services:" in output
+    assert "- worker6-hpc — Check_MK Agent; connection failure has lasted 1h 5m." in output
     assert "worker6-hpc" in output
-    assert "**worker6-hpc** · `Check_MK Agent`" in output
-    assert "1h 5m" in output
-    assert "Agent connection failed" in output
+    assert "```" not in output
     assert "Risk outlook" not in output
+    assert "Agent connection failed" not in output
+    
 
 
 class _LlmArguments(BaseModel):
@@ -415,29 +419,23 @@ def test_llm_step_receives_explicit_normalized_action_evidence() -> None:
     assert result.answer == "Risk may be elevated."
 
 
-def test_monitoring_status_report_uses_rich_mobile_alert_rows() -> None:
+def test_monitoring_status_report_uses_bounded_llm_digest() -> None:
     output = _render(
         "monitoring_status_report_v1",
         {
             "language": "en",
             "summary": {
                 "hosts": {"up": 93, "down": 0, "unreachable": 0, "pending": 0},
-                "services": {"ok": 3872, "warn": 18, "crit": 1, "unknown": 0},
+                "services": {"ok": 3872, "warn": 18, "crit": 2, "unknown": 0},
             },
-            "critical": [
-                {
-                    "host_name": "worker6-hpc",
-                    "description": "Check_MK Agent",
-                    "state_age_seconds": 3900,
-                    "plugin_output": "Agent connection failed after timeout",
-                }
-            ],
+            "analysis": {
+                "delegated_final": True,
+                "answer": "\n".join(f"- alert {index}" for index in range(1, 60)),
+            },
         },
     )
 
-    assert "🟢 Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
-    assert "🔴 **Critical alerts — 1**" in output
-    assert "**worker6-hpc** · `Check_MK Agent`" in output
-    assert "⏱ Duration: 1h 5m" in output
-    assert "Agent connection failed after timeout" in output
+    assert "**Critical services:**" in output
+    assert "- alert 50" in output
+    assert "- alert 51" not in output
     assert "```" not in output
