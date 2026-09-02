@@ -85,3 +85,11 @@ jobs:
       - name: Test
         working-directory: sources
         run: python -m pytest -q
+
+  container-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build runtime image
+        run: docker build --tag nerdush-ai:ci .
