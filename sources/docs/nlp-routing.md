@@ -1,107 +1,42 @@
-# Deterministic multilingual NLP actions
+# Deterministic multilingual NLP routing
 
-Release `0.9.00` replaces embedding/RedisSearch path selection with a controlled,
-versioned NLP catalogue and a declarative Action DSL.
+## Purpose
 
-The request path is:
+Nerdush routes known requests to reviewed deterministic actions. An action specifies
+the exact ordered operation sequence; language datasets specify the many ways users may
+ask for that action. The matcher, not an LLM, chooses a deterministic action.
 
-```text
-load_context
-  → detect_language
-  → full linguistic analysis
-  → SpaCy Matcher
-  → deterministic action | ordinary fallback
-```
+~~~text
+load context → detect language → full linguistic analysis → matcher
+  → deterministic action | ordinary conversation fallback
+~~~
 
-RedisSearch, embeddings, user history and an LLM do not choose an action. The owner
-controls both the phrases that identify an action and every step executed after the
-match.
+## Source layout
 
-## Directory contract
-
-```text
+~~~text
 routing/nlp/
-├── actions/
-│   ├── monitoring_summary.yml
-│   ├── host_status.yml
-│   └── host_group_report.yml
-├── datasets/
-│   ├── en/<same action filenames>
-│   ├── ru/<same action filenames>
-│   ├── he/<same action filenames>
-│   ├── pt/<same action filenames>
-│   └── es/<same action filenames>
-├── tool-catalog.v1.yml
-└── compiled/
-    ├── actions.v2.yml
-    └── compilation-report.v2.json
-```
+├── actions/<action_id>.yml
+├── datasets/en/<action_id>.yml
+├── datasets/ru/<action_id>.yml
+├── datasets/he/<action_id>.yml
+├── datasets/pt/<action_id>.yml
+├── datasets/es/<action_id>.yml
+└── tool-catalog.v1.yml
+~~~
 
-One file in `actions/` defines what happens. Five same-named files in `datasets/`
-define how users can ask for it. Compilation fails if any configured language is
-missing a same-named dataset.
+One action requires one same-named dataset in every configured language. Generated
+output is runtime data, not source code:
 
-## Phrase dataset
+~~~text
+/data/nerdush/nlp-routing/actions.v2.yml
+/data/nerdush/nlp-routing/compilation-report.v2.json
+~~~
 
-The author writes ordinary phrases and typed placeholders, not lemma/POS rules:
+## Define an action and its order
 
-```yaml
-schema: nerdush-intent-dataset/v2
-action_id: host_status
-language: ru
-source: manual
-priority: 0
-phrases:
-  - Покажи состояние {host}
-  - text: Проверь текущее состояние {host}
-    priority: 10
-```
+Create routing/nlp/actions/host_status.yml:
 
-`{host}` is declared in the matching action. During compilation it becomes a bounded
-SpaCy wildcard with a named slot binding. At runtime the matching span is copied into
-`route_plan[].slots.host` and can be passed to a resolver or tool.
-
-For an exceptional construction, one phrase can contain a reviewed manual SpaCy
-`pattern` and `slot_bindings`. Ordinary datasets should use natural-language text.
-
-Priority is resolved lexicographically, not by adding unrelated weights:
-
-1. fixed source priority (`manual` > `curated` > `external`);
-2. action priority from `actions/<action>.yml`;
-3. phrase-set priority from the language dataset;
-4. optional individual phrase priority;
-5. matched span length and stable rule ID.
-
-An external dictionary therefore cannot override a manually maintained phrase,
-regardless of its action or phrase weight. Source priorities are configured centrally,
-and configuration validation requires `manual` to remain strictly highest.
-
-Additional phrase collections can be kept in the same language/action file:
-
-```yaml
-phrase_sets:
-  - id: operations-curated
-    source: curated
-    priority: 50
-    phrases:
-      - Show operational state of {host}
-  - id: imported-dictionary
-    source: external
-    priority: 100
-    phrases:
-      - Show health for {host}
-```
-
-The top-level `phrases` list remains the default manually maintained set. This keeps
-existing files simple while allowing future dictionaries to be added without mixing
-their trust level with owner-authored requests.
-
-## Transparent action definition
-
-Actions contain no Python, shell, SQL, Jinja or arbitrary expression evaluation.
-Every tool, argument and reference is explicit:
-
-```yaml
+~~~yaml
 schema: nerdush-action/v2
 action_id: host_status
 priority: 90
@@ -143,109 +78,142 @@ steps:
 result:
   source: $steps.render.output
   allow_llm: false
-
 limits:
   max_tool_calls: 2
   timeout_seconds: 45
-```
+~~~
 
-Allowed references are deliberately small:
+The order of the YAML steps list is the execution order. Read the list to know what
+will happen. A step may reference only a preceding step, for example
+$steps.resolve_host.canonical_name. Its full result is $steps.resolve_host.
+Slots are the values extracted from a phrase, such as $slots.host.
 
-| Reference | Meaning |
-|---|---|
-| `$slots.host` | Value extracted from the matched user phrase |
-| `$context.language` | Detected request language |
-| `$steps.inspect` | Complete output of an earlier step |
-| `$steps.resolve_host.canonical_name` | One field from an earlier step |
-| `$vars.item` | Current value inside a bounded `foreach` |
+Supported types are tool, resolver, transform, renderer, explicit llm, branch,
+parallel, bounded foreach, clarify, and fail. The tool catalogue is a compile-time
+allow-list, and startup verifies each action against the actual runtime tool schema.
+YAML actions cannot run shell, Python, SQL, Jinja, or arbitrary expressions.
 
-Supported step types are `tool`, `resolver`, `transform`, `renderer`, explicit
-`llm`, `branch`, `parallel`, bounded `foreach`, `clarify` and `fail`. `llm` is never
-implicit: it must name the controlled model tool and its arguments in the action.
+## Write phrases
 
-`tool-catalog.v1.yml` is the compile-time allow-list. It declares accepted argument
-names, required arguments and enumerated constant values. Startup additionally checks
-compiled actions against the actual LangChain `args_schema`, so a renamed or missing
-runtime tool stops startup instead of failing after a user request.
+The English dataset datasets/en/host_status.yml:
 
-## Compilation and models
+~~~yaml
+schema: nerdush-intent-dataset/v2
+action_id: host_status
+language: en
+source: manual
+priority: 0
+phrases:
+  - Show the status of {host}
+  - text: Check {host}
+    priority: 10
+~~~
 
-Run from `sources/`:
+The Hebrew dataset datasets/he/host_status.yml follows exactly the same contract:
 
-```bash
-python3 scripts/compile_nlp_routing.py --config config.yml
-```
+~~~yaml
+schema: nerdush-intent-dataset/v2
+action_id: host_status
+language: he
+source: manual
+priority: 0
+phrases:
+  - הצג את המצב של {host}
+  - בדוק את {host}
+~~~
 
-The command reads all paths and models from `agent.nlp_routing`; no worker path is
-hard-coded in the compiler. The production default is `compile_on_startup: true`: on
-every container restart, Nerdush first prepares/verifies linguistic backends and then
-recompiles the catalog before accepting Telegram traffic. A failed preparation or
-compilation prevents startup; it never serves an old or empty catalog.
+Create the ru, pt, and es files with the same filename and matching action_id.
+Hebrew does not require a special authoring process: write natural Hebrew phrases and
+use the same ASCII placeholder, for example {host}. Do not manually supply POS,
+lemma, morphology, or dependency rules for normal phrases. Compilation performs the
+full SpaCy/Stanza analysis and stores it for audit.
 
-The container image installs `sources/requirements.txt` directly. A change to that
-file, including a SpaCy or language-model update, requires an image rebuild; a
-restart-only deployment cannot add Python dependencies.
+A placeholder must exist in the action slots mapping. Use literal identifiers for
+hostnames, IP addresses, versions, and command options.
 
-English, Russian, Spanish and Portuguese use full trained SpaCy pipelines:
+## Manual priority and external dictionaries
 
-| Language | Model |
-|---|---|
-| English | `en_core_web_sm` |
-| Russian | `ru_core_news_sm` |
-| Spanish | `es_core_news_sm` |
-| Portuguese | `pt_core_news_sm` |
+Priority is lexicographic:
 
-Every ordinary phrase is parsed once during compilation. The artifact records each
-token's text, lemma, POS, morphology and dependency label for audit. Match patterns
-use lemmas for linguistic words and literal lowercase matching for identifiers such
-as hostnames, IP addresses, versions and command options.
+1. source: manual > curated > external;
+2. action priority;
+3. phrase-set priority;
+4. individual phrase priority;
+5. matched span length and stable rule ID.
 
-Hebrew uses Stanza in the same Python 3.13 environment as Nerdush. There is no
-secondary virtual environment or subprocess worker. The CPU-oriented
-`he/default_fast` package provides tokenization, MWT expansion, lemma, UPOS,
-morphological features and dependency parsing.
+This guarantees that a manually maintained phrase has higher precedence than a
+curated or external dictionary, regardless of numeric weights in that dictionary.
+Keep imported sources in named sets:
 
-The image build downloads the pinned Hebrew models into
-`/usr/local/share/stanza_resources`. Runtime pipelines use `download_method=None`,
-so container restarts never install packages or download models. Startup verifies
-the baked model, performs full parsing while compiling datasets, and then keeps the
-lighter `tokenize,mwt,pos,lemma` pipeline for request routing. GPU use is explicitly
-disabled.
+~~~yaml
+phrase_sets:
+  - id: operations-curated
+    source: curated
+    priority: 50
+    phrases:
+      - Show operational state of {host}
+  - id: imported-dictionary
+    source: external
+    priority: 100
+    phrases:
+      - Show health for {host}
+~~~
 
-All backends emit the same canonical token contract: `text`, `lemma`, `upos`,
-`feats`, `head`, `deprel`, character offsets and `space_after`. The compiled YAML is
-reviewable independently of whether SpaCy or Stanza parsed the source language.
-Hebrew niqqud is normalized automatically; Latin hostnames, IP addresses and typed
-placeholders remain literal.
+The top-level phrases list remains the owner-maintained manual set.
 
-Compilation validates all actions, all five language files, all slots, references,
-tool arguments, duplicate patterns and cross-action conflicts before writing
-`actions.v2.yml`. The JSON report contains source hash, action/rule counts,
-per-language phrase counts and conflicts.
+## Compile, restart, and inspect
 
-## LangGraph nodes and fallback
+Compile manually inside the deployed container:
 
-`detect_language` and `route_request` run before the graph selects an execution path.
-A matched `destination: deterministic_action` goes to `execute_action`, then through
-the common result validator and persistence path. No match returns
-`fallback_conversation`, which follows the ordinary LLM conversation path. Existing
-tool-agent, evidence, delegation, clarification and provenance destinations remain
-available for manually authored non-action routing rules and future extensions.
+~~~bash
+docker exec -it nerdush-ai sh -lc '
+  cd /opt/nerdush/bot/code/sources &&
+  python3 scripts/compile_nlp_routing.py --config config.yml
+'
+~~~
 
-Multiple non-overlapping clauses can produce a multi-item `route_plan`. They execute
-in priority/span order only when every selected action has `composable: true`; otherwise
-the runtime asks the user to split the request.
+Inspect the report:
 
-## Content-free logging
+~~~bash
+docker exec nerdush-ai sh -lc '
+  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v2.json
+'
+~~~
 
-The runtime records control-plane facts without user text or tool payloads:
+Restart after changing source routing files so in-memory matchers are rebuilt:
 
-- `NLP_LANGUAGE`: request ID, language, confidence and backend;
-- `NLP_MATCHER`: language, selected rule IDs/action and plan size;
-- `NLP_ROUTE`: destination, rule IDs, plan size and policy-key names;
-- `ACTION_STEP`: action/step/type/tool, argument-key names, status and duration;
-- `ACTION_EXECUTION`: request ID, action IDs, status, step count and error type;
-- Hebrew backend success/failure: model names, counts, latency or error type.
+~~~bash
+cd /opt/nerdush
+docker compose restart nerdush-ai
+~~~
 
-This makes the route and action sequence observable while keeping requests, extracted
-slot values, lemmas, tool arguments and evidence payloads out of application logs.
+The normal startup also compiles automatically. Manual compilation is useful for fast
+validation and diagnosis. The compiler rejects missing language files, invalid slots
+and references, tool schema errors, duplicate patterns, and action conflicts before it
+writes an artifact.
+
+## Render correctly
+
+A renderer is a final deterministic formatting step. For a monitoring action, a tool
+often returns an envelope. Pass the nested monitoring result, not the whole envelope:
+
+~~~yaml
+- id: render
+  type: renderer
+  renderer: monitoring_summary_table_v1
+  arguments:
+    data: $steps.collect.result
+    language: $context.language
+~~~
+
+If the table shows zeroes while the CLI tool returns real counts, inspect the tool JSON
+and correct the action data reference. See [Tool CLI and renderers](tool-cli.md) for
+the local testing procedure.
+
+## Backend contract
+
+English, Russian, Spanish, and Portuguese use full trained SpaCy pipelines. Hebrew
+uses CPU Stanza in the same application Python environment: there is no separate
+virtual environment and no Hebrew subprocess worker. Hebrew resources are baked into
+the image, so ordinary container restarts do not download models or use a GPU.
+
