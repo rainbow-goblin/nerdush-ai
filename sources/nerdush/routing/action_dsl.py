@@ -497,8 +497,7 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
         )
         summary_text = (
             f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
-            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}
-"
+            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
             f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
             f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
         )
