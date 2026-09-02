@@ -222,7 +222,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.9.02"
+    assert __version__ == "0.9.03"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
@@ -241,6 +241,7 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
     assert settings.agent.nlp_routing.hebrew_backend == "hebspacy"
     assert settings.agent.nlp_routing.hebrew_model == "he_ner_news_trf"
+    assert settings.agent.nlp_routing.hebrew_worker_python == "/var/lib/nerdush/hebrew-nlp/bin/python"
     assert settings.agent.nlp_routing.require_hebrew_backend is True
 
 
@@ -259,6 +260,9 @@ def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> N
 def test_container_build_uses_authoritative_application_requirements() -> None:
     dockerfile = Path(__file__).parents[2] / "Dockerfile"
 
-    assert "COPY sources/requirements.txt /config/requirements.txt" in dockerfile.read_text(
-        encoding="utf-8"
-    )
+    dockerfile_text = dockerfile.read_text(encoding="utf-8")
+
+    assert "COPY sources/requirements.txt /config/requirements.txt" in dockerfile_text
+    assert "python3.11-venv" in dockerfile_text
+    assert "requirements-nlp-hebrew.txt" in dockerfile_text
+    assert "/var/lib/nerdush/hebrew-nlp" in dockerfile_text
