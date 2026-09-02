@@ -310,7 +310,7 @@ def test_langgraph_routes_deterministic_action_to_executor_and_validation() -> N
     ) == "failure"
 
 
-def test_monitoring_status_report_renders_summary_critical_alerts_and_risk() -> None:
+def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> None:
     output = _render(
         "monitoring_status_report_v1",
         {
@@ -327,20 +327,18 @@ def test_monitoring_status_report_renders_summary_critical_alerts_and_risk() -> 
                     "plugin_output": "Agent connection failed",
                 }
             ],
-            "risk": {
-                "delegated_final": True,
-                "answer": "• The repeated agent failures may reduce monitoring coverage.\n"
-                "• No root cause is established by this summary alone.",
-            },
         },
     )
 
     assert "Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
     assert "Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
+    assert "Critical alerts (1)" in output
+    assert "Host" in output and "Service" in output and "Duration" in output
     assert "worker6-hpc" in output
+    assert "Check_MK Agent" in output
     assert "1h 5m" in output
-    assert "Risk outlook" in output
-    assert "No root cause is established" in output
+    assert "Agent connection failed" in output
+    assert "Risk outlook" not in output
 
 
 class _LlmArguments(BaseModel):
