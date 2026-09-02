@@ -36,6 +36,7 @@ from .handlers import (
     set_commands,
     start_command,
     status_command,
+    tool_run_disabled_command,
     tools_command,
 )
 from .runtime import TelegramRuntime
@@ -332,6 +333,13 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler(("system_tools", "tools"), tools_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler(
+            ("tool", "tool_run", "run_tool"),
+            tool_run_disabled_command,
+            filters=authorized,
+        )
     )
     application.add_handler(
         CommandHandler("system_profile", profile_command, filters=authorized)
