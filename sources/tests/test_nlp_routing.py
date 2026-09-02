@@ -179,3 +179,29 @@ agent:
     assert settings.hebrew_worker_python == "/srv/nerdush/hebrew/bin/python"
     assert settings.hebrew_model == "custom_hebrew_ner"
     assert settings.hebrew_worker_timeout_seconds == 75
+
+
+def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) -> None:
+    router = NlpRouter(NlpRoutingSettings(compile_on_startup=True))
+    events: list[str] = []
+
+    async def prepare() -> None:
+        events.append("prepare")
+
+    def compile_catalog(*_args, **_kwargs) -> dict:
+        assert events == ["prepare"]
+        events.append("compile")
+        return {}
+
+    monkeypatch.setattr(router, "prepare_linguistic_backends", prepare)
+    monkeypatch.setattr(
+        "nerdush.routing.nlp_compile.compile_action_catalog",
+        compile_catalog,
+    )
+    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
+    monkeypatch.setattr(router, "_matcher_for", lambda _language: object())
+    router._hebspacy_doc = AsyncMock(return_value=object())
+
+    asyncio.run(router.initialize())
+
+    assert events == ["prepare", "compile"]
