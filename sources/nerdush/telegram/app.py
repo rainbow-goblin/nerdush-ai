@@ -30,8 +30,6 @@ from .handlers import (
     live_summary_command,
     new_command,
     profile_command,
-    resolved_command,
-    resume_command,
     sessions_command,
     set_commands,
     start_command,
@@ -310,26 +308,11 @@ def build_telegram_application(container: Container) -> Application:
         CommandHandler(("chat_list", "sessions"), sessions_command, filters=authorized)
     )
     application.add_handler(
-        CommandHandler(("chat_resume", "resume"), resume_command, filters=authorized)
-    )
-    application.add_handler(
         CommandHandler("live_summary", live_summary_command, filters=authorized)
     )
     application.add_handler(CommandHandler("live_crit", live_crit_command, filters=authorized))
     application.add_handler(
-        CommandHandler("live_problems", live_problems_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("live_recent", live_recent_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("live_downtime", live_downtime_command, filters=authorized)
-    )
-    application.add_handler(
         CommandHandler("live_host", live_host_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("live_discovery", live_discovery_command, filters=authorized)
     )
     application.add_handler(
         CommandHandler(("system_tools", "tools"), tools_command, filters=authorized)
@@ -352,13 +335,6 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler("action_reject", action_reject_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler(
-            ("incident_resolved", "resolved"),
-            resolved_command,
-            filters=authorized,
-        )
     )
     application.add_handler(
         MessageHandler(
