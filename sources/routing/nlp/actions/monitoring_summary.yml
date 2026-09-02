@@ -37,7 +37,10 @@ steps:
         State uncertainty explicitly with wording such as "may", "could", or
         "appears". Do not claim root cause, do not prescribe remediation, and do
         not invent missing facts.
-      evidence_ids: ""
+
+    evidence:
+      monitoring_summary: $steps.collect_summary.result
+      critical_services: $steps.collect_critical
 
   - id: render
     type: renderer
