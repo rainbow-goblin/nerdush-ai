@@ -31,6 +31,14 @@ tools:
       target: {required: false}
       service: {required: false}
       limit: {required: false}
+  get_critical_services:
+    arguments:
+      host: {required: false}
+      hard_state_only: {required: false}
+      unacknowledged_only: {required: false}
+      exclude_downtime: {required: false}
+      limit: {required: false}
+      force_refresh: {required: false}
   consult_model:
     arguments:
       level:
