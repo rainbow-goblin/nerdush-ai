@@ -330,14 +330,14 @@ def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> 
         },
     )
 
-    assert "🟢 Hosts: UP 93 · 🔴 DOWN 0 · 🟠 UNREACHABLE 0 · ⚪ PENDING 0" in output
-    assert "🟢 Services: OK 3872 · 🟡 WARN 18 · 🔴 CRIT 7 · ⚪ UNKNOWN 0" in output
-    assert "Critical alerts (1)" in output
-    assert "Host / service" in output and "Duration" in output and "Details" in output
+    assert "🟢 Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
+    assert "🟢 Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
+    assert "Critical alerts — 1" in output
+    assert "Duration" in output
     assert "worker6-hpc" in output
-    assert "worker6-hpc / Check_M…" in output
+    assert "**worker6-hpc** · `Check_MK Agent`" in output
     assert "1h 5m" in output
-    assert "Agent connection fail…" in output
+    assert "Agent connection failed" in output
     assert "Risk outlook" not in output
 
 
@@ -415,7 +415,7 @@ def test_llm_step_receives_explicit_normalized_action_evidence() -> None:
     assert result.answer == "Risk may be elevated."
 
 
-def test_monitoring_status_report_uses_compact_mobile_critical_table() -> None:
+def test_monitoring_status_report_uses_rich_mobile_alert_rows() -> None:
     output = _render(
         "monitoring_status_report_v1",
         {
@@ -435,11 +435,9 @@ def test_monitoring_status_report_uses_compact_mobile_critical_table() -> None:
         },
     )
 
-    assert "🟢 Hosts: UP 93" in output
-    assert "🔴 CRIT 1" in output
-    assert "🔴 Critical alerts (1)" in output
-    assert "Host / service" in output
-    assert "worker6-hpc / Check_M…" in output
-    assert "1h 5m" in output
-    assert "Agent connection fail…" in output
-    assert "```text" in output
+    assert "🟢 Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
+    assert "🔴 **Critical alerts — 1**" in output
+    assert "**worker6-hpc** · `Check_MK Agent`" in output
+    assert "⏱ Duration: 1h 5m" in output
+    assert "Agent connection failed after timeout" in output
+    assert "```" not in output
