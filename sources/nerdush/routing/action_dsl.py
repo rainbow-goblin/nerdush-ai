@@ -536,10 +536,10 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
         alerts = _critical_alerts(arguments.get("critical"))
         rows = [
             [
-                _compact_text(item.get("host_name") or item.get("host") or item.get("name"), limit=22),
-                _compact_text(item.get("description") or item.get("service_description"), limit=28),
+                _compact_text(item.get("host_name") or item.get("host") or item.get("name"), limit=16),
+                _compact_text(item.get("description") or item.get("service_description"), limit=20),
                 _state_age_label(item.get("state_age_seconds", item.get("state_age"))),
-                _compact_text(item.get("plugin_output") or item.get("summary") or item.get("output"), limit=52),
+                _compact_text(item.get("plugin_output") or item.get("summary") or item.get("output"), limit=28),
             ]
             for item in alerts
         ]
