@@ -523,9 +523,7 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
         risk = _risk_text(arguments.get("risk"))
         if risk:
             blocks.extend([f"#### {risk_label}", risk])
-        return "
-
-".join(blocks)
+        return "\n\n".join(blocks)
     if name == "monitoring_summary_table_v1":
         data = arguments.get("data")
         data = data if isinstance(data, dict) else {}
