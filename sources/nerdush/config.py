@@ -670,6 +670,7 @@ class NlpRoutingSettings(BaseModel):
     source_priorities: dict[str, int] = Field(
         default_factory=lambda: {"manual": 1000, "curated": 500, "external": 100}
     )
+    lemma_overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     max_route_clauses: int = Field(default=3, ge=1, le=8)
 
@@ -698,6 +699,23 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError(
                 "agent.nlp_routing.language_models is required for: " + ", ".join(missing_models)
             )
+        for language, overrides in self.lemma_overrides.items():
+            if language not in self.supported_languages:
+                raise ValueError(
+                    f"agent.nlp_routing.lemma_overrides has an unsupported language: {language}"
+                )
+            for surface, lemma in overrides.items():
+                # Runtime pins lemmas by token.text.lower(); an uppercase key
+                # would apply at compile time and never at runtime.
+                if surface != surface.lower():
+                    raise ValueError(
+                        "agent.nlp_routing.lemma_overrides keys must be lowercase: "
+                        f"{language}/{surface}"
+                    )
+                if not lemma.strip():
+                    raise ValueError(
+                        f"agent.nlp_routing.lemma_overrides has an empty lemma: {language}/{surface}"
+                    )
         if not self.hebrew_model_dir.strip():
             raise ValueError("agent.nlp_routing.hebrew_model_dir cannot be empty")
         if not self.hebrew_model_package.strip():

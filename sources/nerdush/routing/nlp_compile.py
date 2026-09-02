@@ -54,12 +54,14 @@ def _backend_for(
 ) -> AnalysisDocument:
     backend = backends.get(language)
     if backend is None:
+        overrides = dict(settings.lemma_overrides.get(language) or {})
         if language == "he":
             backend = StanzaHebrewBackend(
                 model_dir=settings.hebrew_model_dir,
                 package=settings.hebrew_model_package,
                 processors=settings.hebrew_compile_processors,
                 use_gpu=settings.hebrew_use_gpu,
+                lemma_overrides=overrides,
             )
         else:
             model_name = settings.language_models.get(language, "").strip()
@@ -67,7 +69,7 @@ def _backend_for(
                 raise ValueError(
                     f"No full SpaCy model is configured for language: {language}"
                 )
-            backend = SpacyBackend(language, model_name)
+            backend = SpacyBackend(language, model_name, lemma_overrides=overrides)
         backends[language] = backend
     return backend.analyze(text)
 
@@ -337,6 +339,21 @@ def compile_action_catalog(
     for path in sorted([*actions_dir.glob("*.yml"), *source_dir.rglob("*.yml"), tool_catalog_file]):
         source_hash.update(str(path.relative_to(hash_root)).encode())
         source_hash.update(path.read_bytes())
+    # Settings that change the compiled patterns must invalidate the artifact.
+    source_hash.update(
+        json.dumps(
+            {
+                "lemma_overrides": settings.lemma_overrides,
+                "language_models": settings.language_models,
+                "source_priorities": settings.source_priorities,
+                "supported_languages": sorted(settings.supported_languages),
+                "hebrew_model_package": settings.hebrew_model_package,
+                "hebrew_compile_processors": settings.hebrew_compile_processors,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode()
+    )
 
     for action_id, action in sorted(actions.items()):
         action_filename = f"{action_id}.yml"

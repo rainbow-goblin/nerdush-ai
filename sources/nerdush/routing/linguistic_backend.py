@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -49,6 +49,26 @@ class AnalysisDocument:
         return [token.as_dict() for token in self.tokens]
 
 
+def apply_lemma_overrides(
+    tokens: tuple["AnalyzedToken", ...],
+    overrides: dict[str, str] | None,
+) -> tuple["AnalyzedToken", ...]:
+    """Pin lemmas for surface forms the statistical model gets wrong.
+
+    Applied inside the backend so that compilation and runtime resolve the
+    same surface form to the same lemma. Keys are lowercased surface forms.
+    """
+
+    if not overrides:
+        return tokens
+    return tuple(
+        replace(token, lemma=overrides[token.text.lower()])
+        if token.text.lower() in overrides
+        else token
+        for token in tokens
+    )
+
+
 class LinguisticBackend(Protocol):
     backend_name: str
     model_name: str
@@ -60,11 +80,18 @@ class LinguisticBackend(Protocol):
 class SpacyBackend:
     backend_name = "spacy"
 
-    def __init__(self, language: str, model_name: str) -> None:
+    def __init__(
+        self,
+        language: str,
+        model_name: str,
+        *,
+        lemma_overrides: dict[str, str] | None = None,
+    ) -> None:
         import spacy
 
         self.language = language
         self.model_name = model_name
+        self.lemma_overrides = dict(lemma_overrides or {})
         self.processors = "tokenize,lemma,pos,morph,depparse"
         try:
             self._nlp = spacy.load(model_name)
@@ -93,6 +120,7 @@ class SpacyBackend:
             )
             for token in document
         )
+        tokens = apply_lemma_overrides(tokens, self.lemma_overrides)
         return AnalysisDocument(
             language=self.language,
             text=text,
@@ -114,9 +142,11 @@ class StanzaHebrewBackend:
         package: str,
         processors: str,
         use_gpu: bool = False,
+        lemma_overrides: dict[str, str] | None = None,
     ) -> None:
         import stanza
 
+        self.lemma_overrides = dict(lemma_overrides or {})
         self.model_name = package
         self.processors = processors
         self.model_dir = str(Path(model_dir))
@@ -190,6 +220,7 @@ class StanzaHebrewBackend:
             sentence_offset = len(analyzed)
         if normalized.strip() and not analyzed:
             raise RuntimeError("Hebrew Stanza returned no tokens")
+        analyzed = list(apply_lemma_overrides(tuple(analyzed), self.lemma_overrides))
         return AnalysisDocument(
             language="he",
             text=text,

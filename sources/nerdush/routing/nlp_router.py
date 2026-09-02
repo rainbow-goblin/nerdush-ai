@@ -308,9 +308,21 @@ class NlpRouter:
             morphs=[token.feats for token in analysis.tokens],
         )
 
+    def _apply_runtime_lemma_overrides(self, language: str, doc):
+        """Pin the same lemmas the compiler used, on the same surface forms."""
+
+        overrides = dict(self.settings.lemma_overrides.get(language) or {})
+        if not overrides:
+            return doc
+        for token in doc:
+            pinned = overrides.get(token.text.lower())
+            if pinned:
+                token.lemma_ = pinned
+        return doc
+
     async def _document_for(self, language: str, text: str, nlp):
         if language != "he":
-            return nlp(text)
+            return self._apply_runtime_lemma_overrides(language, nlp(text))
         try:
             return await self._stanza_doc(text, nlp)
         except Exception as exc:
