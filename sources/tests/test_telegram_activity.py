@@ -64,7 +64,7 @@ def test_group_activity_uses_one_user_scoped_ephemeral_message_and_deletes_it() 
                 {
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
-                    "text": "⏳",
+                    "text": "Processing request…",
                     "disable_notification": True,
                     "message_thread_id": 77,
                 },
@@ -106,7 +106,7 @@ def test_group_activity_without_ephemeral_id_does_not_send_periodic_calls() -> N
             {
                 "chat_id": -1002297313639,
                 "receiver_user_id": 392865341,
-                "text": "⏳",
+                "text": "Processing request…",
                 "disable_notification": True,
             },
         )
@@ -237,7 +237,7 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
                 {
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
-                    "text": "⏳",
+                    "text": "Processing request…",
                     "disable_notification": True,
                 },
             ),
@@ -289,3 +289,9 @@ def test_activity_renders_safe_inner_tool_progress_details() -> None:
     assert TelegramActivity._render_progress(unsafe_detail) == (
         "🧠 Consulting specialist model"
     )
+
+
+def test_progress_labels_do_not_use_hourglass() -> None:
+    assert TelegramActivity._render_progress(
+        ProgressEvent.create(request_id="request-1", phase="queued")
+    ) == "Processing request"

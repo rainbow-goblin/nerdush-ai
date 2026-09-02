@@ -30,7 +30,7 @@ class TelegramActivitySettings(BaseModel):
     # Animated media is no longer used in groups as of v0.7.7.
     animation_enabled: bool = True
     group_ephemeral_enabled: bool = True
-    group_ephemeral_text: str = Field(default="⏳", min_length=1, max_length=32)
+    group_ephemeral_text: str = Field(default="Processing request…", min_length=1, max_length=32)
     typing_enabled: bool = True
     spinner_enabled: bool = True
     progress_enabled: bool = True
@@ -41,7 +41,7 @@ class TelegramActivitySettings(BaseModel):
     # drive periodic API calls.
     typing_interval_seconds: float = Field(default=4.0, ge=1.0, le=30.0)
     spinner_interval_seconds: float = Field(default=1.5, ge=0.5, le=30.0)
-    spinner_prefix: str = "⏳"
+    spinner_prefix: str = "Processing request"
     spinner_frames: tuple[str, ...] = ("/", "-", "\\", "|")
 
     @model_validator(mode="after")

@@ -218,7 +218,7 @@ class TelegramActivity:
         if event.status != "started":
             return ""
         labels = {
-            "queued": "⏳ Queued",
+            "queued": "Processing request",
             "loading_context": "📚 Loading context",
             "routing": "🧭 Selecting route",
             "resolving_target": "🎯 Resolving target",
