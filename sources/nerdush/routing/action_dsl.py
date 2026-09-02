@@ -524,37 +524,41 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
             "pt": ("Alertas críticos", "Host / serviço", "Duração", "Detalhes", "Não foram retornados detalhes atuais de serviços CRIT."),
             "es": ("Alertas críticos", "Host / servicio", "Duración", "Detalles", "No se devolvieron detalles actuales de servicios CRIT."),
         }
-        title, target_label, duration_label, details_label, empty_text = labels.get(
+        title, _target_label, duration_label, _details_label, empty_text = labels.get(
             language, labels["en"]
         )
         summary_text = (
-            f"🟢 Hosts: UP {hosts.get('up', 0)} · 🔴 DOWN {hosts.get('down', 0)} · "
-            f"🟠 UNREACHABLE {hosts.get('unreachable', 0)} · ⚪ PENDING {hosts.get('pending', 0)}\n"
-            f"🟢 Services: OK {services.get('ok', 0)} · 🟡 WARN {services.get('warn', 0)} · "
-            f"🔴 CRIT {services.get('crit', 0)} · ⚪ UNKNOWN {services.get('unknown', 0)}"
+            f"🟢 Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
+            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
+            f"🟢 Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
+            f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
         )
         alerts = _critical_alerts(arguments.get("critical"))
-        rows = [
-            [
-                _compact_text(
-                    f"{item.get('host_name') or item.get('host') or item.get('name') or '—'} / "
-                    f"{item.get('description') or item.get('service_description') or '—'}",
-                    limit=22,
-                ),
-                _state_age_label(item.get("state_age_seconds", item.get("state_age"))),
-                _compact_text(
-                    item.get("plugin_output") or item.get("summary") or item.get("output"),
-                    limit=22,
-                ),
-            ]
-            for item in alerts
-        ]
-        table = (
-            _markdown_table([target_label, duration_label, details_label], rows)
-            if rows
-            else empty_text
+
+        def alert_card(item: dict[str, Any]) -> str:
+            host = _compact_text(
+                item.get("host_name") or item.get("host") or item.get("name") or "—",
+                limit=40,
+            )
+            service = _compact_text(
+                item.get("description") or item.get("service_description") or "—",
+                limit=52,
+            ).replace("`", "'")
+            details = _compact_text(
+                item.get("plugin_output") or item.get("summary") or item.get("output"),
+                limit=160,
+            )
+            duration = _state_age_label(item.get("state_age_seconds", item.get("state_age")))
+            return (
+                f"**{host}** · `{service}`\n"
+                f"⏱ {duration_label}: {duration}\n"
+                f"{details}"
+            )
+
+        cards = "\n\n".join(alert_card(item) for item in alerts)
+        return "\n\n".join(
+            [summary_text, f"🔴 **{title} — {len(alerts)}**", cards or empty_text]
         )
-        return "\n\n".join([summary_text, f"🔴 {title} ({len(rows)})", table])
     if name == "monitoring_summary_table_v1":
         data = arguments.get("data")
         data = data if isinstance(data, dict) else {}
