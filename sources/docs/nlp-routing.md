@@ -194,6 +194,37 @@ validation and diagnosis. The compiler rejects missing language files, invalid s
 and references, tool schema errors, duplicate patterns, and action conflicts before it
 writes an artifact.
 
+## Use a lightweight model with collected action evidence
+
+An `llm` step can receive explicitly named results from preceding action steps. This
+is the reviewed deterministic path for a short analytical conclusion: it does not use
+the primary chat model, and it does not depend on the global model-visible evidence
+registry.
+
+~~~yaml
+- id: assess_risk
+  type: llm
+  tool: consult_model
+  arguments:
+    level: E2
+    task: >-
+      Write two to four cautious risk-analysis lines in the user's language.
+      Use only the supplied evidence; do not claim a root cause.
+  evidence:
+    monitoring_summary: $steps.collect_summary.result
+    critical_services: $steps.collect_critical
+~~~
+
+The `evidence` block may contain only mappings or lists and may reference only earlier
+steps. At runtime it is passed solely to `consult_model` from an Action DSL execution.
+Calls from ordinary chat cannot supply `action_evidence`. The executor decodes the
+lossless `table-v1` tool representation at the Action DSL boundary, so both this LLM
+step and subsequent renderers receive ordinary JSON objects and lists.
+
+The normal order is: collect → optional `llm` with explicit evidence → renderer. The
+renderer formats the already collected facts and the model's bounded conclusion; it
+does not collect or repackage evidence.
+
 ## Render correctly
 
 A renderer is a final deterministic formatting step. For a monitoring action, a tool
