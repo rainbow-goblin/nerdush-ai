@@ -222,7 +222,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.9.01"
+    assert __version__ == "0.9.02"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
@@ -254,3 +254,11 @@ def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> N
     assert settings.discovery_schedule_timezone == "Asia/Jerusalem"
     assert settings.discovery_schedule_hour == 2
     assert settings.discovery_schedule_minute == 0
+
+
+def test_container_build_uses_authoritative_application_requirements() -> None:
+    dockerfile = Path(__file__).parents[2] / "Dockerfile"
+
+    assert "COPY sources/requirements.txt /config/requirements.txt" in dockerfile.read_text(
+        encoding="utf-8"
+    )

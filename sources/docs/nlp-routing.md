@@ -147,6 +147,10 @@ every container restart, Nerdush first prepares/verifies linguistic backends and
 recompiles the catalog before accepting Telegram traffic. A failed preparation or
 compilation prevents startup; it never serves an old or empty catalog.
 
+The container image installs `sources/requirements.txt` directly. A change to that
+file, including a SpaCy or language-model update, requires an image rebuild; a
+restart-only deployment cannot add Python dependencies.
+
 English, Russian, Spanish and Portuguese use full trained SpaCy pipelines:
 
 | Language | Model |
