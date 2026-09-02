@@ -496,7 +496,7 @@ agent:
     datasets_dir: routing/nlp/datasets
     tool_catalog_file: routing/nlp/tool-catalog.v1.yml
     compilation_report_file: routing/nlp/compiled/compilation-report.v2.json
-    compile_on_startup: false
+    compile_on_startup: true
     fail_on_compile_error: true
     supported_languages: [en, ru, he, pt, es]
     language_models:
