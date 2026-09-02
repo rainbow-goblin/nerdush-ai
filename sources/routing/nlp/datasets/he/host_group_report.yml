@@ -1,6 +1,8 @@
 schema: nerdush-intent-dataset/v2
 action_id: host_group_report
 language: he
+source: manual
+priority: 0
 phrases:
   - הצג מארחים לפי {selector}
   - מצא קבוצת מארחים עם {selector}

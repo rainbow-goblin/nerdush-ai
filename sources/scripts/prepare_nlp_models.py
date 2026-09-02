@@ -18,7 +18,7 @@ async def _run(config_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Download and verify full SpaCy, HebPipe and HebSpaCy routing models."
+        description="Verify image-baked SpaCy and Stanza routing models without downloads."
     )
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()

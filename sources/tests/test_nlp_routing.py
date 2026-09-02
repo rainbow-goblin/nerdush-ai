@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 import yaml
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
-from nerdush.routing.nlp_compile import compile_datasets
+from nerdush.routing.linguistic_backend import normalize_hebrew
+from nerdush.routing.nlp_compile import _dataset_phrase_entries, compile_datasets
 
 
 def _write_rules(path: Path, rules: list[dict]) -> None:
@@ -16,6 +17,34 @@ def _write_rules(path: Path, rules: list[dict]) -> None:
         yaml.safe_dump({"rules_version": "v1", "rules": rules}, allow_unicode=True),
         encoding="utf-8",
     )
+
+
+def test_hebrew_normalization_removes_niqqud_but_keeps_punctuation() -> None:
+    assert normalize_hebrew("שָׁלוֹם׃") == "שלום׃"
+
+
+def test_phrase_sets_keep_manual_source_absolutely_highest(tmp_path: Path) -> None:
+    settings = NlpRoutingSettings()
+    entries = _dataset_phrase_entries(
+        {
+            "phrases": ["manual phrase"],
+            "source": "manual",
+            "priority": 5,
+            "phrase_sets": [
+                {
+                    "id": "dictionary",
+                    "source": "external",
+                    "priority": 9999,
+                    "phrases": ["external phrase"],
+                }
+            ],
+        },
+        tmp_path / "dataset.yml",
+        settings,
+    )
+
+    assert entries[0][:4] == ("default", "manual", 1000, 5)
+    assert entries[1][:4] == ("dictionary", "external", 100, 9999)
 
 
 def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -> None:
@@ -96,10 +125,10 @@ examples:
     assert result["rules"][0]["pattern"][0]["LEMMA"]
     artifact = yaml.safe_load(output.read_text(encoding="utf-8"))
     assert artifact["rules_version"] == "v1"
-    assert artifact["linguistic_backends"]["ru"] == {
-        "backend": "spacy",
-        "model": "ru_core_news_sm",
-    }
+    assert artifact["linguistic_backends"]["ru"]["backend"] == "spacy"
+    assert artifact["linguistic_backends"]["ru"]["model"] == "ru_core_news_sm"
+    analysis = artifact["rules"][0]["analysis"]
+    assert {"text", "lemma", "upos", "feats", "head", "deprel"} <= set(analysis[0])
 
 
 def test_compiler_preserves_route_policy_metadata(tmp_path: Path) -> None:
@@ -131,7 +160,7 @@ examples:
     }
 
 
-def test_hebrew_rules_consume_tokens_from_hebspacy_worker(tmp_path: Path) -> None:
+def test_hebrew_rules_consume_tokens_from_stanza_backend(tmp_path: Path) -> None:
     compiled = tmp_path / "routes.yml"
     _write_rules(
         compiled,
@@ -150,15 +179,15 @@ def test_hebrew_rules_consume_tokens_from_hebspacy_worker(tmp_path: Path) -> Non
     nlp = router._nlp_for("he")
     from spacy.tokens import Doc
 
-    hebspacy_doc = Doc(nlp.vocab, words=["הצג", "סטטוס"])
-    router._hebspacy_doc = AsyncMock(return_value=hebspacy_doc)
+    stanza_doc = Doc(nlp.vocab, words=["הצג", "סטטוס"])
+    router._stanza_doc = AsyncMock(return_value=stanza_doc)
 
     decision = asyncio.run(
         router.route("הצג סטטוס", language="he", language_confidence=1.0)
     )
 
     assert decision.path_id == "hebrew_conversation"
-    router._hebspacy_doc.assert_awaited_once_with("הצג סטטוס", nlp)
+    router._stanza_doc.assert_awaited_once_with("הצג סטטוס", nlp)
 
 
 def test_compiler_settings_are_loaded_from_config(tmp_path: Path) -> None:
@@ -167,18 +196,19 @@ def test_compiler_settings_are_loaded_from_config(tmp_path: Path) -> None:
         """
 agent:
   nlp_routing:
-    hebrew_worker_python: /srv/nerdush/hebrew/bin/python
-    hebrew_model: custom_hebrew_ner
-    hebrew_worker_timeout_seconds: 75
+    hebrew_model_dir: /srv/nerdush/stanza
+    hebrew_model_package: custom_fast
+    hebrew_runtime_processors: tokenize,mwt,pos,lemma
+    hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
 """.strip(),
         encoding="utf-8",
     )
 
     settings = load_nlp_routing_settings(config)
 
-    assert settings.hebrew_worker_python == "/srv/nerdush/hebrew/bin/python"
-    assert settings.hebrew_model == "custom_hebrew_ner"
-    assert settings.hebrew_worker_timeout_seconds == 75
+    assert settings.hebrew_model_dir == "/srv/nerdush/stanza"
+    assert settings.hebrew_model_package == "custom_fast"
+    assert settings.hebrew_use_gpu is False
 
 
 def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) -> None:
@@ -200,8 +230,48 @@ def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) ->
     )
     monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
     monkeypatch.setattr(router, "_matcher_for", lambda _language: object())
-    router._hebspacy_doc = AsyncMock(return_value=object())
+    router._stanza_doc = AsyncMock(return_value=object())
 
     asyncio.run(router.initialize())
 
     assert events == ["prepare", "compile"]
+
+
+def test_manual_source_has_absolute_priority_over_external(tmp_path: Path) -> None:
+    compiled = tmp_path / "routes.yml"
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "external:ru:1",
+                "path_id": "external",
+                "destination": "conversation",
+                "language": "ru",
+                "source": "external",
+                "source_priority": 100,
+                "action_priority": 9999,
+                "phrase_priority": 9999,
+                "priority": 9999,
+                "pattern": [{"LOWER": "статус"}],
+            },
+            {
+                "rule_id": "manual:ru:1",
+                "path_id": "manual",
+                "destination": "conversation",
+                "language": "ru",
+                "source": "manual",
+                "source_priority": 1000,
+                "action_priority": 1,
+                "phrase_priority": 0,
+                "priority": 1,
+                "pattern": [{"LOWER": "статус"}],
+            },
+        ],
+    )
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled
+    )
+
+    decision = asyncio.run(router.route("Статус", language="ru"))
+
+    assert decision.path_id == "manual"

@@ -660,13 +660,16 @@ class NlpRoutingSettings(BaseModel):
     language_models: dict[str, str] = Field(
         default_factory=lambda: dict(SPACY_LANGUAGE_MODELS)
     )
-    hebrew_backend: Literal["hebspacy"] = "hebspacy"
-    hebrew_morphology_backend: Literal["hebpipe"] = "hebpipe"
-    hebrew_morphology_model: str = "hebpipe-v4"
-    hebrew_worker_python: str = "/opt/nerdush/hebrew-nlp/bin/python"
-    hebrew_model: str = "he_ner_news_trf"
-    hebrew_worker_timeout_seconds: float = Field(default=90.0, gt=0.0, le=300.0)
+    hebrew_backend: Literal["stanza"] = "stanza"
+    hebrew_model_dir: str = "/usr/local/share/stanza_resources"
+    hebrew_model_package: str = "default_fast"
+    hebrew_compile_processors: str = "tokenize,mwt,pos,lemma,depparse"
+    hebrew_runtime_processors: str = "tokenize,mwt,pos,lemma"
+    hebrew_use_gpu: bool = False
     require_hebrew_backend: bool = True
+    source_priorities: dict[str, int] = Field(
+        default_factory=lambda: {"manual": 1000, "curated": 500, "external": 100}
+    )
     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     max_route_clauses: int = Field(default=3, ge=1, le=8)
 
@@ -695,12 +698,41 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError(
                 "agent.nlp_routing.language_models is required for: " + ", ".join(missing_models)
             )
-        if not self.hebrew_worker_python.strip():
-            raise ValueError("agent.nlp_routing.hebrew_worker_python cannot be empty")
-        if not self.hebrew_model.strip():
-            raise ValueError("agent.nlp_routing.hebrew_model cannot be empty")
-        if not self.hebrew_morphology_model.strip():
-            raise ValueError("agent.nlp_routing.hebrew_morphology_model cannot be empty")
+        if not self.hebrew_model_dir.strip():
+            raise ValueError("agent.nlp_routing.hebrew_model_dir cannot be empty")
+        if not self.hebrew_model_package.strip():
+            raise ValueError("agent.nlp_routing.hebrew_model_package cannot be empty")
+        required_processors = {"tokenize", "mwt", "pos", "lemma"}
+        runtime_processors = {
+            item.strip() for item in self.hebrew_runtime_processors.split(",") if item.strip()
+        }
+        compile_processors = {
+            item.strip() for item in self.hebrew_compile_processors.split(",") if item.strip()
+        }
+        if not required_processors.issubset(runtime_processors):
+            raise ValueError(
+                "agent.nlp_routing.hebrew_runtime_processors requires "
+                "tokenize,mwt,pos,lemma"
+            )
+        if not required_processors.union({"depparse"}).issubset(compile_processors):
+            raise ValueError(
+                "agent.nlp_routing.hebrew_compile_processors requires "
+                "tokenize,mwt,pos,lemma,depparse"
+            )
+        if not self.source_priorities or any(
+            not str(source).strip() or int(priority) < 0
+            for source, priority in self.source_priorities.items()
+        ):
+            raise ValueError("agent.nlp_routing.source_priorities is invalid")
+        manual_priority = self.source_priorities.get("manual")
+        if manual_priority is None or any(
+            manual_priority <= priority
+            for source, priority in self.source_priorities.items()
+            if source != "manual"
+        ):
+            raise ValueError(
+                "agent.nlp_routing.source_priorities.manual must be the highest"
+            )
         return self
 
 

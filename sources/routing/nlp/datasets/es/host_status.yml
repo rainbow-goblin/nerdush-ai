@@ -1,6 +1,8 @@
 schema: nerdush-intent-dataset/v2
 action_id: host_status
 language: es
+source: manual
+priority: 0
 phrases:
   - Muestra el estado de {host}
   - Comprueba el estado actual de {host}

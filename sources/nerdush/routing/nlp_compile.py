@@ -5,7 +5,6 @@ import hashlib
 import importlib.metadata
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,13 @@ from nerdush.routing.action_dsl import (
     load_action_definitions,
     load_tool_catalog,
 )
+from nerdush.routing.linguistic_backend import (
+    AnalysisDocument,
+    AnalyzedToken,
+    LinguisticBackend,
+    SpacyBackend,
+    StanzaHebrewBackend,
+)
 
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
 _SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -28,14 +34,10 @@ def _language_from_path(path: Path, root: Path) -> str:
     return relative.parts[0].lower() if len(relative.parts) > 1 else ""
 
 
-def _is_literal(token: object) -> bool:
-    text = str(token["text"]) if isinstance(token, dict) else str(token.text)
+def _is_literal(token: AnalyzedToken) -> bool:
+    text = token.text
     return bool(
-        (
-            bool(getattr(token, "like_num", False))
-            if not isinstance(token, dict)
-            else text.isdigit()
-        )
+        text.isdigit()
         or _LITERAL_TOKEN.fullmatch(text)
         or text.startswith(("/", "--"))
         or "." in text
@@ -43,79 +45,61 @@ def _is_literal(token: object) -> bool:
     )
 
 
-def _spacy_doc(
-    text: str,
+def _backend_for(
     language: str,
-    models: dict[str, object],
-    language_models: dict[str, str],
-):
-    import spacy
-
-    model_name = language_models.get(language, "").strip()
-    if not model_name:
-        raise ValueError(f"No full SpaCy model is configured for language: {language}")
-    nlp = models.get(language)
-    if nlp is None:
-        try:
-            nlp = spacy.load(model_name)
-        except Exception as exc:
-            raise RuntimeError(
-                f"Full SpaCy model is unavailable for {language}: {model_name}"
-            ) from exc
-        models[language] = nlp
-    return nlp(text)
-
-
-def _hebrew_tokens(
+    backends: dict[str, LinguisticBackend],
     text: str,
     *,
     settings: NlpRoutingSettings,
-) -> list[dict[str, str]]:
-    script = Path(__file__).with_name("hebspacy_worker.py")
-    payload = json.dumps(
-        {
-            "text": text,
-            "model": settings.hebrew_model,
-            "prepare": False,
-        },
-        ensure_ascii=False,
-    )
-    try:
-        completed = subprocess.run(
-            [settings.hebrew_worker_python, str(script)],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=settings.hebrew_worker_timeout_seconds,
-            check=False,
-        )
-    except OSError as exc:
-        raise RuntimeError("Hebrew linguistic worker is unavailable") from exc
-    if completed.returncode != 0:
-        raise RuntimeError("Hebrew linguistic worker failed during compilation")
-    try:
-        result = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Hebrew linguistic worker returned invalid JSON") from exc
-    tokens = result.get("tokens") if isinstance(result, dict) else None
-    if not isinstance(tokens, list) or not all(
-        isinstance(token, dict)
-        and all(
-            isinstance(token.get(field), str) and token[field].strip()
-            for field in ("text", "lemma", "pos")
-        )
-        for token in tokens
-    ):
-        raise RuntimeError("Hebrew linguistic worker returned invalid morphology")
-    return [dict(token) for token in tokens]
+) -> AnalysisDocument:
+    backend = backends.get(language)
+    if backend is None:
+        if language == "he":
+            backend = StanzaHebrewBackend(
+                model_dir=settings.hebrew_model_dir,
+                package=settings.hebrew_model_package,
+                processors=settings.hebrew_compile_processors,
+                use_gpu=settings.hebrew_use_gpu,
+            )
+        else:
+            model_name = settings.language_models.get(language, "").strip()
+            if not model_name:
+                raise ValueError(
+                    f"No full SpaCy model is configured for language: {language}"
+                )
+            backend = SpacyBackend(language, model_name)
+        backends[language] = backend
+    return backend.analyze(text)
 
 
-def _is_punctuation(token: object) -> bool:
-    return bool(
-        getattr(token, "is_space", False)
-        or getattr(token, "is_punct", False)
-        or (isinstance(token, dict) and token.get("pos") == "PUNCT")
-    )
+def _backend_metadata(
+    language: str,
+    backends: dict[str, LinguisticBackend],
+    settings: NlpRoutingSettings,
+) -> dict[str, str]:
+    backend = backends.get(language)
+    if language == "he":
+        return {
+            "backend": "stanza",
+            "model": settings.hebrew_model_package,
+            "processors": settings.hebrew_compile_processors,
+            "stanza_version": importlib.metadata.version("stanza"),
+        }
+    return {
+        "backend": "spacy",
+        "model": settings.language_models[language],
+        "model_version": (
+            backend.model_version if isinstance(backend, SpacyBackend) else ""
+        ),
+    }
+
+
+def _analysis(tokens: tuple[AnalyzedToken, ...]) -> list[dict[str, object]]:
+    return [token.as_dict() for token in tokens]
+
+
+def _is_punctuation(token: AnalyzedToken) -> bool:
+    return token.upos == "PUNCT" or not token.text.strip()
 
 
 def _lemma_constraint(lemma: str) -> dict[str, dict[str, str]]:
@@ -124,17 +108,17 @@ def _lemma_constraint(lemma: str) -> dict[str, dict[str, str]]:
     return {"LEMMA": {"REGEX": f"(?i)^{re.escape(lemma)}$"}}
 
 
-def _lemma_pattern(tokens: list[dict[str, str]] | object) -> list[dict[str, Any]]:
+def _lemma_pattern(tokens: tuple[AnalyzedToken, ...]) -> list[dict[str, Any]]:
     pattern: list[dict[str, Any]] = []
     for token in tokens:
         if _is_punctuation(token):
             continue
-        text = str(token["text"]) if isinstance(token, dict) else str(token.text)
-        lemma = str(token["lemma"]) if isinstance(token, dict) else str(token.lemma_)
-        if not text or not lemma:
+        if not token.text or not token.lemma:
             raise RuntimeError("Full linguistic model returned an empty token or lemma")
         pattern.append(
-            {"LOWER": text.lower()} if _is_literal(token) else _lemma_constraint(lemma)
+            {"LOWER": token.text.lower()}
+            if _is_literal(token)
+            else _lemma_constraint(token.lemma)
         )
     if not pattern:
         raise ValueError("Example contains no matchable linguistic tokens")
@@ -146,29 +130,23 @@ def _pattern_for(
     language: str,
     *,
     pattern_mode: str,
-    models: dict[str, object],
+    backends: dict[str, LinguisticBackend],
     settings: NlpRoutingSettings,
-) -> list[dict[str, Any]]:
-    if language == "he":
-        tokens: object = _hebrew_tokens(text, settings=settings)
-    else:
-        tokens = _spacy_doc(text, language, models, settings.language_models)
+) -> tuple[list[dict[str, Any]], list[dict[str, object]]]:
+    document = _backend_for(language, backends, text, settings=settings)
+    tokens = document.tokens
 
     if pattern_mode == "exact":
-        return [
-            {
-                "LOWER": (
-                    str(token["text"]).lower()
-                    if isinstance(token, dict)
-                    else token.lower_
-                )
-            }
+        pattern = [
+            {"LOWER": token.text.lower()}
             for token in tokens
             if not _is_punctuation(token)
         ]
-    if pattern_mode != "lemma":
+    elif pattern_mode == "lemma":
+        pattern = _lemma_pattern(tokens)
+    else:
         raise ValueError(f"Unsupported pattern_mode: {pattern_mode}")
-    return _lemma_pattern(tokens)
+    return pattern, _analysis(tokens)
 
 
 def _template_pattern_for(
@@ -176,7 +154,7 @@ def _template_pattern_for(
     language: str,
     *,
     slot_definitions: dict[str, Any],
-    models: dict[str, object],
+    backends: dict[str, LinguisticBackend],
     settings: NlpRoutingSettings,
 ) -> tuple[
     list[dict[str, Any]],
@@ -204,10 +182,8 @@ def _template_pattern_for(
 
     markers = {name: f"NERDUSHSLOT{number}TOKEN" for number, name in enumerate(names)}
     protected = _SLOT.sub(lambda match: markers[match.group(1)], text)
-    if language == "he":
-        tokens: object = _hebrew_tokens(protected, settings=settings)
-    else:
-        tokens = _spacy_doc(protected, language, models, settings.language_models)
+    document = _backend_for(language, backends, protected, settings=settings)
+    tokens = document.tokens
 
     marker_to_slot = {marker: name for name, marker in markers.items()}
     pattern: list[dict[str, Any]] = []
@@ -216,8 +192,9 @@ def _template_pattern_for(
     seen_markers: set[str] = set()
     for token in tokens:
         if _is_punctuation(token):
+            analysis.append(token.as_dict())
             continue
-        token_text = str(token["text"]) if isinstance(token, dict) else str(token.text)
+        token_text = token.text
         slot_name = marker_to_slot.get(token_text)
         if slot_name is not None:
             definition = dict(slot_definitions[slot_name])
@@ -239,36 +216,69 @@ def _template_pattern_for(
             )
             seen_markers.add(slot_name)
             continue
-        lemma = str(token["lemma"]) if isinstance(token, dict) else str(token.lemma_)
-        if not lemma:
+        if not token.lemma:
             raise RuntimeError("Full linguistic model returned an empty lemma")
         pattern.append(
             {"LOWER": token_text.lower()}
             if _is_literal(token)
-            else _lemma_constraint(lemma)
+            else _lemma_constraint(token.lemma)
         )
-        analysis.append(
-            {
-                "text": token_text,
-                "lemma": lemma,
-                "pos": (
-                    str(token.get("pos", ""))
-                    if isinstance(token, dict)
-                    else str(token.pos_)
-                ),
-                "morph": (
-                    str(token.get("morph", ""))
-                    if isinstance(token, dict)
-                    else str(token.morph)
-                ),
-                "dep": "" if isinstance(token, dict) else str(token.dep_),
-            }
-        )
+        analysis.append(token.as_dict())
     if seen_markers != set(names):
         raise RuntimeError("Full linguistic model split or removed a slot marker")
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
     return pattern, bindings, analysis
+
+
+def _dataset_phrase_entries(
+    dataset: dict[str, Any],
+    path: Path,
+    settings: NlpRoutingSettings,
+) -> list[tuple[str, str, int, int, object]]:
+    """Flatten prioritized phrase sets while preserving the legacy phrases form."""
+
+    phrase_sets: list[dict[str, Any]] = []
+    if "phrases" in dataset:
+        phrase_sets.append(
+            {
+                "id": "default",
+                "source": dataset.get("source", "manual"),
+                "priority": dataset.get("priority", 0),
+                "phrases": dataset.get("phrases"),
+            }
+        )
+    configured_sets = dataset.get("phrase_sets", [])
+    if not isinstance(configured_sets, list):
+        raise ActionDefinitionError(f"Dataset phrase_sets must be a list: {path}")
+    phrase_sets.extend(configured_sets)
+    if not phrase_sets:
+        raise ActionDefinitionError(f"Dataset requires phrases or phrase_sets: {path}")
+
+    entries: list[tuple[str, str, int, int, object]] = []
+    seen_ids: set[str] = set()
+    for phrase_set in phrase_sets:
+        if not isinstance(phrase_set, dict):
+            raise ActionDefinitionError(f"Invalid phrase set in {path}")
+        set_id = str(phrase_set.get("id", "")).strip()
+        if not set_id or not re.fullmatch(r"[A-Za-z0-9_-]+", set_id):
+            raise ActionDefinitionError(f"Invalid phrase set id in {path}")
+        if set_id in seen_ids:
+            raise ActionDefinitionError(f"Duplicate phrase set id {set_id!r}: {path}")
+        seen_ids.add(set_id)
+        source = str(phrase_set.get("source", "manual")).strip().lower()
+        if source not in settings.source_priorities:
+            raise ActionDefinitionError(f"Unknown dataset source {source!r}: {path}")
+        phrases = phrase_set.get("phrases")
+        if not isinstance(phrases, list) or not phrases:
+            raise ActionDefinitionError(f"Phrase set {set_id!r} requires phrases: {path}")
+        source_priority = int(settings.source_priorities[source])
+        set_priority = int(phrase_set.get("priority", 0))
+        entries.extend(
+            (set_id, source, source_priority, set_priority, phrase)
+            for phrase in phrases
+        )
+    return entries
 
 
 def compile_action_catalog(
@@ -288,9 +298,12 @@ def compile_action_catalog(
     required_languages = set(settings.supported_languages)
     source_hash = hashlib.sha256()
     rules: list[dict[str, Any]] = []
-    models: dict[str, object] = {}
-    conflicts: list[dict[str, str]] = []
-    signatures: dict[tuple[str, str], tuple[str, str]] = {}
+    backends: dict[str, LinguisticBackend] = {}
+    conflicts: list[dict[str, object]] = []
+    unresolved_conflicts: list[dict[str, object]] = []
+    signatures: dict[
+        tuple[str, str], tuple[str, str, tuple[int, int, int, int]]
+    ] = {}
     phrase_counts: dict[str, dict[str, int]] = {}
 
     hash_root = actions_dir.parent
@@ -321,17 +334,19 @@ def compile_action_catalog(
                 raise ActionDefinitionError(f"Dataset action_id does not match filename: {path}")
             if str(dataset.get("language", "")).lower() != language:
                 raise ActionDefinitionError(f"Dataset language does not match directory: {path}")
-            phrases = dataset.get("phrases")
-            if not isinstance(phrases, list) or not phrases:
-                raise ActionDefinitionError(f"Dataset requires phrases: {path}")
+            action_priority = int(action.get("priority", 0))
+            phrase_entries = _dataset_phrase_entries(dataset, path, settings)
             emitted = 0
-            for number, phrase in enumerate(phrases, start=1):
+            for number, entry in enumerate(phrase_entries, start=1):
+                phrase_set, source, source_priority, set_priority, phrase = entry
                 if isinstance(phrase, str):
                     text = phrase.strip()
                     manual_pattern = None
+                    phrase_priority = set_priority
                 elif isinstance(phrase, dict):
                     text = str(phrase.get("text", "")).strip()
                     manual_pattern = phrase.get("pattern")
+                    phrase_priority = int(phrase.get("priority", set_priority))
                 else:
                     raise ActionDefinitionError(f"Invalid phrase in {path}")
                 if not text:
@@ -341,14 +356,22 @@ def compile_action_catalog(
                         text,
                         language,
                         slot_definitions=dict(action.get("slots", {})),
-                        models=models,
+                        backends=backends,
                         settings=settings,
                     )
                     pattern_mode = "lemma-slots"
                 else:
                     pattern = manual_pattern
                     bindings = dict(phrase.get("slot_bindings", {}))
-                    analysis = list(phrase.get("analysis", []))
+                    protected = _SLOT.sub("NERDUSHSLOTTOKEN", text)
+                    analysis = _analysis(
+                        _backend_for(
+                            language,
+                            backends,
+                            protected,
+                            settings=settings,
+                        ).tokens
+                    )
                     pattern_mode = "manual"
                 if not isinstance(pattern, list) or not pattern or not all(
                     isinstance(token, dict) for token in pattern
@@ -356,20 +379,33 @@ def compile_action_catalog(
                     raise ActionDefinitionError(f"Invalid SpaCy pattern in {path}")
                 signature = json.dumps(pattern, ensure_ascii=False, sort_keys=True)
                 signature_key = (language, signature)
+                rule_id = f"{action_id}:{language}:{number}"
+                rank = (
+                    source_priority,
+                    action_priority,
+                    phrase_priority,
+                    len(pattern),
+                )
                 existing = signatures.get(signature_key)
                 if existing is not None:
                     if existing[0] != action_id:
-                        conflicts.append(
-                            {
-                                "language": language,
-                                "action_id": action_id,
-                                "rule_id": f"{action_id}:{language}:{number}",
-                                "conflicts_with": existing[1],
-                            }
-                        )
-                    continue
-                rule_id = f"{action_id}:{language}:{number}"
-                signatures[signature_key] = (action_id, rule_id)
+                        conflict = {
+                            "language": language,
+                            "action_id": action_id,
+                            "rule_id": rule_id,
+                            "conflicts_with": existing[1],
+                            "status": "unresolved" if rank == existing[2] else "resolved",
+                            "winner": (
+                                ""
+                                if rank == existing[2]
+                                else rule_id if rank > existing[2] else existing[1]
+                            ),
+                        }
+                        conflicts.append(conflict)
+                        if rank == existing[2]:
+                            unresolved_conflicts.append(conflict)
+                else:
+                    signatures[signature_key] = (action_id, rule_id, rank)
                 rules.append(
                     {
                         "rule_id": rule_id,
@@ -377,7 +413,12 @@ def compile_action_catalog(
                         "action_id": action_id,
                         "destination": "deterministic_action",
                         "language": language,
-                        "priority": int(action.get("priority", 0)),
+                        "source": source,
+                        "phrase_set": phrase_set,
+                        "source_priority": source_priority,
+                        "action_priority": action_priority,
+                        "phrase_priority": phrase_priority,
+                        "priority": action_priority,
                         "pattern_mode": pattern_mode,
                         "pattern": pattern,
                         "slot_bindings": bindings,
@@ -388,15 +429,19 @@ def compile_action_catalog(
                 emitted += 1
             phrase_counts[action_id][language] = emitted
 
-    if conflicts:
+    if unresolved_conflicts:
         details = ", ".join(
-            f"{item['rule_id']}={item['conflicts_with']}" for item in conflicts[:10]
+            f"{item['rule_id']}={item['conflicts_with']}"
+            for item in unresolved_conflicts[:10]
         )
-        raise ActionDefinitionError(f"Cross-action NLP pattern conflicts: {details}")
+        raise ActionDefinitionError(f"Unresolved cross-action NLP pattern conflicts: {details}")
     rules.sort(
         key=lambda rule: (
             str(rule["language"]),
-            -int(rule["priority"]),
+            -int(rule["source_priority"]),
+            -int(rule["action_priority"]),
+            -int(rule["phrase_priority"]),
+            -len(rule["pattern"]),
             str(rule["action_id"]),
             str(rule["rule_id"]),
         )
@@ -406,23 +451,11 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 2,
+            "schema_version": 3,
             "spacy_version": importlib.metadata.version("spacy"),
         },
         "linguistic_backends": {
-            language: (
-                {
-                    "backend": f"{settings.hebrew_morphology_backend}+{settings.hebrew_backend}",
-                    "morphology_model": settings.hebrew_morphology_model,
-                    "ner_model": settings.hebrew_model,
-                }
-                if language == "he"
-                else {
-                    "backend": "spacy",
-                    "model": settings.language_models[language],
-                    "model_version": str(getattr(models.get(language), "meta", {}).get("version", "")),
-                }
-            )
+            language: _backend_metadata(language, backends, settings)
             for language in sorted(required_languages)
         },
         "actions": [actions[action_id] for action_id in sorted(actions)],
@@ -460,7 +493,7 @@ def compile_datasets(
     settings = settings or NlpRoutingSettings()
     rules: list[dict[str, Any]] = []
     source_hash = hashlib.sha256()
-    models: dict[str, object] = {}
+    backends: dict[str, LinguisticBackend] = {}
     used_languages: set[str] = set()
 
     for path in sorted(source_dir.rglob("*.yml")):
@@ -470,7 +503,11 @@ def compile_datasets(
             raise TypeError(f"Dataset must be a mapping: {path}")
         path_id = str(raw.get("path_id", "")).strip()
         destination = str(raw.get("destination", "")).strip()
-        priority = int(raw.get("priority", 0))
+        action_priority = int(raw.get("priority", 0))
+        source = str(raw.get("source", "manual")).strip().lower()
+        if source not in settings.source_priorities:
+            raise ValueError(f"Unknown dataset source {source!r}: {path}")
+        source_priority = int(settings.source_priorities[source])
         pattern_mode_default = str(raw.get("pattern_mode", "lemma")).strip().lower()
         if not path_id or not destination:
             raise ValueError(f"Dataset requires path_id and destination: {path}")
@@ -485,12 +522,14 @@ def compile_datasets(
             if isinstance(example, str):
                 text, language, pattern = example, language_default, None
                 pattern_mode = pattern_mode_default
+                phrase_priority = 0
             elif isinstance(example, dict):
                 text = str(example.get("text", "")).strip()
                 language = str(
                     example.get("language") or language_default
                 ).strip().lower()
                 pattern = example.get("pattern")
+                phrase_priority = int(example.get("priority", 0))
                 pattern_mode = str(
                     example.get("pattern_mode") or pattern_mode_default
                 ).strip().lower()
@@ -503,15 +542,20 @@ def compile_datasets(
                     f"No full SpaCy model is configured for dataset language: {language}"
                 )
             if pattern is None:
-                pattern = _pattern_for(
+                pattern, analysis = _pattern_for(
                     text,
                     language,
                     pattern_mode=pattern_mode,
-                    models=models,
+                    backends=backends,
                     settings=settings,
                 )
             else:
                 pattern_mode = "manual"
+                analysis = _analysis(
+                    _backend_for(
+                        language, backends, text, settings=settings
+                    ).tokens
+                )
             if (
                 not isinstance(pattern, list)
                 or not pattern
@@ -525,9 +569,14 @@ def compile_datasets(
                     "path_id": path_id,
                     "destination": destination,
                     "language": language,
-                    "priority": priority,
+                    "source": source,
+                    "source_priority": source_priority,
+                    "action_priority": action_priority,
+                    "phrase_priority": phrase_priority,
+                    "priority": action_priority,
                     "pattern_mode": pattern_mode,
                     "pattern": pattern,
+                    "analysis": analysis,
                     "evidence_profile": str(raw.get("evidence_profile", "none")),
                     "tool_group": str(raw.get("tool_group", "none")),
                     "delegation_policy": str(
@@ -544,7 +593,10 @@ def compile_datasets(
     rules.sort(
         key=lambda rule: (
             str(rule["language"]),
-            -int(rule["priority"]),
+            -int(rule["source_priority"]),
+            -int(rule["action_priority"]),
+            -int(rule["phrase_priority"]),
+            -len(rule["pattern"]),
             str(rule["path_id"]),
             str(rule["rule_id"]),
         )
@@ -553,20 +605,7 @@ def compile_datasets(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "linguistic_backends": {
-            language: (
-                {
-                    "backend": (
-                        f"{settings.hebrew_morphology_backend}+"
-                        f"{settings.hebrew_backend}"
-                    ),
-                    "model": settings.hebrew_morphology_model,
-                }
-                if language == "he"
-                else {
-                    "backend": "spacy",
-                    "model": settings.language_models[language],
-                }
-            )
+            language: _backend_metadata(language, backends, settings)
             for language in sorted(used_languages)
         },
         "rules": rules,

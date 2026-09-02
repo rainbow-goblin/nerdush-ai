@@ -49,9 +49,12 @@ The author writes ordinary phrases and typed placeholders, not lemma/POS rules:
 schema: nerdush-intent-dataset/v2
 action_id: host_status
 language: ru
+source: manual
+priority: 0
 phrases:
   - Покажи состояние {host}
-  - Проверь текущее состояние {host}
+  - text: Проверь текущее состояние {host}
+    priority: 10
 ```
 
 `{host}` is declared in the matching action. During compilation it becomes a bounded
@@ -60,6 +63,38 @@ SpaCy wildcard with a named slot binding. At runtime the matching span is copied
 
 For an exceptional construction, one phrase can contain a reviewed manual SpaCy
 `pattern` and `slot_bindings`. Ordinary datasets should use natural-language text.
+
+Priority is resolved lexicographically, not by adding unrelated weights:
+
+1. fixed source priority (`manual` > `curated` > `external`);
+2. action priority from `actions/<action>.yml`;
+3. phrase-set priority from the language dataset;
+4. optional individual phrase priority;
+5. matched span length and stable rule ID.
+
+An external dictionary therefore cannot override a manually maintained phrase,
+regardless of its action or phrase weight. Source priorities are configured centrally,
+and configuration validation requires `manual` to remain strictly highest.
+
+Additional phrase collections can be kept in the same language/action file:
+
+```yaml
+phrase_sets:
+  - id: operations-curated
+    source: curated
+    priority: 50
+    phrases:
+      - Show operational state of {host}
+  - id: imported-dictionary
+    source: external
+    priority: 100
+    phrases:
+      - Show health for {host}
+```
+
+The top-level `phrases` list remains the default manually maintained set. This keeps
+existing files simple while allowing future dictionaries to be added without mixing
+their trust level with owner-authored requests.
 
 ## Transparent action definition
 
@@ -165,22 +200,23 @@ token's text, lemma, POS, morphology and dependency label for audit. Match patte
 use lemmas for linguistic words and literal lowercase matching for identifiers such
 as hostnames, IP addresses, versions and command options.
 
-Hebrew uses an isolated configured worker because HebSpaCy pins an older SpaCy:
+Hebrew uses Stanza in the same Python 3.13 environment as Nerdush. There is no
+secondary virtual environment or subprocess worker. The CPU-oriented
+`he/default_fast` package provides tokenization, MWT expansion, lemma, UPOS,
+morphological features and dependency parsing.
 
-- HebPipe provides segmentation, lemma, POS, morphology and dependencies;
-- HebSpaCy `he_ner_news_trf` provides transformer NER;
-- the main SpaCy 3.8 runtime consumes the returned annotations for matching.
+The image build downloads the pinned Hebrew models into
+`/usr/local/share/stanza_resources`. Runtime pipelines use `download_method=None`,
+so container restarts never install packages or download models. Startup verifies
+the baked model, performs full parsing while compiling datasets, and then keeps the
+lighter `tokenize,mwt,pos,lemma` pipeline for request routing. GPU use is explicitly
+disabled.
 
-Prepare the worker once:
-
-```bash
-python3.11 -m venv /opt/nerdush/hebrew-nlp
-/opt/nerdush/hebrew-nlp/bin/pip install -U pip
-/opt/nerdush/hebrew-nlp/bin/pip install -r requirements-nlp-hebrew.txt
-python3 scripts/prepare_nlp_models.py --config config.yml
-```
-
-The worker executable, model names and timeout all come from `config.yml`.
+All backends emit the same canonical token contract: `text`, `lemma`, `upos`,
+`feats`, `head`, `deprel`, character offsets and `space_after`. The compiled YAML is
+reviewable independently of whether SpaCy or Stanza parsed the source language.
+Hebrew niqqud is normalized automatically; Latin hostnames, IP addresses and typed
+placeholders remain literal.
 
 Compilation validates all actions, all five language files, all slots, references,
 tool arguments, duplicate patterns and cross-action conflicts before writing

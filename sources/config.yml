@@ -504,13 +504,17 @@ agent:
       ru: ru_core_news_sm
       es: es_core_news_sm
       pt: pt_core_news_sm
-    hebrew_backend: hebspacy
-    hebrew_morphology_backend: hebpipe
-    hebrew_morphology_model: hebpipe-v4
-    hebrew_worker_python: /opt/nerdush/hebrew-nlp/bin/python
-    hebrew_model: he_ner_news_trf
-    hebrew_worker_timeout_seconds: 90
+    hebrew_backend: stanza
+    hebrew_model_dir: /usr/local/share/stanza_resources
+    hebrew_model_package: default_fast
+    hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
+    hebrew_runtime_processors: tokenize,mwt,pos,lemma
+    hebrew_use_gpu: false
     require_hebrew_backend: true
+    source_priorities:
+      manual: 1000
+      curated: 500
+      external: 100
     language_confidence_threshold: 0.70
     max_route_clauses: 3
   persistence:

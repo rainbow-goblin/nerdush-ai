@@ -1,6 +1,8 @@
 schema: nerdush-intent-dataset/v2
 action_id: monitoring_summary
 language: es
+source: manual
+priority: 0
 phrases:
   - Muestra un resumen de la monitorización
   - Presenta el estado actual de la monitorización

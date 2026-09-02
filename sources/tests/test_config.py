@@ -222,7 +222,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.9.02"
+    assert __version__ == "0.9.03"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
@@ -239,8 +239,15 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
     assert settings.agent.nlp_routing.compiled_rules_file == "routing/nlp/compiled/actions.v2.yml"
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
-    assert settings.agent.nlp_routing.hebrew_backend == "hebspacy"
-    assert settings.agent.nlp_routing.hebrew_model == "he_ner_news_trf"
+    assert settings.agent.nlp_routing.hebrew_backend == "stanza"
+    assert settings.agent.nlp_routing.hebrew_model_package == "default_fast"
+    assert settings.agent.nlp_routing.hebrew_model_dir == "/usr/local/share/stanza_resources"
+    assert settings.agent.nlp_routing.hebrew_use_gpu is False
+    assert settings.agent.nlp_routing.source_priorities["manual"] > max(
+        priority
+        for source, priority in settings.agent.nlp_routing.source_priorities.items()
+        if source != "manual"
+    )
     assert settings.agent.nlp_routing.require_hebrew_backend is True
 
 

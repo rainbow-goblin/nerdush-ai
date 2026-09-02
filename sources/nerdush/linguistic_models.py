@@ -9,5 +9,5 @@ SPACY_LANGUAGE_MODELS: dict[str, str] = {
     "ru": "ru_core_news_sm",
 }
 
-HEBREW_ANALYSIS_BACKEND = "hebpipe+hebspacy"
-HEBREW_MORPHOLOGY_MODEL = "hebpipe-v4"
+HEBREW_ANALYSIS_BACKEND = "stanza"
+HEBREW_MORPHOLOGY_MODEL = "default_fast"
