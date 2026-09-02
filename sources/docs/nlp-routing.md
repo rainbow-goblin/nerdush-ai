@@ -89,7 +89,9 @@ $steps.resolve_host.canonical_name. Its full result is $steps.resolve_host.
 Slots are the values extracted from a phrase, such as $slots.host.
 
 Supported types are tool, resolver, transform, renderer, explicit llm, branch,
-parallel, bounded foreach, clarify, and fail. The tool catalogue is a compile-time
+parallel, bounded foreach, clarify, and fail. The renderer
+monitoring_status_report_v1 produces state totals, CRIT service rows, and a bounded
+risk outlook already generated from fresh evidence. The tool catalogue is a compile-time
 allow-list, and startup verifies each action against the actual runtime tool schema.
 YAML actions cannot run shell, Python, SQL, Jinja, or arbitrary expressions.
 

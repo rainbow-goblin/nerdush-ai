@@ -10,7 +10,7 @@ import yaml
 from nerdush.agent.service import AgentService
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing import ActionExecutor, NlpRouter
-from nerdush.routing.action_dsl import ActionDefinitionError
+from nerdush.routing.action_dsl import ActionDefinitionError, _render
 from nerdush.routing.linguistic_backend import AnalysisDocument, AnalyzedToken
 from nerdush.routing.nlp_compile import compile_action_catalog
 from pydantic import BaseModel
@@ -308,3 +308,36 @@ def test_langgraph_routes_deterministic_action_to_executor_and_validation() -> N
     assert service._route_after_action_execution(
         {"action_execution": {"status": "failed"}}
     ) == "failure"
+
+
+def test_monitoring_status_report_renders_summary_critical_alerts_and_risk() -> None:
+    output = _render(
+        "monitoring_status_report_v1",
+        {
+            "language": "en",
+            "summary": {
+                "hosts": {"up": 93, "down": 0, "unreachable": 0, "pending": 0},
+                "services": {"ok": 3872, "warn": 18, "crit": 7, "unknown": 0},
+            },
+            "critical": [
+                {
+                    "host_name": "worker6-hpc",
+                    "description": "Check_MK Agent",
+                    "state_age_seconds": 3900,
+                    "plugin_output": "Agent connection failed",
+                }
+            ],
+            "risk": {
+                "delegated_final": True,
+                "answer": "• The repeated agent failures may reduce monitoring coverage.\n"
+                "• No root cause is established by this summary alone.",
+            },
+        },
+    )
+
+    assert "Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
+    assert "Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
+    assert "worker6-hpc" in output
+    assert "1h 5m" in output
+    assert "Risk outlook" in output
+    assert "No root cause is established" in output
