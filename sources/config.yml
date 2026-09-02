@@ -507,7 +507,7 @@ agent:
     hebrew_backend: hebspacy
     hebrew_morphology_backend: hebpipe
     hebrew_morphology_model: hebpipe-v4
-    hebrew_worker_python: /opt/nerdush/hebrew-nlp/bin/python
+    hebrew_worker_python: /var/lib/nerdush/hebrew-nlp/bin/python
     hebrew_model: he_ner_news_trf
     hebrew_worker_timeout_seconds: 90
     require_hebrew_backend: true
