@@ -1581,6 +1581,7 @@ def build_agent_tools(
             task: str,
             evidence: str = "",
             evidence_ids: str = "",
+            action_evidence: dict[str, Any] | list[Any] | None = None,
         ) -> str:
             """Delegate the final user-facing analysis to one allowed stronger model.
 
@@ -1592,11 +1593,27 @@ def build_agent_tools(
             exceptional unresolved case.
             """
             normalized_level = str(level).strip().upper()
+            origin = current_origin()
+            if action_evidence is not None and origin != "action-dsl":
+                return _json(
+                    {
+                        "delegated_final": False,
+                        "error": "action_evidence_not_permitted",
+                    }
+                )
+            if action_evidence is not None and not isinstance(action_evidence, (dict, list)):
+                return _json(
+                    {
+                        "delegated_final": False,
+                        "error": "invalid_action_evidence",
+                    }
+                )
             arguments = {
                 "level": normalized_level,
                 "task": task,
                 "evidence": evidence,
                 "evidence_ids": evidence_ids,
+                "action_evidence": action_evidence,
             }
 
             async def operation() -> object:
@@ -1638,6 +1655,8 @@ def build_agent_tools(
                     entry.name != "consult_model" and entry.visible_to_model
                     for entry in (state.entries.values() if state is not None else [])
                 )
+                if action_evidence is not None:
+                    evidence_call_count += 1
                 original_request = state.user_text if state is not None else ""
                 if delegation_requires_live_evidence(original_request):
                     baseline_host = extract_host_candidate(original_request)
@@ -1719,12 +1738,24 @@ def build_agent_tools(
                     if state is not None
                     else ""
                 )
-                evidence_bundle, resolved_ids, unknown_ids = (
-                    _deterministic_evidence_bundle(
-                        evidence_ids,
-                        max_chars=level_settings.max_evidence_chars,
+                if action_evidence is not None:
+                    serialized_action_evidence = json.dumps(
+                        action_evidence,
+                        ensure_ascii=False,
+                        default=str,
                     )
-                )
+                    evidence_bundle = serialized_action_evidence[
+                        : level_settings.max_evidence_chars
+                    ]
+                    resolved_ids = ["action-dsl"]
+                    unknown_ids: list[str] = []
+                else:
+                    evidence_bundle, resolved_ids, unknown_ids = (
+                        _deterministic_evidence_bundle(
+                            evidence_ids,
+                            max_chars=level_settings.max_evidence_chars,
+                        )
+                    )
                 if unknown_ids:
                     return {
                         "delegated_final": False,
