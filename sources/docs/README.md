@@ -1,0 +1,38 @@
+# Nerdush operator documentation
+
+This directory contains the operational documentation for the current Nerdush
+deployment. All commands assume the standard installation:
+
+| Item | Value |
+|---|---|
+| Compose directory | `/opt/nerdush` |
+| Source checkout in the container | `/opt/nerdush/bot/code/sources` |
+| Application container | `nerdush-ai` |
+| Source checkout on the host | `/opt/nerdush/bot/code` |
+
+Do not put passwords, bot tokens, API keys, or production evidence into phrase
+datasets, action definitions, documentation, commits, or command history.
+
+## Guides
+
+- [Operations and deployment](operations.md) — deploy, restart, rebuild, inspect
+  logs, validate monitoring connectivity, and recover from common startup failures.
+- [Tool CLI and renderers](tool-cli.md) — discover the configured tools, view the
+  exact LLM-facing description and schema, run infrastructure tools locally, and
+  understand renderer output.
+- [Deterministic multilingual routing](nlp-routing.md) — create actions and phrase
+  datasets, use placeholders, control source priority, compile, and troubleshoot
+  routing.
+- [Architecture and context](architecture.md) — request paths, action safety
+  boundaries, LangGraph roles, and the three-tier context model.
+
+## Operational rule of thumb
+
+| Change | Required operation |
+|---|---|
+| Python dependencies or Dockerfile | Build a new image, then start/restart the service |
+| Python code, YAML actions, phrase datasets, or configuration | Deploy the commit and restart `nerdush-ai` |
+| Only inspect a tool or validate an input | Use the local tool CLI; no Telegram command is available |
+
+The container recompiles the NLP catalogue on every normal startup. Its generated
+files are runtime data under `/data/nerdush/nlp-routing/`, not tracked source files.
