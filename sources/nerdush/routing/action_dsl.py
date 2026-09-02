@@ -186,6 +186,12 @@ def _validate_steps(
                 prior_steps=available,
                 variables=scoped_variables,
             )
+        if "evidence" in step and step_type != "llm":
+            raise ActionDefinitionError("step evidence is supported only for llm steps")
+        if step_type == "llm" and "evidence" in step:
+            evidence = step["evidence"]
+            if not isinstance(evidence, (dict, list)):
+                raise ActionDefinitionError("llm step evidence must be a mapping or list")
         if step_type in {"tool", "llm"}:
             _validate_tool_arguments(step, tool_catalog=tool_catalog)
         elif step_type == "resolver":
@@ -319,10 +325,36 @@ def _content_text(value: object) -> str:
     return json.dumps(content, ensure_ascii=False, default=str)
 
 
+def _normalize_tool_result(value: object) -> object:
+    """Decode lossless tool encodings once at the Action DSL boundary."""
+
+    if isinstance(value, list):
+        return [_normalize_tool_result(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if value.get("format") == "table-v1":
+        columns = value.get("columns")
+        rows = value.get("rows")
+        if (
+            isinstance(columns, list)
+            and all(isinstance(column, str) for column in columns)
+            and isinstance(rows, list)
+            and all(isinstance(row, list) and len(row) == len(columns) for row in rows)
+        ):
+            return [
+                {
+                    column: _normalize_tool_result(row[index])
+                    for index, column in enumerate(columns)
+                }
+                for row in rows
+            ]
+    return {str(key): _normalize_tool_result(item) for key, item in value.items()}
+
+
 def _decoded(value: object) -> object:
     text = _content_text(value).strip()
     try:
-        return json.loads(text)
+        return _normalize_tool_result(json.loads(text))
     except (TypeError, ValueError, json.JSONDecodeError):
         return text
 
@@ -764,8 +796,18 @@ class ActionExecutor:
         action_id: str,
     ) -> object:
         step_type = str(step["type"])
-        if step_type in {"tool", "llm"}:
+        if step_type == "tool":
             return await self._invoke_tool(step, environment=environment, budget=budget)
+        if step_type == "llm":
+            evidence = resolve_value(step.get("evidence", {}), environment)
+            if not isinstance(evidence, (dict, list)):
+                raise ActionExecutionError("llm step evidence must resolve to a mapping or list")
+            return await self._invoke_tool(
+                step,
+                environment=environment,
+                budget=budget,
+                injected_arguments={"action_evidence": evidence},
+            )
         if step_type == "resolver":
             candidate = resolve_value(step.get("arguments", {}).get("candidate"), environment)
             resolver_step = {
@@ -843,6 +885,7 @@ class ActionExecutor:
         *,
         environment: Mapping[str, object],
         budget: dict[str, int],
+        injected_arguments: Mapping[str, object] | None = None,
     ) -> object:
         budget["tool_calls"] += 1
         if budget["tool_calls"] > budget["max_tool_calls"]:
@@ -852,4 +895,8 @@ class ActionExecutor:
         if tool is None:
             raise ActionExecutionError(f"action tool is unavailable: {name}")
         arguments = resolve_value(step.get("arguments", {}), environment)
-        return _decoded(await tool.ainvoke(dict(arguments)))
+        if not isinstance(arguments, dict):
+            raise ActionExecutionError("action tool arguments must resolve to a mapping")
+        if injected_arguments:
+            arguments = {**arguments, **dict(injected_arguments)}
+        return _decoded(await tool.ainvoke(arguments))

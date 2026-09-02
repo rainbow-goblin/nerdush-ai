@@ -341,3 +341,77 @@ def test_monitoring_status_report_renders_summary_critical_alerts_and_risk() -> 
     assert "1h 5m" in output
     assert "Risk outlook" in output
     assert "No root cause is established" in output
+
+
+class _LlmArguments(BaseModel):
+    level: str
+    task: str
+    action_evidence: dict | list | None = None
+
+
+class _TableTool:
+    name = "get_critical_services"
+    args_schema = type("TableArgs", (), {"model_fields": {}})
+
+    async def ainvoke(self, arguments: dict) -> str:
+        assert arguments == {}
+        return json.dumps(
+            {
+                "format": "table-v1",
+                "columns": ["host_name", "description", "state_age_seconds"],
+                "rows": [["worker6-hpc", "Check_MK Agent", 3900]],
+            }
+        )
+
+
+class _LlmTool:
+    name = "consult_model"
+    args_schema = _LlmArguments
+
+    async def ainvoke(self, arguments: dict) -> str:
+        assert arguments["action_evidence"] == {
+            "critical_services": [
+                {
+                    "host_name": "worker6-hpc",
+                    "description": "Check_MK Agent",
+                    "state_age_seconds": 3900,
+                }
+            ]
+        }
+        return json.dumps({"delegated_final": True, "answer": "Risk may be elevated."})
+
+
+def test_llm_step_receives_explicit_normalized_action_evidence() -> None:
+    action = {
+        "schema": "nerdush-action/v2",
+        "action_id": "risk",
+        "slots": {},
+        "steps": [
+            {
+                "id": "critical",
+                "type": "tool",
+                "tool": "get_critical_services",
+                "arguments": {},
+            },
+            {
+                "id": "risk",
+                "type": "llm",
+                "tool": "consult_model",
+                "arguments": {"level": "E2", "task": "Assess risk."},
+                "evidence": {"critical_services": "$steps.critical"},
+            },
+        ],
+        "result": {"source": "$steps.risk.answer", "allow_llm": True},
+        "limits": {"max_tool_calls": 2, "timeout_seconds": 10},
+    }
+    executor = ActionExecutor(
+        {"risk": action},
+        {"get_critical_services": _TableTool(), "consult_model": _LlmTool()},
+    )
+
+    result = asyncio.run(
+        executor.execute([{"action_id": "risk", "slots": {}}], language="en")
+    )
+
+    assert result.status == "completed"
+    assert result.answer == "Risk may be elevated."
