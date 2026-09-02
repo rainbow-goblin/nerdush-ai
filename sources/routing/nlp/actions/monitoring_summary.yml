@@ -17,7 +17,7 @@ steps:
     type: renderer
     renderer: monitoring_summary_table_v1
     arguments:
-      data: $steps.collect
+      data: $steps.collect.result
       language: $context.language
 result:
   source: $steps.render.output

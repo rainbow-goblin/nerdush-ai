@@ -29,8 +29,11 @@ class _QueryTool:
         assert arguments == {"operation": "monitoring_overview", "view": "summary"}
         return json.dumps(
             {
-                "hosts": {"up": 9, "down": 1, "unreachable": 0, "problem": 1},
-                "services": {"ok": 90, "warn": 2, "crit": 1, "unknown": 0, "problem": 3},
+                "source_tool": "get_monitoring_summary",
+                "result": {
+                    "hosts": {"up": 9, "down": 1, "unreachable": 0, "problem": 1},
+                    "services": {"ok": 90, "warn": 2, "crit": 1, "unknown": 0, "problem": 3},
+                },
             }
         )
 
@@ -53,7 +56,7 @@ def _monitoring_action() -> dict:
                 "id": "render",
                 "type": "renderer",
                 "renderer": "monitoring_summary_table_v1",
-                "arguments": {"data": "$steps.collect", "language": "$context.language"},
+                "arguments": {"data": "$steps.collect.result", "language": "$context.language"},
             },
         ],
         "result": {"source": "$steps.render.output", "allow_llm": False},
