@@ -1018,6 +1018,18 @@ def _format_nmap_networks(
     return lines
 
 
+async def tool_run_disabled_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Reject direct name-and-arguments tool execution from Telegram."""
+
+    del context
+    await update.effective_message.reply_text(
+        "Direct tool execution from Telegram is disabled. "
+        "Use the local Nerdush tool CLI for operator testing."
+    )
+
+
 async def tools_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     tools = {item.name: item for item in container.agent.tools}
