@@ -6,3 +6,171 @@ priority: 0
 phrases:
   - Mostre um resumo do monitoramento
   - Exiba o estado atual do monitoramento
+  - Status
+  - Mostre o status
+  - Me dê o status
+  - Resumo
+  - Mostre o resumo
+  - Me dê um resumo
+  - O que temos?
+  - Como estão as coisas?
+  - O que há de novo?
+  - O que está pegando fogo?
+  - Há problemas?
+  - Está tudo bem?
+  - Está tudo vivo?
+  - Está tudo funcionando?
+  - Como está o monitoramento?
+  - O que há com o monitoramento?
+  - Como está a infraestrutura?
+  - O que há com a infraestrutura?
+  - E a produção?
+  - Como estão os sistemas?
+  - O que há com os sistemas?
+  - Como estão os servidores?
+  - O que há com os servidores?
+  - Como estão os serviços?
+  - O que há com os serviços?
+  - Como está a produção hoje?
+  - Como o monitoramento está?
+  - Como vai a infraestrutura?
+  - O que é crítico?
+  - O que quebrou?
+  - Onde está pegando fogo?
+  - Mostre o estado atual
+  - Mostre o panorama geral
+  - Mostre o resumo geral
+  - Mostre o resumo de monitoramento
+  - Mostre o status da infraestrutura
+  - Mostre a saúde da infraestrutura
+  - Mostre a saúde dos sistemas
+  - Mostre a saúde dos servidores
+  - Mostre a saúde dos serviços
+  - Mostre o status do site
+  - Mostre a saúde da produção
+  - Me dê o resumo geral
+  - Me dê o resumo de monitoramento
+  - Me dê o status da infraestrutura
+  - Me dê o panorama dos problemas
+  - Me dê um resumo operacional
+  - Me dê um resumo curto
+  - Exiba o status geral
+  - Exiba o resumo dos sistemas
+  - Exiba o status da infraestrutura
+  - Envie o resumo
+  - Envie o status
+  - Envie o status geral
+  - Envie o panorama de monitoramento
+  - Preciso de um resumo
+  - Preciso do status
+  - Preciso do panorama geral
+  - Preciso de um resumo dos problemas
+  - Preciso de uma visão do monitoramento
+  - Quero o status
+  - Quero um resumo
+  - Quero o panorama geral
+  - Mostre os problemas
+  - Mostre os problemas atuais
+  - Mostre os alertas
+  - Mostre os alertas atuais
+  - Mostre os alertas críticos
+  - Mostre o que quebrou
+  - Mostre onde estão os problemas
+  - Que problemas há agora?
+  - Que alertas estão ativos agora?
+  - O que é crítico agora?
+  - O que não está bem?
+  - Onde dói?
+  - Há algo crítico?
+  - Há incidentes?
+  - Há algo para ver?
+  - Está tudo calmo?
+  - Está tudo verde?
+  - O que precisa de atenção?
+  - O que precisa de ação?
+  - O que está errado agora?
+  - Quais serviços estão falhando?
+  - Quais hosts têm problemas?
+  - O que está fora do ar?
+  - O que degradou?
+  - O que está vermelho?
+  - Há CRIT?
+  - Há WARN?
+  - O que está alertando?
+  - O que piorou?
+  - O que não parece saudável?
+  - O que precisa ser verificado?
+  - Há motivo para preocupação?
+  - Verifique o status
+  - Verifique o monitoramento
+  - Verifique a infraestrutura
+  - Verifique se está tudo vivo
+  - Verifique se está tudo funcionando
+  - Verifique o que está pegando fogo
+  - Verifique os problemas atuais
+  - Verifique a saúde dos sistemas
+  - Dê uma olhada no monitoramento
+  - Dê uma olhada na infraestrutura
+  - Dê uma olhada em como estão as coisas
+  - Dê uma olhada no que está pegando fogo
+  - Dê uma olhada no status atual
+  - Olhe o monitoramento
+  - Olhe como estão as coisas
+  - Olhe se está tudo bem
+  - Olhe o que está errado agora
+  - Veja o monitoramento
+  - Veja a infraestrutura
+  - Ajude-me com o status
+  - Diga-me como estão as coisas
+  - Diga-me o que está acontecendo agora
+  - Diga-me se há problemas
+  - Conte-me o estado atual
+  - Conte-me como vai a infraestrutura
+  - Conte-me o que há com a produção
+  - Conte-me o que está pegando fogo agora
+  - Detalhe o status
+  - Detalhe o resumo
+  - Me dê o status detalhado
+  - Me dê o resumo detalhado
+  - O que o monitoramento mostra?
+  - Quão saudável está a infraestrutura?
+  - Quão saudáveis estão os sistemas?
+  - Como a produção está se saindo?
+  - Como a infraestrutura está aguentando?
+  - Como está nosso site?
+  - Como vai o cluster?
+  - Como vão os hosts?
+  - Como vão os serviços?
+  - Me dê uma visão rápida
+  - Me dê um resumo breve
+  - Monte um resumo geral
+  - Monte o status de todos os sistemas
+  - Gere um resumo de monitoramento
+  - Gere o status geral
+  - Me dê um briefing de status
+  - Preciso de um status rápido
+  - Preciso de um resumo rápido
+  - Qual é a situação?
+  - Qual é a situação agora?
+  - Qual é o panorama do monitoramento?
+  - Qual é o panorama geral?
+  - O que o monitoramento consegue ver?
+  - O que o Check_MK mostra?
+  - O que o Check_MK diz?
+  - Resumo atual
+  - Status atual
+  - Situação atual
+  - Resumindo, como estão as coisas?
+  - Em resumo, o que temos?
+  - O panorama completo
+  - Me dê o status completo
+  - Mostre tudo o que importa
+  - Como vai a produção?
+  - Mostre um resumo curto do monitoramento
+  - Exiba o estado atual do monitoramento
+  - Então, como estamos?
+  - E aí?
+  - Como estamos?
+  - Como estamos hoje?
+  - Mostre os servidores
+  - Então, o que está acontecendo?
