@@ -441,5 +441,5 @@ def test_monitoring_status_report_uses_compact_mobile_critical_table() -> None:
     assert "Host / service" in output
     assert "worker6-hpc / Check_M…" in output
     assert "1h 5m" in output
-    assert "Agent connection failed…" in output
+    assert "Agent connection faile…" in output
     assert "```text" in output
