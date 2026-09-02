@@ -93,15 +93,9 @@ def test_command_menu_contains_no_classifier_or_routing_commands() -> None:
         "chat_end",
         "chat_status",
         "chat_list",
-        "chat_resume",
-        "incident_resolved",
         "live_summary",
         "live_crit",
-        "live_problems",
-        "live_recent",
-        "live_downtime",
         "live_host",
-        "live_discovery",
         "action_status",
         "action_approve",
         "action_reject",
@@ -109,7 +103,7 @@ def test_command_menu_contains_no_classifier_or_routing_commands() -> None:
         "system_tools",
         "system_profile",
     }
-    assert expected.issubset(command_names)
+    assert expected == set(command_names)
     assert {"chat_route", "chat_style", "system_routing"}.isdisjoint(command_names)
 
 
