@@ -1,6 +1,8 @@
 schema: nerdush-intent-dataset/v2
 action_id: host_group_report
 language: ru
+source: manual
+priority: 0
 phrases:
   - Покажи хосты по признаку {selector}
   - Найди группу хостов с признаком {selector}

@@ -11,6 +11,7 @@ from nerdush.agent.service import AgentService
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing import ActionExecutor, NlpRouter
 from nerdush.routing.action_dsl import ActionDefinitionError
+from nerdush.routing.linguistic_backend import AnalysisDocument, AnalyzedToken
 from nerdush.routing.nlp_compile import compile_action_catalog
 from pydantic import BaseModel
 
@@ -82,17 +83,18 @@ def test_action_executor_calls_declared_tool_and_renders_without_llm() -> None:
     assert result.trace[0]["argument_keys"] == ["operation", "view"]
 
 
-class _Token:
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.lemma_ = text.lower()
-        self.lower_ = text.lower()
-        self.is_space = False
-        self.is_punct = False
-        self.like_num = False
-        self.pos_ = "NOUN"
-        self.morph = ""
-        self.dep_ = "dep"
+def _fake_analysis(text: str) -> AnalysisDocument:
+    return AnalysisDocument(
+        language="en",
+        text=text,
+        normalized_text=text,
+        backend="test",
+        model="test",
+        processors="test",
+        tokens=tuple(
+            AnalyzedToken(item, item.lower(), "NOUN") for item in text.split()
+        ),
+    )
 
 
 def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Path, Path]:
@@ -162,10 +164,10 @@ def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Pa
 def test_action_compiler_preserves_typed_slot_alignment(tmp_path: Path, monkeypatch) -> None:
     actions, datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
 
-    def fake_doc(text: str, *_args, **_kwargs):
-        return [_Token(item) for item in text.split()]
+    def fake_doc(_language, _backends, text: str, **_kwargs):
+        return _fake_analysis(text)
 
-    monkeypatch.setattr("nerdush.routing.nlp_compile._spacy_doc", fake_doc)
+    monkeypatch.setattr("nerdush.routing.nlp_compile._backend_for", fake_doc)
     settings = NlpRoutingSettings(supported_languages={"en"}, rules_version="v2")
     output = tmp_path / "compiled" / "actions.yml"
     report = tmp_path / "compiled" / "report.json"
@@ -182,6 +184,9 @@ def test_action_compiler_preserves_typed_slot_alignment(tmp_path: Path, monkeypa
     rule = compiled["rules"][0]
     assert rule["destination"] == "deterministic_action"
     assert rule["action_id"] == "host_status"
+    assert rule["source"] == "manual"
+    assert rule["source_priority"] == 1000
+    assert rule["phrase_set"] == "default"
     assert rule["slot_bindings"]["host"] == {
         "pattern_index": 3,
         "type": "asset_ref",
@@ -197,8 +202,8 @@ def test_action_compiler_requires_same_action_file_for_every_language(
 ) -> None:
     actions, datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
     monkeypatch.setattr(
-        "nerdush.routing.nlp_compile._spacy_doc",
-        lambda text, *_args, **_kwargs: [_Token(item) for item in text.split()],
+        "nerdush.routing.nlp_compile._backend_for",
+        lambda _language, _backends, text, **_kwargs: _fake_analysis(text),
     )
 
     with pytest.raises(ActionDefinitionError, match="missing language datasets: ru"):

@@ -1,6 +1,8 @@
 schema: nerdush-intent-dataset/v2
 action_id: monitoring_summary
 language: en
+source: manual
+priority: 0
 phrases:
   - Show a brief monitoring summary
   - Display the current monitoring overview

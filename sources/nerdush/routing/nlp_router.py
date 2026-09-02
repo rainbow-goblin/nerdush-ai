@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings
+from nerdush.routing.linguistic_backend import StanzaHebrewBackend
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,10 @@ class CompiledRule:
     destination: str
     language: str
     priority: int
+    source: str
+    source_priority: int
+    action_priority: int
+    phrase_priority: int
     pattern: tuple[dict[str, Any], ...]
     evidence_profile: str
     tool_group: str
@@ -96,6 +101,8 @@ class NlpRouter:
         self._actions: dict[str, dict[str, Any]] | None = None
         self._matchers: dict[str, object] = {}
         self._nlp_by_language: dict[str, object] = {}
+        self._hebrew_stanza: StanzaHebrewBackend | None = None
+        self._hebrew_lock = asyncio.Lock()
         self._detector = None
 
     @staticmethod
@@ -151,6 +158,10 @@ class NlpRouter:
                 destination=destination,
                 language=language,
                 priority=int(item.get("priority", 0)),
+                source=self._text(item.get("source")) or "legacy",
+                source_priority=int(item.get("source_priority", 0)),
+                action_priority=int(item.get("action_priority", item.get("priority", 0))),
+                phrase_priority=int(item.get("phrase_priority", 0)),
                 pattern=tuple(dict(token) for token in pattern),
                 evidence_profile=self._text(item.get("evidence_profile")) or "none",
                 tool_group=self._text(item.get("tool_group")) or "none",
@@ -234,8 +245,8 @@ class NlpRouter:
         import spacy
 
         if language == "he":
-            # Hebrew morphology is provided by the isolated HebPipe worker.
-            # This vocabulary belongs to the primary SpaCy Matcher.
+            # Stanza supplies Hebrew morphology. SpaCy remains only the stable
+            # Matcher representation shared with the other languages.
             nlp = spacy.blank("he")
         else:
             model_name = self.settings.language_models.get(language, "")
@@ -250,64 +261,33 @@ class NlpRouter:
         self._nlp_by_language[language] = nlp
         return nlp
 
-    async def _hebspacy_doc(self, text: str, nlp, *, prepare: bool = False):
-        """Create a Hebrew SpaCy Doc with HebPipe linguistic annotations."""
+    def _stanza_backend(self) -> StanzaHebrewBackend:
+        if self._hebrew_stanza is None:
+            self._hebrew_stanza = StanzaHebrewBackend(
+                model_dir=self.settings.hebrew_model_dir,
+                package=self.settings.hebrew_model_package,
+                processors=self.settings.hebrew_runtime_processors,
+                use_gpu=self.settings.hebrew_use_gpu,
+            )
+        return self._hebrew_stanza
+
+    async def _stanza_doc(self, text: str, nlp):
+        """Create a SpaCy Matcher document from canonical Stanza annotations."""
 
         started = time.perf_counter()
-        worker = Path(self.settings.hebrew_worker_python)
-        script = Path(__file__).with_name("hebspacy_worker.py")
-        process = await asyncio.create_subprocess_exec(
-            str(worker),
-            str(script),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        payload = json.dumps(
-            {
-                "text": text,
-                "model": self.settings.hebrew_model,
-                "prepare": prepare,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-        try:
-            stdout, _ = await asyncio.wait_for(
-                process.communicate(payload),
-                timeout=self.settings.hebrew_worker_timeout_seconds,
-            )
-        except TimeoutError:
-            process.kill()
-            await process.communicate()
-            raise RuntimeError("hebspacy_worker_timeout") from None
-        if process.returncode != 0:
-            raise RuntimeError("hebspacy_worker_failed")
-        result = json.loads(stdout.decode("utf-8"))
-        tokens = result.get("tokens") if isinstance(result, dict) else None
-        if not isinstance(tokens, list) or not all(
-            isinstance(token, dict)
-            and all(
-                isinstance(token.get(field), str) and token[field].strip()
-                for field in ("text", "lemma", "pos")
-            )
-            for token in tokens
-        ):
-            raise RuntimeError("hebspacy_worker_invalid_response")
-        if text.strip() and not tokens:
-            raise RuntimeError("hebspacy_worker_empty_tokens")
+        backend = await asyncio.to_thread(self._stanza_backend)
+        async with self._hebrew_lock:
+            analysis = await asyncio.to_thread(backend.analyze, text)
         from spacy.tokens import Doc
 
         logger.info(
-            "HEBSPACY_ANALYSIS %s",
+            "STANZA_HEBREW_ANALYSIS %s",
             json.dumps(
                 {
-                    "ner_model": self.settings.hebrew_model,
-                    "morphology_backend": self.settings.hebrew_morphology_backend,
-                    "morphology_model": self.settings.hebrew_morphology_model,
-                    "token_count": len(tokens),
-                    "entity_count": len(result.get("entities", []))
-                    if isinstance(result, dict)
-                    else 0,
+                    "backend": analysis.backend,
+                    "model": analysis.model,
+                    "processors": analysis.processors,
+                    "token_count": len(analysis.tokens),
                     "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                 },
                 sort_keys=True,
@@ -315,26 +295,27 @@ class NlpRouter:
         )
         return Doc(
             nlp.vocab,
-            words=[token["text"] for token in tokens],
-            lemmas=[token["lemma"] for token in tokens],
-            pos=[token["pos"] for token in tokens],
-            morphs=[token.get("morph", "") for token in tokens],
+            words=[token.text for token in analysis.tokens],
+            spaces=[token.space_after for token in analysis.tokens],
+            lemmas=[token.lemma for token in analysis.tokens],
+            pos=[token.upos for token in analysis.tokens],
+            morphs=[token.feats for token in analysis.tokens],
         )
 
     async def _document_for(self, language: str, text: str, nlp):
-        if language != "he" or self.settings.hebrew_backend != "hebspacy":
+        if language != "he":
             return nlp(text)
         try:
-            return await self._hebspacy_doc(text, nlp)
+            return await self._stanza_doc(text, nlp)
         except Exception as exc:
             logger.warning(
-                "HEBSPACY_ANALYSIS_FAILED error_type=%s",
+                "STANZA_HEBREW_ANALYSIS_FAILED error_type=%s",
                 type(exc).__name__,
             )
             if self.settings.require_hebrew_backend:
-                raise RuntimeError("hebspacy_backend_unavailable") from exc
+                raise RuntimeError("stanza_hebrew_backend_unavailable") from exc
             logger.warning(
-                "HebSpaCy backend unavailable error_type=%s; using SpaCy tokenizer",
+                "Stanza Hebrew backend unavailable error_type=%s; using SpaCy tokenizer",
                 type(exc).__name__,
             )
             return nlp(text)
@@ -402,16 +383,13 @@ class NlpRouter:
         for language in sorted(self.settings.supported_languages):
             self._nlp_for(language)
             self._matcher_for(language)
-        if self.settings.hebrew_backend == "hebspacy":
-            await self._hebspacy_doc("בדיקה", self._nlp_for("he"))
 
     async def prepare_linguistic_backends(self) -> None:
-        """Install/verify Hebrew model data; never called by request routing."""
+        """Load and verify image-baked linguistic models without network access."""
 
         for language in sorted(self.settings.supported_languages):
             self._nlp_for(language)
-        if self.settings.hebrew_backend == "hebspacy":
-            await self._hebspacy_doc("בדיקה", self._nlp_for("he"), prepare=True)
+        await self._stanza_doc("בדיקה", self._nlp_for("he"))
 
     async def route(
         self,
@@ -458,7 +436,15 @@ class NlpRouter:
                 rule = rules.get(rule_id)
                 if rule is not None:
                     candidates.append((rule, start, end, alignments))
-            candidates.sort(key=lambda item: (-item[0].priority, -(item[2] - item[1]), item[0].rule_id))
+            candidates.sort(
+                key=lambda item: (
+                    -item[0].source_priority,
+                    -item[0].action_priority,
+                    -item[0].phrase_priority,
+                    -(item[2] - item[1]),
+                    item[0].rule_id,
+                )
+            )
 
             selected: list[tuple[CompiledRule, int, int, list[int]]] = []
             occupied: list[tuple[int, int]] = []

@@ -1,6 +1,8 @@
 schema: nerdush-intent-dataset/v2
 action_id: monitoring_summary
 language: ru
+source: manual
+priority: 0
 phrases:
   - Покажи краткую сводку мониторинга
   - Выведи текущее состояние мониторинга
