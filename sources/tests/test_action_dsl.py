@@ -330,8 +330,8 @@ def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> 
         },
     )
 
-    assert "Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
-    assert "Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
+    assert "🟢 Hosts: UP 93 · 🔴 DOWN 0 · 🟠 UNREACHABLE 0 · ⚪ PENDING 0" in output
+    assert "🟢 Services: OK 3872 · 🟡 WARN 18 · 🔴 CRIT 7 · ⚪ UNKNOWN 0" in output
     assert "Critical alerts (1)" in output
     assert "Host" in output and "Service" in output and "Duration" in output
     assert "worker6-hpc" in output
@@ -441,5 +441,5 @@ def test_monitoring_status_report_uses_compact_mobile_critical_table() -> None:
     assert "Host / service" in output
     assert "worker6-hpc / Check_M…" in output
     assert "1h 5m" in output
-    assert "Agent connection faile…" in output
+    assert "Agent connection fail…" in output
     assert "```text" in output
