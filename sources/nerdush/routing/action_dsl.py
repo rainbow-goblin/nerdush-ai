@@ -34,6 +34,7 @@ SUPPORTED_RENDERERS = {
     "json_pretty",
     "markdown_table_v1",
     "monitoring_summary_table_v1",
+    "monitoring_status_report_v1",
 }
 _REFERENCE = re.compile(
     r"^\$(?P<root>slots|context|steps|vars)(?P<path>(?:\.[A-Za-z_][\w-]*|\[\*\])*)$"
@@ -437,11 +438,95 @@ def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
     return "```text\n" + "\n".join(output) + "\n```"
 
 
+def _compact_text(value: object, *, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _state_age_label(value: object) -> str:
+    try:
+        seconds = max(0, int(float(value)))
+    except (TypeError, ValueError):
+        return "n/a"
+    days, remainder = divmod(seconds, 86_400)
+    hours, remainder = divmod(remainder, 3_600)
+    minutes, _ = divmod(remainder, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def _critical_alerts(value: object) -> list[dict[str, Any]]:
+    if isinstance(value, dict):
+        value = value.get("result", value.get("services", value.get("items", [])))
+    return [dict(item) for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _risk_text(value: object) -> str:
+    if isinstance(value, dict):
+        value = value.get("answer", "") if value.get("delegated_final") else ""
+    text = str(value or "").strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return "\n".join(lines[:4])[:900]
+
+
 def _render(name: str, arguments: dict[str, Any]) -> str:
     if name == "json_pretty":
         return "```json\n" + json.dumps(
             arguments.get("data"), ensure_ascii=False, indent=2, default=str
         ) + "\n```"
+    if name == "monitoring_status_report_v1":
+        summary = arguments.get("summary")
+        summary = summary if isinstance(summary, dict) else {}
+        hosts = summary.get("hosts") if isinstance(summary.get("hosts"), dict) else {}
+        services = (
+            summary.get("services") if isinstance(summary.get("services"), dict) else {}
+        )
+        language = str(arguments.get("language", "en"))
+        labels = {
+            "en": ("Critical alerts", "Host", "Service", "Duration", "Summary", "Risk outlook"),
+            "ru": ("Критические алерты", "Хост", "Сервис", "Длительность", "Краткое описание", "Оценка риска"),
+            "he": ("התראות קריטיות", "מארח", "שירות", "משך", "תיאור קצר", "הערכת סיכון"),
+            "pt": ("Alertas críticos", "Host", "Serviço", "Duração", "Resumo", "Avaliação de risco"),
+            "es": ("Alertas críticos", "Host", "Servicio", "Duración", "Resumen", "Evaluación de riesgo"),
+        }
+        title, host_label, service_label, duration_label, description_label, risk_label = labels.get(
+            language, labels["en"]
+        )
+        summary_text = (
+            f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
+            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}
+"
+            f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
+            f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
+        )
+        alerts = _critical_alerts(arguments.get("critical"))
+        rows = [
+            [
+                _compact_text(item.get("host_name") or item.get("host") or item.get("name"), limit=22),
+                _compact_text(item.get("description") or item.get("service_description"), limit=28),
+                _state_age_label(item.get("state_age_seconds", item.get("state_age"))),
+                _compact_text(item.get("plugin_output") or item.get("summary") or item.get("output"), limit=52),
+            ]
+            for item in alerts
+        ]
+        table = (
+            _markdown_table(
+                [host_label, service_label, duration_label, description_label],
+                rows,
+            )
+            if rows
+            else "No current CRIT service details were returned."
+        )
+        blocks = [summary_text, f"### {title} ({len(rows)})", table]
+        risk = _risk_text(arguments.get("risk"))
+        if risk:
+            blocks.extend([f"#### {risk_label}", risk])
+        return "
+
+".join(blocks)
     if name == "monitoring_summary_table_v1":
         data = arguments.get("data")
         data = data if isinstance(data, dict) else {}
