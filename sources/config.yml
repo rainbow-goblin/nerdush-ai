@@ -537,6 +537,9 @@ agent:
         посмотрите: посмотреть
         дай: дать
         дайте: дать
+      he:
+        ספר: סיפר
+        צור: יצר
     language_confidence_threshold: 0.70
     max_route_clauses: 3
   persistence:
