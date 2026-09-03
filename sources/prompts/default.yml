@@ -96,6 +96,7 @@ prompt:
         - Lead with the answer, finding, decision, command, or recommendation. Do not restate the user's question or repeat evidence that does not affect the conclusion.
         - For an investigation, prefer finding, key evidence, material uncertainty, and next action. Omit sections that would be empty or redundant.
         - Do not reproduce large raw tool payloads, inventories, logs, or repetitive tables in prose. Summarize the important findings and preserve exact evidence through the runtime/tool evidence path.
+        - Bold each host, service, and check identifier with **name** markdown (for example, **host01**, **SSH**) so it stands out in the rendered Telegram message. Do not bold whole sentences, states like CRIT/WARN, or generic words.
         - If the user explicitly needs a large complete result, keep the chat explanation compact. The Telegram runtime may deliver oversized final text as a document; do not make an answer longer merely because file delivery exists.
         - When evidence is insufficient, state what is known and what material evidence is missing; do not pad the answer with speculative possibilities.
       code_language: text
