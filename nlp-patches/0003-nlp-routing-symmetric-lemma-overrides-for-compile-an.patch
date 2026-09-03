@@ -1,0 +1,214 @@
+From 48e14c16c62fb9336fc440a68c1df96b000e8452 Mon Sep 17 00:00:00 2001
+From: nerdush <a@b.c>
+Date: Wed, 2 Sep 2026 22:55:21 +0000
+Subject: [PATCH 3/4] nlp routing: symmetric lemma overrides for compile and
+ runtime
+
+---
+ nerdush/config.py                     | 18 ++++++++++++++
+ nerdush/routing/linguistic_backend.py | 35 +++++++++++++++++++++++++--
+ nerdush/routing/nlp_compile.py        | 19 ++++++++++++++-
+ nerdush/routing/nlp_router.py         | 14 ++++++++++-
+ 4 files changed, 82 insertions(+), 4 deletions(-)
+
+diff --git a/nerdush/config.py b/nerdush/config.py
+index 9361152..58b2409 100644
+--- a/nerdush/config.py
++++ b/nerdush/config.py
+@@ -670,6 +670,7 @@ class NlpRoutingSettings(BaseModel):
+     source_priorities: dict[str, int] = Field(
+         default_factory=lambda: {"manual": 1000, "curated": 500, "external": 100}
+     )
++    lemma_overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
+     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+     max_route_clauses: int = Field(default=3, ge=1, le=8)
+ 
+@@ -698,6 +699,23 @@ class NlpRoutingSettings(BaseModel):
+             raise ValueError(
+                 "agent.nlp_routing.language_models is required for: " + ", ".join(missing_models)
+             )
++        for language, overrides in self.lemma_overrides.items():
++            if language not in self.supported_languages:
++                raise ValueError(
++                    f"agent.nlp_routing.lemma_overrides has an unsupported language: {language}"
++                )
++            for surface, lemma in overrides.items():
++                # Runtime pins lemmas by token.text.lower(); an uppercase key
++                # would apply at compile time and never at runtime.
++                if surface != surface.lower():
++                    raise ValueError(
++                        "agent.nlp_routing.lemma_overrides keys must be lowercase: "
++                        f"{language}/{surface}"
++                    )
++                if not lemma.strip():
++                    raise ValueError(
++                        f"agent.nlp_routing.lemma_overrides has an empty lemma: {language}/{surface}"
++                    )
+         if not self.hebrew_model_dir.strip():
+             raise ValueError("agent.nlp_routing.hebrew_model_dir cannot be empty")
+         if not self.hebrew_model_package.strip():
+diff --git a/nerdush/routing/linguistic_backend.py b/nerdush/routing/linguistic_backend.py
+index b0fa5e8..c33c986 100644
+--- a/nerdush/routing/linguistic_backend.py
++++ b/nerdush/routing/linguistic_backend.py
+@@ -4,7 +4,7 @@ from __future__ import annotations
+ 
+ import re
+ import unicodedata
+-from dataclasses import asdict, dataclass
++from dataclasses import asdict, dataclass, replace
+ from pathlib import Path
+ from typing import Protocol
+ 
+@@ -49,6 +49,26 @@ class AnalysisDocument:
+         return [token.as_dict() for token in self.tokens]
+ 
+ 
++def apply_lemma_overrides(
++    tokens: tuple["AnalyzedToken", ...],
++    overrides: dict[str, str] | None,
++) -> tuple["AnalyzedToken", ...]:
++    """Pin lemmas for surface forms the statistical model gets wrong.
++
++    Applied inside the backend so that compilation and runtime resolve the
++    same surface form to the same lemma. Keys are lowercased surface forms.
++    """
++
++    if not overrides:
++        return tokens
++    return tuple(
++        replace(token, lemma=overrides[token.text.lower()])
++        if token.text.lower() in overrides
++        else token
++        for token in tokens
++    )
++
++
+ class LinguisticBackend(Protocol):
+     backend_name: str
+     model_name: str
+@@ -60,11 +80,18 @@ class LinguisticBackend(Protocol):
+ class SpacyBackend:
+     backend_name = "spacy"
+ 
+-    def __init__(self, language: str, model_name: str) -> None:
++    def __init__(
++        self,
++        language: str,
++        model_name: str,
++        *,
++        lemma_overrides: dict[str, str] | None = None,
++    ) -> None:
+         import spacy
+ 
+         self.language = language
+         self.model_name = model_name
++        self.lemma_overrides = dict(lemma_overrides or {})
+         self.processors = "tokenize,lemma,pos,morph,depparse"
+         try:
+             self._nlp = spacy.load(model_name)
+@@ -93,6 +120,7 @@ class SpacyBackend:
+             )
+             for token in document
+         )
++        tokens = apply_lemma_overrides(tokens, self.lemma_overrides)
+         return AnalysisDocument(
+             language=self.language,
+             text=text,
+@@ -114,9 +142,11 @@ class StanzaHebrewBackend:
+         package: str,
+         processors: str,
+         use_gpu: bool = False,
++        lemma_overrides: dict[str, str] | None = None,
+     ) -> None:
+         import stanza
+ 
++        self.lemma_overrides = dict(lemma_overrides or {})
+         self.model_name = package
+         self.processors = processors
+         self.model_dir = str(Path(model_dir))
+@@ -190,6 +220,7 @@ class StanzaHebrewBackend:
+             sentence_offset = len(analyzed)
+         if normalized.strip() and not analyzed:
+             raise RuntimeError("Hebrew Stanza returned no tokens")
++        analyzed = list(apply_lemma_overrides(tuple(analyzed), self.lemma_overrides))
+         return AnalysisDocument(
+             language="he",
+             text=text,
+diff --git a/nerdush/routing/nlp_compile.py b/nerdush/routing/nlp_compile.py
+index 62d8ab7..5daecc4 100644
+--- a/nerdush/routing/nlp_compile.py
++++ b/nerdush/routing/nlp_compile.py
+@@ -54,12 +54,14 @@ def _backend_for(
+ ) -> AnalysisDocument:
+     backend = backends.get(language)
+     if backend is None:
++        overrides = dict(settings.lemma_overrides.get(language) or {})
+         if language == "he":
+             backend = StanzaHebrewBackend(
+                 model_dir=settings.hebrew_model_dir,
+                 package=settings.hebrew_model_package,
+                 processors=settings.hebrew_compile_processors,
+                 use_gpu=settings.hebrew_use_gpu,
++                lemma_overrides=overrides,
+             )
+         else:
+             model_name = settings.language_models.get(language, "").strip()
+@@ -67,7 +69,7 @@ def _backend_for(
+                 raise ValueError(
+                     f"No full SpaCy model is configured for language: {language}"
+                 )
+-            backend = SpacyBackend(language, model_name)
++            backend = SpacyBackend(language, model_name, lemma_overrides=overrides)
+         backends[language] = backend
+     return backend.analyze(text)
+ 
+@@ -337,6 +339,21 @@ def compile_action_catalog(
+     for path in sorted([*actions_dir.glob("*.yml"), *source_dir.rglob("*.yml"), tool_catalog_file]):
+         source_hash.update(str(path.relative_to(hash_root)).encode())
+         source_hash.update(path.read_bytes())
++    # Settings that change the compiled patterns must invalidate the artifact.
++    source_hash.update(
++        json.dumps(
++            {
++                "lemma_overrides": settings.lemma_overrides,
++                "language_models": settings.language_models,
++                "source_priorities": settings.source_priorities,
++                "supported_languages": sorted(settings.supported_languages),
++                "hebrew_model_package": settings.hebrew_model_package,
++                "hebrew_compile_processors": settings.hebrew_compile_processors,
++            },
++            ensure_ascii=False,
++            sort_keys=True,
++        ).encode()
++    )
+ 
+     for action_id, action in sorted(actions.items()):
+         action_filename = f"{action_id}.yml"
+diff --git a/nerdush/routing/nlp_router.py b/nerdush/routing/nlp_router.py
+index bf01da2..9dbbcdf 100644
+--- a/nerdush/routing/nlp_router.py
++++ b/nerdush/routing/nlp_router.py
+@@ -308,9 +308,21 @@ class NlpRouter:
+             morphs=[token.feats for token in analysis.tokens],
+         )
+ 
++    def _apply_runtime_lemma_overrides(self, language: str, doc):
++        """Pin the same lemmas the compiler used, on the same surface forms."""
++
++        overrides = dict(self.settings.lemma_overrides.get(language) or {})
++        if not overrides:
++            return doc
++        for token in doc:
++            pinned = overrides.get(token.text.lower())
++            if pinned:
++                token.lemma_ = pinned
++        return doc
++
+     async def _document_for(self, language: str, text: str, nlp):
+         if language != "he":
+-            return nlp(text)
++            return self._apply_runtime_lemma_overrides(language, nlp(text))
+         try:
+             return await self._stanza_doc(text, nlp)
+         except Exception as exc:
