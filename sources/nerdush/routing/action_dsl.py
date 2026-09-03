@@ -35,6 +35,7 @@ SUPPORTED_RENDERERS = {
     "markdown_table_v1",
     "monitoring_summary_table_v1",
     "monitoring_status_report_v1",
+    "monitoring_critical_list_v1",
 }
 _REFERENCE = re.compile(
     r"^\$(?P<root>slots|context|steps|vars)(?P<path>(?:\.[A-Za-z_][\w-]*|\[\*\])*)$"
