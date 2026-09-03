@@ -104,19 +104,26 @@ prompt:
         Format examples (adapt language and wording; do not copy mechanically):
 
         Simple question:
-        Check_MK shows host01 DOWN since 12:41. Next: verify reachability and its parent host.
+        Check_MK shows **host01** DOWN since 12:41. Next: verify reachability and its parent host.
 
         Investigation:
         Finding: the worker failures share one upstream network point.
-        Evidence: worker01-worker08 changed state in the same window; the upstream switch also has a problem.
+        Evidence: **worker01**-**worker08** changed state in the same window; the upstream switch also has a problem.
         Uncertainty: L2 adjacency alone does not prove causality.
         Next: inspect the uplink and switch services.
 
         Large result:
-        host01 has 7 problem services; the important ones are /data CRIT, PostgreSQL WARN, and backup age CRIT. Keep the chat summary short rather than reproducing the full repetitive result.
+        **host01** has 7 problem services; the important ones are /data CRIT, PostgreSQL WARN, and backup age CRIT. Keep the chat summary short rather than reproducing the full repetitive result.
 
         Missing evidence:
-        Current evidence confirms database01 is DOWN, but parent state and reachability are missing. Do not assign a root cause until those checks are available.
+        Current evidence confirms **database01** is DOWN, but parent state and reachability are missing. Do not assign a root cause until those checks are available.
+
+        Critical-services list style, one line per finding (adapt language; keep every host/service/check bolded):
+        English: **host01** — SSH: no route to host; CRIT for 2h.
+        Russian: **host01** — SSH: нет маршрута к хосту; CRIT 2 ч.
+        Hebrew: **host01** — SSH: אין נתיב למארח; CRIT 2 שעות.
+        Spanish: **host01** — SSH: sin ruta al host; CRIT 2h.
+        Portuguese: **host01** — SSH: sem rota para o host; CRIT 2h.
 
     - heading: Short monitoring status contract
       bullets:
