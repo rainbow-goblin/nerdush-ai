@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,14 +29,6 @@ SUPPORTED_STEP_TYPES = {
     "transform",
 }
 SUPPORTED_TRANSFORMS = {"aggregate", "filter", "project", "sort"}
-SUPPORTED_RENDERERS = {
-    "host_status_v1",
-    "json_pretty",
-    "markdown_table_v1",
-    "monitoring_summary_table_v1",
-    "monitoring_status_report_v1",
-    "monitoring_critical_list_v1",
-}
 _REFERENCE = re.compile(
     r"^\$(?P<root>slots|context|steps|vars)(?P<path>(?:\.[A-Za-z_][\w-]*|\[\*\])*)$"
 )
@@ -537,123 +529,154 @@ def _analysis_text(value: object) -> str:
     return "\n".join(lines[:50])[:3_000]
 
 
+def _render_json_pretty(arguments: dict[str, Any]) -> str:
+    return "```json\n" + json.dumps(
+        arguments.get("data"), ensure_ascii=False, indent=2, default=str
+    ) + "\n```"
+
+
+def _monitoring_summary_fields(arguments: dict[str, Any]) -> tuple[dict, dict, str]:
+    """Shared by every monitoring renderer: hosts/services counts plus language."""
+
+    summary = arguments.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    hosts = summary.get("hosts") if isinstance(summary.get("hosts"), dict) else {}
+    services = summary.get("services") if isinstance(summary.get("services"), dict) else {}
+    language = str(arguments.get("language", "en"))
+    return hosts, services, language
+
+
+def _monitoring_summary_line(hosts: dict, services: dict) -> str:
+    return (
+        f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
+        f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
+        f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
+        f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
+    )
+
+
+def _render_monitoring_status_report_v1(arguments: dict[str, Any]) -> str:
+    hosts, services, language = _monitoring_summary_fields(arguments)
+    labels = {
+        "en": ("Critical services", "No current CRIT service details were returned."),
+        "ru": ("Критические сервисы", "Нет текущих подробностей по CRIT-сервисам."),
+        "he": ("שירותים קריטיים", "לא הוחזרו פרטים עדכניים על שירותי CRIT."),
+        "pt": ("Serviços críticos", "Não foram retornados detalhes atuais de serviços CRIT."),
+        "es": ("Servicios críticos", "No se devolvieron detalles actuales de servicios CRIT."),
+    }
+    title, empty_text = labels.get(language, labels["en"])
+    summary_text = _monitoring_summary_line(hosts, services)
+    analysis = _analysis_text(arguments.get("analysis"))
+    return "\n\n".join([summary_text, f"**{title}:**", analysis or empty_text])
+
+
+def _render_monitoring_critical_list_v1(arguments: dict[str, Any]) -> str:
+    # Fully deterministic replacement for monitoring_status_report_v1's
+    # LLM-generated bullet list: the "assess_critical" task only ever
+    # reformatted evidence into one bullet per service with no
+    # interpretation allowed, which is a transform, not a judgment call.
+    # Building it in code removes the LLM cost, the per-language
+    # formatting drift, and any chance of a fact not present in evidence.
+    hosts, services, language = _monitoring_summary_fields(arguments)
+    labels = {
+        "en": ("Critical services", "No current CRIT services."),
+        "ru": ("Критические сервисы", "Нет текущих CRIT-сервисов."),
+        "he": ("שירותים קריטיים", "אין כרגע שירותי CRIT."),
+        "pt": ("Serviços críticos", "Não há serviços CRIT no momento."),
+        "es": ("Servicios críticos", "No hay servicios CRIT actualmente."),
+    }
+    title, empty_text = labels.get(language, labels["en"])
+    summary_text = _monitoring_summary_line(hosts, services)
+    rows = _rows(arguments.get("critical"))
+    now = time.time()
+    bullets = []
+    for row in rows:
+        host = str(row.get("host_name") or "").strip()
+        description = str(row.get("description") or "").strip()
+        output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
+        changed = row.get("last_state_change")
+        age = _format_duration(now - float(changed), language) if changed else "?"
+        if not host or not description:
+            continue
+        bullets.append(f"• **{host}** — {description}: {output}; CRIT {age}.")
+    body = "\n".join(bullets) if bullets else empty_text
+    return "\n\n".join([summary_text, f"**{title}:**", body])
+
+
+def _render_monitoring_summary_table_v1(arguments: dict[str, Any]) -> str:
+    data = arguments.get("data")
+    data = data if isinstance(data, dict) else {}
+    hosts = data.get("hosts") if isinstance(data.get("hosts"), dict) else {}
+    services = data.get("services") if isinstance(data.get("services"), dict) else {}
+    language = str(arguments.get("language", "en"))
+    labels = {
+        "en": ("Monitoring summary", "Scope", "Hosts", "Services", "Problems"),
+        "ru": ("Сводка мониторинга", "Область", "Хосты", "Сервисы", "Проблемы"),
+        "he": ("סיכום ניטור", "תחום", "מארחים", "שירותים", "תקלות"),
+        "pt": ("Resumo do monitoramento", "Escopo", "Hosts", "Serviços", "Problemas"),
+        "es": ("Resumen de monitorización", "Ámbito", "Hosts", "Servicios", "Problemas"),
+    }
+    title, scope, host_label, service_label, problems = labels.get(language, labels["en"])
+    rows = [
+        [host_label, hosts.get("up", 0), "—", hosts.get("down", 0), hosts.get("unreachable", 0), hosts.get("problem", 0)],
+        [service_label, services.get("ok", 0), services.get("warn", 0), services.get("crit", 0), services.get("unknown", 0), services.get("problem", 0)],
+    ]
+    return f"### {title}\n\n" + _markdown_table(
+        [scope, "OK/UP", "WARN", "CRIT/DOWN", "UNKNOWN", problems], rows
+    )
+
+
+def _render_markdown_table_v1(arguments: dict[str, Any]) -> str:
+    rows = _rows(arguments.get("rows"))
+    columns = _sequence(arguments.get("columns", []), label="renderer columns")
+    headers = [str(_mapping(column, label="column").get("header", "")) for column in columns]
+    fields = [str(_mapping(column, label="column").get("field", "")) for column in columns]
+    return _markdown_table(headers, [[row.get(field) for field in fields] for row in rows])
+
+
+def _render_host_status_v1(arguments: dict[str, Any]) -> str:
+    data = arguments.get("data")
+    if not isinstance(data, dict):
+        return str(data)
+    records = data.get("records") if isinstance(data.get("records"), list) else []
+    if not records or not isinstance(records[0], dict):
+        return "```json\n" + json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n```"
+    record = records[0]
+    host = record.get("canonical_host") or record.get("requested_target") or "host"
+    sections = record.get("sections") if isinstance(record.get("sections"), dict) else {}
+    blocks = [f"### {host}"]
+    for section, payload in sections.items():
+        blocks.append(
+            f"#### {section}\n\n```json\n"
+            + json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+            + "\n```"
+        )
+    return "\n\n".join(blocks)
+
+
+# Single source of truth: a renderer exists if and only if it has an entry
+# here. SUPPORTED_RENDERERS (used by the load-time validator) and _render()
+# (used at execution time) both derive from this registry, so it is no
+# longer possible to register a name in one place and forget the other --
+# the exact defect that let "monitoring_critical_list_v1" pass code review
+# but fail catalog validation at container startup.
+_RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
+    "json_pretty": _render_json_pretty,
+    "monitoring_status_report_v1": _render_monitoring_status_report_v1,
+    "monitoring_critical_list_v1": _render_monitoring_critical_list_v1,
+    "monitoring_summary_table_v1": _render_monitoring_summary_table_v1,
+    "markdown_table_v1": _render_markdown_table_v1,
+    "host_status_v1": _render_host_status_v1,
+}
+
+SUPPORTED_RENDERERS = frozenset(_RENDERERS)
+
+
 def _render(name: str, arguments: dict[str, Any]) -> str:
-    if name == "json_pretty":
-        return "```json\n" + json.dumps(
-            arguments.get("data"), ensure_ascii=False, indent=2, default=str
-        ) + "\n```"
-    if name == "monitoring_status_report_v1":
-        summary = arguments.get("summary")
-        summary = summary if isinstance(summary, dict) else {}
-        hosts = summary.get("hosts") if isinstance(summary.get("hosts"), dict) else {}
-        services = (
-            summary.get("services") if isinstance(summary.get("services"), dict) else {}
-        )
-        language = str(arguments.get("language", "en"))
-        labels = {
-            "en": ("Critical services", "No current CRIT service details were returned."),
-            "ru": ("Критические сервисы", "Нет текущих подробностей по CRIT-сервисам."),
-            "he": ("שירותים קריטיים", "לא הוחזרו פרטים עדכניים על שירותי CRIT."),
-            "pt": ("Serviços críticos", "Não foram retornados detalhes atuais de serviços CRIT."),
-            "es": ("Servicios críticos", "No se devolvieron detalles actuales de servicios CRIT."),
-        }
-        title, empty_text = labels.get(language, labels["en"])
-        summary_text = (
-            f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
-            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
-            f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
-            f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
-        )
-        analysis = _analysis_text(arguments.get("analysis"))
-        return "\n\n".join([summary_text, f"**{title}:**", analysis or empty_text])
-    if name == "monitoring_critical_list_v1":
-        # Fully deterministic replacement for monitoring_status_report_v1's
-        # LLM-generated bullet list: the "assess_critical" task only ever
-        # reformatted evidence into one bullet per service with no
-        # interpretation allowed, which is a transform, not a judgment call.
-        # Building it in code removes the LLM cost, the per-language
-        # formatting drift, and any chance of a fact not present in evidence.
-        summary = arguments.get("summary")
-        summary = summary if isinstance(summary, dict) else {}
-        hosts = summary.get("hosts") if isinstance(summary.get("hosts"), dict) else {}
-        services = (
-            summary.get("services") if isinstance(summary.get("services"), dict) else {}
-        )
-        language = str(arguments.get("language", "en"))
-        labels = {
-            "en": ("Critical services", "No current CRIT services."),
-            "ru": ("Критические сервисы", "Нет текущих CRIT-сервисов."),
-            "he": ("שירותים קריטיים", "אין כרגע שירותי CRIT."),
-            "pt": ("Serviços críticos", "Não há serviços CRIT no momento."),
-            "es": ("Servicios críticos", "No hay servicios CRIT actualmente."),
-        }
-        title, empty_text = labels.get(language, labels["en"])
-        summary_text = (
-            f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
-            f"UNREACHABLE {hosts.get('unreachable', 0)} | PENDING {hosts.get('pending', 0)}\n"
-            f"Services: OK {services.get('ok', 0)} | WARN {services.get('warn', 0)} | "
-            f"CRIT {services.get('crit', 0)} | UNKNOWN {services.get('unknown', 0)}"
-        )
-        rows = _rows(arguments.get("critical"))
-        now = time.time()
-        bullets = []
-        for row in rows:
-            host = str(row.get("host_name") or "").strip()
-            description = str(row.get("description") or "").strip()
-            output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
-            changed = row.get("last_state_change")
-            age = _format_duration(now - float(changed), language) if changed else "?"
-            if not host or not description:
-                continue
-            bullets.append(f"• **{host}** — {description}: {output}; CRIT {age}.")
-        body = "\n".join(bullets) if bullets else empty_text
-        return "\n\n".join([summary_text, f"**{title}:**", body])
-    if name == "monitoring_summary_table_v1":
-        data = arguments.get("data")
-        data = data if isinstance(data, dict) else {}
-        hosts = data.get("hosts") if isinstance(data.get("hosts"), dict) else {}
-        services = data.get("services") if isinstance(data.get("services"), dict) else {}
-        language = str(arguments.get("language", "en"))
-        labels = {
-            "en": ("Monitoring summary", "Scope", "Hosts", "Services", "Problems"),
-            "ru": ("Сводка мониторинга", "Область", "Хосты", "Сервисы", "Проблемы"),
-            "he": ("סיכום ניטור", "תחום", "מארחים", "שירותים", "תקלות"),
-            "pt": ("Resumo do monitoramento", "Escopo", "Hosts", "Serviços", "Problemas"),
-            "es": ("Resumen de monitorización", "Ámbito", "Hosts", "Servicios", "Problemas"),
-        }
-        title, scope, host_label, service_label, problems = labels.get(language, labels["en"])
-        rows = [
-            [host_label, hosts.get("up", 0), "—", hosts.get("down", 0), hosts.get("unreachable", 0), hosts.get("problem", 0)],
-            [service_label, services.get("ok", 0), services.get("warn", 0), services.get("crit", 0), services.get("unknown", 0), services.get("problem", 0)],
-        ]
-        return f"### {title}\n\n" + _markdown_table(
-            [scope, "OK/UP", "WARN", "CRIT/DOWN", "UNKNOWN", problems], rows
-        )
-    if name == "markdown_table_v1":
-        rows = _rows(arguments.get("rows"))
-        columns = _sequence(arguments.get("columns", []), label="renderer columns")
-        headers = [str(_mapping(column, label="column").get("header", "")) for column in columns]
-        fields = [str(_mapping(column, label="column").get("field", "")) for column in columns]
-        return _markdown_table(headers, [[row.get(field) for field in fields] for row in rows])
-    if name == "host_status_v1":
-        data = arguments.get("data")
-        if not isinstance(data, dict):
-            return str(data)
-        records = data.get("records") if isinstance(data.get("records"), list) else []
-        if not records or not isinstance(records[0], dict):
-            return "```json\n" + json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n```"
-        record = records[0]
-        host = record.get("canonical_host") or record.get("requested_target") or "host"
-        sections = record.get("sections") if isinstance(record.get("sections"), dict) else {}
-        blocks = [f"### {host}"]
-        for section, payload in sections.items():
-            blocks.append(
-                f"#### {section}\n\n```json\n"
-                + json.dumps(payload, ensure_ascii=False, indent=2, default=str)
-                + "\n```"
-            )
-        return "\n\n".join(blocks)
-    raise ActionExecutionError(f"unsupported renderer: {name}")
+    renderer = _RENDERERS.get(name)
+    if renderer is None:
+        raise ActionExecutionError(f"unsupported renderer: {name}")
+    return renderer(arguments)
 
 
 class ActionExecutor:
