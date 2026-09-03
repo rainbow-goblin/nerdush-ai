@@ -13,7 +13,7 @@ ADD container-files /
 COPY sources/requirements.txt /config/requirements.txt
 RUN pip3 install --no-cache-dir -r /config/requirements.txt
 ENV STANZA_RESOURCES_DIR=/usr/local/share/stanza_resources
-RUN python3 -c "import stanza; stanza.download('he', model_dir='/usr/local/share/stanza_resources', package='default_fast', processors='tokenize,mwt,pos,lemma,depparse', verbose=False)"
+RUN python3 -c "import stanza; stanza.download('he', model_dir='/usr/local/share/stanza_resources', package='default_accurate', processors='tokenize,mwt,pos,lemma,depparse', verbose=False)"
 RUN ansible-galaxy collection install -r /config/collections.yml
 EXPOSE 88
 ENTRYPOINT ["/config/bootstrap.sh"]
