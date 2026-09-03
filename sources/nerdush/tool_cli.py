@@ -6,18 +6,34 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic import PydanticInvalidForJsonSchema
+
 from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES
 
 CLI_DENIED_TOOL_NAMES = frozenset({"consult_model"})
 
 
 def _schema(tool: object) -> dict[str, Any]:
-    schema = getattr(tool, "args_schema", None)
+    # tool_call_schema is the schema LangChain actually sends to the LLM: it
+    # excludes ToolRuntime/InjectedToolArg parameters (e.g. the injected
+    # `runtime` argument on the conversation-segment tools). The raw
+    # args_schema includes those framework-injected fields and cannot be
+    # turned into JSON Schema at all -- Pydantic has no representation for a
+    # Callable-typed field (ToolRuntime carries a `stream_writer: Callable`),
+    # so calling model_json_schema() on it raises PydanticInvalidForJsonSchema
+    # for every tool that takes injected runtime context.
+    schema = getattr(tool, "tool_call_schema", None) or getattr(tool, "args_schema", None)
     exporter = getattr(schema, "model_json_schema", None)
-    if callable(exporter):
+    if not callable(exporter):
+        return {}
+    try:
         value = exporter()
-        return value if isinstance(value, dict) else {}
-    return {}
+    except PydanticInvalidForJsonSchema as exc:
+        # A remaining tool with a genuinely non-JSON-representable field
+        # (e.g. another ToolRuntime-style injected argument) still reports
+        # cleanly instead of crashing `list`/`describe` for every tool.
+        return {"error": f"schema_unavailable: {exc}"}
+    return value if isinstance(value, dict) else {}
 
 
 def _description(tool: object) -> str:
