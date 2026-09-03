@@ -1,46 +1,13 @@
-From 462d2a0de3b8f62a84acc394ff68ea9864818b8e Mon Sep 17 00:00:00 2001
+From 09e1fc5f2a5c1583a66e9900d49dc142e3913c5c Mon Sep 17 00:00:00 2001
 From: t <a@b.c>
-Date: Thu, 3 Sep 2026 13:37:49 +0000
+Date: Thu, 3 Sep 2026 13:41:51 +0000
 Subject: [PATCH] prompts: bold host/service/check identifiers in Telegram
  output
 
 ---
- nerdush/routing/nlp_router.py | 9 +++++++++
- prompts/default.yml           | 1 +
- 2 files changed, 10 insertions(+)
+ prompts/default.yml | 1 +
+ 1 file changed, 1 insertion(+)
 
-diff --git a/nerdush/routing/nlp_router.py b/nerdush/routing/nlp_router.py
-index 9dbbcdf..07bcaf8 100644
---- a/nerdush/routing/nlp_router.py
-+++ b/nerdush/routing/nlp_router.py
-@@ -269,11 +269,17 @@ class NlpRouter:
- 
-     def _stanza_backend(self) -> StanzaHebrewBackend:
-         if self._hebrew_stanza is None:
-+            # Compilation threads settings.lemma_overrides["he"] into the
-+            # StanzaHebrewBackend it builds (see nlp_compile.py). This runtime
-+            # instance must receive the same table, or every rule that relies
-+            # on an overridden Hebrew lemma stops matching the moment it hits
-+            # production while still passing the compiler's own checks.
-             self._hebrew_stanza = StanzaHebrewBackend(
-                 model_dir=self.settings.hebrew_model_dir,
-                 package=self.settings.hebrew_model_package,
-                 processors=self.settings.hebrew_runtime_processors,
-                 use_gpu=self.settings.hebrew_use_gpu,
-+                lemma_overrides=dict(self.settings.lemma_overrides.get("he") or {}),
-             )
-         return self._hebrew_stanza
- 
-@@ -324,6 +330,9 @@ class NlpRouter:
-         if language != "he":
-             return self._apply_runtime_lemma_overrides(language, nlp(text))
-         try:
-+            # StanzaHebrewBackend.analyze() already pins overrides (see
-+            # _stanza_backend) before the Doc is built, so the Hebrew branch
-+            # does not call _apply_runtime_lemma_overrides again here.
-             return await self._stanza_doc(text, nlp)
-         except Exception as exc:
-             # A blank SpaCy pipeline fills no lemmas, so every LEMMA pattern
 diff --git a/prompts/default.yml b/prompts/default.yml
 index d5e7bab..7387ff5 100644
 --- a/prompts/default.yml
