@@ -25,34 +25,17 @@ steps:
       limit: 50
       force_refresh: false
 
-  - id: assess_critical
-    type: llm
-    tool: consult_model
-    arguments:
-      level: E2
-      task: >-
-        Produce only a compact current-critical-services digest in the user's language.
-        Use only the supplied action evidence. Include every current CRIT service as one
-        Markdown bullet: canonical host — service, a concise factual interpretation of
-        the Check_MK output, and its duration. Do not repeat totals or add a heading.
-        Do not assert root cause, propose remediation, or add facts not present in evidence.
-        Keep each bullet to one short sentence.
-    evidence:
-      monitoring_summary: $steps.collect_summary.result
-      critical_services: $steps.collect_critical
-
   - id: render
     type: renderer
-    renderer: monitoring_status_report_v1
+    renderer: monitoring_critical_list_v1
     arguments:
       summary: $steps.collect_summary.result
       critical: $steps.collect_critical
-      analysis: $steps.assess_critical
       language: $context.language
 
 result:
   source: $steps.render.output
-  allow_llm: true
+  allow_llm: false
 limits:
   max_tool_calls: 3
   timeout_seconds: 45
