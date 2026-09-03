@@ -506,7 +506,7 @@ agent:
       pt: pt_core_news_sm
     hebrew_backend: stanza
     hebrew_model_dir: /usr/local/share/stanza_resources
-    hebrew_model_package: default_fast
+    hebrew_model_package: default_accurate
     hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
     hebrew_runtime_processors: tokenize,mwt,pos,lemma
     hebrew_use_gpu: false
