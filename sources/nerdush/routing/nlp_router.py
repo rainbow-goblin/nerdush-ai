@@ -269,11 +269,17 @@ class NlpRouter:
 
     def _stanza_backend(self) -> StanzaHebrewBackend:
         if self._hebrew_stanza is None:
+            # Compilation threads settings.lemma_overrides["he"] into the
+            # StanzaHebrewBackend it builds (see nlp_compile.py). This runtime
+            # instance must receive the same table, or every rule that relies
+            # on an overridden Hebrew lemma stops matching the moment it hits
+            # production while still passing the compiler's own checks.
             self._hebrew_stanza = StanzaHebrewBackend(
                 model_dir=self.settings.hebrew_model_dir,
                 package=self.settings.hebrew_model_package,
                 processors=self.settings.hebrew_runtime_processors,
                 use_gpu=self.settings.hebrew_use_gpu,
+                lemma_overrides=dict(self.settings.lemma_overrides.get("he") or {}),
             )
         return self._hebrew_stanza
 
@@ -324,6 +330,9 @@ class NlpRouter:
         if language != "he":
             return self._apply_runtime_lemma_overrides(language, nlp(text))
         try:
+            # StanzaHebrewBackend.analyze() already pins overrides (see
+            # _stanza_backend) before the Doc is built, so the Hebrew branch
+            # does not call _apply_runtime_lemma_overrides again here.
             return await self._stanza_doc(text, nlp)
         except Exception as exc:
             # A blank SpaCy pipeline fills no lemmas, so every LEMMA pattern
