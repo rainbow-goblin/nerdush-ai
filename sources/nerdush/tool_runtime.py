@@ -75,6 +75,15 @@ _current_origin: ContextVar[str] = ContextVar(
 _mandatory_delegation: ContextVar[bool] = ContextVar(
     "nerdush_mandatory_delegation", default=False
 )
+# Separate from _current_origin: "action-dsl" origin covers both actions that
+# feed an LLM (consult_model reads $steps evidence) and fully deterministic
+# ones (allow_llm: false, renderer-only). The model-result character budget
+# in tool_serialization exists to keep an LLM prompt bounded; applying it to
+# an action a model will never see corrupts data a renderer needs to be
+# complete, replacing it with a lossy structural summary it cannot use.
+_evidence_may_reach_model: ContextVar[bool] = ContextVar(
+    "nerdush_evidence_may_reach_model", default=True
+)
 
 
 def _normalize(value: Any) -> Any:
@@ -132,6 +141,26 @@ def tool_call_origin(origin: str) -> Iterator[None]:
         yield
     finally:
         _current_origin.reset(token)
+
+
+@contextmanager
+def deterministic_evidence_scope() -> Iterator[None]:
+    """Mark that tool results in this scope will never be shown to a model.
+
+    Used around a fully deterministic action's (allow_llm: false) tool
+    steps, so _execute_tool can serialize results losslessly instead of
+    applying the LLM prompt-size budget meant for consult_model evidence.
+    """
+
+    token = _evidence_may_reach_model.set(False)
+    try:
+        yield
+    finally:
+        _evidence_may_reach_model.reset(token)
+
+
+def evidence_may_reach_model() -> bool:
+    return _evidence_may_reach_model.get()
 
 
 @contextmanager

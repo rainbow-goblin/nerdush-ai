@@ -33,13 +33,17 @@ from nerdush.tool_runtime import (
     delegation_is_mandatory,
     entry_age_seconds,
     entry_is_fresh,
+    evidence_may_reach_model,
     loggable_arguments,
     lookup_entry,
     mark_visible,
     record_call,
     remember_entry,
 )
-from nerdush.tool_serialization import serialize_tool_result
+from nerdush.tool_serialization import (
+    DEFAULT_MAX_MODEL_RESULT_CHARS,
+    serialize_tool_result,
+)
 from nerdush.topology import TopologyRepository
 
 from .delegation import (
@@ -380,7 +384,13 @@ async def _execute_tool(
             "retryable": disposition.retryable,
         }
 
-    serialized = serialize_tool_result(result, mode=result_encoding)
+    serialized = serialize_tool_result(
+        result,
+        mode=result_encoding,
+        max_model_chars=(
+            DEFAULT_MAX_MODEL_RESULT_CHARS if evidence_may_reach_model() else None
+        ),
+    )
     payload = serialized.payload
     entry = remember_entry(
         name=name,
