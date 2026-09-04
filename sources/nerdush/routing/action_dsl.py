@@ -555,6 +555,71 @@ def _monitoring_summary_line(hosts: dict, services: dict) -> str:
     )
 
 
+# Livestatus state codes. Services: 0 OK / 1 WARN / 2 CRIT / 3 UNKNOWN.
+# Hosts use a different scale: 0 UP / 1 DOWN / 2 UNREACHABLE.
+_SERVICE_STATE_LABELS: dict[int, tuple[str, str]] = {
+    1: ("WARN", "🟡"),
+    2: ("CRIT", "🔴"),
+    3: ("UNKNOWN", "⚪"),
+}
+_HOST_STATE_LABELS: dict[int, tuple[str, str]] = {
+    0: ("UP", "🟢"),
+    1: ("DOWN", "🔴"),
+    2: ("UNREACHABLE", "🟠"),
+}
+
+
+def _alert_line(host: str, description: str, output: str, label: str, emoji: str, age: str) -> str:
+    """One Telegram blockquote line: emoji + bold host + bold state/age.
+
+    Shared by every renderer that lists Check_MK problems, so a host or
+    service alert always looks the same regardless of which action produced
+    it -- monitoring_summary, host_status's problem/change/downtime
+    sections, all resolve to this one line shape.
+    """
+
+    return f"> {emoji} **{host}** — {description}: {output}; **{label} {age}**."
+
+
+def _service_alert_lines(rows: list[dict[str, Any]], language: str, now: float | None = None) -> list[str]:
+    now = time.time() if now is None else now
+    lines = []
+    for row in rows:
+        host = str(row.get("host_name") or "").strip()
+        description = str(row.get("description") or "").strip()
+        if not host or not description:
+            continue
+        output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
+        changed = row.get("last_state_change")
+        age = _format_duration(now - float(changed), language) if changed else "?"
+        try:
+            state_code = int(row.get("state"))
+        except (TypeError, ValueError):
+            state_code = -1
+        label, emoji = _SERVICE_STATE_LABELS.get(state_code, ("PROBLEM", "🔴"))
+        lines.append(_alert_line(host, description, output, label, emoji, age))
+    return lines
+
+
+def _host_alert_lines(rows: list[dict[str, Any]], language: str, now: float | None = None) -> list[str]:
+    now = time.time() if now is None else now
+    lines = []
+    for row in rows:
+        host = str(row.get("name") or "").strip()
+        if not host:
+            continue
+        output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
+        changed = row.get("last_state_change")
+        age = _format_duration(now - float(changed), language) if changed else "?"
+        try:
+            state_code = int(row.get("state"))
+        except (TypeError, ValueError):
+            state_code = -1
+        label, emoji = _HOST_STATE_LABELS.get(state_code, ("DOWN", "🔴"))
+        lines.append(_alert_line(host, "host", output or "no additional output", label, emoji, age))
+    return lines
+
+
 def _render_monitoring_status_report_v1(arguments: dict[str, Any]) -> str:
     hosts, services, language = _monitoring_summary_fields(arguments)
     labels = {
@@ -593,17 +658,7 @@ def _render_monitoring_critical_list_v1(arguments: dict[str, Any]) -> str:
     title, empty_text = labels.get(language, labels["en"])
     summary_text = _monitoring_summary_line(hosts, services)
     rows = _rows(arguments.get("critical"))
-    now = time.time()
-    bullets = []
-    for row in rows:
-        host = str(row.get("host_name") or "").strip()
-        description = str(row.get("description") or "").strip()
-        output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
-        changed = row.get("last_state_change")
-        age = _format_duration(now - float(changed), language) if changed else "?"
-        if not host or not description:
-            continue
-        bullets.append(f"> 🔴 **{host}** — {description}: {output}; **CRIT {age}**.")
+    bullets = _service_alert_lines(rows, language)
     body = "\n".join(bullets) if bullets else empty_text
     return "\n\n".join([summary_text, f"**{title}:**", body])
 
@@ -639,24 +694,159 @@ def _render_markdown_table_v1(arguments: dict[str, Any]) -> str:
     return _markdown_table(headers, [[row.get(field) for field in fields] for row in rows])
 
 
+_HOST_STATUS_LABELS: dict[str, dict[str, str]] = {
+    "en": {"problems": "Problems", "changes": "Recent changes", "downtime": "In downtime",
+           "topology": "Related assets", "no_problems": "No current problems.",
+           "unavailable": "unavailable"},
+    "ru": {"problems": "Проблемы", "changes": "Недавние изменения", "downtime": "В простое",
+           "topology": "Связанные объекты", "no_problems": "Текущих проблем нет.",
+           "unavailable": "недоступно"},
+    "he": {"problems": "בעיות", "changes": "שינויים אחרונים", "downtime": "בהשבתה",
+           "topology": "נכסים קשורים", "no_problems": "אין בעיות כרגע.",
+           "unavailable": "לא זמין"},
+    "pt": {"problems": "Problemas", "changes": "Mudanças recentes", "downtime": "Em downtime",
+           "topology": "Ativos relacionados", "no_problems": "Sem problemas no momento.",
+           "unavailable": "indisponível"},
+    "es": {"problems": "Problemas", "changes": "Cambios recientes", "downtime": "En downtime",
+           "topology": "Activos relacionados", "no_problems": "Sin problemas actuales.",
+           "unavailable": "no disponible"},
+}
+
+
+def _section_result(sections: dict[str, Any], name: str) -> tuple[object | None, bool]:
+    """Return (result, available). available is False on a missing/failed source."""
+
+    section = sections.get(name)
+    if not isinstance(section, dict) or "result" not in section:
+        return None, False
+    return section["result"], True
+
+
 def _render_host_status_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
-    if not isinstance(data, dict):
-        return str(data)
+    data = data if isinstance(data, dict) else {}
+    language = str(arguments.get("language", "en"))
+    labels = _HOST_STATUS_LABELS.get(language, _HOST_STATUS_LABELS["en"])
     records = data.get("records") if isinstance(data.get("records"), list) else []
     if not records or not isinstance(records[0], dict):
         return "```json\n" + json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n```"
     record = records[0]
     host = record.get("canonical_host") or record.get("requested_target") or "host"
+    platform = str(record.get("platform") or "").strip()
     sections = record.get("sections") if isinstance(record.get("sections"), dict) else {}
-    blocks = [f"### {host}"]
-    for section, payload in sections.items():
-        blocks.append(
-            f"#### {section}\n\n```json\n"
-            + json.dumps(payload, ensure_ascii=False, indent=2, default=str)
-            + "\n```"
+    now = time.time()
+
+    header = f"**{host}**" + (f" ({platform})" if platform and platform != "unknown" else "")
+
+    status_result, status_available = _section_result(sections, "status")
+    status_lines = [header]
+    if status_available and isinstance(status_result, dict) and status_result.get("found"):
+        host_row = status_result.get("host") if isinstance(status_result.get("host"), dict) else {}
+        try:
+            state_code = int(host_row.get("state"))
+        except (TypeError, ValueError):
+            state_code = -1
+        label, emoji = _HOST_STATE_LABELS.get(state_code, ("UNKNOWN", "⚪"))
+        changed = host_row.get("last_state_change")
+        age = _format_duration(now - float(changed), language) if changed else "?"
+        address = str(host_row.get("address") or "").strip()
+        status_lines.append(
+            f"{emoji} **{label}** since {age}" + (f" — {address}" if address else "")
         )
+        services = status_result.get("services") if isinstance(status_result.get("services"), list) else []
+        tally: dict[int, int] = {}
+        for svc in services:
+            try:
+                tally[int(svc.get("state"))] = tally.get(int(svc.get("state")), 0) + 1
+            except (TypeError, ValueError):
+                continue
+        if services:
+            status_lines.append(
+                f"Services: OK {tally.get(0, 0)} | WARN {tally.get(1, 0)} | "
+                f"CRIT {tally.get(2, 0)} | UNKNOWN {tally.get(3, 0)}"
+            )
+    elif not status_available:
+        status_lines.append(labels["unavailable"])
+
+    blocks = ["\n".join(status_lines)]
+
+    problems_result, problems_available = _section_result(sections, "problems")
+    if problems_available:
+        problem_lines = _service_alert_lines(_rows(problems_result), language, now)
+        blocks.append(
+            f"**{labels['problems']}:**\n" + ("\n".join(problem_lines) if problem_lines else labels["no_problems"])
+        )
+
+    changes_result, changes_available = _section_result(sections, "changes")
+    if changes_available and isinstance(changes_result, dict):
+        change_lines = _host_alert_lines(_rows(changes_result.get("hosts")), language, now)
+        change_lines += _service_alert_lines(_rows(changes_result.get("services")), language, now)
+        if change_lines:
+            blocks.append(f"**{labels['changes']}:**\n" + "\n".join(change_lines))
+
+    downtime_result, downtime_available = _section_result(sections, "downtime")
+    if downtime_available and isinstance(downtime_result, dict):
+        downtime_lines = _host_alert_lines(_rows(downtime_result.get("hosts")), language, now)
+        downtime_lines += _service_alert_lines(_rows(downtime_result.get("services")), language, now)
+        if downtime_lines:
+            blocks.append(f"**{labels['downtime']}:**\n" + "\n".join(downtime_lines))
+
+    topology_result, topology_available = _section_result(sections, "topology")
+    if topology_available and isinstance(topology_result, dict):
+        node_count = len(topology_result.get("nodes", [])) if isinstance(topology_result.get("nodes"), list) else 0
+        if node_count:
+            blocks.append(f"{labels['topology']}: {node_count}")
+
     return "\n\n".join(blocks)
+
+
+_SEARCH_LABELS: dict[str, tuple[str, str]] = {
+    "en": ("Search", "No matches."),
+    "ru": ("Поиск", "Совпадений не найдено."),
+    "he": ("חיפוש", "לא נמצאו התאמות."),
+    "pt": ("Busca", "Nenhuma correspondência."),
+    "es": ("Búsqueda", "Sin coincidencias."),
+}
+
+
+def _render_infrastructure_search_v1(arguments: dict[str, Any]) -> str:
+    """Group raw fact-search matches (source_infrastructure_inventory) by asset.
+
+    The underlying tool returns one flat record per matched key/value pair,
+    with no host grouping and no formatting -- a fact-lookup result, not a
+    prepared report. This groups matches under the asset they belong to so
+    "3 matches" reads as "these 3 things, on these 2 hosts" rather than a
+    flat, repetitive list.
+    """
+
+    data = arguments.get("data")
+    data = data if isinstance(data, dict) else {}
+    result = data.get("result") if isinstance(data.get("result"), dict) else data
+    language = str(arguments.get("language", "en"))
+    title, empty_text = _SEARCH_LABELS.get(language, _SEARCH_LABELS["en"])
+    query = str(result.get("query") or "").strip()
+    matches = _rows(result.get("results"))
+    count = result.get("count", len(matches))
+    truncated = bool(result.get("truncated"))
+
+    header = f"**{title}: \u00ab{query}\u00bb** — {count}" + (" (+)" if truncated else "")
+    if not matches:
+        return f"{header}\n\n{empty_text}"
+
+    lines = []
+    for match in matches:
+        source = str(match.get("source") or "")
+        if source == "hardware_inventory":
+            name = str(match.get("host") or "?")
+        elif isinstance(match.get("asset"), dict):
+            name = str(match["asset"].get("name") or match["asset"].get("id") or "?")
+        else:
+            name = "?"
+        path = str(match.get("path") or "")
+        value = match.get("value")
+        lines.append(f"> **{name}** — {path}: {value}")
+
+    return "\n\n".join([header, "\n".join(lines)])
 
 
 # Single source of truth: a renderer exists if and only if it has an entry
@@ -672,6 +862,7 @@ _RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "monitoring_summary_table_v1": _render_monitoring_summary_table_v1,
     "markdown_table_v1": _render_markdown_table_v1,
     "host_status_v1": _render_host_status_v1,
+    "infrastructure_search_v1": _render_infrastructure_search_v1,
 }
 
 SUPPORTED_RENDERERS = frozenset(_RENDERERS)

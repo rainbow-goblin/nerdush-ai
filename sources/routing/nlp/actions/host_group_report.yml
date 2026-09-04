@@ -21,9 +21,10 @@ steps:
       offset: 0
   - id: render
     type: renderer
-    renderer: json_pretty
+    renderer: infrastructure_search_v1
     arguments:
       data: $steps.select_hosts
+      language: $context.language
 result:
   source: $steps.render.output
   allow_llm: false
