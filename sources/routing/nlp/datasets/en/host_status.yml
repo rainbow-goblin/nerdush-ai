@@ -4,5 +4,134 @@ language: en
 source: manual
 priority: 0
 phrases:
+  # direct status request
   - Show the status of {host}
   - Check the current state of {host}
+  - Show me {host}
+  - Give me the status of {host}
+  - Pull up {host}
+  - Bring up {host}
+  - Display the state of {host}
+  - Report on {host}
+  - Status of {host}
+  - Current state of {host}
+  - State of {host}
+  - Health of {host}
+  - Condition of {host}
+  # terse
+  - "{host} status"
+  - "{host} state"
+  - "{host} health"
+  - Status {host}
+  - Check {host}
+  - Look at {host}
+  - Inspect {host}
+  - Examine {host}
+  - Query {host}
+  # up / down / reachable
+  - Is {host} up
+  - Is {host} down
+  - Is {host} alive
+  - Is {host} online
+  - Is {host} reachable
+  - Is {host} responding
+  - Is {host} still up
+  - Is {host} back up
+  - Did {host} come back
+  - Has {host} recovered
+  - Is {host} pingable
+  - Can we reach {host}
+  # health questions
+  - Is {host} healthy
+  - Is {host} ok
+  - Is {host} fine
+  - Is everything ok on {host}
+  - Is everything fine with {host}
+  - Is all good on {host}
+  - How is {host}
+  - How is {host} doing
+  - How does {host} look
+  - How are things on {host}
+  # problems
+  - What is wrong with {host}
+  - What is going on with {host}
+  - What happened to {host}
+  - What broke on {host}
+  - What is failing on {host}
+  - Any problems on {host}
+  - Any issues with {host}
+  - Any alerts on {host}
+  - Any errors on {host}
+  - Anything wrong with {host}
+  - Anything critical on {host}
+  - Is {host} having problems
+  - Is something broken on {host}
+  - Does {host} have issues
+  - Why is {host} down
+  - Why is {host} complaining
+  # services on the host
+  - How are the services on {host}
+  - Which services are failing on {host}
+  - Show the failing services on {host}
+  - Any CRIT on {host}
+  - Any warnings on {host}
+  - Service state on {host}
+  - Check the services on {host}
+  - What is red on {host}
+  # colloquial
+  - What's up with {host}
+  - How's {host} looking
+  - "{host} ok"
+  - "{host} alive"
+  - "{host} - what's going on"
+  - "{host} - any problems"
+  - "{host}, how is it"
+  - And {host}
+  - What about {host}
+  - Now check {host}
+  - Same for {host}
+  # stated need
+  - I need the status of {host}
+  - I need to know how {host} is
+  - I want to see {host}
+  - I'd like the current state of {host}
+  - Looking at {host} right now
+  - Need to check {host}
+  - Trying to figure out what is wrong with {host}
+  - We need eyes on {host}
+  # polite
+  - Can you check {host}
+  - Can you show me {host}
+  - Could you look at {host}
+  - Could you check the state of {host}
+  - Would you check {host}
+  - Please check {host}
+  - Please show the status of {host}
+  - Help me check {host}
+  - Mind taking a look at {host}
+  - Take a look at {host}
+  # monitoring framing
+  - What does Check_MK say about {host}
+  - What does monitoring show for {host}
+  - Monitoring state of {host}
+  - Pull the monitoring data for {host}
+  - Check monitoring for {host}
+  - What is the latest on {host}
+  - Give me the latest check for {host}
+  - Any recent changes on {host}
+  - Has anything changed on {host}
+  - Is {host} in downtime
+  - Is {host} acknowledged
+  # investigative
+  - Tell me about {host}
+  - Tell me the state of {host}
+  - Let me know how {host} is
+  - Walk me through {host}
+  - Break down the state of {host}
+  - Summarize {host}
+  - Give me the details on {host}
+  - Fill me in on {host}
+  - Get me the current picture of {host}
+  - Confirm {host} is healthy
+  - Verify the state of {host}
+  - Double check {host}
