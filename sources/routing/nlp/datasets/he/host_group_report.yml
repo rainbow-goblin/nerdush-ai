@@ -4,5 +4,132 @@ language: he
 source: manual
 priority: 0
 phrases:
+  # חיפוש ישיר
   - הצג מארחים לפי {selector}
   - מצא קבוצת מארחים עם {selector}
+  - הצג את כל המארחים עם {selector}
+  - מצא הכול עם {selector}
+  - חפש במלאי את {selector}
+  - חפש {selector} במלאי
+  - תן רשימה של מארחים עם {selector}
+  - תן לי את כל הנכסים עם {selector}
+  - אסוף את כל המכונות עם {selector}
+  - תוציא הכול שיש בו {selector}
+  - הרץ חיפוש על {selector}
+  - עשה חיפוש לפי {selector}
+  - תבדוק את {selector} מול המלאי
+  - תאתר את {selector}
+  - אתר מארחים עם {selector}
+  - הצג כל מה שמתאים ל {selector}
+  - מצא התאמות ל {selector}
+  - תביא את הרשימה עם {selector}
+  - סרוק את המלאי אחרי {selector}
+  - חפש בכל התשתית את {selector}
+  # שאלות: אילו/מה
+  - אילו מארחים יש להם {selector}
+  - אילו שרתים מריצים {selector}
+  - אילו מכונות מתאימות ל {selector}
+  - אילו צמתים נושאים {selector}
+  - אילו התקנים מדווחים {selector}
+  - אילו מערכות עובדות על {selector}
+  - על אילו מארחים יש {selector}
+  - על אילו שרתים מותקן {selector}
+  - על מה מותקן {selector}
+  - מה משתמש ב {selector}
+  - מה רץ על {selector}
+  - מה יש לו {selector}
+  - איזה חומרה נושאת {selector}
+  - איזה ציוד עם {selector}
+  # שאלות: מי/איפה/כמה
+  - למי יש {selector}
+  - אצל מי נמצא {selector}
+  - מי משתמש ב {selector}
+  - מי מריץ {selector}
+  - איפה {selector}
+  - איפה יש לנו {selector}
+  - איפה למצוא {selector}
+  - איפה מותקן {selector}
+  - איפה מופיע {selector}
+  - כמה מארחים עם {selector}
+  - כמה מכונות יש להן {selector}
+  - כמה יש לנו בסך הכול עם {selector}
+  # בדיקת קיום
+  - יש לנו {selector}
+  - יש משהו עם {selector}
+  - יש איפשהו {selector}
+  - האם קיים {selector}
+  - האם יימצא משהו עם {selector}
+  - נשאר משהו עם {selector}
+  - עדיין משתמשים ב {selector}
+  - מופיע איפשהו {selector}
+  - רשום אצלנו {selector}
+  # דיבורי וקצר
+  - משהו עם {selector}
+  - מישהו עם {selector}
+  - מארחים עם {selector}
+  - שרתים עם {selector}
+  - נכסים עם {selector}
+  - מכונות עם {selector}
+  - צמתים עם {selector}
+  - "{selector} - אצל מי"
+  - "{selector} - איפה מותקן"
+  - "{selector} - אילו מארחים"
+  - "{selector}, מי משתמש"
+  - ומה עם {selector}
+  # צורך מוצהר
+  - אני צריך מארחים עם {selector}
+  - אני צריך רשימה של מכונות עם {selector}
+  - אני צריך לדעת למי יש {selector}
+  - צריך למצוא הכול עם {selector}
+  - צריך רשימה מלאה עם {selector}
+  - אני מחפש {selector}
+  - אני מחפש מארחים עם {selector}
+  - אנחנו מחפשים הכול עם {selector}
+  - אני רוצה לראות מה יש לו {selector}
+  - הייתי רוצה רשימת מארחים עם {selector}
+  - מנסה למצוא {selector}
+  - דרושה בחירה לפי {selector}
+  # צורות מנומסות
+  - תוכל למצוא מארחים עם {selector}
+  - תוכל להראות הכול עם {selector}
+  - תוכל לבדוק את {selector}
+  - אפשר לחפש את {selector}
+  - בדוק בבקשה למי יש {selector}
+  - מצא בבקשה הכול עם {selector}
+  - הצג בבקשה רשימה עם {selector}
+  - עזור לי למצוא {selector}
+  - תראה למי יש {selector}
+  - תציץ איפה {selector}
+  # מלאי וטופולוגיה
+  - בדוק את המלאי מול {selector}
+  - בדוק אם יש איפשהו {selector}
+  - תסתכל במלאי על {selector}
+  - חפש בנתוני הגילוי את {selector}
+  - חפש בטופולוגיה את {selector}
+  - מצא את {selector} בטופולוגיה
+  - הצלב את {selector} מול המלאי
+  - מה ידוע על {selector}
+  - מה יש במלאי על {selector}
+  - האם {selector} נמצא במלאי
+  # דוחות וקיבוץ
+  - תן דוח על מארחים עם {selector}
+  - הרכב רשימה של הכול עם {selector}
+  - קבץ את המארחים לפי {selector}
+  - סכם מה יש לנו עם {selector}
+  - פרק את הנכסים לפי {selector}
+  - אסוף בחירה לפי {selector}
+  - הצג את כל הקבוצה עם {selector}
+  - הצג את כולם עם {selector}
+  # ניסוח חקירתי
+  - בדוק לאילו מארחים יש {selector}
+  - ברר איפה נעשה שימוש ב {selector}
+  - זהה את המארחים עם {selector}
+  - צמצם לרשימה של מי שיש לו {selector}
+  - אשר לאילו נכסים יש {selector}
+  - ודא אם משהו רץ על {selector}
+  - תגיד לי לאילו מארחים יש {selector}
+  - תגיד לי איפה מופיע {selector}
+  - עדכן אותי מה יש לו {selector}
+  - גלה מי משתמש ב {selector}
+  - הראה כל מקום שיש בו {selector}
+  - הפנה אותי למארחים עם {selector}

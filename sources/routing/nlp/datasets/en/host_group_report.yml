@@ -4,5 +4,132 @@ language: en
 source: manual
 priority: 0
 phrases:
+  # direct retrieval
   - Show hosts matching {selector}
   - Find the group of hosts with {selector}
+  - List every asset with {selector}
+  - Search the inventory for {selector}
+  - Look up {selector} in the inventory
+  - Find anything with {selector}
+  - Pull up all hosts with {selector}
+  - Give me the hosts running {selector}
+  - Return every device with {selector}
+  - Show me what has {selector}
+  - Fetch the assets tagged {selector}
+  - Grab everything matching {selector}
+  - Bring up the machines with {selector}
+  - Query the inventory for {selector}
+  - Run a search for {selector}
+  - Do a lookup on {selector}
+  - Dig up whatever has {selector}
+  - Track down {selector}
+  - Locate {selector} across the estate
+  # interrogative - which/what
+  - Which hosts have {selector}
+  - Which servers are running {selector}
+  - Which machines match {selector}
+  - Which boxes have {selector}
+  - Which nodes carry {selector}
+  - Which devices report {selector}
+  - Which systems are on {selector}
+  - What has {selector}
+  - What uses {selector}
+  - What is running {selector}
+  - What hardware has {selector}
+  - What equipment carries {selector}
+  - What in the estate matches {selector}
+  # interrogative - who/where/how many
+  - Who has {selector}
+  - Who is running {selector}
+  - Who owns {selector}
+  - Where is {selector}
+  - Where do we have {selector}
+  - Where can I find {selector}
+  - Where does {selector} live
+  - On which hosts can I find {selector}
+  - On what boxes is {selector} installed
+  - How many hosts have {selector}
+  - How many assets carry {selector}
+  - How many of those have {selector}
+  # existence checks
+  - Do we have anything with {selector}
+  - Do we have hosts with {selector}
+  - Is there a host with {selector}
+  - Is there anything with {selector}
+  - Are there any assets with {selector}
+  - Are there servers with {selector}
+  - Does anything here have {selector}
+  - Does anyone still run {selector}
+  - Any chance we have {selector}
+  - Is {selector} anywhere in the estate
+  # colloquial / elliptical
+  - Anything with {selector}
+  - Anyone running {selector}
+  - Any hosts with {selector}
+  - Any boxes with {selector}
+  - Anything matching {selector}
+  - Anything on {selector}
+  - "{selector} - which hosts"
+  - "{selector} - where do we have it"
+  - "{selector} - who is running that"
+  - "{selector}, which servers"
+  - hosts with {selector}
+  - servers with {selector}
+  - assets matching {selector}
+  - machines carrying {selector}
+  # stated need
+  - I need the hosts with {selector}
+  - I need to know which servers have {selector}
+  - I am looking for {selector}
+  - I'm trying to find {selector}
+  - We are looking for hosts with {selector}
+  - We need to find everything with {selector}
+  - I want the full list of hosts with {selector}
+  - I'd like to see what has {selector}
+  - Looking for anything with {selector}
+  - Trying to track down {selector}
+  - Need a list of assets with {selector}
+  # polite / indirect
+  - Can you find the hosts with {selector}
+  - Can you show me everything with {selector}
+  - Could you look up {selector}
+  - Could you check which hosts have {selector}
+  - Would you search for {selector}
+  - Please find every host with {selector}
+  - Please list the assets with {selector}
+  - Help me find {selector}
+  - Mind checking who has {selector}
+  - Any chance you can look up {selector}
+  # inventory framing
+  - Check the inventory for {selector}
+  - Check whether anything has {selector}
+  - See what the inventory says about {selector}
+  - Look through the inventory for {selector}
+  - Search discovery data for {selector}
+  - Search the topology for {selector}
+  - Find {selector} in the topology
+  - Cross-reference {selector} against the inventory
+  - What does the inventory know about {selector}
+  - Does the inventory have {selector}
+  # grouping / reporting
+  - Give me a report on hosts with {selector}
+  - Build a list of everything with {selector}
+  - Group the hosts by {selector}
+  - Summarize what we have with {selector}
+  - Break down the assets with {selector}
+  - Compile the hosts matching {selector}
+  - Show the whole group with {selector}
+  - Show all of them with {selector}
+  # investigative framing
+  - Figure out which hosts have {selector}
+  - Work out where {selector} is used
+  - Identify the hosts carrying {selector}
+  - Narrow down what has {selector}
+  - Confirm which assets have {selector}
+  - Verify whether anything runs {selector}
+  - Tell me which hosts have {selector}
+  - Tell me where {selector} shows up
+  - Let me know what has {selector}
+  - Find out who is using {selector}
+  - Show me everywhere {selector} appears
+  - Point me at the hosts with {selector}
