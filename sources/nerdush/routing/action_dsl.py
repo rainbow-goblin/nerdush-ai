@@ -577,6 +577,11 @@ def _render_monitoring_critical_list_v1(arguments: dict[str, Any]) -> str:
     # interpretation allowed, which is a transform, not a judgment call.
     # Building it in code removes the LLM cost, the per-language
     # formatting drift, and any chance of a fact not present in evidence.
+    #
+    # Each row renders as a Telegram blockquote (Telegram draws a left-side
+    # bar for "> text"), prefixed with a language-independent alert emoji.
+    # Both cues work without color, which Telegram bot messages cannot use
+    # at all, and without relying on the model to remember to apply bold.
     hosts, services, language = _monitoring_summary_fields(arguments)
     labels = {
         "en": ("Critical services", "No current CRIT services."),
@@ -598,7 +603,7 @@ def _render_monitoring_critical_list_v1(arguments: dict[str, Any]) -> str:
         age = _format_duration(now - float(changed), language) if changed else "?"
         if not host or not description:
             continue
-        bullets.append(f"• **{host}** — {description}: {output}; CRIT {age}.")
+        bullets.append(f"> 🔴 **{host}** — {description}: {output}; **CRIT {age}**.")
     body = "\n".join(bullets) if bullets else empty_text
     return "\n\n".join([summary_text, f"**{title}:**", body])
 
