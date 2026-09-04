@@ -17,7 +17,6 @@ phrases:
   - Rode uma busca por {selector}
   - Faça uma consulta por {selector}
   - Confira {selector} contra o inventário
-  - Localize {selector}
   - Localize os hosts com {selector}
   - Mostre tudo que corresponde a {selector}
   - Encontre correspondências de {selector}
@@ -54,7 +53,6 @@ phrases:
   - Existem hosts com {selector}
   - Tem alguma coisa com {selector}
   - Tem {selector} em algum lugar
-  - Existe {selector}
   - Sobrou algo com {selector}
   - Ainda se usa {selector}
   - Aparece {selector} em algum lugar

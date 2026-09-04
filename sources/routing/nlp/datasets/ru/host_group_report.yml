@@ -19,8 +19,6 @@ phrases:
   - Прогони поиск по {selector}
   - Сделай выборку по {selector}
   - Пробей {selector} по инвентарю
-  - Пробей {selector}
-  - Отыщи {selector}
   - Разыщи хосты с {selector}
   - Достань список узлов с {selector}
   - Покажи всё, что подходит под {selector}
@@ -45,7 +43,6 @@ phrases:
   - У кого стоит {selector}
   - Кто использует {selector}
   - Кто работает на {selector}
-  - Где {selector}
   - Где у нас {selector}
   - Где искать {selector}
   - Где стоит {selector}
@@ -85,7 +82,6 @@ phrases:
   - Мне надо знать, у кого {selector}
   - Нужно найти всё с {selector}
   - Нужен полный список с {selector}
-  - Ищу {selector}
   - Ищу хосты с {selector}
   - Мы ищем всё с {selector}
   - Хочу увидеть, что имеет {selector}
