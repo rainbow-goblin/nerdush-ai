@@ -313,7 +313,7 @@ def test_router_rejects_unverified_asset_before_selecting_action(
     assert decision.path_id == "fallback_conversation"
     assert decision.destination == "conversation"
     assert decision.reason == "no_pattern_matched"
-    asset_validator.assert_awaited_once_with("Кто")
+    asset_validator.assert_not_awaited()
 
 
 def test_router_accepts_exact_known_asset_slot(tmp_path: Path, monkeypatch) -> None:
@@ -442,27 +442,6 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         return hosts, summary, conversations
 
     hosts, summary, conversations = asyncio.run(scenario())
-
-    if any(decision.path_id != "host_status" for decision in hosts):
-        print(
-            yaml.safe_dump(
-                {
-                    text: [
-                        {
-                            "text": token.text,
-                            "lemma": token.lemma_,
-                            "upos": token.pos_,
-                            "deprel": token.dep_,
-                            "head": token.head.i,
-                        }
-                        for token in router._nlp_for("ru")(text)
-                    ]
-                    for text in host_requests
-                },
-                allow_unicode=True,
-                sort_keys=False,
-            )
-        )
 
     for text, decision in zip(host_requests, hosts):
         assert decision.path_id == "host_status", (

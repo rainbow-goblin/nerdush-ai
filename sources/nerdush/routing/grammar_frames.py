@@ -17,6 +17,9 @@ _NON_CONTENT_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SC
 _NON_CONTENT_RELATIONS = frozenset(
     {"aux", "case", "cc", "cop", "det", "discourse", "expl", "iobj", "mark", "punct", "vocative"}
 )
+_ASSET_SLOT_BLOCKED_UPOS = frozenset(
+    {"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "PUNCT", "SCONJ", "VERB"}
+)
 _PREDICATE_RELATIONS = frozenset(
     {"root", "conj", "parataxis", "advcl", "ccomp", "xcomp"}
 )
@@ -206,7 +209,7 @@ def _root_of(token: _Token, by_index: Mapping[int, _Token]) -> int:
 def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if node.get("kind") == "slot":
         if node.get("slot_type") == "asset_ref":
-            return token.upos in {"NOUN", "NUM", "PROPN", "SYM", "X"}
+            return token.upos not in _ASSET_SLOT_BLOCKED_UPOS
         return token.upos != "PUNCT" and token.deprel != "punct"
     lemma = _casefold(node.get("lemma"))
     lower = _casefold(node.get("lower"))
@@ -215,7 +218,13 @@ def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if not lemma and lower and token.text.casefold() != lower:
         return False
     upos = str(node.get("upos") or "").upper()
-    return not upos or not token.upos or token.upos == upos
+    if upos and token.upos and token.upos != upos:
+        # Short operational phrases occasionally receive a different POS tag
+        # than the same reviewed surface form inside the protected template.
+        # Exact spelling plus exact lemma is still deterministic; inflected
+        # variants retain the stricter POS requirement.
+        return bool(lower and token.text.casefold() == lower)
+    return True
 
 
 def _relations_hold(

@@ -99,6 +99,21 @@ def test_verified_asset_slot_tolerates_placeholder_relation_drift() -> None:
     assert any(match.slots == {"host": "intkvm1"} for match in matches)
 
 
+def test_exact_literal_tolerates_statistical_pos_drift() -> None:
+    doc = _document(
+        [
+            ("Покажи", "показать", "ADJ", "ROOT", 0),
+            ("состояние", "состояние", "NOUN", "obj", 0),
+            ("intkvm1", "intkvm1", "ADJ", "nsubj", 0),
+        ]
+    )
+
+    matches = GrammarFrameMatcher({"host_status:ru:1": _host_frame()})(doc)
+
+    assert len(matches) == 1
+    assert matches[0].slots == {"host": "intkvm1"}
+
+
 def test_authored_function_words_remain_required_intent_anchors() -> None:
     frame = build_grammar_frame(
         "ru",

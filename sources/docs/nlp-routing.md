@@ -151,6 +151,10 @@ Because protected placeholders and real host identifiers can receive different U
 dependency labels, an `asset_ref` is constrained to the same dependency component
 rather than to the placeholder's exact relation. Other slot types keep exact UD
 attachment. The authoritative identity check makes this relaxation type-bounded.
+For literal anchors, an exact surface form plus its exact lemma may tolerate a
+statistical POS-tag difference; inflected forms still require the reviewed POS.
+This handles short-command tagging drift without turning lemma similarity into a
+general wildcard.
 
 A placeholder must exist in the action slots mapping. Use literal identifiers for
 hostnames, IP addresses, versions, and command options.
