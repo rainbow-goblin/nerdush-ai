@@ -56,6 +56,7 @@ class _RouteCandidate:
     alignments: tuple[int, ...] = ()
     slots: dict[str, str] | None = None
     match_kind: str = "linear"
+    semantic_anchor_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,6 +520,11 @@ class NlpRouter:
                             end=match.end,
                             slots=dict(match.slots),
                             match_kind="grammar",
+                            semantic_anchor_count=int(
+                                (rule.grammar_frame or {}).get(
+                                    "semantic_anchor_count", 0
+                                )
+                            ),
                         )
                     )
 
@@ -544,6 +550,10 @@ class NlpRouter:
             candidates.sort(
                 key=lambda item: (
                     -item.rule.source_priority,
+                    # Prefer the most specific reviewed grammar frame over a
+                    # broad wildcard-slot template.  Without this, a high-
+                    # priority host action can claim a status-only request.
+                    -item.semantic_anchor_count,
                     -item.rule.action_priority,
                     -item.rule.phrase_priority,
                     -(item.end - item.start),
