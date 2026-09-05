@@ -38,6 +38,11 @@ def _read_config_via_scp(
 ) -> bytes:
     """Fetch pfSense config through SCP; pfSense SSH accounts expose a menu shell."""
     _validate_target(target)
+    known_hosts_path = Path(settings.pfsense_known_hosts_path)
+    if not known_hosts_path.is_file():
+        raise RuntimeError(
+            f"pfSense known_hosts file not found: {known_hosts_path}"
+        )
     command = [
         "scp",
         "-q",
@@ -49,6 +54,10 @@ def _read_config_via_scp(
         "ServerAliveCountMax=1",
         "-o",
         "NumberOfPasswordPrompts=1",
+        "-o",
+        f"UserKnownHostsFile={known_hosts_path}",
+        "-o",
+        "StrictHostKeyChecking=yes",
     ]
     if target.password:
         command.extend(
@@ -85,7 +94,15 @@ def _read_config_via_scp(
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"OpenSSH SCP timed out after {timeout_seconds:g}s") from exc
+            stderr = exc.stderr or b""
+            if isinstance(stderr, bytes):
+                detail = stderr.decode("utf-8", errors="replace")[-500:].strip()
+            else:
+                detail = str(stderr)[-500:].strip()
+            suffix = f": {detail}" if detail else ""
+            raise RuntimeError(
+                f"OpenSSH SCP timed out after {timeout_seconds:g}s{suffix}"
+            ) from exc
         if completed.returncode != 0:
             detail = completed.stderr.decode("utf-8", errors="replace")[-500:]
             raise RuntimeError(f"pfSense config SCP failed: {detail}")
@@ -239,8 +256,7 @@ def parse_pfsense_config(
     ha = root.find("hasync")
     synchronized = [
         child.tag.removeprefix("synchronize")
-        for child in list(ha)
-        if ha is not None
+        for child in (list(ha) if ha is not None else [])
         if child.tag.startswith("synchronize") and child.tag not in {"synchronizetoip"}
     ]
     high_availability = {
