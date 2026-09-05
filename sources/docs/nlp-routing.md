@@ -7,9 +7,15 @@ the exact ordered operation sequence; language datasets specify the many ways us
 ask for that action. The matcher, not an LLM, chooses a deterministic action.
 
 ~~~text
-load context → detect language → full linguistic analysis → matcher
+load context → detect language → full UD analysis → grammar-frame matcher
   → deterministic action | ordinary conversation fallback
 ~~~
+
+Universal Dependencies v2 is the normative syntax layer. SpaCy and Stanza
+produce language-specific morphology and dependency trees; Nerdush compiles
+those trees into `nerdush-ud-grammar-frame/v1` and matches semantic relations
+instead of requiring adjacent words. The legacy linear SpaCy Matcher remains
+available only for older or explicitly manual compiled rules.
 
 ## Source layout
 
@@ -128,7 +134,10 @@ Create the ru, pt, and es files with the same filename and matching action_id.
 Hebrew does not require a special authoring process: write natural Hebrew phrases and
 use the same ASCII placeholder, for example {host}. Do not manually supply POS,
 lemma, morphology, or dependency rules for normal phrases. Compilation performs the
-full SpaCy/Stanza analysis and stores it for audit.
+full SpaCy/Stanza analysis and stores both the token audit and compiled UD frame.
+Function dependents such as polite or beneficiary pronouns do not become mandatory
+semantic anchors, so `Покажи состояние {host}` also accepts an inserted `мне` when
+the runtime dependency tree assigns it the expected non-semantic role.
 
 A placeholder must exist in the action slots mapping. Use literal identifiers for
 hostnames, IP addresses, versions, and command options.
@@ -191,8 +200,9 @@ docker compose restart nerdush-ai
 
 The normal startup also compiles automatically. Manual compilation is useful for fast
 validation and diagnosis. The compiler rejects missing language files, invalid slots
-and references, tool schema errors, duplicate patterns, and action conflicts before it
-writes an artifact.
+and references, tool schema errors, unsafe short selector frames, duplicate patterns,
+and action conflicts before it writes an artifact. A one-host `asset_ref` is still
+resolved by the action's mandatory `canonical_asset` step before inspection runs.
 
 ## Use a lightweight model with collected action evidence
 
@@ -247,6 +257,13 @@ the local testing procedure.
 
 English, Russian, Spanish, and Portuguese use full trained SpaCy pipelines. Hebrew
 uses CPU Stanza in the same application Python environment: there is no separate
-virtual environment and no Hebrew subprocess worker. Hebrew resources are baked into
-the image, so ordinary container restarts do not download models or use a GPU.
+virtual environment and no Hebrew subprocess worker. Both compilation and runtime
+enable `tokenize,mwt,pos,lemma,depparse`; Stanza `head`/`deprel` values are transferred
+into the common SpaCy `Doc` representation. Hebrew resources are baked into the image,
+so ordinary container restarts do not download models or use a GPU.
+
+Punctuation remains in the UD document. Sentence roots, `conj`, `parataxis`, `neg`
+and `punct` are safety signals: an unmatched coordinated command or unexpected
+negation falls back to ordinary conversation instead of partially executing a
+deterministic action.
 
