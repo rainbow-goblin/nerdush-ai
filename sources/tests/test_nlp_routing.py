@@ -443,6 +443,27 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
 
     hosts, summary, conversations = asyncio.run(scenario())
 
+    if any(decision.path_id != "host_status" for decision in hosts):
+        print(
+            yaml.safe_dump(
+                {
+                    text: [
+                        {
+                            "text": token.text,
+                            "lemma": token.lemma_,
+                            "upos": token.pos_,
+                            "deprel": token.dep_,
+                            "head": token.head.i,
+                        }
+                        for token in router._nlp_for("ru")(text)
+                    ]
+                    for text in host_requests
+                },
+                allow_unicode=True,
+                sort_keys=False,
+            )
+        )
+
     for text, decision in zip(host_requests, hosts):
         assert decision.path_id == "host_status", (
             text,

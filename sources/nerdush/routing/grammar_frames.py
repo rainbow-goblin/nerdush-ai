@@ -205,6 +205,8 @@ def _root_of(token: _Token, by_index: Mapping[int, _Token]) -> int:
 
 def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if node.get("kind") == "slot":
+        if node.get("slot_type") == "asset_ref":
+            return token.upos in {"NOUN", "NUM", "PROPN", "SYM", "X"}
         return token.upos != "PUNCT" and token.deprel != "punct"
     lemma = _casefold(node.get("lemma"))
     lower = _casefold(node.get("lower"))
