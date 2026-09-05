@@ -81,6 +81,33 @@ def test_host_identity_resolves_all_verified_node3_identifiers() -> None:
     assert "127.0.0.1" not in results[0]["identity"]["ipv4"]
 
 
+def test_host_identity_uses_explicit_git_inventory_name_without_hardware() -> None:
+    repository = _repository()
+    graph = asyncio.run(repository.get_graph())
+    graph["nodes"][0]["attributes"]["ansible_inventory_name"] = "ceph-node3"
+    graph["nodes"][0]["sources"].append("ansible_inventory")
+    repository.get_graph = AsyncMock(return_value=graph)
+    repository._hardware_document = AsyncMock(return_value=None)
+
+    result = asyncio.run(repository.resolve_host_identity("node3"))
+
+    assert result["status"] == "verified"
+    assert result["locators"]["inventory_host"] == "ceph-node3"
+
+
+def test_host_identity_supports_legacy_inventory_generation_without_hardware() -> None:
+    repository = _repository()
+    graph = asyncio.run(repository.get_graph())
+    graph["nodes"][0]["sources"].append("ansible_inventory")
+    repository.get_graph = AsyncMock(return_value=graph)
+    repository._hardware_document = AsyncMock(return_value=None)
+
+    result = asyncio.run(repository.resolve_host_identity("node3"))
+
+    assert result["status"] == "verified"
+    assert result["locators"]["inventory_host"] == "node3"
+
+
 def test_nlp_asset_guard_accepts_only_one_exact_authoritative_host() -> None:
     async def scenario() -> list[bool]:
         repository = _repository()
