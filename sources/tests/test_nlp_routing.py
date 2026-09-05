@@ -198,7 +198,7 @@ agent:
   nlp_routing:
     hebrew_model_dir: /srv/nerdush/stanza
     hebrew_model_package: custom_fast
-    hebrew_runtime_processors: tokenize,mwt,pos,lemma
+    hebrew_runtime_processors: tokenize,mwt,pos,lemma,depparse
     hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
 """.strip(),
         encoding="utf-8",

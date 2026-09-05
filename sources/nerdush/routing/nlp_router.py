@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings
+from nerdush.routing.grammar_frames import GrammarFrameMatcher
 from nerdush.routing.linguistic_backend import StanzaHebrewBackend
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,17 @@ class CompiledRule:
     policy: dict[str, Any]
     action_id: str = ""
     slot_bindings: dict[str, dict[str, Any]] | None = None
+    grammar_frame: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _RouteCandidate:
+    rule: CompiledRule
+    start: int
+    end: int
+    alignments: tuple[int, ...] = ()
+    slots: dict[str, str] | None = None
+    match_kind: str = "linear"
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +118,7 @@ class NlpRouter:
         self._rules: dict[str, CompiledRule] | None = None
         self._actions: dict[str, dict[str, Any]] | None = None
         self._matchers: dict[str, object] = {}
+        self._grammar_matchers: dict[str, GrammarFrameMatcher] = {}
         self._nlp_by_language: dict[str, object] = {}
         self._hebrew_stanza: StanzaHebrewBackend | None = None
         self._hebrew_lock = asyncio.Lock()
@@ -186,6 +199,11 @@ class NlpRouter:
                     }
                     if isinstance(item.get("slot_bindings"), dict)
                     else {}
+                ),
+                grammar_frame=(
+                    dict(item.get("grammar_frame"))
+                    if isinstance(item.get("grammar_frame"), dict)
+                    else None
                 ),
             )
             if rules[rule_id].action_id and rules[rule_id].action_id not in actions:
@@ -314,6 +332,14 @@ class NlpRouter:
             lemmas=[token.lemma for token in analysis.tokens],
             pos=[token.upos for token in analysis.tokens],
             morphs=[token.feats for token in analysis.tokens],
+            heads=[
+                index if token.head == 0 else token.head - 1
+                for index, token in enumerate(analysis.tokens)
+            ],
+            deps=[
+                token.deprel or ("root" if token.head == 0 else "dep")
+                for token in analysis.tokens
+            ],
         )
 
     def _apply_runtime_lemma_overrides(self, language: str, doc):
@@ -358,9 +384,25 @@ class NlpRouter:
         nlp = self._nlp_for(language)
         matcher = Matcher(nlp.vocab, validate=True)
         for rule in self._load_rules().values():
-            if rule.language == language:
+            # Newly compiled rules are routed by their normative UD frame.
+            # Matcher remains a compatibility path for pre-v4/manual artifacts.
+            if rule.language == language and rule.grammar_frame is None:
                 matcher.add(rule.rule_id, [list(rule.pattern)])
         self._matchers[language] = matcher
+        return matcher
+
+    def _grammar_matcher_for(self, language: str) -> GrammarFrameMatcher:
+        existing = self._grammar_matchers.get(language)
+        if existing is not None:
+            return existing
+        matcher = GrammarFrameMatcher(
+            {
+                rule.rule_id: rule.grammar_frame
+                for rule in self._load_rules().values()
+                if rule.language == language and rule.grammar_frame is not None
+            }
+        )
+        self._grammar_matchers[language] = matcher
         return matcher
 
     async def initialize(self) -> None:
@@ -398,6 +440,7 @@ class NlpRouter:
                 self._rules = None
                 self._actions = None
                 self._matchers.clear()
+                self._grammar_matchers.clear()
                 logger.info(
                     "NLP_ACTION_CATALOG_COMPILED rules_version=%s",
                     self.settings.rules_version,
@@ -412,6 +455,7 @@ class NlpRouter:
         for language in sorted(self.settings.supported_languages):
             self._nlp_for(language)
             self._matcher_for(language)
+            self._grammar_matcher_for(language)
 
     async def prepare_linguistic_backends(self) -> None:
         """Load and verify image-baked linguistic models without network access."""
@@ -463,37 +507,60 @@ class NlpRouter:
                     language=language,
                     language_confidence=confidence,
                 )
+            grammar_matches = self._grammar_matcher_for(language)(doc)
+            candidates: list[_RouteCandidate] = []
+            for match in grammar_matches:
+                rule = rules.get(match.rule_id)
+                if rule is not None:
+                    candidates.append(
+                        _RouteCandidate(
+                            rule=rule,
+                            start=match.start,
+                            end=match.end,
+                            slots=dict(match.slots),
+                            match_kind="grammar",
+                        )
+                    )
+
             matcher = self._matcher_for(language)
             try:
                 matches = matcher(doc, with_alignments=True)
             except TypeError:  # pragma: no cover - compatibility with old SpaCy
                 matches = matcher(doc)
-            candidates: list[tuple[CompiledRule, int, int, list[int]]] = []
             for match in matches:
                 match_id, start, end = match[:3]
-                alignments = list(match[3]) if len(match) > 3 else []
+                alignments = tuple(match[3]) if len(match) > 3 else ()
                 rule_id = nlp.vocab.strings[match_id]
                 rule = rules.get(rule_id)
                 if rule is not None:
-                    candidates.append((rule, start, end, alignments))
+                    candidates.append(
+                        _RouteCandidate(
+                            rule=rule,
+                            start=start,
+                            end=end,
+                            alignments=alignments,
+                        )
+                    )
             candidates.sort(
                 key=lambda item: (
-                    -item[0].source_priority,
-                    -item[0].action_priority,
-                    -item[0].phrase_priority,
-                    -(item[2] - item[1]),
-                    item[0].rule_id,
+                    -item.rule.source_priority,
+                    -item.rule.action_priority,
+                    -item.rule.phrase_priority,
+                    -(item.end - item.start),
+                    item.rule.rule_id,
                 )
             )
 
-            selected: list[tuple[CompiledRule, int, int, list[int]]] = []
+            selected: list[_RouteCandidate] = []
             occupied: list[tuple[int, int]] = []
             for candidate in candidates:
-                _, start, end, _ = candidate
-                if any(start < taken_end and end > taken_start for taken_start, taken_end in occupied):
+                if any(
+                    candidate.start < taken_end and candidate.end > taken_start
+                    for taken_start, taken_end in occupied
+                ):
                     continue
                 selected.append(candidate)
-                occupied.append((start, end))
+                occupied.append((candidate.start, candidate.end))
                 if len(selected) >= self.settings.max_route_clauses:
                     break
             if not selected:
@@ -504,13 +571,13 @@ class NlpRouter:
                     language=language,
                     language_confidence=confidence,
                 )
-            primary, _, _, _ = selected[0]
+            primary = selected[0]
 
             def extracted_slots(
                 rule: CompiledRule,
                 start: int,
                 end: int,
-                alignments: list[int],
+                alignments: tuple[int, ...],
             ) -> dict[str, str]:
                 slots: dict[str, str] = {}
                 for name, binding in (rule.slot_bindings or {}).items():
@@ -526,31 +593,45 @@ class NlpRouter:
 
             plan = tuple(
                 {
-                    "path_id": rule.path_id,
-                    "destination": rule.destination,
-                    "rule_id": rule.rule_id,
-                    "span_start": start,
-                    "span_end": end,
-                    "policy": dict(rule.policy),
-                    "action_id": rule.action_id,
-                    "slots": extracted_slots(rule, start, end, alignments),
+                    "path_id": candidate.rule.path_id,
+                    "destination": candidate.rule.destination,
+                    "rule_id": candidate.rule.rule_id,
+                    "span_start": candidate.start,
+                    "span_end": candidate.end,
+                    "policy": dict(candidate.rule.policy),
+                    "action_id": candidate.rule.action_id,
+                    "slots": (
+                        dict(candidate.slots)
+                        if candidate.slots is not None
+                        else extracted_slots(
+                            candidate.rule,
+                            candidate.start,
+                            candidate.end,
+                            candidate.alignments,
+                        )
+                    ),
+                    "match_kind": candidate.match_kind,
                 }
-                for rule, start, end, alignments in selected
+                for candidate in selected
             )
             decision = RouteDecision(
-                path_id=primary.path_id,
+                path_id=primary.rule.path_id,
                 path_map_version=self.settings.rules_version,
-                destination=primary.destination,
-                matched_record_ids=tuple(rule.rule_id for rule, _, _, _ in selected),
-                evidence_profile=primary.evidence_profile,
-                tool_group=primary.tool_group,
-                delegation_policy=primary.delegation_policy,
+                destination=primary.rule.destination,
+                matched_record_ids=tuple(candidate.rule.rule_id for candidate in selected),
+                evidence_profile=primary.rule.evidence_profile,
+                tool_group=primary.rule.tool_group,
+                delegation_policy=primary.rule.delegation_policy,
                 decision_status="selected",
-                reason="compiled_pattern_match",
+                reason=(
+                    "compiled_grammar_frame_match"
+                    if primary.match_kind == "grammar"
+                    else "compiled_pattern_match"
+                ),
                 language=language,
                 language_confidence=confidence,
                 route_plan=plan,
-                policy=dict(primary.policy),
+                policy=dict(primary.rule.policy),
             )
             logger.info(
                 "NLP_MATCHER %s",
@@ -562,6 +643,7 @@ class NlpRouter:
                         "path_id": decision.path_id,
                         "destination": decision.destination,
                         "route_plan_size": len(decision.route_plan),
+                        "match_kind": primary.match_kind,
                     },
                     sort_keys=True,
                 ),

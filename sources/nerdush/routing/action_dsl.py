@@ -701,23 +701,23 @@ _HOST_STATUS_LABELS: dict[str, dict[str, str]] = {
     "en": {"problems": "Problems", "changes": "Recent changes", "downtime": "In downtime",
            "topology": "Related assets", "no_problems": "No current problems.",
            "unavailable": "unavailable", "vm_on": "VM on", "physical": "physical",
-           "addresses": "Addresses", "more": "more"},
+           "addresses": "Addresses", "more": "more", "load": "Load", "filesystem": "FS"},
     "ru": {"problems": "Проблемы", "changes": "Недавние изменения", "downtime": "В простое",
            "topology": "Связанные объекты", "no_problems": "Текущих проблем нет.",
            "unavailable": "недоступно", "vm_on": "ВМ на", "physical": "физический",
-           "addresses": "Адреса", "more": "ещё"},
+           "addresses": "Адреса", "more": "ещё", "load": "Нагрузка", "filesystem": "ФС"},
     "he": {"problems": "בעיות", "changes": "שינויים אחרונים", "downtime": "בהשבתה",
            "topology": "נכסים קשורים", "no_problems": "אין בעיות כרגע.",
            "unavailable": "לא זמין", "vm_on": "מכונה וירטואלית על", "physical": "פיזי",
-           "addresses": "כתובות", "more": "עוד"},
+           "addresses": "כתובות", "more": "עוד", "load": "עומס", "filesystem": "מערכת קבצים"},
     "pt": {"problems": "Problemas", "changes": "Mudanças recentes", "downtime": "Em downtime",
            "topology": "Ativos relacionados", "no_problems": "Sem problemas no momento.",
            "unavailable": "indisponível", "vm_on": "VM em", "physical": "físico",
-           "addresses": "Endereços", "more": "mais"},
+           "addresses": "Endereços", "more": "mais", "load": "Carga", "filesystem": "FS"},
     "es": {"problems": "Problemas", "changes": "Cambios recientes", "downtime": "En downtime",
            "topology": "Activos relacionados", "no_problems": "Sin problemas actuales.",
            "unavailable": "no disponible", "vm_on": "VM en", "physical": "físico",
-           "addresses": "Direcciones", "more": "más"},
+           "addresses": "Direcciones", "more": "más", "load": "Carga", "filesystem": "FS"},
 }
 
 # Kept deliberately small: this is the quick status card, not a full
@@ -725,6 +725,83 @@ _HOST_STATUS_LABELS: dict[str, dict[str, str]] = {
 # topology/resolver steps -- no extra tool call is made for any of it.
 _MAX_LISTED_ADDRESSES = 6
 _MAX_LISTED_MACS = 4
+_PERF_PERCENT = re.compile(
+    r"(?:^|\s)(?P<metric>[^\s=]+)=(?P<value>-?\d+(?:[.,]\d+)?)%"
+)
+_OUTPUT_PERCENT = re.compile(r"(?<![\d.,])(?P<value>\d+(?:[.,]\d+)?)\s*%")
+
+
+def _service_percent(row: dict[str, Any]) -> float | None:
+    """Read a current percentage from Check_MK perfdata, then plugin output."""
+
+    perf_data = str(row.get("perf_data") or "")
+    for match in _PERF_PERCENT.finditer(perf_data):
+        try:
+            value = float(match.group("value").replace(",", "."))
+        except ValueError:
+            continue
+        if 0 <= value <= 100:
+            return value
+    output = str(row.get("plugin_output") or "")
+    for match in _OUTPUT_PERCENT.finditer(output):
+        try:
+            value = float(match.group("value").replace(",", "."))
+        except ValueError:
+            continue
+        if 0 <= value <= 100:
+            return value
+    return None
+
+
+def _format_percent(value: float, language: str) -> str:
+    rendered = f"{value:.2f}".rstrip("0").rstrip(".")
+    if language in {"ru", "es", "pt"}:
+        rendered = rendered.replace(".", ",")
+    return rendered + "%"
+
+
+def _resource_load_line(
+    services: list[dict[str, Any]],
+    language: str,
+    labels: dict[str, str],
+) -> str:
+    """Compact current CPU, RAM and most-filled filesystem summary."""
+
+    cpu: float | None = None
+    memory: float | None = None
+    filesystems: list[tuple[float, str]] = []
+    for service in services:
+        description = str(service.get("description") or "").strip()
+        lowered = description.casefold()
+        value = _service_percent(service)
+        if value is None:
+            continue
+        if cpu is None and "cpu" in lowered and any(
+            marker in lowered for marker in ("util", "usage", "load")
+        ):
+            cpu = value
+        elif memory is None and (
+            lowered == "memory"
+            or "memory usage" in lowered
+            or "memory used" in lowered
+            or lowered.startswith("ram")
+        ) and "swap" not in lowered:
+            memory = value
+        elif lowered.startswith("filesystem ") or lowered.startswith("nfs "):
+            mount = description.split(" ", 1)[1].strip()
+            filesystems.append((value, mount))
+
+    parts: list[str] = []
+    if cpu is not None:
+        parts.append(f"CPU {_format_percent(cpu, language)}")
+    if memory is not None:
+        parts.append(f"RAM {_format_percent(memory, language)}")
+    if filesystems:
+        fill, mount = max(filesystems, key=lambda item: item[0])
+        parts.append(
+            f"{labels['filesystem']} {mount} {_format_percent(fill, language)}"
+        )
+    return f"{labels['load']}: " + " | ".join(parts) if parts else ""
 
 
 def _host_summary_node(topology_result: object, host: str) -> dict[str, Any]:
@@ -867,6 +944,9 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
                 f"Services: OK {tally.get(0, 0)} | WARN {tally.get(1, 0)} | "
                 f"CRIT {tally.get(2, 0)} | UNKNOWN {tally.get(3, 0)}"
             )
+            resource_line = _resource_load_line(services, language, labels)
+            if resource_line:
+                status_lines.append(resource_line)
     elif not status_available:
         status_lines.append(labels["unavailable"])
 

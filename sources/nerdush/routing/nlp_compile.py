@@ -24,6 +24,11 @@ from nerdush.routing.linguistic_backend import (
     SpacyBackend,
     StanzaHebrewBackend,
 )
+from nerdush.routing.grammar_frames import (
+    GRAMMAR_FRAME_SCHEMA,
+    UD_STANDARD,
+    build_grammar_frame,
+)
 
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
 _SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -184,7 +189,7 @@ def _pattern_for(
     return pattern, _analysis(tokens)
 
 
-def _template_pattern_for(
+def _compile_template(
     text: str,
     language: str,
     *,
@@ -196,8 +201,9 @@ def _template_pattern_for(
     list[dict[str, Any]],
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
+    dict[str, Any],
 ]:
-    """Compile a natural-language template while retaining typed slot positions."""
+    """Compile linear compatibility data and a normative UD grammar frame."""
 
     names = _SLOT.findall(text)
     if len(names) != len(set(names)):
@@ -253,6 +259,7 @@ def _template_pattern_for(
                     "slot": slot_name,
                     "type": str(definition["type"]),
                     "pattern_index": pattern_index,
+                    "ud": token.as_dict(),
                 }
             )
             seen_markers.add(slot_name)
@@ -269,8 +276,20 @@ def _template_pattern_for(
         raise RuntimeError("Full linguistic model split or removed a slot marker")
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
-    if names:  # only phrases with a slot carry the OP:{1,N} wildcard risk
-        anchor_tokens = sum(1 for token in pattern if "LOWER" in token or "LEMMA" in token)
+    grammar_frame = build_grammar_frame(
+        language,
+        tokens,
+        marker_to_slot=marker_to_slot,
+        slot_definitions=slot_definitions,
+    )
+    if names:  # only phrases with a slot carry wildcard/extraction risk
+        # Preserve the existing reviewed short-template gate independently
+        # from the new semantic frame. Function words may be optional during
+        # dependency matching, but they still make an authored template less
+        # catch-all than a single verb plus an arbitrary multi-token selector.
+        anchor_tokens = sum(
+            int("LOWER" in token or "LEMMA" in token) for token in pattern
+        )
         if anchor_tokens < MIN_TEMPLATE_ANCHOR_TOKENS and not allow_short_anchor:
             raise ValueError(
                 f"Phrase {text!r} has only {anchor_tokens} lexical anchor token(s) "
@@ -279,6 +298,37 @@ def _template_pattern_for(
                 f"anchor words, or set allow_short_anchor: true on this phrase "
                 f"(dict form) if the short wording is confirmed safe."
             )
+    grammar_frame["requires_verified_asset"] = any(
+        isinstance(slot_definitions.get(name), dict)
+        and str(slot_definitions[name].get("type")) == "asset_ref"
+        for name in names
+    )
+    return pattern, bindings, analysis, grammar_frame
+
+
+def _template_pattern_for(
+    text: str,
+    language: str,
+    *,
+    slot_definitions: dict[str, Any],
+    backends: dict[str, LinguisticBackend],
+    settings: NlpRoutingSettings,
+    allow_short_anchor: bool = False,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Backward-compatible access to the linear artifacts used by tooling/tests."""
+
+    pattern, bindings, analysis, _ = _compile_template(
+        text,
+        language,
+        slot_definitions=slot_definitions,
+        backends=backends,
+        settings=settings,
+        allow_short_anchor=allow_short_anchor,
+    )
     return pattern, bindings, analysis
 
 
@@ -371,6 +421,9 @@ def compile_action_catalog(
                 "supported_languages": sorted(settings.supported_languages),
                 "hebrew_model_package": settings.hebrew_model_package,
                 "hebrew_compile_processors": settings.hebrew_compile_processors,
+                "hebrew_runtime_processors": settings.hebrew_runtime_processors,
+                "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA,
+                "normative_syntax": UD_STANDARD,
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -420,7 +473,7 @@ def compile_action_catalog(
                 if not text:
                     raise ActionDefinitionError(f"Empty phrase in {path}")
                 if manual_pattern is None:
-                    pattern, bindings, analysis = _template_pattern_for(
+                    pattern, bindings, analysis, grammar_frame = _compile_template(
                         text,
                         language,
                         slot_definitions=dict(action.get("slots", {})),
@@ -442,6 +495,11 @@ def compile_action_catalog(
                         ).tokens
                     )
                     pattern_mode = "manual"
+                    grammar_frame = (
+                        dict(phrase.get("grammar_frame"))
+                        if isinstance(phrase.get("grammar_frame"), dict)
+                        else None
+                    )
                 if not isinstance(pattern, list) or not pattern or not all(
                     isinstance(token, dict) for token in pattern
                 ):
@@ -490,6 +548,7 @@ def compile_action_catalog(
                         "priority": action_priority,
                         "pattern_mode": pattern_mode,
                         "pattern": pattern,
+                        "grammar_frame": grammar_frame,
                         "slot_bindings": bindings,
                         "analysis": analysis,
                         "policy": dict(action.get("policy", {})),
@@ -520,8 +579,10 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 3,
+            "schema_version": 4,
             "spacy_version": importlib.metadata.version("spacy"),
+            "normative_syntax": UD_STANDARD,
+            "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA,
         },
         "linguistic_backends": {
             language: _backend_metadata(language, backends, settings)
@@ -543,6 +604,7 @@ def compile_action_catalog(
         "phrases": phrase_counts,
         "conflicts": conflicts,
         "languages": sorted(required_languages),
+        "normative_syntax": UD_STANDARD,
     }
     if report_file is not None:
         report_file.parent.mkdir(parents=True, exist_ok=True)
