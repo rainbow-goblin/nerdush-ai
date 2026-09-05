@@ -162,6 +162,27 @@ class NetworkDiscoveryNetworkSettings(BaseModel):
         return self
 
 
+class TavilySettings(BaseModel):
+    """Configuration for the general-purpose web search tool.
+
+    The API key is deliberately not a settings field: it is always read from
+    the TAVILY_API_KEY environment variable at call time, the same way every
+    other secret in this project is resolved lazily rather than parsed into
+    a config object (see ConnectionSettings.api_key_env / models/registry.py
+    _api_key). This keeps the key out of config.yml and out of logs.
+    """
+
+    enabled: bool = True
+    base_url: str = "https://api.tavily.com"
+    timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    default_max_results: int = Field(default=5, ge=1, le=20)
+    default_search_depth: Literal["basic", "advanced"] = "basic"
+    # Search results are not infrastructure evidence with the same
+    # staleness guarantees as a live Check_MK poll; a short cache just
+    # avoids re-billing an identical query repeated within one session.
+    cache_freshness_seconds: float = Field(default=300.0, ge=0.0, le=3600.0)
+
+
 class NetworkDiscoverySettings(BaseModel):
     enabled: bool = True
     fping_binary: str = "fping"
@@ -1161,6 +1182,7 @@ class Settings(BaseModel):
         default_factory=NetworkDiscoverySettings
     )
     topology: TopologySettings = Field(default_factory=TopologySettings)
+    web_search: TavilySettings = Field(default_factory=TavilySettings)
     llm: LLMSettings
     agent: AgentSettings
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

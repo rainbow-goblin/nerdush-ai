@@ -45,6 +45,11 @@ from nerdush.tool_serialization import (
     serialize_tool_result,
 )
 from nerdush.topology import TopologyRepository
+from nerdush.websearch import (
+    TavilyConfigurationError,
+    TavilySearchError,
+    TavilySearchService,
+)
 
 from .delegation import (
     contains_hidden_reasoning,
@@ -465,6 +470,7 @@ def build_agent_tools(
     linux_proc: LinuxProcService | None = None,
     network_probes: NetworkProbeService | None = None,
     pfsense_config: PfSenseConfigService | None = None,
+    web_search: TavilySearchService | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -2412,6 +2418,55 @@ def build_agent_tools(
         )
 
     @tool
+    async def search_web(
+        query: str,
+        *,
+        max_results: int = 5,
+        search_depth: Literal["basic", "advanced"] = "basic",
+        topic: Literal["general", "news", "finance"] = "general",
+        include_answer: bool = False,
+    ) -> str:
+        """Search the public web for information outside this system's own inventory.
+
+        Use this for anything the infrastructure tools cannot answer: vendor
+        advisories, CVEs, release notes, documentation, or general knowledge.
+        Do not use it as a substitute for live Check_MK/topology evidence
+        about this environment's own hosts and services -- those questions
+        go through inspect_infrastructure/query_infrastructure instead.
+        search_depth="advanced" costs more and is slower; reserve it for
+        queries basic search clearly failed to answer well.
+        """
+        if web_search is None:
+            return _json({"error": "web_search_unavailable"})
+        bounded_results = max(1, min(int(max_results), 10))
+
+        async def operation_impl() -> object:
+            try:
+                return await web_search.search(
+                    query,
+                    max_results=bounded_results,
+                    search_depth=search_depth,
+                    topic=topic,
+                    include_answer=include_answer,
+                )
+            except TavilyConfigurationError as exc:
+                return {"error": "web_search_not_configured", "detail": str(exc)}
+            except TavilySearchError as exc:
+                return {"error": "web_search_failed", "detail": str(exc)}
+
+        return await _execute_tool(
+            "search_web",
+            {"query": query, "max_results": bounded_results, "search_depth": search_depth},
+            operation_impl,
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=web_search.settings.cache_freshness_seconds
+            if web_search is not None
+            else None,
+        )
+
+    @tool
     async def search_operational_knowledge(
         query: str,
         target: str = "",
@@ -2457,6 +2512,7 @@ def build_agent_tools(
             explore_topology,
             run_network_diagnostics,
             search_operational_knowledge,
+            search_web,
         ]
     )
     return result

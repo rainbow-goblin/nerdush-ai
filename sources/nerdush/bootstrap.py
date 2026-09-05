@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
@@ -31,6 +32,7 @@ from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
 from nerdush.topology import TopologyRepository
+from nerdush.websearch import TavilySearchService
 
 
 @dataclass(slots=True)
@@ -157,6 +159,11 @@ def build_container(settings: Settings) -> Container:
         and settings.topology.pfsense_config_tools_enabled
         else None
     )
+    web_search = (
+        TavilySearchService(settings.web_search)
+        if settings.web_search.enabled and os.environ.get("TAVILY_API_KEY", "").strip()
+        else None
+    )
     tools = build_agent_tools(
         topology,
         incidents,
@@ -168,6 +175,7 @@ def build_container(settings: Settings) -> Container:
         linux_proc=linux_proc,
         network_probes=network_probes,
         pfsense_config=pfsense_config,
+        web_search=web_search,
         tool_logging=settings.logging.tools,
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,
