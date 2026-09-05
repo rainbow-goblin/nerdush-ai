@@ -415,39 +415,44 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         slot_validators={"asset_ref": known_asset},
     )
 
-    async def scenario() -> list:
-        return [
+    host_requests = (
+        "Покажи мне состояние intkvm1",
+        "Покажи состояние intkvm1",
+        "Покажи мне intkvm1",
+        "Что по intkvm1?",
+    )
+    conversation_requests = (
+        "Кто ты?",
+        "Как тебя зовут?",
+        "Что по проекту?",
+    )
+
+    async def scenario() -> tuple[list, object, list]:
+        hosts = [
             await router.route(text, language="ru", language_confidence=1.0)
-            for text in (
-                "Покажи мне состояние intkvm1",
-                "Покажи состояние intkvm1",
-                "Покажи мне intkvm1",
-                "Что по intkvm1?",
-                "Покажи статус",
-                "Кто ты?",
-                "Как тебя зовут?",
-                "Что по проекту?",
-            )
+            for text in host_requests
         ]
+        summary = await router.route(
+            "Покажи статус", language="ru", language_confidence=1.0
+        )
+        conversations = [
+            await router.route(text, language="ru", language_confidence=1.0)
+            for text in conversation_requests
+        ]
+        return hosts, summary, conversations
 
-    (
-        with_me,
-        direct,
-        short_host,
-        colloquial_host,
-        summary,
-        who_are_you,
-        your_name,
-        project,
-    ) = asyncio.run(scenario())
+    hosts, summary, conversations = asyncio.run(scenario())
 
-    for decision in (with_me, direct, short_host, colloquial_host):
-        assert decision.path_id == "host_status"
+    for text, decision in zip(host_requests, hosts):
+        assert decision.path_id == "host_status", (text, decision.as_dict())
         assert decision.route_plan[0]["slots"] == {"host": "intkvm1"}
-    assert summary.path_id == "monitoring_summary"
+    assert summary.path_id == "monitoring_summary", summary.as_dict()
     assert summary.route_plan[0]["slots"] == {}
-    for decision in (who_are_you, your_name, project):
-        assert decision.path_id == "fallback_conversation"
+    for text, decision in zip(conversation_requests, conversations):
+        assert decision.path_id == "fallback_conversation", (
+            text,
+            decision.as_dict(),
+        )
         assert decision.destination == "conversation"
 
 
