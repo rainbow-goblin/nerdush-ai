@@ -149,11 +149,7 @@ def test_every_compiled_rule_matches_its_own_phrase(language: str, model: str) -
 
 
 def test_hebrew_rules_match_under_runtime_processors() -> None:
-    """Hebrew must be verified with the runtime processor set, not the compile one.
-
-    Compilation runs tokenize,mwt,pos,lemma,depparse while the router runs
-    tokenize,mwt,pos,lemma. Only the latter reflects production.
-    """
+    """Hebrew compile and runtime paths must both retain UD dependencies."""
 
     pytest.importorskip("stanza")
     from spacy.matcher import Matcher
@@ -192,6 +188,14 @@ def test_hebrew_rules_match_under_runtime_processors() -> None:
             lemmas=[token.lemma for token in analysis.tokens],
             pos=[token.upos for token in analysis.tokens],
             morphs=[token.feats for token in analysis.tokens],
+            heads=[
+                index if token.head == 0 else token.head - 1
+                for index, token in enumerate(analysis.tokens)
+            ],
+            deps=[
+                token.deprel or ("root" if token.head == 0 else "dep")
+                for token in analysis.tokens
+            ],
         )
         matcher = Matcher(nlp.vocab, validate=True)
         matcher.add(rule["rule_id"], [rule["pattern"]])
