@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Mapping
 from fnmatch import fnmatchcase
@@ -124,6 +125,60 @@ def hardware_summary(facts: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _hardware_candidate_rank(
+    node: Mapping[str, Any],
+    fact_name: str,
+    raw_facts: Mapping[str, Any],
+    match_kind: str,
+) -> tuple[int, int, str]:
+    """Rank duplicate collectors deterministically for one canonical host."""
+
+    selected = str(fact_name).strip()
+    normalized = selected.lower()
+    canonical_name = str(node.get("name") or "").strip().lower()
+    attributes = node.get("attributes", {})
+    attributes = attributes if isinstance(attributes, Mapping) else {}
+    inventory_name = str(
+        attributes.get("ansible_inventory_name") or ""
+    ).strip().lower()
+    try:
+        ipaddress.ip_address(selected)
+        is_ip_address = True
+    except ValueError:
+        is_ip_address = False
+
+    if normalized == canonical_name:
+        priority = 0
+    elif inventory_name and normalized == inventory_name:
+        priority = 1
+    elif match_kind == "identity" and not is_ip_address:
+        priority = 2
+    elif match_kind == "identity":
+        priority = 3
+    else:
+        priority = 4
+    return priority, -len(raw_facts), normalized
+
+
+def matched_hardware_collectors(
+    documents: Mapping[str, Mapping[str, Any]],
+) -> set[str]:
+    """Return every collector input successfully joined to a canonical host."""
+
+    matched: set[str] = set()
+    for document in documents.values():
+        collectors = document.get("collector_hosts")
+        if isinstance(collectors, (list, tuple, set)):
+            matched.update(
+                str(item) for item in collectors if str(item).strip()
+            )
+            continue
+        collector = str(document.get("collector_host") or "").strip()
+        if collector:
+            matched.add(collector)
+    return matched
+
+
 def build_hardware_documents(
     graph: Mapping[str, Any],
     facts_by_host: Mapping[str, Mapping[str, Any]],
@@ -146,8 +201,12 @@ def build_hardware_documents(
             if selected:
                 identities.setdefault(selected, {})[str(node["id"])] = node
 
-    documents: dict[str, dict[str, Any]] = {}
+    candidates_by_node: dict[
+        str,
+        list[tuple[str, Mapping[str, Any], Mapping[str, Any], str]],
+    ] = {}
     for fact_name, raw_facts in facts_by_host.items():
+        selected_fact_name = str(fact_name)
         default_ipv4 = raw_facts.get("ansible_default_ipv4", {})
         address = (
             str(default_ipv4.get("address") or "").strip()
@@ -155,14 +214,31 @@ def build_hardware_documents(
             else ""
         )
         matches = list(
-            identities.get(str(fact_name).strip().lower(), {}).values()
+            identities.get(selected_fact_name.strip().lower(), {}).values()
         )
+        match_kind = "identity"
         if len(matches) != 1 and address:
             matches = list(identities.get(address.lower(), {}).values())
+            match_kind = "default_ipv4"
         if len(matches) != 1:
             continue
         node = matches[0]
-        node_id = str(node["id"])
+        candidates_by_node.setdefault(str(node["id"]), []).append(
+            (selected_fact_name, raw_facts, node, match_kind)
+        )
+
+    documents: dict[str, dict[str, Any]] = {}
+    for node_id, candidates in candidates_by_node.items():
+        fact_name, raw_facts, node, _match_kind = min(
+            candidates,
+            key=lambda item: _hardware_candidate_rank(
+                item[2], item[0], item[1], item[3]
+            ),
+        )
+        collector_hosts = sorted(
+            {item[0] for item in candidates},
+            key=str.casefold,
+        )
         sanitized = sanitize_hardware_facts(raw_facts)
         source = (
             "openssh_netconf"
@@ -174,7 +250,8 @@ def build_hardware_documents(
             "generation": graph.get("generation"),
             "observed_at": observed_at,
             "source": source,
-            "collector_host": str(fact_name),
+            "collector_host": fact_name,
+            "collector_hosts": collector_hosts,
             "host": {
                 "id": node_id,
                 "name": node.get("name"),
@@ -189,7 +266,6 @@ def build_hardware_documents(
             "facts": sanitized,
         }
     return documents
-
 
 def select_hardware_section(
     document: Mapping[str, Any], section: str
