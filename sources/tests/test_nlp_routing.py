@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,27 @@ def _write_rules(path: Path, rules: list[dict]) -> None:
         yaml.safe_dump({"rules_version": "v1", "rules": rules}, allow_unicode=True),
         encoding="utf-8",
     )
+
+
+@dataclass
+class _DependencyToken:
+    i: int
+    text: str
+    lemma_: str
+    pos_: str
+    dep_: str
+    head: "_DependencyToken | None" = None
+    morph: str = ""
+
+
+def _dependency_document(rows: list[tuple[str, str, str, str, int]]) -> list[_DependencyToken]:
+    tokens = [
+        _DependencyToken(index, text, lemma, upos, deprel)
+        for index, (text, lemma, upos, deprel, _head) in enumerate(rows)
+    ]
+    for token, row in zip(tokens, rows):
+        token.head = tokens[row[4]]
+    return tokens
 
 
 def test_hebrew_normalization_removes_niqqud_but_keeps_punctuation() -> None:
@@ -87,6 +109,99 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
     assert "NLP_MATCHER" in caplog.text
     # Matcher internals log no query text, tokens or entities.
     assert "Покажи статус node3" not in caplog.text
+
+
+
+def test_router_prefers_specific_grammar_frame_over_broad_asset_template(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A generic '{host}' phrase must not steal a status-only command."""
+
+    compiled = tmp_path / "routes.yml"
+    broad_host = {
+        "semantic_anchor_count": 1,
+        "allows_negation": False,
+        "reject_unmatched_predicates": True,
+        "nodes": [
+            {
+                "id": "n0", "kind": "token", "lemma": "показать",
+                "lower": "покажи", "upos": "VERB", "head": None,
+                "deprel": "root", "required": True,
+            },
+            {
+                "id": "n1", "kind": "slot", "slot": "host",
+                "slot_type": "asset_ref", "head": "n0", "deprel": "obj",
+                "required": True, "max_tokens": 1,
+            },
+        ],
+    }
+    status_summary = {
+        "semantic_anchor_count": 2,
+        "allows_negation": False,
+        "reject_unmatched_predicates": True,
+        "nodes": [
+            {
+                "id": "n0", "kind": "token", "lemma": "показать",
+                "lower": "покажи", "upos": "VERB", "head": None,
+                "deprel": "root", "required": True,
+            },
+            {
+                "id": "n1", "kind": "token", "lemma": "статус",
+                "lower": "статус", "upos": "NOUN", "head": "n0",
+                "deprel": "obj", "required": True,
+            },
+        ],
+    }
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "host_status:ru:generic",
+                "path_id": "host_status",
+                "destination": "deterministic_action",
+                "language": "ru",
+                "priority": 90,
+                "action_priority": 90,
+                "source_priority": 1000,
+                "pattern": [{"LOWER": "покажи"}],
+                "grammar_frame": broad_host,
+            },
+            {
+                "rule_id": "monitoring_summary:ru:status",
+                "path_id": "monitoring_summary",
+                "destination": "deterministic_action",
+                "language": "ru",
+                "priority": 80,
+                "action_priority": 80,
+                "source_priority": 1000,
+                "pattern": [{"LOWER": "покажи"}, {"LOWER": "статус"}],
+                "grammar_frame": status_summary,
+            },
+        ],
+    )
+    router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
+    document = _dependency_document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("статус", "статус", "NOUN", "obj", 0),
+        ]
+    )
+
+    async def document_for(*_args):
+        return document
+
+    class _NoLegacyMatches:
+        def __call__(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(router, "_document_for", document_for)
+    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
+    monkeypatch.setattr(router, "_matcher_for", lambda _language: _NoLegacyMatches())
+
+    decision = asyncio.run(router.route("Покажи статус", language="ru"))
+
+    assert decision.path_id == "monitoring_summary"
+    assert decision.route_plan[0]["slots"] == {}
 
 
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:
