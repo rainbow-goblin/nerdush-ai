@@ -685,7 +685,7 @@ class NlpRoutingSettings(BaseModel):
     hebrew_model_dir: str = "/usr/local/share/stanza_resources"
     hebrew_model_package: str = "default"
     hebrew_compile_processors: str = "tokenize,mwt,pos,lemma,depparse"
-    hebrew_runtime_processors: str = "tokenize,mwt,pos,lemma"
+    hebrew_runtime_processors: str = "tokenize,mwt,pos,lemma,depparse"
     hebrew_use_gpu: bool = False
     require_hebrew_backend: bool = True
     source_priorities: dict[str, int] = Field(
@@ -741,7 +741,7 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError("agent.nlp_routing.hebrew_model_dir cannot be empty")
         if not self.hebrew_model_package.strip():
             raise ValueError("agent.nlp_routing.hebrew_model_package cannot be empty")
-        required_processors = {"tokenize", "mwt", "pos", "lemma"}
+        required_processors = {"tokenize", "mwt", "pos", "lemma", "depparse"}
         runtime_processors = {
             item.strip() for item in self.hebrew_runtime_processors.split(",") if item.strip()
         }
@@ -751,7 +751,7 @@ class NlpRoutingSettings(BaseModel):
         if not required_processors.issubset(runtime_processors):
             raise ValueError(
                 "agent.nlp_routing.hebrew_runtime_processors requires "
-                "tokenize,mwt,pos,lemma"
+                "tokenize,mwt,pos,lemma,depparse"
             )
         if not required_processors.union({"depparse"}).issubset(compile_processors):
             raise ValueError(
