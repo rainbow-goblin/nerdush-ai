@@ -59,6 +59,7 @@ def test_compiled_frame_declares_ud_as_the_normative_standard() -> None:
 
     assert frame["schema"] == GRAMMAR_FRAME_SCHEMA
     assert frame["standard"] == UD_STANDARD
+    assert frame["lexical_anchor_count"] == 2
     assert frame["semantic_anchor_count"] == 2
     assert frame["nodes"][0]["morphology"]["Mood"] == "Imp"
 
@@ -77,6 +78,85 @@ def test_grammar_frame_ignores_inserted_indirect_object_pronoun() -> None:
 
     assert len(matches) == 1
     assert matches[0].slots == {"host": "intkvm1"}
+
+
+def test_verified_asset_slot_tolerates_placeholder_relation_drift() -> None:
+    frame = _host_frame()
+    slot = next(node for node in frame["nodes"] if node["kind"] == "slot")
+    slot["deprel"] = "nsubj"
+    slot["head"] = "n0"
+    doc = _document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("мне", "я", "PRON", "iobj", 0),
+            ("состояние", "состояние", "NOUN", "obj", 0),
+            ("intkvm1", "intkvm1", "PROPN", "appos", 0),
+        ]
+    )
+
+    matches = GrammarFrameMatcher({"host_status:ru:1": frame})(doc)
+
+    assert any(match.slots == {"host": "intkvm1"} for match in matches)
+
+
+def test_exact_literal_tolerates_statistical_pos_drift() -> None:
+    doc = _document(
+        [
+            ("Покажи", "показать", "ADJ", "ROOT", 0),
+            ("состояние", "состояние", "NOUN", "obj", 0),
+            ("intkvm1", "intkvm1", "ADJ", "nsubj", 0),
+        ]
+    )
+
+    matches = GrammarFrameMatcher({"host_status:ru:1": _host_frame()})(doc)
+
+    assert len(matches) == 1
+    assert matches[0].slots == {"host": "intkvm1"}
+
+
+def test_authored_function_words_remain_required_intent_anchors() -> None:
+    frame = build_grammar_frame(
+        "ru",
+        (
+            AnalyzedToken("Что", "что", "PRON", head=3, deprel="nsubj"),
+            AnalyzedToken("по", "по", "ADP", head=3, deprel="case"),
+            AnalyzedToken(
+                "NERDUSHSLOT0TOKEN",
+                "nerdushslot0token",
+                "PROPN",
+                head=0,
+                deprel="root",
+            ),
+        ),
+        marker_to_slot={"NERDUSHSLOT0TOKEN": "host"},
+        slot_definitions={
+            "host": {"type": "asset_ref", "required": True, "max_tokens": 1}
+        },
+    )
+    literal_nodes = [node for node in frame["nodes"] if node["kind"] == "token"]
+
+    assert frame["lexical_anchor_count"] == 2
+    assert frame["semantic_anchor_count"] == 0
+    assert all(node["required"] for node in literal_nodes)
+
+    intended = _document(
+        [
+            ("Что", "что", "PRON", "nsubj", 2),
+            ("по", "по", "ADP", "case", 2),
+            ("intkvm1", "intkvm1", "PROPN", "ROOT", 2),
+        ]
+    )
+    conversation = _document(
+        [
+            ("Кто", "кто", "PRON", "ROOT", 0),
+            ("ты", "ты", "PRON", "nsubj", 0),
+        ]
+    )
+
+    assert GrammarFrameMatcher({"host_status:ru:what": frame})(intended)[0].slots == {
+        "host": "intkvm1"
+    }
+    assert GrammarFrameMatcher({"host_status:ru:what": frame})(conversation) == []
 
 
 def test_grammar_frame_uses_dependencies_instead_of_word_order() -> None:

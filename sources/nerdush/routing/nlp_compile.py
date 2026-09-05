@@ -284,9 +284,9 @@ def _compile_template(
     )
     if names:  # only phrases with a slot carry wildcard/extraction risk
         # Preserve the existing reviewed short-template gate independently
-        # from the new semantic frame. Function words may be optional during
-        # dependency matching, but they still make an authored template less
-        # catch-all than a single verb plus an arbitrary multi-token selector.
+        # from the UD frame. Every authored literal is required by that frame,
+        # while this separate count prevents a deliberately short template
+        # from becoming a catch-all through its wildcard slot.
         anchor_tokens = sum(
             int("LOWER" in token or "LEMMA" in token) for token in pattern
         )
@@ -579,7 +579,7 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 4,
+            "schema_version": 5,
             "spacy_version": importlib.metadata.version("spacy"),
             "normative_syntax": UD_STANDARD,
             "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA,

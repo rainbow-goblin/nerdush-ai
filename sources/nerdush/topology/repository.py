@@ -831,6 +831,44 @@ class TopologyRepository:
             and not bool(attributes.get("unaccounted"))
         )
 
+    async def is_known_host_reference(
+        self, selector: str, generation: str = "current"
+    ) -> bool:
+        """Check whether an exact selector identifies one authoritative host.
+
+        This bounded lookup is used only as an NLP slot type guard.  It does
+        not perform DNS, load hardware documents, return canonical details or
+        create evidence.  Full identity verification remains the action
+        resolver's responsibility after routing.
+        """
+
+        graph = await self.get_graph(generation)
+        requested = str(selector or "").strip()
+        if not graph or not requested:
+            return False
+        normalized_ip = normalize_ipv4(requested)
+        normalized_mac = normalize_mac(requested)
+        normalized_name = requested.rstrip(".").casefold()
+        identities = self._host_identity_index(graph)
+        nodes = {
+            str(node.get("id")): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping) and node.get("type") == "host"
+        }
+        matches = {
+            node_id
+            for node_id, values in identities.items()
+            if (normalized_ip and normalized_ip in values["ips"])
+            or (normalized_mac and normalized_mac in values["macs"])
+            or (normalized_name and normalized_name in values["names"])
+        }
+        authoritative = {
+            node_id
+            for node_id in matches
+            if node_id in nodes and self._is_authoritative_host(nodes[node_id])
+        }
+        return len(authoritative) == 1
+
     async def resolve_host_identity(
         self, selector: str, generation: str = "current"
     ) -> dict[str, Any]:

@@ -11,11 +11,14 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 UD_STANDARD = "universal-dependencies-v2"
-GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v1"
+GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v2"
 
-_FUNCTION_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SCONJ"})
-_OPTIONAL_RELATIONS = frozenset(
+_NON_CONTENT_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SCONJ"})
+_NON_CONTENT_RELATIONS = frozenset(
     {"aux", "case", "cc", "cop", "det", "discourse", "expl", "iobj", "mark", "punct", "vocative"}
+)
+_ASSET_SLOT_BLOCKED_UPOS = frozenset(
+    {"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "PUNCT", "SCONJ", "VERB"}
 )
 _PREDICATE_RELATIONS = frozenset(
     {"root", "conj", "parataxis", "advcl", "ccomp", "xcomp"}
@@ -52,12 +55,10 @@ def _morphology(feats: object) -> dict[str, str]:
     return parsed
 
 
-def _is_semantic_anchor(token: object) -> bool:
+def _is_content_anchor(token: object) -> bool:
     upos = str(getattr(token, "upos", "") or "").upper()
     relation = _dep_base(getattr(token, "deprel", ""))
-    if relation == "root":
-        return True
-    return upos not in _FUNCTION_UPOS and relation not in _OPTIONAL_RELATIONS
+    return upos not in _NON_CONTENT_UPOS and relation not in _NON_CONTENT_RELATIONS
 
 
 def build_grammar_frame(
@@ -71,6 +72,7 @@ def build_grammar_frame(
 
     nodes: list[dict[str, Any]] = []
     semantic_anchors = 0
+    lexical_anchors = 0
     allows_negation = False
     marker_lookup = {str(marker): str(slot) for marker, slot in marker_to_slot.items()}
 
@@ -98,22 +100,34 @@ def build_grammar_frame(
                     "kind": "slot",
                     "slot": slot_name,
                     "slot_type": str(spec.get("type", "text")),
+                    "attachment_policy": (
+                        "component"
+                        if str(spec.get("type", "text")) == "asset_ref"
+                        else "exact"
+                    ),
                     "required": bool(spec.get("required", False)),
                     "max_tokens": int(spec.get("max_tokens", 3)),
                 }
             )
         else:
-            required = _is_semantic_anchor(token)
+            # Every literal authored in a reviewed phrase remains mandatory.
+            # UD function words are often intent-bearing (for example,
+            # Russian "что по {host}").  Treating PRON/ADP/iobj/case as
+            # automatically optional reduced such phrases to a naked slot
+            # that matched arbitrary conversation.
+            semantic = _is_content_anchor(token)
             node.update(
                 {
                     "kind": "token",
                     "lemma": lemma.casefold(),
                     "lower": text.casefold(),
                     "upos": upos,
-                    "required": required,
+                    "required": True,
+                    "semantic": semantic,
                 }
             )
-            semantic_anchors += int(required)
+            lexical_anchors += 1
+            semantic_anchors += int(semantic)
 
         if (
             relation == "neg"
@@ -123,12 +137,13 @@ def build_grammar_frame(
             allows_negation = True
         nodes.append(node)
 
-    if not any(node.get("required") for node in nodes):
-        raise ValueError("UD grammar frame contains no required nodes")
+    if not lexical_anchors:
+        raise ValueError("UD grammar frame contains no lexical anchors")
     return {
         "schema": GRAMMAR_FRAME_SCHEMA,
         "standard": UD_STANDARD,
         "language": language,
+        "lexical_anchor_count": lexical_anchors,
         "semantic_anchor_count": semantic_anchors,
         "allows_negation": allows_negation,
         "reject_unmatched_predicates": True,
@@ -193,6 +208,8 @@ def _root_of(token: _Token, by_index: Mapping[int, _Token]) -> int:
 
 def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if node.get("kind") == "slot":
+        if node.get("slot_type") == "asset_ref":
+            return token.upos not in _ASSET_SLOT_BLOCKED_UPOS
         return token.upos != "PUNCT" and token.deprel != "punct"
     lemma = _casefold(node.get("lemma"))
     lower = _casefold(node.get("lower"))
@@ -201,7 +218,13 @@ def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if not lemma and lower and token.text.casefold() != lower:
         return False
     upos = str(node.get("upos") or "").upper()
-    return not upos or not token.upos or token.upos == upos
+    if upos and token.upos and token.upos != upos:
+        # Short operational phrases occasionally receive a different POS tag
+        # than the same reviewed surface form inside the protected template.
+        # Exact spelling plus exact lemma is still deterministic; inflected
+        # variants retain the stricter POS requirement.
+        return bool(lower and token.text.casefold() == lower)
+    return True
 
 
 def _relations_hold(
@@ -217,6 +240,17 @@ def _relations_hold(
         if node_id not in mapping:
             continue
         token = by_index[mapping[node_id]]
+        # A protected placeholder and a real infrastructure identifier can
+        # receive different dependency labels from the same statistical
+        # parser (for example nsubj versus appos).  An asset_ref therefore
+        # proves only clause membership here; its identity is proved by the
+        # mandatory typed validator before route selection.  Literal nodes
+        # that depend on the slot still retain their authored relations.
+        if (
+            node.get("kind") == "slot"
+            and node.get("attachment_policy") == "component"
+        ):
+            continue
         expected_relation = _dep_base(node.get("deprel"))
         if expected_relation == "root":
             if token.deprel != "root" and token.head != token.index:

@@ -13,7 +13,7 @@ load context → detect language → full UD analysis → grammar-frame matcher
 
 Universal Dependencies v2 is the normative syntax layer. SpaCy and Stanza
 produce language-specific morphology and dependency trees; Nerdush compiles
-those trees into `nerdush-ud-grammar-frame/v1` and matches semantic relations
+those trees into `nerdush-ud-grammar-frame/v2` and matches semantic relations
 instead of requiring adjacent words. The legacy linear SpaCy Matcher remains
 available only for older or explicitly manual compiled rules.
 
@@ -135,9 +135,26 @@ Hebrew does not require a special authoring process: write natural Hebrew phrase
 use the same ASCII placeholder, for example {host}. Do not manually supply POS,
 lemma, morphology, or dependency rules for normal phrases. Compilation performs the
 full SpaCy/Stanza analysis and stores both the token audit and compiled UD frame.
-Function dependents such as polite or beneficiary pronouns do not become mandatory
-semantic anchors, so `Покажи состояние {host}` also accepts an inserted `мне` when
-the runtime dependency tree assigns it the expected non-semantic role.
+Every literal token explicitly authored in a phrase remains required, including
+function words. This prevents intent-bearing constructions such as `Что по {host}`
+from collapsing into a naked wildcard. Extra tokens not present in the authored
+phrase are still allowed when the required UD relations remain intact, so
+`Покажи состояние {host}` accepts an inserted `мне` without making `мне` optional
+in the distinct phrase `Покажи мне {host}`.
+
+Typed slots are validated before route selection. An `asset_ref` capture must be an
+exact name, alias, IP address, or MAC belonging to one authoritative host in the
+current normalized topology. This is a bounded internal index lookup, not a tool call
+or evidence collection. The action's later `canonical_asset` resolver remains
+mandatory and performs the full fresh identity verification before inspection.
+Because protected placeholders and real host identifiers can receive different UD
+dependency labels, an `asset_ref` is constrained to the same dependency component
+rather than to the placeholder's exact relation. Other slot types keep exact UD
+attachment. The authoritative identity check makes this relaxation type-bounded.
+For literal anchors, an exact surface form plus its exact lemma may tolerate a
+statistical POS-tag difference; inflected forms still require the reviewed POS.
+This handles short-command tagging drift without turning lemma similarity into a
+general wildcard.
 
 A placeholder must exist in the action slots mapping. Use literal identifiers for
 hostnames, IP addresses, versions, and command options.
@@ -147,10 +164,11 @@ hostnames, IP addresses, versions, and command options.
 Priority is lexicographic:
 
 1. source: manual > curated > external;
-2. action priority;
-3. phrase-set priority;
-4. individual phrase priority;
-5. matched span length and stable rule ID.
+2. semantic anchor count;
+3. required lexical anchor count;
+4. action priority;
+5. phrase-set and individual phrase priority;
+6. matched span length and stable rule ID.
 
 This guarantees that a manually maintained phrase has higher precedence than a
 curated or external dictionary, regardless of numeric weights in that dictionary.
@@ -200,9 +218,11 @@ docker compose restart nerdush-ai
 
 The normal startup also compiles automatically. Manual compilation is useful for fast
 validation and diagnosis. The compiler rejects missing language files, invalid slots
-and references, tool schema errors, unsafe short selector frames, duplicate patterns,
-and action conflicts before it writes an artifact. A one-host `asset_ref` is still
-resolved by the action's mandatory `canonical_asset` step before inspection runs.
+and references, stale grammar-frame schemas, tool schema errors, unsafe short selector
+frames, duplicate patterns, and action conflicts before it writes an artifact. An
+`asset_ref` is admitted by the matcher only after an exact topology-index check and is
+then resolved again by the action's mandatory `canonical_asset` step before inspection
+runs.
 
 ## Use a lightweight model with collected action evidence
 
@@ -266,4 +286,3 @@ Punctuation remains in the UD document. Sentence roots, `conj`, `parataxis`, `ne
 and `punct` are safety signals: an unmatched coordinated command or unexpected
 negation falls back to ordinary conversation instead of partially executing a
 deterministic action.
-

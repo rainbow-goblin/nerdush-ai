@@ -66,6 +66,7 @@ class Container:
 
 def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
+    topology_repository = TopologyRepository(redis.runtime, settings.topology)
     models = ModelRegistry(
         settings.llm.connections,
         settings.llm.models,
@@ -77,7 +78,12 @@ def build_container(settings: Settings) -> Container:
         settings.llm.models,
         settings.llm.embeddings,
     )
-    nlp_router = NlpRouter(settings.agent.nlp_routing)
+    nlp_router = NlpRouter(
+        settings.agent.nlp_routing,
+        slot_validators={
+            "asset_ref": topology_repository.is_known_host_reference,
+        },
+    )
     sessions = SessionRepository(
         redis.sessions,
         ttl_seconds=settings.redis.session_ttl_seconds,
@@ -134,7 +140,6 @@ def build_container(settings: Settings) -> Container:
     network_discovery = NetworkDiscoveryService(
         redis.runtime, settings.network_discovery
     )
-    topology_repository = TopologyRepository(redis.runtime, settings.topology)
     juniper_netconf = (
         JuniperNetconfService(redis.runtime, settings.topology)
         if settings.topology.juniper_netconf_enabled
