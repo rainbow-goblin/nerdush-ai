@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings
-from nerdush.routing.grammar_frames import GrammarFrameMatcher
+from nerdush.routing.grammar_frames import GRAMMAR_FRAME_SCHEMA, GrammarFrameMatcher
 from nerdush.routing.linguistic_backend import StanzaHebrewBackend
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,9 @@ class LinguisticBackendUnavailable(RuntimeError):
 
 _HEBREW_RE = re.compile(r"[\u0590-\u05ff]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u052f]")
+_GUARDED_SLOT_TYPES = frozenset({"asset_ref"})
+
+SlotValidator = Callable[[str], Awaitable[bool]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +60,7 @@ class _RouteCandidate:
     alignments: tuple[int, ...] = ()
     slots: dict[str, str] | None = None
     match_kind: str = "linear"
+    lexical_anchor_count: int = 0
     semantic_anchor_count: int = 0
 
 
@@ -111,6 +116,7 @@ class NlpRouter:
         settings: NlpRoutingSettings,
         *,
         compiled_rules_file: Path | None = None,
+        slot_validators: Mapping[str, SlotValidator] | None = None,
     ) -> None:
         self.settings = settings
         self.compiled_rules_file = compiled_rules_file or (
@@ -124,6 +130,7 @@ class NlpRouter:
         self._hebrew_stanza: StanzaHebrewBackend | None = None
         self._hebrew_lock = asyncio.Lock()
         self._detector = None
+        self._slot_validators = dict(slot_validators or {})
 
     @staticmethod
     def _text(value: object) -> str:
@@ -207,6 +214,9 @@ class NlpRouter:
                     else None
                 ),
             )
+            frame = rules[rule_id].grammar_frame
+            if frame is not None and self._text(frame.get("schema")) != GRAMMAR_FRAME_SCHEMA:
+                raise RuntimeError(f"Unsupported UD grammar frame schema: {rule_id}")
             if rules[rule_id].action_id and rules[rule_id].action_id not in actions:
                 raise RuntimeError(f"Compiled NLP rule references an unknown action: {rule_id}")
         self._actions = actions
@@ -406,6 +416,65 @@ class NlpRouter:
         self._grammar_matchers[language] = matcher
         return matcher
 
+    @staticmethod
+    def _slot_types(rule: CompiledRule) -> dict[str, str]:
+        slot_types = {
+            str(name): str(binding.get("type"))
+            for name, binding in (rule.slot_bindings or {}).items()
+            if binding.get("type")
+        }
+        frame = rule.grammar_frame or {}
+        raw_nodes = frame.get("nodes")
+        if isinstance(raw_nodes, list):
+            slot_types.update(
+                {
+                    str(node.get("slot")): str(node.get("slot_type"))
+                    for node in raw_nodes
+                    if isinstance(node, Mapping)
+                    and node.get("kind") == "slot"
+                    and node.get("slot")
+                    and node.get("slot_type")
+                }
+            )
+        return slot_types
+
+    async def _candidate_slots_are_valid(
+        self,
+        candidate: _RouteCandidate,
+        cache: dict[tuple[str, str], bool],
+    ) -> bool:
+        """Apply deterministic type guards before a route can be selected.
+
+        A grammar slot describes a syntactic position, not the identity of the
+        token occupying it.  In particular, ``asset_ref`` must never mean
+        "any non-punctuation token".  The injected validator performs an exact
+        lookup against the normalized identity index without invoking an LLM
+        or an infrastructure tool.
+        """
+
+        slots = candidate.slots or {}
+        for name, slot_type in self._slot_types(candidate.rule).items():
+            if slot_type not in _GUARDED_SLOT_TYPES:
+                continue
+            value = str(slots.get(name) or "").strip()
+            validator = self._slot_validators.get(slot_type)
+            if not value or validator is None:
+                return False
+            key = (slot_type, value.casefold())
+            if key not in cache:
+                try:
+                    cache[key] = bool(await validator(value))
+                except Exception as exc:  # noqa: BLE001 - slot guards fail closed
+                    logger.warning(
+                        "NLP slot validation unavailable slot_type=%s error_type=%s",
+                        slot_type,
+                        type(exc).__name__,
+                    )
+                    cache[key] = False
+            if not cache[key]:
+                return False
+        return True
+
     async def initialize(self) -> None:
         """Load and validate compiled routing rules before accepting requests."""
 
@@ -508,6 +577,25 @@ class NlpRouter:
                     language=language,
                     language_confidence=confidence,
                 )
+
+            def extracted_slots(
+                rule: CompiledRule,
+                start: int,
+                end: int,
+                alignments: tuple[int, ...],
+            ) -> dict[str, str]:
+                slots: dict[str, str] = {}
+                for name, binding in (rule.slot_bindings or {}).items():
+                    pattern_index = int(binding.get("pattern_index", -1))
+                    positions = [
+                        start + offset
+                        for offset, aligned in enumerate(alignments)
+                        if aligned == pattern_index and start + offset < end
+                    ]
+                    if positions:
+                        slots[name] = doc[min(positions) : max(positions) + 1].text.strip()
+                return slots
+
             grammar_matches = self._grammar_matcher_for(language)(doc)
             candidates: list[_RouteCandidate] = []
             for match in grammar_matches:
@@ -520,6 +608,11 @@ class NlpRouter:
                             end=match.end,
                             slots=dict(match.slots),
                             match_kind="grammar",
+                            lexical_anchor_count=int(
+                                (rule.grammar_frame or {}).get(
+                                    "lexical_anchor_count", 0
+                                )
+                            ),
                             semantic_anchor_count=int(
                                 (rule.grammar_frame or {}).get(
                                     "semantic_anchor_count", 0
@@ -545,15 +638,28 @@ class NlpRouter:
                             start=start,
                             end=end,
                             alignments=alignments,
+                            slots=extracted_slots(rule, start, end, alignments),
                         )
                     )
+
+            slot_validation_cache: dict[tuple[str, str], bool] = {}
+            candidates = [
+                candidate
+                for candidate in candidates
+                if await self._candidate_slots_are_valid(
+                    candidate, slot_validation_cache
+                )
+            ]
             candidates.sort(
                 key=lambda item: (
                     -item.rule.source_priority,
-                    # Prefer the most specific reviewed grammar frame over a
-                    # broad wildcard-slot template.  Without this, a high-
-                    # priority host action can claim a status-only request.
+                    # A grammar frame with more reviewed lexical anchors is
+                    # more specific than a broad template with a wildcard
+                    # slot.  This must precede action priority: otherwise
+                    # "Show status" can be treated as "Show {host}" merely
+                    # because host_status has a higher action priority.
                     -item.semantic_anchor_count,
+                    -item.lexical_anchor_count,
                     -item.rule.action_priority,
                     -item.rule.phrase_priority,
                     -(item.end - item.start),
@@ -583,24 +689,6 @@ class NlpRouter:
                 )
             primary = selected[0]
 
-            def extracted_slots(
-                rule: CompiledRule,
-                start: int,
-                end: int,
-                alignments: tuple[int, ...],
-            ) -> dict[str, str]:
-                slots: dict[str, str] = {}
-                for name, binding in (rule.slot_bindings or {}).items():
-                    pattern_index = int(binding.get("pattern_index", -1))
-                    positions = [
-                        start + offset
-                        for offset, aligned in enumerate(alignments)
-                        if aligned == pattern_index and start + offset < end
-                    ]
-                    if positions:
-                        slots[name] = doc[min(positions) : max(positions) + 1].text.strip()
-                return slots
-
             plan = tuple(
                 {
                     "path_id": candidate.rule.path_id,
@@ -610,16 +698,7 @@ class NlpRouter:
                     "span_end": candidate.end,
                     "policy": dict(candidate.rule.policy),
                     "action_id": candidate.rule.action_id,
-                    "slots": (
-                        dict(candidate.slots)
-                        if candidate.slots is not None
-                        else extracted_slots(
-                            candidate.rule,
-                            candidate.start,
-                            candidate.end,
-                            candidate.alignments,
-                        )
-                    ),
+                    "slots": dict(candidate.slots or {}),
                     "match_kind": candidate.match_kind,
                 }
                 for candidate in selected

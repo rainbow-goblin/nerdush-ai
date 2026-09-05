@@ -10,7 +10,11 @@ import yaml
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
 from nerdush.routing.linguistic_backend import normalize_hebrew
-from nerdush.routing.nlp_compile import _dataset_phrase_entries, compile_datasets
+from nerdush.routing.nlp_compile import (
+    _dataset_phrase_entries,
+    compile_action_catalog,
+    compile_datasets,
+)
 
 
 def _write_rules(path: Path, rules: list[dict]) -> None:
@@ -18,6 +22,27 @@ def _write_rules(path: Path, rules: list[dict]) -> None:
         yaml.safe_dump({"rules_version": "v1", "rules": rules}, allow_unicode=True),
         encoding="utf-8",
     )
+
+
+def _grammar_frame(
+    *nodes: dict,
+    semantic_anchor_count: int,
+    lexical_anchor_count: int | None = None,
+) -> dict:
+    return {
+        "schema": "nerdush-ud-grammar-frame/v2",
+        "standard": "universal-dependencies-v2",
+        "language": "ru",
+        "lexical_anchor_count": (
+            semantic_anchor_count
+            if lexical_anchor_count is None
+            else lexical_anchor_count
+        ),
+        "semantic_anchor_count": semantic_anchor_count,
+        "allows_negation": False,
+        "reject_unmatched_predicates": True,
+        "nodes": list(nodes),
+    }
 
 
 @dataclass
@@ -96,7 +121,12 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
             },
         ],
     )
-    router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
+    asset_validator = AsyncMock(return_value=False)
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1"),
+        compiled_rules_file=compiled,
+        slot_validators={"asset_ref": asset_validator},
+    )
 
     with caplog.at_level(logging.INFO, logger="nerdush.routing.nlp_router"):
         decision = asyncio.run(router.route("Покажи статус node3."))
@@ -111,47 +141,58 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
     assert "Покажи статус node3" not in caplog.text
 
 
-
 def test_router_prefers_specific_grammar_frame_over_broad_asset_template(
     tmp_path: Path, monkeypatch
 ) -> None:
     """A generic '{host}' phrase must not steal a status-only command."""
 
     compiled = tmp_path / "routes.yml"
-    broad_host = {
-        "semantic_anchor_count": 1,
-        "allows_negation": False,
-        "reject_unmatched_predicates": True,
-        "nodes": [
-            {
-                "id": "n0", "kind": "token", "lemma": "показать",
-                "lower": "покажи", "upos": "VERB", "head": None,
-                "deprel": "root", "required": True,
-            },
-            {
-                "id": "n1", "kind": "slot", "slot": "host",
-                "slot_type": "asset_ref", "head": "n0", "deprel": "obj",
-                "required": True, "max_tokens": 1,
-            },
-        ],
-    }
-    status_summary = {
-        "semantic_anchor_count": 2,
-        "allows_negation": False,
-        "reject_unmatched_predicates": True,
-        "nodes": [
-            {
-                "id": "n0", "kind": "token", "lemma": "показать",
-                "lower": "покажи", "upos": "VERB", "head": None,
-                "deprel": "root", "required": True,
-            },
-            {
-                "id": "n1", "kind": "token", "lemma": "статус",
-                "lower": "статус", "upos": "NOUN", "head": "n0",
-                "deprel": "obj", "required": True,
-            },
-        ],
-    }
+    broad_host = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "показать",
+            "lower": "покажи",
+            "upos": "VERB",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        {
+            "id": "n1",
+            "kind": "slot",
+            "slot": "host",
+            "slot_type": "asset_ref",
+            "head": "n0",
+            "deprel": "obj",
+            "required": True,
+            "max_tokens": 1,
+        },
+        semantic_anchor_count=1,
+    )
+    status_summary = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "показать",
+            "lower": "покажи",
+            "upos": "VERB",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        {
+            "id": "n1",
+            "kind": "token",
+            "lemma": "статус",
+            "lower": "статус",
+            "upos": "NOUN",
+            "head": "n0",
+            "deprel": "obj",
+            "required": True,
+        },
+        semantic_anchor_count=2,
+    )
     _write_rules(
         compiled,
         [
@@ -202,6 +243,210 @@ def test_router_prefers_specific_grammar_frame_over_broad_asset_template(
 
     assert decision.path_id == "monitoring_summary"
     assert decision.route_plan[0]["slots"] == {}
+    asset_validator.assert_awaited_once_with("статус")
+
+
+def test_router_rejects_unverified_asset_before_selecting_action(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The production 'Кто ты?' false positive must remain conversation."""
+
+    compiled = tmp_path / "routes.yml"
+    unsafe_slot_only_frame = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "slot",
+            "slot": "host",
+            "slot_type": "asset_ref",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+            "max_tokens": 1,
+        },
+        semantic_anchor_count=0,
+        lexical_anchor_count=0,
+    )
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "host_status:ru:unsafe",
+                "path_id": "host_status",
+                "destination": "deterministic_action",
+                "language": "ru",
+                "priority": 90,
+                "source_priority": 1000,
+                "action_priority": 90,
+                "pattern": [{"IS_PUNCT": False}],
+                "grammar_frame": unsafe_slot_only_frame,
+            }
+        ],
+    )
+    asset_validator = AsyncMock(return_value=False)
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1"),
+        compiled_rules_file=compiled,
+        slot_validators={"asset_ref": asset_validator},
+    )
+    document = _dependency_document(
+        [
+            ("Кто", "кто", "PRON", "ROOT", 0),
+            ("ты", "ты", "PRON", "nsubj", 0),
+        ]
+    )
+
+    async def document_for(*_args):
+        return document
+
+    class _NoLegacyMatches:
+        def __call__(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(router, "_document_for", document_for)
+    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
+    monkeypatch.setattr(router, "_matcher_for", lambda _language: _NoLegacyMatches())
+
+    decision = asyncio.run(router.route("Кто ты?", language="ru"))
+
+    assert decision.path_id == "fallback_conversation"
+    assert decision.destination == "conversation"
+    assert decision.reason == "no_pattern_matched"
+    asset_validator.assert_awaited_once_with("Кто")
+
+
+def test_router_accepts_exact_known_asset_slot(tmp_path: Path, monkeypatch) -> None:
+    compiled = tmp_path / "routes.yml"
+    host_frame = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "показать",
+            "lower": "покажи",
+            "upos": "VERB",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        {
+            "id": "n1",
+            "kind": "slot",
+            "slot": "host",
+            "slot_type": "asset_ref",
+            "head": "n0",
+            "deprel": "obj",
+            "required": True,
+            "max_tokens": 1,
+        },
+        semantic_anchor_count=1,
+        lexical_anchor_count=1,
+    )
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "host_status:ru:known",
+                "path_id": "host_status",
+                "destination": "deterministic_action",
+                "language": "ru",
+                "priority": 90,
+                "source_priority": 1000,
+                "action_priority": 90,
+                "pattern": [{"LOWER": "покажи"}, {"IS_PUNCT": False}],
+                "grammar_frame": host_frame,
+            }
+        ],
+    )
+    asset_validator = AsyncMock(return_value=True)
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1"),
+        compiled_rules_file=compiled,
+        slot_validators={"asset_ref": asset_validator},
+    )
+    document = _dependency_document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("intkvm1", "intkvm1", "PROPN", "obj", 0),
+        ]
+    )
+
+    async def document_for(*_args):
+        return document
+
+    class _NoLegacyMatches:
+        def __call__(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(router, "_document_for", document_for)
+    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
+    monkeypatch.setattr(router, "_matcher_for", lambda _language: _NoLegacyMatches())
+
+    decision = asyncio.run(router.route("Покажи intkvm1", language="ru"))
+
+    assert decision.path_id == "host_status"
+    assert decision.route_plan[0]["slots"] == {"host": "intkvm1"}
+    asset_validator.assert_awaited_once_with("intkvm1")
+
+
+def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> None:
+    """Exercise the real datasets and parser against the production failures."""
+
+    source_root = Path(__file__).resolve().parents[1]
+    settings = NlpRoutingSettings(
+        supported_languages={"ru"},
+        rules_version="v2",
+    )
+    compiled_file = tmp_path / "actions.v2.yml"
+    compile_action_catalog(
+        source_root / "routing/nlp/datasets",
+        source_root / "routing/nlp/actions",
+        compiled_file,
+        tool_catalog_file=source_root / "routing/nlp/tool-catalog.v1.yml",
+        settings=settings,
+    )
+
+    async def known_asset(value: str) -> bool:
+        return value.casefold() == "intkvm1"
+
+    router = NlpRouter(
+        settings,
+        compiled_rules_file=compiled_file,
+        slot_validators={"asset_ref": known_asset},
+    )
+
+    async def scenario() -> list:
+        return [
+            await router.route(text, language="ru", language_confidence=1.0)
+            for text in (
+                "Покажи мне состояние intkvm1",
+                "Покажи состояние intkvm1",
+                "Покажи мне intkvm1",
+                "Что по intkvm1?",
+                "Покажи статус",
+                "Кто ты?",
+                "Как тебя зовут?",
+                "Что по проекту?",
+            )
+        ]
+
+    (
+        with_me,
+        direct,
+        short_host,
+        colloquial_host,
+        summary,
+        who_are_you,
+        your_name,
+        project,
+    ) = asyncio.run(scenario())
+
+    for decision in (with_me, direct, short_host, colloquial_host):
+        assert decision.path_id == "host_status"
+        assert decision.route_plan[0]["slots"] == {"host": "intkvm1"}
+    assert summary.path_id == "monitoring_summary"
+    assert summary.route_plan[0]["slots"] == {}
+    for decision in (who_are_you, your_name, project):
+        assert decision.path_id == "fallback_conversation"
+        assert decision.destination == "conversation"
 
 
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:
@@ -345,6 +590,7 @@ def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) ->
     )
     monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
     monkeypatch.setattr(router, "_matcher_for", lambda _language: object())
+    monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
     router._stanza_doc = AsyncMock(return_value=object())
 
     asyncio.run(router.initialize())

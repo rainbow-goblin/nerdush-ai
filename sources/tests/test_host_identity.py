@@ -81,6 +81,24 @@ def test_host_identity_resolves_all_verified_node3_identifiers() -> None:
     assert "127.0.0.1" not in results[0]["identity"]["ipv4"]
 
 
+def test_nlp_asset_guard_accepts_only_one_exact_authoritative_host() -> None:
+    async def scenario() -> list[bool]:
+        repository = _repository()
+        return [
+            await repository.is_known_host_reference(value)
+            for value in (
+                "node3",
+                "node3.ocp4.internal",
+                "192.168.75.163",
+                "d8:5e:d3:6d:65:65",
+                "состояние",
+                "Кто",
+            )
+        ]
+
+    assert asyncio.run(scenario()) == [True, True, True, True, False, False]
+
+
 def test_host_identity_text_resolution_keeps_one_canonical_target() -> None:
     result = asyncio.run(
         _repository().resolve_host_identity_from_text(
@@ -206,6 +224,7 @@ def test_host_identity_fails_closed_on_conflicting_matches() -> None:
         "query": "shared.internal",
         "candidates": ["node3", "node4"],
     }
+    assert asyncio.run(repository.is_known_host_reference("shared.internal")) is False
 
 
 def test_explicit_ip_or_mac_is_a_valid_runtime_target_selector() -> None:

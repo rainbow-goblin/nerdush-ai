@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -278,6 +279,7 @@ def test_router_extracts_slot_from_spacy_match_alignment(tmp_path: Path) -> None
     router = NlpRouter(
         NlpRoutingSettings(supported_languages={"en"}, rules_version="v2"),
         compiled_rules_file=compiled,
+        slot_validators={"asset_ref": AsyncMock(return_value=True)},
     )
 
     decision = asyncio.run(

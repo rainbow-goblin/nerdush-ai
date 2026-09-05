@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 UD_STANDARD = "universal-dependencies-v2"
-GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v1"
+GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v2"
 
-_FUNCTION_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SCONJ"})
-_OPTIONAL_RELATIONS = frozenset(
+_NON_CONTENT_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SCONJ"})
+_NON_CONTENT_RELATIONS = frozenset(
     {"aux", "case", "cc", "cop", "det", "discourse", "expl", "iobj", "mark", "punct", "vocative"}
 )
 _PREDICATE_RELATIONS = frozenset(
@@ -52,12 +52,10 @@ def _morphology(feats: object) -> dict[str, str]:
     return parsed
 
 
-def _is_semantic_anchor(token: object) -> bool:
+def _is_content_anchor(token: object) -> bool:
     upos = str(getattr(token, "upos", "") or "").upper()
     relation = _dep_base(getattr(token, "deprel", ""))
-    if relation == "root":
-        return True
-    return upos not in _FUNCTION_UPOS and relation not in _OPTIONAL_RELATIONS
+    return upos not in _NON_CONTENT_UPOS and relation not in _NON_CONTENT_RELATIONS
 
 
 def build_grammar_frame(
@@ -71,6 +69,7 @@ def build_grammar_frame(
 
     nodes: list[dict[str, Any]] = []
     semantic_anchors = 0
+    lexical_anchors = 0
     allows_negation = False
     marker_lookup = {str(marker): str(slot) for marker, slot in marker_to_slot.items()}
 
@@ -103,17 +102,24 @@ def build_grammar_frame(
                 }
             )
         else:
-            required = _is_semantic_anchor(token)
+            # Every literal authored in a reviewed phrase remains mandatory.
+            # UD function words are often intent-bearing (for example,
+            # Russian "что по {host}").  Treating PRON/ADP/iobj/case as
+            # automatically optional reduced such phrases to a naked slot
+            # that matched arbitrary conversation.
+            semantic = _is_content_anchor(token)
             node.update(
                 {
                     "kind": "token",
                     "lemma": lemma.casefold(),
                     "lower": text.casefold(),
                     "upos": upos,
-                    "required": required,
+                    "required": True,
+                    "semantic": semantic,
                 }
             )
-            semantic_anchors += int(required)
+            lexical_anchors += 1
+            semantic_anchors += int(semantic)
 
         if (
             relation == "neg"
@@ -123,12 +129,13 @@ def build_grammar_frame(
             allows_negation = True
         nodes.append(node)
 
-    if not any(node.get("required") for node in nodes):
-        raise ValueError("UD grammar frame contains no required nodes")
+    if not lexical_anchors:
+        raise ValueError("UD grammar frame contains no lexical anchors")
     return {
         "schema": GRAMMAR_FRAME_SCHEMA,
         "standard": UD_STANDARD,
         "language": language,
+        "lexical_anchor_count": lexical_anchors,
         "semantic_anchor_count": semantic_anchors,
         "allows_negation": allows_negation,
         "reject_unmatched_predicates": True,
