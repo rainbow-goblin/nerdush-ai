@@ -439,3 +439,54 @@ def test_monitoring_status_report_uses_bounded_llm_digest() -> None:
     assert "- alert 50" in output
     assert "- alert 51" not in output
     assert "```" not in output
+
+
+def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
+    output = _render(
+        "host_status_v1",
+        {
+            "language": "ru",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "intkvm1",
+                        "platform": "linux",
+                        "sections": {
+                            "status": {
+                                "result": {
+                                    "found": True,
+                                    "host": {"state": 0, "address": "192.168.55.243"},
+                                    "services": [
+                                        {
+                                            "description": "CPU utilization",
+                                            "state": 0,
+                                            "perf_data": "util=2.21%;80;90;0;100",
+                                        },
+                                        {
+                                            "description": "Memory",
+                                            "state": 0,
+                                            "plugin_output": "RAM used: 43.81%",
+                                        },
+                                        {
+                                            "description": "Filesystem /",
+                                            "state": 0,
+                                            "perf_data": "used=31.4%;80;90;0;100",
+                                        },
+                                        {
+                                            "description": "Filesystem /mnt/vmstore/vm",
+                                            "state": 0,
+                                            "perf_data": "used=62.09%;80;90;0;100",
+                                        },
+                                    ],
+                                }
+                            },
+                            "problems": {"result": []},
+                        },
+                    }
+                ]
+            },
+        },
+    )
+
+    assert "Нагрузка: CPU 2,21% | RAM 43,81% | ФС /mnt/vmstore/vm 62,09%" in output
+    assert "Текущих проблем нет." in output
