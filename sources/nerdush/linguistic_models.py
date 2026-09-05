@@ -10,4 +10,4 @@ SPACY_LANGUAGE_MODELS: dict[str, str] = {
 }
 
 HEBREW_ANALYSIS_BACKEND = "stanza"
-HEBREW_MORPHOLOGY_MODEL = "default_fast"
+HEBREW_MORPHOLOGY_MODEL = "default"

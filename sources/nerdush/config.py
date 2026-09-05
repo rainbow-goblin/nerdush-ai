@@ -683,7 +683,7 @@ class NlpRoutingSettings(BaseModel):
     )
     hebrew_backend: Literal["stanza"] = "stanza"
     hebrew_model_dir: str = "/usr/local/share/stanza_resources"
-    hebrew_model_package: str = "default_fast"
+    hebrew_model_package: str = "default"
     hebrew_compile_processors: str = "tokenize,mwt,pos,lemma,depparse"
     hebrew_runtime_processors: str = "tokenize,mwt,pos,lemma"
     hebrew_use_gpu: bool = False

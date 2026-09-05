@@ -240,7 +240,7 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.compiled_rules_file == "/data/nerdush/nlp-routing/actions.v2.yml"
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
     assert settings.agent.nlp_routing.hebrew_backend == "stanza"
-    assert settings.agent.nlp_routing.hebrew_model_package == "default_fast"
+    assert settings.agent.nlp_routing.hebrew_model_package == "default"
     assert settings.agent.nlp_routing.hebrew_model_dir == "/usr/local/share/stanza_resources"
     assert settings.agent.nlp_routing.hebrew_use_gpu is False
     assert settings.agent.nlp_routing.source_priorities["manual"] > max(
