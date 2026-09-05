@@ -19,6 +19,7 @@ from nerdush.discovery.service import _collect_ansible_facts
 from nerdush.topology.graph import build_canonical_graph
 from nerdush.topology.hardware import (
     build_hardware_documents,
+    matched_hardware_collectors,
     select_hardware_section,
 )
 from nerdush.topology.projection import compact_graph, compact_host_node
@@ -196,6 +197,63 @@ def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
     assert document["summary"]["product_name"] == "PowerEdge R740"
     storage = select_hardware_section(document, "storage")
     assert storage["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
+
+
+def test_duplicate_hardware_collectors_are_not_reported_as_unmapped():
+    graph = {
+        "generation": "gen-duplicate",
+        "nodes": [
+            {
+                "id": "host:intkvm1",
+                "type": "host",
+                "name": "intkvm1",
+                "aliases": [
+                    "intkvm1.evogene.secure",
+                    "192.168.75.213",
+                ],
+                "attributes": {
+                    "address": "192.168.55.243",
+                    "ansible_inventory_name": "intkvm1.evogene.secure",
+                },
+            }
+        ],
+    }
+    facts = {
+        "intkvm1.evogene.secure": {
+            "ansible_product_name": "FQDN collector",
+        },
+        "192.168.75.213": {
+            "ansible_product_name": "IP collector",
+        },
+        "intkvm1": {
+            "ansible_product_name": "Canonical collector",
+        },
+        "unrelated": {
+            "ansible_default_ipv4": {"address": "198.51.100.99"},
+        },
+    }
+
+    documents = build_hardware_documents(
+        graph,
+        facts,
+        observed_at="2026-09-05T00:00:00+00:00",
+    )
+    document = documents["host:intkvm1"]
+    matched = matched_hardware_collectors(documents)
+
+    assert document["collector_host"] == "intkvm1"
+    assert document["collector_hosts"] == [
+        "192.168.75.213",
+        "intkvm1",
+        "intkvm1.evogene.secure",
+    ]
+    assert document["summary"]["product_name"] == "Canonical collector"
+    assert matched == {
+        "192.168.75.213",
+        "intkvm1",
+        "intkvm1.evogene.secure",
+    }
+    assert set(facts) - matched == {"unrelated"}
 
 
 def _checkmk():
