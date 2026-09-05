@@ -270,6 +270,38 @@ def test_agent_exposes_normalized_pfsense_config_tool() -> None:
     )
 
 
+def test_pfsense_tool_returns_inventory_locator_error_without_awaiting_dict() -> None:
+    pfsense = SimpleNamespace(query=AsyncMock())
+    repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "pf01",
+                "locators": {"inventory_host": ""},
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+        pfsense_config=pfsense,
+    )
+    config = next(item for item in tools if item.name == "get_pfsense_config")
+
+    payload = asyncio.run(
+        config.ainvoke({"host": "pf01", "section": "summary"})
+    )
+
+    assert json.loads(payload) == {
+        "error": "inventory_locator_unavailable",
+        "canonical_host": "pf01",
+    }
+    pfsense.query.assert_not_awaited()
+
+
 def test_agent_exposes_bounded_network_probe_tool() -> None:
     network_probes = SimpleNamespace(
         query=AsyncMock(
