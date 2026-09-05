@@ -17,15 +17,14 @@ from redis.exceptions import ResponseError
 from nerdush.config import ToolPrefetchSettings
 from nerdush.models.embeddings import EmbeddingDescriptor, EmbeddingRegistry
 from nerdush.tool_runtime import canonical_arguments
-
-logger = logging.getLogger(__name__)
-
 from nerdush.tool_prefetch import (
     PrefetchLookup,
     ToolExperienceNeighbor,
     analyze_prefetch_candidates,
     arguments_are_prefetch_safe,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ToolExperienceMemory:
