@@ -275,3 +275,19 @@ def test_manual_source_has_absolute_priority_over_external(tmp_path: Path) -> No
     decision = asyncio.run(router.route("Статус", language="ru"))
 
     assert decision.path_id == "manual"
+
+
+def test_language_detector_identifies_supported_latin_languages() -> None:
+    router = NlpRouter(NlpRoutingSettings())
+
+    spanish, spanish_confidence = router.detect_language(
+        "Muestra el estado actual del servidor node3"
+    )
+    portuguese, portuguese_confidence = router.detect_language(
+        "Mostre o estado atual do servidor node3"
+    )
+
+    assert spanish == "es"
+    assert spanish_confidence is not None
+    assert portuguese == "pt"
+    assert portuguese_confidence is not None
