@@ -1,3 +1,3 @@
-from .tavily import TavilyConfigurationError, TavilySearchService
+from .tavily import TavilyConfigurationError, TavilySearchError, TavilySearchService
 
-__all__ = ["TavilyConfigurationError", "TavilySearchService"]
+__all__ = ["TavilyConfigurationError", "TavilySearchError", "TavilySearchService"]
