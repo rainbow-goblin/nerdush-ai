@@ -384,6 +384,8 @@ def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
     content = render_inventory(graph, baseline, disabled)
 
     assert baseline["pf01"]["nerdush_platform"] == "pfsense"
+    host = next(node for node in graph["nodes"] if node["name"] == "pf01")
+    assert host["attributes"]["ansible_inventory_name"] == "pf01"
     assert "[pfsense]\npf01 ansible_host=192.0.2.10" in content
     assert "ansible_private_key_file=/keys/pf01" in content
     assert "[all:children]\nlinux\njuniper_netconf\npfsense" in content

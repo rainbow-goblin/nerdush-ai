@@ -291,6 +291,9 @@ class TopologySettings(BaseModel):
     )
     pfsense_config_enabled: bool = True
     pfsense_config_tools_enabled: bool = True
+    pfsense_known_hosts_path: str = (
+        "/opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts"
+    )
     pfsense_config_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     pfsense_config_max_bytes: int = Field(default=4_194_304, ge=65_536, le=16_777_216)
     pfsense_config_concurrency: int = Field(default=2, ge=1, le=8)
@@ -415,6 +418,12 @@ class TopologySettings(BaseModel):
             raise ValueError(
                 "topology.pfsense_config_lock_ttl_seconds must exceed "
                 "pfsense_config_timeout_seconds"
+            )
+        if self.pfsense_config_enabled and not Path(
+            self.pfsense_known_hosts_path
+        ).is_absolute():
+            raise ValueError(
+                "topology.pfsense_known_hosts_path must be absolute"
             )
         invalid_ports = [
             port for port in self.network_probe_allowed_ports if not 1 <= port <= 65_535

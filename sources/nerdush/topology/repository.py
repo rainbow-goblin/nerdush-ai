@@ -955,17 +955,26 @@ class TopologyRepository:
         node = nodes[node_id]
         attributes = node.get("attributes")
         attributes = attributes if isinstance(attributes, Mapping) else {}
+        canonical_name = str(node.get("name") or "").strip()
         hardware = await self._hardware_document(node_id) or {}
         hardware_host = hardware.get("host")
         hardware_host = hardware_host if isinstance(hardware_host, Mapping) else {}
-        inventory_name = str(hardware.get("collector_host") or "").strip()
+        inventory_name = str(
+            attributes.get("ansible_inventory_name")
+            or hardware.get("collector_host")
+            or ""
+        ).strip()
         if not inventory_name:
             for value in [hardware_host.get("name"), *hardware_host.get("aliases", [])]:
                 candidate = str(value or "").strip()
                 if candidate:
                     inventory_name = candidate
                     break
-        canonical_name = str(node.get("name") or "").strip()
+        if not inventory_name and "ansible_inventory" in node.get("sources", []):
+            # Generations written before ansible_inventory_name was introduced
+            # still fail closed in resolve_inventory_ssh_target if the canonical
+            # Check_MK name is not an exact inventory host.
+            inventory_name = canonical_name
         return {
             "status": "verified",
             "canonical_name": canonical_name,

@@ -607,7 +607,11 @@ def build_canonical_graph(
             hid,
             "host",
             builder.nodes[hid]["name"],
-            attributes={"ansible": dict(variables), "ansible_host": ip},
+            attributes={
+                "ansible": dict(variables),
+                "ansible_host": ip,
+                "ansible_inventory_name": str(inventory_name),
+            },
             aliases=[inventory_name, ip],
             source="ansible_inventory",
         )

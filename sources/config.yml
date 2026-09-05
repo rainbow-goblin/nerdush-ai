@@ -133,6 +133,7 @@ topology:
   # direct read-only OpenSSH from /cf/conf/config.xml. Raw XML is never stored.
   pfsense_config_enabled: true
   pfsense_config_tools_enabled: true
+  pfsense_known_hosts_path: /opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts
   pfsense_config_timeout_seconds: 30
   pfsense_config_max_bytes: 4194304
   pfsense_config_concurrency: 2

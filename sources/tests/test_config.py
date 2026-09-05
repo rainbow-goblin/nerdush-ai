@@ -147,6 +147,9 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         settings.topology.inventory_lock_path
         == "/opt/nerdush/.ansible-hosts.lock"
     )
+    assert settings.topology.pfsense_known_hosts_path == (
+        "/opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts"
+    )
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
