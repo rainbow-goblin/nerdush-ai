@@ -508,7 +508,7 @@ agent:
     hebrew_model_dir: /usr/local/share/stanza_resources
     hebrew_model_package: default
     hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
-    hebrew_runtime_processors: tokenize,mwt,pos,lemma
+    hebrew_runtime_processors: tokenize,mwt,pos,lemma,depparse
     hebrew_use_gpu: false
     require_hebrew_backend: true
     source_priorities:
