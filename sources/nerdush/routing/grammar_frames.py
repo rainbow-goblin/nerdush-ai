@@ -97,6 +97,11 @@ def build_grammar_frame(
                     "kind": "slot",
                     "slot": slot_name,
                     "slot_type": str(spec.get("type", "text")),
+                    "attachment_policy": (
+                        "component"
+                        if str(spec.get("type", "text")) == "asset_ref"
+                        else "exact"
+                    ),
                     "required": bool(spec.get("required", False)),
                     "max_tokens": int(spec.get("max_tokens", 3)),
                 }
@@ -224,6 +229,17 @@ def _relations_hold(
         if node_id not in mapping:
             continue
         token = by_index[mapping[node_id]]
+        # A protected placeholder and a real infrastructure identifier can
+        # receive different dependency labels from the same statistical
+        # parser (for example nsubj versus appos).  An asset_ref therefore
+        # proves only clause membership here; its identity is proved by the
+        # mandatory typed validator before route selection.  Literal nodes
+        # that depend on the slot still retain their authored relations.
+        if (
+            node.get("kind") == "slot"
+            and node.get("attachment_policy") == "component"
+        ):
+            continue
         expected_relation = _dep_base(node.get("deprel"))
         if expected_relation == "root":
             if token.deprel != "root" and token.head != token.index:

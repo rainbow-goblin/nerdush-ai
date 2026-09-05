@@ -80,6 +80,25 @@ def test_grammar_frame_ignores_inserted_indirect_object_pronoun() -> None:
     assert matches[0].slots == {"host": "intkvm1"}
 
 
+def test_verified_asset_slot_tolerates_placeholder_relation_drift() -> None:
+    frame = _host_frame()
+    slot = next(node for node in frame["nodes"] if node["kind"] == "slot")
+    slot["deprel"] = "nsubj"
+    slot["head"] = "n0"
+    doc = _document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("мне", "я", "PRON", "iobj", 0),
+            ("состояние", "состояние", "NOUN", "obj", 0),
+            ("intkvm1", "intkvm1", "PROPN", "appos", 0),
+        ]
+    )
+
+    matches = GrammarFrameMatcher({"host_status:ru:1": frame})(doc)
+
+    assert any(match.slots == {"host": "intkvm1"} for match in matches)
+
+
 def test_authored_function_words_remain_required_intent_anchors() -> None:
     frame = build_grammar_frame(
         "ru",

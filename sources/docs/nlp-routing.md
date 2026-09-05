@@ -147,6 +147,10 @@ exact name, alias, IP address, or MAC belonging to one authoritative host in the
 current normalized topology. This is a bounded internal index lookup, not a tool call
 or evidence collection. The action's later `canonical_asset` resolver remains
 mandatory and performs the full fresh identity verification before inspection.
+Because protected placeholders and real host identifiers can receive different UD
+dependency labels, an `asset_ref` is constrained to the same dependency component
+rather than to the placeholder's exact relation. Other slot types keep exact UD
+attachment. The authoritative identity check makes this relaxation type-bounded.
 
 A placeholder must exist in the action slots mapping. Use literal identifiers for
 hostnames, IP addresses, versions, and command options.

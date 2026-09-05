@@ -443,36 +443,10 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
 
     hosts, summary, conversations = asyncio.run(scenario())
 
-    diagnostic_doc = router._nlp_for("ru")(host_requests[0])
-    diagnostics = [
-        {
-            "text": token.text,
-            "lemma": token.lemma_,
-            "upos": token.pos_,
-            "deprel": token.dep_,
-            "head": token.head.i,
-        }
-        for token in diagnostic_doc
-    ]
-    diagnostic_frames = {
-        rule_id: router._load_rules()[rule_id].grammar_frame
-        for rule_id in ("host_status:ru:1", "host_status:ru:2")
-    }
-    if any(decision.path_id != "host_status" for decision in hosts):
-        print(
-            yaml.safe_dump(
-                {"runtime": diagnostics, "frames": diagnostic_frames},
-                allow_unicode=True,
-                sort_keys=False,
-            )
-        )
-
     for text, decision in zip(host_requests, hosts):
         assert decision.path_id == "host_status", (
             text,
             decision.as_dict(),
-            diagnostics,
-            diagnostic_frames,
         )
         assert decision.route_plan[0]["slots"] == {"host": "intkvm1"}
     assert summary.path_id == "monitoring_summary", summary.as_dict()
