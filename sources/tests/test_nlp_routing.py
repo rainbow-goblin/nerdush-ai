@@ -121,11 +121,8 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
             },
         ],
     )
-    asset_validator = AsyncMock(return_value=False)
     router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1"),
-        compiled_rules_file=compiled,
-        slot_validators={"asset_ref": asset_validator},
+        NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled
     )
 
     with caplog.at_level(logging.INFO, logger="nerdush.routing.nlp_router"):
@@ -220,7 +217,12 @@ def test_router_prefers_specific_grammar_frame_over_broad_asset_template(
             },
         ],
     )
-    router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
+    asset_validator = AsyncMock(return_value=False)
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1"),
+        compiled_rules_file=compiled,
+        slot_validators={"asset_ref": asset_validator},
+    )
     document = _dependency_document(
         [
             ("Покажи", "показать", "VERB", "ROOT", 0),
