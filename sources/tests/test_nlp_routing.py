@@ -458,6 +458,14 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         rule_id: router._load_rules()[rule_id].grammar_frame
         for rule_id in ("host_status:ru:1", "host_status:ru:2")
     }
+    if any(decision.path_id != "host_status" for decision in hosts):
+        print(
+            yaml.safe_dump(
+                {"runtime": diagnostics, "frames": diagnostic_frames},
+                allow_unicode=True,
+                sort_keys=False,
+            )
+        )
 
     for text, decision in zip(host_requests, hosts):
         assert decision.path_id == "host_status", (
