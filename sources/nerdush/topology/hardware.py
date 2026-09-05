@@ -267,6 +267,7 @@ def build_hardware_documents(
         }
     return documents
 
+
 def select_hardware_section(
     document: Mapping[str, Any], section: str
 ) -> dict[str, Any]:
