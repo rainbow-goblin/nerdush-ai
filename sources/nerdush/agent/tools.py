@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -256,7 +257,7 @@ def _deterministic_evidence_bundle(
 async def _execute_tool(
     name: str,
     arguments: dict[str, Any],
-    operation: Callable[[], Awaitable[object]],
+    operation: Callable[[], object | Awaitable[object]],
     settings: ToolLoggingSettings,
     result_encoding: ToolResultEncoding,
     *,
@@ -362,7 +363,8 @@ async def _execute_tool(
         return payload
 
     try:
-        result = await operation()
+        pending = operation()
+        result = await pending if inspect.isawaitable(pending) else pending
     except Exception as exc:
         if settings.enabled:
             logger.exception(
