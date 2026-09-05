@@ -9,7 +9,6 @@ phrases:
   - Verifique o estado atual de {host}
   - Me mostre {host}
   - Me dê o estado de {host}
-  - Abra {host}
   - Exiba o estado de {host}
   - Reporte sobre {host}
   - Estado de {host}
@@ -17,20 +16,13 @@ phrases:
   - Saúde de {host}
   - Condição de {host}
   # formas breves
-  - "{host} estado"
-  - "{host} saúde"
-  - Confira {host}
-  - Olhe {host}
-  - Inspecione {host}
-  - Examine {host}
-  - Consulte {host}
-  - Cheque {host}
+  - Confira o estado de {host}
+  - Olhe como está {host}
+  - Cheque o estado de {host}
   # disponibilidade
   - "{host} está vivo"
   - "{host} está no ar"
-  - "{host} caiu"
   - "{host} está disponível"
-  - "{host} responde"
   - "{host} está online"
   - O {host} está fora
   - O {host} está acessível
@@ -80,9 +72,7 @@ phrases:
   - "{host} - o que houve"
   - "{host} - tem problemas"
   - "{host}, como está"
-  - E {host}
   - E o que tem de {host}
-  - Agora {host}
   - Agora confira {host}
   - O mesmo para {host}
   # necessidade declarada
@@ -96,7 +86,6 @@ phrases:
   - Precisamos de olho em {host}
   # formas educadas
   - Você pode verificar {host}
-  - Você pode me mostrar {host}
   - Poderia olhar {host}
   - Poderia conferir o estado de {host}
   - Verifique por favor {host}
@@ -121,7 +110,7 @@ phrases:
   - Me conte o estado de {host}
   - Me avise como está {host}
   - Analise o estado de {host}
-  - Resuma {host}
+  - Resuma o estado de {host}
   - Me dê os detalhes de {host}
   - Me atualize sobre {host}
   - Me dê a foto atual de {host}

@@ -19,15 +19,8 @@ phrases:
   - Health of {host}
   - Condition of {host}
   # terse
-  - "{host} status"
-  - "{host} state"
-  - "{host} health"
-  - Status {host}
-  - Check {host}
+  - Check on {host}
   - Look at {host}
-  - Inspect {host}
-  - Examine {host}
-  - Query {host}
   # up / down / reachable
   - Is {host} up
   - Is {host} down
@@ -81,12 +74,9 @@ phrases:
   # colloquial
   - What's up with {host}
   - How's {host} looking
-  - "{host} ok"
-  - "{host} alive"
   - "{host} - what's going on"
   - "{host} - any problems"
   - "{host}, how is it"
-  - And {host}
   - What about {host}
   - Now check {host}
   - Same for {host}
@@ -128,7 +118,7 @@ phrases:
   - Let me know how {host} is
   - Walk me through {host}
   - Break down the state of {host}
-  - Summarize {host}
+  - Summarize the state of {host}
   - Give me the details on {host}
   - Fill me in on {host}
   - Get me the current picture of {host}

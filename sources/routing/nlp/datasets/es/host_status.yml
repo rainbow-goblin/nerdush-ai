@@ -7,10 +7,8 @@ phrases:
   # peticion directa
   - Muestra el estado de {host}
   - Comprueba el estado actual de {host}
-  - Muéstrame {host}
   - Dame el estado de {host}
   - Saca el estado de {host}
-  - Abre {host}
   - Despliega el estado de {host}
   - Informa sobre {host}
   - Estado de {host}
@@ -18,28 +16,20 @@ phrases:
   - Salud de {host}
   - Condición de {host}
   # formas breves
-  - "{host} estado"
-  - "{host} salud"
-  - Revisa {host}
-  - Mira {host}
-  - Inspecciona {host}
-  - Examina {host}
-  - Consulta {host}
-  - Verifica {host}
+  - Revisa el estado de {host}
+  - Mira cómo está {host}
+  - Verifica el estado de {host}
   # disponibilidad
   - "{host} está vivo"
   - "{host} está arriba"
   - "{host} se cayó"
   - "{host} está disponible"
-  - "{host} responde"
   - "{host} está en línea"
   - Está {host} arriba
   - Está {host} caído
   - Está {host} accesible
-  - Responde {host}
   - Hace ping {host}
   - Podemos alcanzar {host}
-  - Volvió {host}
   - Se recuperó {host}
   # salud
   - Está todo bien con {host}
@@ -83,9 +73,7 @@ phrases:
   - "{host} - qué pasa"
   - "{host} - hay problemas"
   - "{host}, cómo está"
-  - Y {host}
   - Y qué hay de {host}
-  - Ahora {host}
   - Ahora revisa {host}
   - Lo mismo para {host}
   # necesidad declarada
@@ -99,7 +87,6 @@ phrases:
   - Necesitamos vigilar {host}
   # formas corteses
   - Puedes revisar {host}
-  - Puedes mostrarme {host}
   - Podrías mirar {host}
   - Podrías comprobar el estado de {host}
   - Comprueba por favor {host}
@@ -124,10 +111,9 @@ phrases:
   - Cuéntame el estado de {host}
   - Avísame cómo está {host}
   - Analiza el estado de {host}
-  - Resume {host}
+  - Resume el estado de {host}
   - Dame los detalles de {host}
   - Ponme al día sobre {host}
   - Dame la foto actual de {host}
   - Confirma que {host} está bien
   - Verifica el estado de {host}
-  - Vuelve a revisar {host}

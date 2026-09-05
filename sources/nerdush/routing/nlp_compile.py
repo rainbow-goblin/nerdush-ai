@@ -28,6 +28,17 @@ from nerdush.routing.linguistic_backend import (
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
 _SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# A template phrase's lexical anchor is everything except the slot itself.
+# A slot pattern is "{IS_PUNCT: false, OP: {1,N}}" -- it matches any N
+# non-punctuation tokens, so an anchor of 0-1 words turns the whole rule into
+# a catch-all: "Где {selector}" compiled to "где" + "any 1-8 words", which
+# matched "Где находится Сара Коннор" in production and routed unrelated
+# conversation into an infrastructure search instead of the model. Below
+# this threshold, compilation fails unless the phrase opts in explicitly
+# with `allow_short_anchor: true` (dict phrase form) after a human confirms
+# the short anchor is intentional and safe for that specific wording.
+MIN_TEMPLATE_ANCHOR_TOKENS = 2
+
 
 def _language_from_path(path: Path, root: Path) -> str:
     relative = path.relative_to(root)
@@ -180,6 +191,7 @@ def _template_pattern_for(
     slot_definitions: dict[str, Any],
     backends: dict[str, LinguisticBackend],
     settings: NlpRoutingSettings,
+    allow_short_anchor: bool = False,
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -257,6 +269,16 @@ def _template_pattern_for(
         raise RuntimeError("Full linguistic model split or removed a slot marker")
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
+    if names:  # only phrases with a slot carry the OP:{1,N} wildcard risk
+        anchor_tokens = sum(1 for token in pattern if "LOWER" in token or "LEMMA" in token)
+        if anchor_tokens < MIN_TEMPLATE_ANCHOR_TOKENS and not allow_short_anchor:
+            raise ValueError(
+                f"Phrase {text!r} has only {anchor_tokens} lexical anchor token(s) "
+                f"outside its slot(s); a rule this short matches almost any "
+                f"sentence containing the slot type at that position. Add more "
+                f"anchor words, or set allow_short_anchor: true on this phrase "
+                f"(dict form) if the short wording is confirmed safe."
+            )
     return pattern, bindings, analysis
 
 
@@ -387,10 +409,12 @@ def compile_action_catalog(
                     text = phrase.strip()
                     manual_pattern = None
                     phrase_priority = set_priority
+                    allow_short_anchor = False
                 elif isinstance(phrase, dict):
                     text = str(phrase.get("text", "")).strip()
                     manual_pattern = phrase.get("pattern")
                     phrase_priority = int(phrase.get("priority", set_priority))
+                    allow_short_anchor = bool(phrase.get("allow_short_anchor", False))
                 else:
                     raise ActionDefinitionError(f"Invalid phrase in {path}")
                 if not text:
@@ -402,6 +426,7 @@ def compile_action_catalog(
                         slot_definitions=dict(action.get("slots", {})),
                         backends=backends,
                         settings=settings,
+                        allow_short_anchor=allow_short_anchor,
                     )
                     pattern_mode = "lemma-slots"
                 else:

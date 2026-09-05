@@ -12,8 +12,12 @@ import pytest
 import yaml
 
 from nerdush.config import NlpRoutingSettings
-from nerdush.routing.linguistic_backend import AnalyzedToken, apply_lemma_overrides
-from nerdush.routing.nlp_compile import _lemma_pattern
+from nerdush.routing.linguistic_backend import (
+    AnalyzedToken,
+    SpacyBackend,
+    apply_lemma_overrides,
+)
+from nerdush.routing.nlp_compile import _lemma_pattern, _template_pattern_for
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
@@ -195,3 +199,76 @@ def test_hebrew_rules_match_under_runtime_processors() -> None:
             dead.append((rule["rule_id"], phrase))
 
     assert not dead, f"Hebrew rules dead under runtime processors: {dead[:10]}"
+
+
+def test_slot_template_requires_a_real_lexical_anchor() -> None:
+    """A slot pattern is "any 1-N words"; a 0-1 word anchor is a catch-all.
+
+    'Где {selector}' compiled to lemma('где') + 'any 1-8 words', which matched
+    'Где находится Сара Коннор' in production and routed unrelated
+    conversation into an infrastructure search instead of the model. This
+    class of phrase must fail to compile rather than ship silently.
+    """
+    nlp = _load_model("ru_core_news_sm")
+    backend = SpacyBackend("ru", "ru_core_news_sm")
+    slots = {"selector": {"type": "asset_selector", "required": True, "max_tokens": 8}}
+
+    with pytest.raises(ValueError, match="lexical anchor"):
+        _template_pattern_for(
+            "Где {selector}",
+            "ru",
+            slot_definitions=slots,
+            backends={"ru": backend},
+            settings=None,
+        )
+    del nlp  # only needed to skip cleanly when the model is unavailable
+
+
+def test_slot_template_with_two_anchor_words_compiles() -> None:
+    """The same slot with a real two-word anchor is not a catch-all."""
+
+    _load_model("ru_core_news_sm")
+    backend = SpacyBackend("ru", "ru_core_news_sm")
+    slots = {"selector": {"type": "asset_selector", "required": True, "max_tokens": 8}}
+
+    pattern, _, _ = _template_pattern_for(
+        "Найди хосты с {selector}",
+        "ru",
+        slot_definitions=slots,
+        backends={"ru": backend},
+        settings=None,
+    )
+    assert len(pattern) >= 3
+
+
+def test_slot_free_phrase_is_not_subject_to_the_anchor_guard() -> None:
+    """A phrase with no slot carries no wildcard risk, however short.
+
+    'Status' only matches the literal word "status"; unlike a slot's
+    OP:{1,N} wildcard, it cannot swallow arbitrary surrounding text.
+    """
+    _load_model("en_core_web_sm")
+    backend = SpacyBackend("en", "en_core_web_sm")
+
+    pattern, _, _ = _template_pattern_for(
+        "Status", "en", slot_definitions={}, backends={"en": backend}, settings=None
+    )
+    assert pattern
+
+
+def test_allow_short_anchor_opts_out_of_the_guard() -> None:
+    """An explicit, reviewed override still compiles a short-anchor phrase."""
+
+    _load_model("ru_core_news_sm")
+    backend = SpacyBackend("ru", "ru_core_news_sm")
+    slots = {"selector": {"type": "asset_selector", "required": True, "max_tokens": 8}}
+
+    pattern, _, _ = _template_pattern_for(
+        "Где {selector}",
+        "ru",
+        slot_definitions=slots,
+        backends={"ru": backend},
+        settings=None,
+        allow_short_anchor=True,
+    )
+    assert pattern
