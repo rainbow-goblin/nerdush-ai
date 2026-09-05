@@ -207,11 +207,12 @@ class NlpRouter:
         if self._detector is not None:
             return self._detector
         try:
-            import spacy
-            import spacy_fastlang  # noqa: F401 -- registers the factory
+            from langdetect import DetectorFactory, detect_langs
 
-            detector = spacy.blank("xx")
-            detector.add_pipe("language_detector")
+            # langdetect is probabilistic by default; a fixed seed makes routing
+            # reproducible across processes for identical input.
+            DetectorFactory.seed = 0
+            detector = detect_langs
         except Exception as exc:  # noqa: BLE001 - deterministic script fallback
             logger.warning("NLP language detector unavailable error_type=%s", type(exc).__name__)
             detector = False
@@ -227,21 +228,22 @@ class NlpRouter:
             return "ru", 1.0
         detector = self._language_detector()
         if detector:
-            doc = detector(text)
-            language = self._text(getattr(doc._, "language", "xx")).lower()
-            score = getattr(doc._, "language_score", None)
-            try:
-                confidence = round(float(score), 6)
-            except (TypeError, ValueError):
-                confidence = None
-            if (
-                language in self.settings.supported_languages
-                and (
-                    confidence is None
-                    or confidence >= self.settings.language_confidence_threshold
-                )
-            ):
-                return language, confidence
+            candidates = detector(text)
+            if candidates:
+                candidate = candidates[0]
+                language = self._text(getattr(candidate, "lang", "xx")).lower()
+                try:
+                    confidence = round(float(getattr(candidate, "prob", None)), 6)
+                except (TypeError, ValueError):
+                    confidence = None
+                if (
+                    language in self.settings.supported_languages
+                    and (
+                        confidence is None
+                        or confidence >= self.settings.language_confidence_threshold
+                    )
+                ):
+                    return language, confidence
         return "en" if text.strip() else "xx", None
 
     def _nlp_for(self, language: str):
