@@ -13,7 +13,10 @@ from nerdush.checkmk import TopologyService
 from nerdush.config import TopologySettings
 from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository, build_canonical_graph
-from nerdush.topology.hardware import build_hardware_documents
+from nerdush.topology.hardware import (
+    build_hardware_documents,
+    matched_hardware_collectors,
+)
 
 from .inventory import (
     parse_inventory_baseline,
@@ -519,10 +522,7 @@ class DiscoveryOrchestrator:
                 "hosts": len(hardware_documents),
                 "unmapped": sorted(
                     set(facts)
-                    - {
-                        str(document.get("collector_host"))
-                        for document in hardware_documents.values()
-                    }
+                    - matched_hardware_collectors(hardware_documents)
                 ),
                 "full_facts": True,
                 "secrets_redacted": True,
