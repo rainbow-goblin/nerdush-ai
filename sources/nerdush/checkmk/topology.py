@@ -50,6 +50,7 @@ SERVICE_PROBLEM_COLUMNS = [
     "is_flapping",
     "groups",
 ]
+HOST_CONTEXT_SERVICE_COLUMNS = [*SERVICE_PROBLEM_COLUMNS, "perf_data"]
 
 
 class TopologyService:
@@ -362,7 +363,7 @@ class TopologyService:
             return {"host": host, "found": False}
         services = await self.client.query(
             "services",
-            SERVICE_PROBLEM_COLUMNS,
+            HOST_CONTEXT_SERVICE_COLUMNS,
             [f"host_name = {safe_host}"],
             limit=251,
             order_by=["state desc", "description"],
