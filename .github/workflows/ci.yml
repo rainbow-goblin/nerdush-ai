@@ -27,7 +27,7 @@ jobs:
       - name: Compile
         run: python -m compileall -q sources/nerdush
       - name: Lint
-        run: ruff check sources/nerdush sources/scripts sources/tests
+        run: ruff check --select E4,E7,E9,F sources/nerdush sources/scripts sources/tests
       - name: Test
         working-directory: sources
         run: python -m pytest -q
