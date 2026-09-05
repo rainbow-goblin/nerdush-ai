@@ -1,12 +1,18 @@
 import asyncio
 import json
+import subprocess
 import time
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
 
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import LinuxTarget
 from nerdush.discovery.pfsense_config import (
     PfSenseConfigService,
+    _read_config_via_scp,
     parse_pfsense_config,
 )
 from nerdush.topology.graph import build_canonical_graph
@@ -91,6 +97,71 @@ def test_parser_normalizes_control_plane_without_secret_material():
     assert "secret-key" not in serialized
     assert "secret-hash" not in serialized
     assert config["source"]["raw_config_stored"] is False
+
+
+def test_parser_accepts_configuration_without_high_availability_section():
+    config = parse_pfsense_config(
+        b"<pfsense><system><hostname>pf02</hostname></system></pfsense>",
+        source_host="pf02",
+    )
+
+    assert config["high_availability"] == {
+        "pfsync_enabled": False,
+        "pfsync_interface": None,
+        "pfsync_peer": None,
+        "config_sync_peer": None,
+        "synchronized_sections": [],
+    }
+
+
+def test_scp_uses_dedicated_strict_known_hosts_file(tmp_path: Path):
+    known_hosts = tmp_path / "pfsense_known_hosts"
+    known_hosts.write_text("trusted-host-key\n", encoding="utf-8")
+    settings = TopologySettings(pfsense_known_hosts_path=str(known_hosts))
+    target = LinuxTarget("pf01", "192.0.2.10", user="root")
+
+    def execute(command, **_kwargs):
+        Path(command[-1]).write_bytes(CONFIG)
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    with patch(
+        "nerdush.discovery.pfsense_config.subprocess.run", side_effect=execute
+    ) as run:
+        result = _read_config_via_scp(
+            target,
+            settings=settings,
+            timeout_seconds=30,
+            max_output_bytes=4_194_304,
+        )
+
+    command = run.call_args.args[0]
+    assert result == CONFIG
+    assert f"UserKnownHostsFile={known_hosts}" in command
+    assert "StrictHostKeyChecking=yes" in command
+
+
+def test_scp_timeout_preserves_bounded_stderr_detail(tmp_path: Path):
+    known_hosts = tmp_path / "pfsense_known_hosts"
+    known_hosts.write_text("trusted-host-key\n", encoding="utf-8")
+    settings = TopologySettings(pfsense_known_hosts_path=str(known_hosts))
+    target = LinuxTarget("pf01", "192.0.2.10", user="root")
+    failure = subprocess.TimeoutExpired(
+        cmd=["scp"], timeout=30, stderr=b"host key verification prompt"
+    )
+
+    with (
+        patch(
+            "nerdush.discovery.pfsense_config.subprocess.run",
+            side_effect=failure,
+        ),
+        pytest.raises(RuntimeError, match="host key verification prompt"),
+    ):
+        _read_config_via_scp(
+            target,
+            settings=settings,
+            timeout_seconds=30,
+            max_output_bytes=4_194_304,
+        )
 
 
 def test_graph_gets_compact_pfsense_dependency_projection():
