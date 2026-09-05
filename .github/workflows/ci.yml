@@ -26,6 +26,7 @@ jobs:
           python -m pip install -r sources/requirements.txt pytest ruff
       - name: Compile
         run: python -m compileall -q sources/nerdush
+      # Core runtime-error rules apply to every maintained Python source file.
       - name: Lint
         run: ruff check --select E4,E7,E9,F sources/nerdush sources/scripts sources/tests
       - name: Test
