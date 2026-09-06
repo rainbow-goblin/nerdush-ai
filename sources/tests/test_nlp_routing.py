@@ -831,6 +831,22 @@ def test_v5_selector_guard_normalizes_and_allows_only_canonical_fields() -> None
     assert asyncio.run(router._candidate_slots_are_valid(rejected, {})) is False
 
 
+def test_v5_protects_allowlisted_selectors_before_stanza_parsing() -> None:
+    router = NlpRouter(NlpRoutingSettings(matcher_mode="grammar_v5"))
+
+    text, values = router._prepare_asset_selector_text(
+        "Покажи monitoring.host_state и monitoring.downtime"
+    )
+
+    assert text == "Покажи selector и selector"
+    assert values == ["monitoring.host_state", "monitoring.downtime"]
+    untouched, untouched_values = router._prepare_asset_selector_text(
+        "Покажи Linux и monitoring.host_state.extra"
+    )
+    assert untouched == "Покажи Linux и monitoring.host_state.extra"
+    assert untouched_values == []
+
+
 def test_v5_refuses_to_reinterpret_a_v3_catalog(tmp_path: Path) -> None:
     compiled = tmp_path / "actions.v3.yml"
     _write_guarded_host_rule(compiled)

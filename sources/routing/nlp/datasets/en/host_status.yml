@@ -52,6 +52,9 @@ phrases:
   # problems
   - What is wrong with {host}
   - What is going on with {host}
+  # Terminal punctuation changes the small Stanza model's dependency tree for
+  # this progressive construction, so retain an explicitly reviewed frame.
+  - What is going on with {host}?
   - What happened to {host}
   - What broke on {host}
   - What is failing on {host}

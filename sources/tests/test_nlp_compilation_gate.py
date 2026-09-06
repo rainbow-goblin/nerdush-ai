@@ -358,7 +358,7 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
         "pt": "universal-dependencies-v2",
         "ru": "universal-dependencies-v2",
     }
-    assert len(compiled["rules"]) == 1894
+    assert len(compiled["rules"]) == 1895
     for rule in compiled["rules"]:
         assert grammar_frame_violations(rule["grammar_frame"]) == ()
         assert rule["source_text"]

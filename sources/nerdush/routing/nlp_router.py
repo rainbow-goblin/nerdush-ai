@@ -497,6 +497,40 @@ class NlpRouter:
             normalized = normalized[:start] + marker + normalized[end:]
         return normalized, non_overlapping
 
+    def _prepare_asset_selector_text(
+        self,
+        user_text: str,
+    ) -> tuple[str, list[str]]:
+        """Protect exact allow-listed selectors before statistical parsing.
+
+        Dotted selectors such as ``monitoring.host_state`` are otherwise split
+        into multiple tokens by Stanza.  The compiler sees one protected slot
+        surrogate, so runtime must present the same stable token and retain the
+        original canonical value for the typed slot guard.
+        """
+
+        normalized = user_text
+        values: list[str] = []
+        marker = slot_surrogate("asset_selector", 0)
+        selectors = sorted(
+            self.settings.asset_selector_allowlist,
+            key=lambda value: (-len(value), value),
+        )
+        if not selectors:
+            return normalized, values
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_.])(?:{'|'.join(map(re.escape, selectors))})"
+            rf"(?![A-Za-z0-9_.])",
+            re.IGNORECASE,
+        )
+
+        def replace(match: re.Match[str]) -> str:
+            values.append(match.group(0))
+            return marker
+
+        normalized = pattern.sub(replace, normalized)
+        return normalized, values
+
     @staticmethod
     def _fixed_asset_slots(
         doc: object,
@@ -517,6 +551,26 @@ class NlpRouter:
             {name: dict(positions) for name in slot_names},
             frozenset(value.rstrip(".").casefold() for value in values if value),
         )
+
+    @staticmethod
+    def _fixed_selector_slots(
+        doc: object,
+        values: list[str],
+        slot_names: frozenset[str],
+    ) -> dict[str, dict[int, str]]:
+        marker = slot_surrogate("asset_selector", 0).casefold()
+        marker_positions = [
+            int(getattr(token, "i", index))
+            for index, token in enumerate(doc)
+            if str(getattr(token, "text", "")).casefold() == marker
+        ]
+        if len(marker_positions) != len(values):
+            return {}
+        positions = {
+            position: value.casefold()
+            for position, value in zip(marker_positions, values)
+        }
+        return {name: dict(positions) for name in slot_names}
 
     def _catalog_requires_guarded_slot(self, slot_type: str) -> bool:
         return any(
@@ -687,6 +741,9 @@ class NlpRouter:
                         self._asset_index_unavailable_logged = True
                 else:
                     self._asset_index_unavailable_logged = False
+            routing_text, selector_values = self._prepare_asset_selector_text(
+                routing_text
+            )
             try:
                 document = await self._document_for(language, routing_text)
                 doc = (
@@ -711,6 +768,12 @@ class NlpRouter:
                 for name, slot_type in self._slot_types(rule).items()
                 if slot_type == "asset_ref"
             )
+            selector_slot_names = frozenset(
+                name
+                for rule in language_rules
+                for name, slot_type in self._slot_types(rule).items()
+                if slot_type == "asset_selector"
+            )
             fixed_slots: dict[str, dict[int, str]] = {}
             preverified_asset_values: frozenset[str] = frozenset()
             if (
@@ -722,6 +785,13 @@ class NlpRouter:
                     asset_references,
                     asset_slot_names,
                 )
+            fixed_slots.update(
+                self._fixed_selector_slots(
+                    doc,
+                    selector_values,
+                    selector_slot_names,
+                )
+            )
             grammar_diagnostics: dict[str, Any] = {}
             grammar_matches = []
             grammar_matches = await asyncio.to_thread(
