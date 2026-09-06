@@ -498,5 +498,54 @@ def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
         },
     )
 
-    assert "Нагрузка: CPU 2,21% | RAM 43,81% | ФС /mnt/vmstore/vm 62,09%" in output
+    assert (
+        "**Нагрузка:** CPU **2,21%** | RAM **43,81%** | "
+        "ФС /mnt/vmstore/vm **62,09%**"
+    ) in output
+    assert "**Services:** **OK 4** | WARN 0 | CRIT 0 | UNKNOWN 0" in output
     assert "Текущих проблем нет." in output
+
+
+def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
+    output = _render(
+        "host_status_v1",
+        {
+            "language": "en",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "host01",
+                        "sections": {
+                            "status": {
+                                "result": {
+                                    "found": True,
+                                    "host": {"state": 0},
+                                    "services": [
+                                        {"state": 0},
+                                        {"state": 1},
+                                        {"state": 2},
+                                        {"state": 3},
+                                    ],
+                                }
+                            },
+                            "problems": {"result": []},
+                            "topology": {
+                                "result": {
+                                    "nodes": [
+                                        {"type": "host", "name": "host01"},
+                                        {"type": "host", "name": "parent01"},
+                                    ]
+                                }
+                            },
+                        },
+                    }
+                ]
+            },
+        },
+    )
+
+    assert (
+        "**Services:** **OK 1** | **WARN 1** | **CRIT 1** | **UNKNOWN 1**"
+        in output
+    )
+    assert "**Related assets:** 2" in output
