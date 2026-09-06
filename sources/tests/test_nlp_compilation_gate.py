@@ -203,17 +203,14 @@ def test_slot_template_with_two_anchor_words_compiles() -> None:
     assert len(pattern) >= 3
 
 
-def test_slot_free_phrase_is_not_subject_to_the_anchor_guard() -> None:
-    """A phrase with no slot carries no wildcard risk, however short.
-
-    'Status' only matches the literal word "status"; unlike a slot's
-    OP:{1,N} wildcard, it cannot swallow arbitrary surrounding text.
-    """
+def test_short_slot_free_phrase_requires_explicit_utterance_scope() -> None:
+    """A reviewed one-token phrase is safe only as a full utterance."""
     backend = _load_backend("en")
     settings = NlpRoutingSettings(supported_languages={"en"})
 
     pattern, _, _ = _template_pattern_for(
         "Status", "en", slot_definitions={}, backends={"en": backend}, settings=settings
+        , allow_short_anchor=True, match_scope="full_utterance"
     )
     assert pattern
 
@@ -232,6 +229,7 @@ def test_allow_short_anchor_opts_out_of_the_guard() -> None:
         backends={"ru": backend},
         settings=settings,
         allow_short_anchor=True,
+        match_scope="full_utterance",
     )
     assert pattern
 

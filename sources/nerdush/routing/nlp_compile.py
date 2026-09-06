@@ -21,6 +21,7 @@ from nerdush.routing.grammar_frames import (
     GRAMMAR_FRAME_SCHEMA_V5,
     UD_STANDARD,
     GrammarFrameMatcher,
+    GrammarFrameValidationError,
     build_grammar_frame_v5,
     slot_surrogate,
 )
@@ -285,13 +286,18 @@ def _compile_template(
         )
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
-    grammar_frame = build_grammar_frame_v5(
-        language,
-        tokens,
-        marker_to_slot=marker_to_slot,
-        slot_definitions=slot_definitions,
-        match_scope=match_scope,
-    )
+    try:
+        grammar_frame = build_grammar_frame_v5(
+            language,
+            tokens,
+            marker_to_slot=marker_to_slot,
+            slot_definitions=slot_definitions,
+            match_scope=match_scope,
+        )
+    except GrammarFrameValidationError as exc:
+        raise GrammarFrameValidationError(
+            f"invalid grammar frame for {language} phrase {text!r}: {exc}"
+        ) from exc
     if names or settings.matcher_mode == "grammar_v5":
         # Preserve the existing reviewed short-template gate independently
         # from the UD frame. Every authored literal is required by that frame,
@@ -554,7 +560,12 @@ def compile_action_catalog(
                     isinstance(token, dict) for token in pattern
                 ):
                     raise ActionDefinitionError(f"Invalid compatibility pattern in {path}")
-                signature = json.dumps(pattern, ensure_ascii=False, sort_keys=True)
+                # grammar_v5 executes the UD frame, not the retained linear
+                # compatibility pattern. Conflict detection must therefore
+                # compare the same contract the runtime matcher consumes.
+                signature = json.dumps(
+                    grammar_frame, ensure_ascii=False, sort_keys=True
+                )
                 signature_key = (language, signature)
                 rule_id = f"{action_id}:{language}:{number}"
                 rank = (
@@ -566,8 +577,15 @@ def compile_action_catalog(
                 existing = signatures.get(signature_key)
                 if existing is not None:
                     if existing[0] == action_id and settings.matcher_mode == "grammar_v5":
-                        raise ActionDefinitionError(
-                            f"Duplicate NLP pattern in one action: {rule_id}={existing[1]}"
+                        conflicts.append(
+                            {
+                                "language": language,
+                                "action_id": action_id,
+                                "rule_id": rule_id,
+                                "conflicts_with": existing[1],
+                                "status": "equivalent_same_action",
+                                "winner": existing[1],
+                            }
                         )
                     if existing[0] != action_id:
                         conflict = {

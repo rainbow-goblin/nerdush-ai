@@ -33,6 +33,7 @@ jobs:
         with:
           path: /opt/nerdush/nlp/stanza
           key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
+          save-always: true
       - name: Prepare Stanza linguistic models
         run: |
           PYTHONPATH=sources python sources/scripts/prepare_nlp_models.py \
