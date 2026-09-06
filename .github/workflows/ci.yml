@@ -51,7 +51,7 @@ jobs:
       - name: Read release version
         id: version
         run: |
-          version="$(python -c \"import runpy; print(runpy.run_path('sources/nerdush/__init__.py')['__version__'])\")"
+          version="$(sed -n 's/^__version__ = "\([^" ]*\)"$/\1/p' sources/nerdush/__init__.py)"
           test -n "$version"
           test -f "sources/docs/releases/${version}.md"
           echo "version=$version" >> "$GITHUB_OUTPUT"
