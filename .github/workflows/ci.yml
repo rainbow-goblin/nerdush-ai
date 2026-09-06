@@ -37,3 +37,35 @@ jobs:
       - name: Test
         working-directory: sources
         run: python -m pytest -q
+
+  release:
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, 'release:')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read release version
+        id: version
+        run: |
+          version="$(python -c \"import runpy; print(runpy.run_path('sources/nerdush/__init__.py')['__version__'])\")"
+          test -n "$version"
+          test -f "sources/docs/releases/${version}.md"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "Nerdush AI ${VERSION}" \
+            --notes-file "sources/docs/releases/${VERSION}.md"
