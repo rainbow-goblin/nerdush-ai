@@ -40,8 +40,9 @@ One action requires one same-named dataset in every configured language. Generat
 output is runtime data, not source code:
 
 ~~~text
-/data/nerdush/nlp-routing/actions.v5.yml
-/data/nerdush/nlp-routing/compilation-report.v5.json
+/opt/nerdush/nlp/compiled/actions.v5.yml
+/opt/nerdush/nlp/compiled/compilation-report.v5.json
+/opt/nerdush/nlp/compiled/compilation-manifest.v5.json
 ~~~
 
 ## Define an action and its order
@@ -230,7 +231,7 @@ Inspect the report:
 
 ~~~bash
 docker exec nerdush-ai sh -lc '
-  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v5.json
+  python3 -m json.tool /opt/nerdush/nlp/compiled/compilation-report.v5.json
 '
 ~~~
 
@@ -263,6 +264,13 @@ no download when the manifest and required language directories match. A
 changed fingerprint refreshes the configured models and replaces the manifest
 atomically. Request handling always constructs pipelines with downloads
 disabled.
+
+Compiled catalogs live in `/opt/nerdush/nlp/compiled/`. Their manifest
+fingerprints every dataset and action, the tool catalog, compiler implementation,
+grammar schema, relevant settings, and the prepared Stanza model fingerprint. A
+matching manifest and artifact digests skip compilation. Changed or corrupt inputs
+rebuild under an exclusive lock into temporary files before atomic publication; a
+failed rebuild preserves the last working catalog.
 
 Prepare the cache explicitly, or repair it after damaged files, with:
 

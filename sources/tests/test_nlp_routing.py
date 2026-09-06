@@ -6,6 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1412,21 +1413,20 @@ def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) ->
     async def prepare() -> None:
         events.append("prepare")
 
-    def compile_catalog(*_args, **_kwargs) -> dict:
+    def ensure_catalog(**_kwargs):
         assert events == ["prepare"]
-        events.append("compile")
-        return {}
+        events.append("ensure")
+        return SimpleNamespace(refreshed=True, fingerprint="test")
 
     monkeypatch.setattr(router, "prepare_linguistic_backends", prepare)
     monkeypatch.setattr(
-        "nerdush.routing.nlp_compile.compile_action_catalog",
-        compile_catalog,
+        "nerdush.routing.nlp_router.ensure_compiled_catalog",
+        ensure_catalog,
     )
     monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
     asyncio.run(router.initialize())
 
-    assert events == ["prepare", "compile"]
-
+    assert events == ["prepare", "ensure"]
 
 def test_manual_source_has_absolute_priority_over_external(
     tmp_path: Path, monkeypatch

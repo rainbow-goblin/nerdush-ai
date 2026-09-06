@@ -24,7 +24,7 @@ ssh root@monitoring 'cd /opt/nerdush/bot/code && git status --short'
 ```
 
 Generated NLP files must not make this checkout dirty. They belong to
-`/data/nerdush/nlp-routing/` inside the container. If an older installation still
+`/opt/nerdush/nlp/compiled/` inside the container. If an older installation still
 modifies `sources/routing/nlp/compiled/`, inspect it before changing or deleting
 anything; deploy the runtime-artifact configuration instead of using a destructive
 Git command.
@@ -62,40 +62,38 @@ For a healthy NLP startup, look for the preparation and compilation success even
 
 ```bash
 docker logs --tail 500 nerdush-ai | grep -E \
-  'STANZA_MODEL_CACHE_(HIT|READY)|NLP_LINGUISTIC_BACKENDS_READY|NLP_ACTION_CATALOG_COMPILED|ERROR|FAILED'
+  'STANZA_MODEL_CACHE_(HIT|READY)|NLP_COMPILED_CATALOG_CACHE_(HIT|MISS|READY)|NLP_ACTION_CATALOG_READY|ERROR|FAILED'
 ```
 
 Check the generated catalogue and report from inside the container:
 
 ```bash
 docker exec nerdush-ai sh -lc '
-  ls -lh /data/nerdush/nlp-routing/
-  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v5.json | head -80
+  ls -lh /opt/nerdush/nlp/compiled/
+  python3 -m json.tool /opt/nerdush/nlp/compiled/compilation-report.v5.json | head -80
 '
 ```
 
-`/data/nerdush/nlp-routing/` is a container runtime path. Its persistence across a
-container replacement depends on the compose volume definition; it is always safe to
-recreate because startup compiles it again from the reviewed source datasets.
-
-Stanza models are different: `/opt/nerdush/nlp/stanza/` is a persistent cache
-and should be bind-mounted from the host. The compose service must include an
-equivalent volume mapping:
+`/opt/nerdush/nlp/compiled/` and `/opt/nerdush/nlp/stanza/` are persistent,
+versioned cache layers. The compiled manifest validates source, compiler,
+configuration, model fingerprint and artifact digests before reuse. Bind-mount
+their common parent:
 
 ```yaml
 volumes:
-  - /opt/nerdush/nlp/stanza:/opt/nerdush/nlp/stanza
+  - /opt/nerdush/nlp:/opt/nerdush/nlp
 ```
 
-Create the host directory before deployment:
+Create both host directories before deployment:
 
 ```bash
-mkdir -p /opt/nerdush/nlp/stanza
+mkdir -p /opt/nerdush/nlp/stanza /opt/nerdush/nlp/compiled
 ```
-
 Startup downloads the configured model set only when its versioned manifest is
-absent or no longer matches. Use `scripts/prepare_nlp_models.py --force` for an
-explicit repair of a corrupt cache.
+absent or no longer matches. It compiles the action catalog only when the compiled
+manifest does not match. Use `scripts/prepare_nlp_models.py --force` for model repair
+and `scripts/compile_nlp_routing.py --config config.yml --force` for an explicit
+catalog rebuild.
 
 ## Run the compiler manually
 

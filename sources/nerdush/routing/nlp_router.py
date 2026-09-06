@@ -18,8 +18,12 @@ from nerdush.routing.grammar_frames import (
     GrammarFrameMatcher,
     slot_surrogate,
 )
+from nerdush.routing.compiled_catalog import ensure_compiled_catalog
 from nerdush.routing.linguistic_backend import AnalysisDocument, StanzaBackend
-from nerdush.routing.stanza_models import ensure_stanza_models
+from nerdush.routing.stanza_models import (
+    MANIFEST_FILENAME as STANZA_MODEL_MANIFEST_FILENAME,
+    ensure_stanza_models,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -593,8 +597,6 @@ class NlpRouter:
                 "NLP_LINGUISTIC_BACKENDS_READY rules_version=%s",
                 self.settings.rules_version,
             )
-            from nerdush.routing.nlp_compile import compile_action_catalog
-
             root = Path(__file__).resolve().parents[2]
 
             def configured(value: str) -> Path:
@@ -602,22 +604,42 @@ class NlpRouter:
                 return path if path.is_absolute() else root / path
 
             try:
-                compile_action_catalog(
-                    configured(self.settings.datasets_dir),
-                    configured(self.settings.actions_dir),
-                    configured(self.settings.selected_compiled_rules_file),
-                    tool_catalog_file=configured(self.settings.tool_catalog_file),
+                status = await asyncio.to_thread(
+                    ensure_compiled_catalog,
+                    source_dir=configured(self.settings.datasets_dir),
+                    actions_dir=configured(self.settings.actions_dir),
+                    output_file=configured(
+                        self.settings.selected_compiled_rules_file
+                    ),
+                    tool_catalog_file=configured(
+                        self.settings.tool_catalog_file
+                    ),
                     report_file=configured(
                         self.settings.selected_compilation_report_file
+                    ),
+                    manifest_file=configured(
+                        self.settings.selected_compilation_manifest_file
+                    ),
+                    model_manifest_file=(
+                        configured(self.settings.stanza_model_dir)
+                        / STANZA_MODEL_MANIFEST_FILENAME
                     ),
                     settings=self.settings,
                 )
                 self._rules = None
                 self._actions = None
                 self._grammar_matchers.clear()
+                if status.refreshed:
+                    logger.info(
+                        "NLP_ACTION_CATALOG_COMPILED rules_version=%s",
+                        self.settings.rules_version,
+                    )
                 logger.info(
-                    "NLP_ACTION_CATALOG_COMPILED rules_version=%s",
+                    "NLP_ACTION_CATALOG_READY rules_version=%s cache_hit=%s "
+                    "fingerprint=%s",
                     self.settings.rules_version,
+                    not status.refreshed,
+                    status.fingerprint,
                 )
             except Exception as exc:
                 logger.exception(

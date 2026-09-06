@@ -683,12 +683,15 @@ class NlpRoutingSettings(BaseModel):
 
     enabled: bool = True
     rules_version: str = "v2"
-    compiled_rules_file_v5: str = "/data/nerdush/nlp-routing/actions.v5.yml"
+    compiled_rules_file_v5: str = "/opt/nerdush/nlp/compiled/actions.v5.yml"
     actions_dir: str = "routing/nlp/actions"
     datasets_dir: str = "routing/nlp/datasets"
     tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
     compilation_report_file_v5: str = (
-        "/data/nerdush/nlp-routing/compilation-report.v5.json"
+        "/opt/nerdush/nlp/compiled/compilation-report.v5.json"
+    )
+    compilation_manifest_file_v5: str = (
+        "/opt/nerdush/nlp/compiled/compilation-manifest.v5.json"
     )
     compile_on_startup: bool = False
     fail_on_compile_error: bool = True
@@ -733,6 +736,10 @@ class NlpRoutingSettings(BaseModel):
     def selected_compilation_report_file(self) -> str:
         return self.compilation_report_file_v5
 
+    @property
+    def selected_compilation_manifest_file(self) -> str:
+        return self.compilation_manifest_file_v5
+
     @model_validator(mode="after")
     def nlp_routing_is_valid(self) -> NlpRoutingSettings:
         if not self.rules_version.strip():
@@ -748,6 +755,10 @@ class NlpRoutingSettings(BaseModel):
         if not self.compilation_report_file_v5.strip():
             raise ValueError(
                 "agent.nlp_routing.compilation_report_file_v5 cannot be empty"
+            )
+        if not self.compilation_manifest_file_v5.strip():
+            raise ValueError(
+                "agent.nlp_routing.compilation_manifest_file_v5 cannot be empty"
             )
         if not self.supported_languages:
             raise ValueError("agent.nlp_routing.supported_languages cannot be empty")

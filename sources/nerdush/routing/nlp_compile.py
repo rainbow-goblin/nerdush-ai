@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
+from nerdush.routing.compiled_catalog import ensure_compiled_catalog
 from nerdush.routing.action_dsl import (
     CATALOG_SCHEMA,
     ActionDefinitionError,
@@ -31,7 +32,10 @@ from nerdush.routing.linguistic_backend import (
     LinguisticBackend,
     StanzaBackend,
 )
-from nerdush.routing.stanza_models import ensure_stanza_models
+from nerdush.routing.stanza_models import (
+    MANIFEST_FILENAME as STANZA_MODEL_MANIFEST_FILENAME,
+    ensure_stanza_models,
+)
 
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
 _SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -861,6 +865,11 @@ def main() -> int:
     parser.add_argument("--actions-dir", type=Path)
     parser.add_argument("--tool-catalog", type=Path)
     parser.add_argument("--report-file", type=Path)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Recompile even when the persistent catalog manifest matches.",
+    )
     args = parser.parse_args()
 
     settings = load_nlp_routing_settings(args.config)
@@ -880,6 +889,7 @@ def main() -> int:
     output_file = Path(settings.selected_compiled_rules_file)
     if not output_file.is_absolute():
         output_file = args.config.parent / output_file
+
     def configured_path(value: str) -> Path:
         path = Path(value)
         return path if path.is_absolute() else args.config.parent / path
@@ -891,17 +901,33 @@ def main() -> int:
         settings.selected_compilation_report_file
     )
     if settings.rules_version == "v2":
-        result = compile_action_catalog(
-            source_dir,
-            actions_dir,
-            output_file,
+        manifest_file = configured_path(
+            settings.selected_compilation_manifest_file
+        )
+        status = ensure_compiled_catalog(
+            source_dir=source_dir,
+            actions_dir=actions_dir,
+            output_file=output_file,
             tool_catalog_file=tool_catalog,
             report_file=report_file,
+            manifest_file=manifest_file,
+            model_manifest_file=(
+                Path(settings.stanza_model_dir)
+                / STANZA_MODEL_MANIFEST_FILENAME
+            ),
             settings=settings,
+            compiler=compile_action_catalog,
+            force=args.force,
         )
+        result = yaml.safe_load(output_file.read_text(encoding="utf-8"))
+        cache_state = "rebuilt" if status.refreshed else "hit"
     else:
         result = compile_datasets(source_dir, output_file, settings=settings)
-    print(f"compiled_rules={len(result['rules'])} output={output_file}")
+        cache_state = "not-applicable"
+    print(
+        f"compiled_rules={len(result['rules'])} output={output_file} "
+        f"cache={cache_state}"
+    )
     return 0
 
 

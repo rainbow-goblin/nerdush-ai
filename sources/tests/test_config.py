@@ -240,7 +240,13 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
     assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
     assert settings.agent.nlp_routing.selected_compiled_rules_file == (
-        "/data/nerdush/nlp-routing/actions.v5.yml"
+        "/opt/nerdush/nlp/compiled/actions.v5.yml"
+    )
+    assert settings.agent.nlp_routing.selected_compilation_report_file == (
+        "/opt/nerdush/nlp/compiled/compilation-report.v5.json"
+    )
+    assert settings.agent.nlp_routing.selected_compilation_manifest_file == (
+        "/opt/nerdush/nlp/compiled/compilation-manifest.v5.json"
     )
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
     assert settings.agent.nlp_routing.stanza_model_packages == {
@@ -269,6 +275,9 @@ def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
     assert settings.selected_compiled_rules_file.endswith("actions.v5.yml")
     assert settings.selected_compilation_report_file.endswith(
         "compilation-report.v5.json"
+    )
+    assert settings.selected_compilation_manifest_file.endswith(
+        "compilation-manifest.v5.json"
     )
     assert settings.asset_selector_allowlist == {
         "monitoring.host_state",
