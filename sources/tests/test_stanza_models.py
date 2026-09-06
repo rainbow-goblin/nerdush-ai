@@ -40,7 +40,10 @@ def test_stanza_cache_skips_download_when_exact_manifest_matches(
         "model_dir": str(tmp_path),
         "resources_version": "1.14.0",
         "packages": {"en": "default", "ru": "default"},
-        "processors": "tokenize,mwt,pos,lemma,depparse",
+        "processors": {
+            "en": "tokenize,mwt,pos,lemma,depparse",
+            "ru": "tokenize,pos,lemma,depparse",
+        },
         "allow_download": True,
     }
 
@@ -55,6 +58,8 @@ def test_stanza_cache_skips_download_when_exact_manifest_matches(
     assert manifest["fingerprint"] == first.fingerprint == second.fingerprint
     assert calls[0]["download_json"] is True
     assert calls[1]["download_json"] is False
+    assert calls[0]["processors"] == "tokenize,mwt,pos,lemma,depparse"
+    assert calls[1]["processors"] == "tokenize,pos,lemma,depparse"
 
 
 def test_stanza_cache_refreshes_when_resources_version_changes(
@@ -73,12 +78,43 @@ def test_stanza_cache_refreshes_when_resources_version_changes(
     common = {
         "model_dir": str(tmp_path),
         "packages": {"en": "default"},
-        "processors": "tokenize,mwt,pos,lemma,depparse",
+        "processors": {"en": "tokenize,mwt,pos,lemma,depparse"},
         "allow_download": True,
     }
 
     old = ensure_stanza_models(resources_version="1.13.0", **common)
     new = ensure_stanza_models(resources_version="1.14.0", **common)
+
+    assert old.fingerprint != new.fingerprint
+    assert len(calls) == 2
+
+
+def test_stanza_cache_refreshes_when_processor_profile_changes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "nerdush.routing.stanza_models.importlib.metadata.version",
+        lambda _name: "1.14.0",
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "stanza",
+        SimpleNamespace(download=_fake_download(calls, tmp_path)),
+    )
+    common = {
+        "model_dir": str(tmp_path),
+        "resources_version": "1.14.0",
+        "packages": {"ru": "default"},
+        "allow_download": True,
+    }
+
+    old = ensure_stanza_models(
+        processors={"ru": "tokenize,mwt,pos,lemma,depparse"}, **common
+    )
+    new = ensure_stanza_models(
+        processors={"ru": "tokenize,pos,lemma,depparse"}, **common
+    )
 
     assert old.fingerprint != new.fingerprint
     assert len(calls) == 2
@@ -97,7 +133,7 @@ def test_stanza_cache_fails_closed_when_refresh_is_disabled(
             model_dir=str(tmp_path),
             resources_version="1.14.0",
             packages={"en": "default"},
-            processors="tokenize,mwt,pos,lemma,depparse",
+            processors={"en": "tokenize,mwt,pos,lemma,depparse"},
             allow_download=False,
         )
 

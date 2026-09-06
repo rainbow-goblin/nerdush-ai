@@ -1360,7 +1360,12 @@ agent:
       he: custom_fast
       pt: default
       ru: default
-    stanza_processors: tokenize,mwt,pos,lemma,depparse
+    stanza_processors_by_language:
+      en: tokenize,mwt,pos,lemma,depparse
+      es: tokenize,mwt,pos,lemma,depparse
+      he: tokenize,mwt,pos,lemma,depparse
+      pt: tokenize,mwt,pos,lemma,depparse
+      ru: tokenize,pos,lemma,depparse
 """.strip(),
         encoding="utf-8",
     )
@@ -1369,6 +1374,9 @@ agent:
 
     assert settings.stanza_model_dir == "/srv/nerdush/stanza"
     assert settings.stanza_model_packages["he"] == "custom_fast"
+    assert settings.stanza_processors_by_language["ru"] == (
+        "tokenize,pos,lemma,depparse"
+    )
     assert settings.stanza_use_gpu is False
 
 

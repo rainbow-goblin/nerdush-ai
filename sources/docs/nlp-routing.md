@@ -257,8 +257,8 @@ Older compiled schemas are rejected at startup rather than reinterpreted with
 new parser semantics.
 
 Stanza resources live in `/opt/nerdush/nlp/stanza/`. A manifest fingerprints
-the installed Stanza package version, resources version, processors and
-per-language packages. Startup takes an exclusive filesystem lock and performs
+the installed Stanza package version, resources version, per-language processor
+profiles and packages. Startup takes an exclusive filesystem lock and performs
 no download when the manifest and required language directories match. A
 changed fingerprint refreshes the configured models and replaces the manifest
 atomically. Request handling always constructs pipelines with downloads

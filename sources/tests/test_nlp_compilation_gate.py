@@ -40,7 +40,7 @@ def _load_backend(language: str) -> StanzaBackend:
             language,
             model_dir=settings.stanza_model_dir,
             package=settings.stanza_model_packages[language],
-            processors=settings.stanza_processors,
+            processors=settings.stanza_processors_by_language[language],
             resources_version=settings.stanza_resources_version,
             use_gpu=False,
             lemma_overrides=dict(settings.lemma_overrides.get(language) or {}),

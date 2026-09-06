@@ -49,7 +49,7 @@ def main() -> int:
         "he",
         model_dir=settings.stanza_model_dir,
         package=settings.stanza_model_packages["he"],
-        processors=settings.stanza_processors,
+        processors=settings.stanza_processors_by_language["he"],
         resources_version=settings.stanza_resources_version,
         use_gpu=settings.stanza_use_gpu,
         lemma_overrides=dict(settings.lemma_overrides.get("he") or {}),

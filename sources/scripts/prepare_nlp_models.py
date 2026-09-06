@@ -18,7 +18,10 @@ def _run(config_path: Path, *, force: bool) -> None:
             language: settings.stanza_model_packages[language]
             for language in sorted(settings.supported_languages)
         },
-        processors=settings.stanza_processors,
+        processors={
+            language: settings.stanza_processors_by_language[language]
+            for language in sorted(settings.supported_languages)
+        },
         allow_download=True,
         force=force,
     )

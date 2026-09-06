@@ -33,13 +33,13 @@ def stanza_model_spec(
     *,
     resources_version: str,
     packages: Mapping[str, str],
-    processors: str,
+    processors: Mapping[str, str],
 ) -> dict[str, object]:
     return {
         "schema": MANIFEST_SCHEMA,
         "stanza_version": importlib.metadata.version("stanza"),
         "resources_version": resources_version,
-        "processors": processors,
+        "processors": dict(sorted(processors.items())),
         "packages": dict(sorted(packages.items())),
     }
 
@@ -89,7 +89,7 @@ def ensure_stanza_models(
     model_dir: str,
     resources_version: str,
     packages: Mapping[str, str],
-    processors: str,
+    processors: Mapping[str, str],
     allow_download: bool,
     force: bool = False,
 ) -> StanzaModelCacheStatus:
@@ -143,7 +143,7 @@ def ensure_stanza_models(
                 language,
                 model_dir=str(directory),
                 package=package,
-                processors=processors,
+                processors=processors[language],
                 resources_version=resources_version,
                 download_json=index == 0,
                 verbose=False,

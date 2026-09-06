@@ -17,8 +17,8 @@ from pydantic import (
 
 from nerdush.linguistic_models import (
     STANZA_LANGUAGE_PACKAGES,
+    STANZA_LANGUAGE_PROCESSORS,
     STANZA_MODEL_DIR,
-    STANZA_PROCESSORS,
     STANZA_RESOURCES_VERSION,
 )
 from nerdush.prompts import render_prompt
@@ -51,7 +51,7 @@ class TelegramActivitySettings(BaseModel):
     spinner_frames: tuple[str, ...] = ("/", "-", "\\", "|")
 
     @model_validator(mode="after")
-    def activity_is_valid(self) -> "TelegramActivitySettings":
+    def activity_is_valid(self) -> TelegramActivitySettings:
         if self.spinner_enabled and not self.spinner_frames:
             raise ValueError("telegram.activity.spinner_frames cannot be empty")
         if any(not str(frame) for frame in self.spinner_frames):
@@ -84,7 +84,7 @@ class RedisSettings(BaseModel):
     session_ttl_seconds: int = 2_592_000
 
     @model_validator(mode="after")
-    def search_databases_are_valid(self) -> "RedisSettings":
+    def search_databases_are_valid(self) -> RedisSettings:
         if self.vector_db != 0:
             raise ValueError(
                 "redis.vector_db must be 0 because RedisSearch indexes DB 0"
@@ -150,7 +150,7 @@ class NetworkDiscoveryNetworkSettings(BaseModel):
     dns_servers: list[str] | None = None
 
     @model_validator(mode="after")
-    def network_is_valid(self) -> "NetworkDiscoveryNetworkSettings":
+    def network_is_valid(self) -> NetworkDiscoveryNetworkSettings:
         import ipaddress
 
         try:
@@ -215,7 +215,7 @@ class NetworkDiscoverySettings(BaseModel):
     networks: list[NetworkDiscoveryNetworkSettings] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def discovery_is_valid(self) -> "NetworkDiscoverySettings":
+    def discovery_is_valid(self) -> NetworkDiscoverySettings:
         ids = [item.id for item in self.networks]
         if len(ids) != len(set(ids)):
             raise ValueError("network_discovery.networks ids must be unique")
@@ -344,7 +344,7 @@ class TopologySettings(BaseModel):
     max_query_depth: int = Field(default=3, ge=1, le=10)
 
     @model_validator(mode="after")
-    def topology_is_valid(self) -> "TopologySettings":
+    def topology_is_valid(self) -> TopologySettings:
         if not self.redis_prefix.strip():
             raise ValueError("topology.redis_prefix cannot be empty")
         if self.runtime_inventory_path != "/opt/nerdush/ansible-hosts":
@@ -477,7 +477,7 @@ class ModelDefinition(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def definition_is_valid(self) -> "ModelDefinition":
+    def definition_is_valid(self) -> ModelDefinition:
         if not self.connections:
             raise ValueError("A model requires at least one connection")
         if self.capability == "chat" and self.mode is None:
@@ -551,7 +551,7 @@ class DelegationSettings(BaseModel):
     levels: dict[str, DelegationLevelSettings] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def delegation_is_valid(self) -> "DelegationSettings":
+    def delegation_is_valid(self) -> DelegationSettings:
         for level in self.levels:
             if not level.startswith("E") or not level[1:].isdigit():
                 raise ValueError(
@@ -576,7 +576,7 @@ class EmbeddingRouteSettings(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def route_is_valid(self) -> "EmbeddingRouteSettings":
+    def route_is_valid(self) -> EmbeddingRouteSettings:
         if self.primary in self.query_fallbacks:
             raise ValueError("Embedding primary cannot also be a query fallback")
         if len(set(self.query_fallbacks)) != len(self.query_fallbacks):
@@ -648,7 +648,7 @@ class ToolPrefetchSettings(BaseModel):
         return self.similarity_threshold
 
     @model_validator(mode="after")
-    def prefetch_is_valid(self) -> "ToolPrefetchSettings":
+    def prefetch_is_valid(self) -> ToolPrefetchSettings:
         if len(set(self.safe_tools)) != len(self.safe_tools):
             raise ValueError("agent.tool_prefetch.safe_tools must be unique")
         if self.max_candidate_result_chars > self.max_actual_result_chars:
@@ -672,7 +672,7 @@ class ShadowRoutingSettings(BaseModel):
     query_context_chars: int = Field(default=1200, ge=0, le=8000)
 
     @model_validator(mode="after")
-    def shadow_routing_is_valid(self) -> "ShadowRoutingSettings":
+    def shadow_routing_is_valid(self) -> ShadowRoutingSettings:
         if not self.path_map_version.strip():
             raise ValueError("agent.shadow_routing.path_map_version cannot be empty")
         return self
@@ -701,7 +701,9 @@ class NlpRoutingSettings(BaseModel):
     stanza_model_packages: dict[str, str] = Field(
         default_factory=lambda: dict(STANZA_LANGUAGE_PACKAGES)
     )
-    stanza_processors: str = STANZA_PROCESSORS
+    stanza_processors_by_language: dict[str, str] = Field(
+        default_factory=lambda: dict(STANZA_LANGUAGE_PROCESSORS)
+    )
     stanza_use_gpu: bool = False
     stanza_auto_download: bool = True
     require_linguistic_backend: bool = True
@@ -732,7 +734,7 @@ class NlpRoutingSettings(BaseModel):
         return self.compilation_report_file_v5
 
     @model_validator(mode="after")
-    def nlp_routing_is_valid(self) -> "NlpRoutingSettings":
+    def nlp_routing_is_valid(self) -> NlpRoutingSettings:
         if not self.rules_version.strip():
             raise ValueError("agent.nlp_routing.rules_version cannot be empty")
         if not self.compiled_rules_file_v5.strip():
@@ -769,6 +771,16 @@ class NlpRoutingSettings(BaseModel):
                 "agent.nlp_routing.stanza_model_packages is required for: "
                 + ", ".join(missing_models)
             )
+        missing_processor_profiles = sorted(
+            language
+            for language in self.supported_languages
+            if not self.stanza_processors_by_language.get(language, "").strip()
+        )
+        if missing_processor_profiles:
+            raise ValueError(
+                "agent.nlp_routing.stanza_processors_by_language is required for: "
+                + ", ".join(missing_processor_profiles)
+            )
         for language, overrides in self.lemma_overrides.items():
             if language not in self.supported_languages:
                 raise ValueError(
@@ -792,15 +804,18 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError(
                 "agent.nlp_routing.stanza_resources_version must be X.Y.Z"
             )
-        required_processors = {"tokenize", "mwt", "pos", "lemma", "depparse"}
-        processors = {
-            item.strip() for item in self.stanza_processors.split(",") if item.strip()
-        }
-        if not required_processors.issubset(processors):
-            raise ValueError(
-                "agent.nlp_routing.stanza_processors requires "
-                "tokenize,mwt,pos,lemma,depparse"
-            )
+        required_processors = {"tokenize", "pos", "lemma", "depparse"}
+        for language in sorted(self.supported_languages):
+            processors = {
+                item.strip()
+                for item in self.stanza_processors_by_language[language].split(",")
+                if item.strip()
+            }
+            if not required_processors.issubset(processors):
+                raise ValueError(
+                    "agent.nlp_routing.stanza_processors_by_language requires "
+                    f"tokenize,pos,lemma,depparse for {language}"
+                )
         if not self.source_priorities or any(
             not str(source).strip() or int(priority) < 0
             for source, priority in self.source_priorities.items()
@@ -863,7 +878,7 @@ class RetrievalScoreWeights(BaseModel):
     recency: float = Field(default=0.10, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
-    def weights_are_normalized(self) -> "RetrievalScoreWeights":
+    def weights_are_normalized(self) -> RetrievalScoreWeights:
         total = self.vector + self.text + self.recency
         if not 0.5 <= total <= 1.5:
             raise ValueError(
@@ -908,7 +923,7 @@ class SegmentSummarySettings(BaseModel):
     )
 
     @model_validator(mode="after")
-    def retry_budget_is_valid(self) -> "SegmentSummarySettings":
+    def retry_budget_is_valid(self) -> SegmentSummarySettings:
         if self.summary_retry_max_tokens < self.summary_max_tokens:
             raise ValueError(
                 "agent.conversation_segments.segment_summary.summary_retry_max_tokens "
@@ -970,7 +985,7 @@ class SessionPassportSettings(BaseModel):
     )
 
     @model_validator(mode="after")
-    def retry_budget_is_valid(self) -> "SessionPassportSettings":
+    def retry_budget_is_valid(self) -> SessionPassportSettings:
         if self.summary_retry_max_tokens < self.summary_max_tokens:
             raise ValueError(
                 "agent.conversation_segments.session_passport.summary_retry_max_tokens "
@@ -1028,7 +1043,7 @@ class ConversationSegmentSettings(BaseModel):
     )
 
     @model_validator(mode="after")
-    def segment_memory_is_valid(self) -> "ConversationSegmentSettings":
+    def segment_memory_is_valid(self) -> ConversationSegmentSettings:
         reserved = (
             self.max_output_tokens
             + self.tool_result_reserve_tokens
@@ -1089,7 +1104,7 @@ class DeadlineSettings(BaseModel):
         )
 
     @model_validator(mode="after")
-    def node_timeouts_are_valid(self) -> "DeadlineSettings":
+    def node_timeouts_are_valid(self) -> DeadlineSettings:
         invalid = sorted(
             name
             for name, seconds in self.node_timeout_seconds.items()
@@ -1145,7 +1160,7 @@ class RetrySettings(BaseModel):
     )
 
     @model_validator(mode="after")
-    def retry_backoff_is_valid(self) -> "RetrySettings":
+    def retry_backoff_is_valid(self) -> RetrySettings:
         if self.max_delay_seconds < self.initial_delay_seconds:
             raise ValueError(
                 "agent.resilience.retries.max_delay_seconds must be greater "
@@ -1233,7 +1248,7 @@ class Settings(BaseModel):
     bot_token: SecretStr
 
     @model_validator(mode="after")
-    def llm_references_are_valid(self) -> "Settings":
+    def llm_references_are_valid(self) -> Settings:
         connection_names = set(self.llm.connections)
         model_names = set(self.llm.models)
 

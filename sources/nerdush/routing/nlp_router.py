@@ -321,7 +321,9 @@ class NlpRouter:
                     language,
                     model_dir=self.settings.stanza_model_dir,
                     package=package,
-                    processors=self.settings.stanza_processors,
+                    processors=(
+                        self.settings.stanza_processors_by_language[language]
+                    ),
                     resources_version=self.settings.stanza_resources_version,
                     use_gpu=self.settings.stanza_use_gpu,
                     lemma_overrides=dict(
@@ -606,7 +608,10 @@ class NlpRouter:
             model_dir=self.settings.stanza_model_dir,
             resources_version=self.settings.stanza_resources_version,
             packages=packages,
-            processors=self.settings.stanza_processors,
+            processors={
+                language: self.settings.stanza_processors_by_language[language]
+                for language in sorted(self.settings.supported_languages)
+            },
             allow_download=self.settings.stanza_auto_download,
         )
 

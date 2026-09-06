@@ -80,7 +80,7 @@ def _backend_for(
             language,
             model_dir=settings.stanza_model_dir,
             package=package,
-            processors=settings.stanza_processors,
+            processors=settings.stanza_processors_by_language[language],
             resources_version=settings.stanza_resources_version,
             use_gpu=settings.stanza_use_gpu,
             lemma_overrides=overrides,
@@ -97,7 +97,7 @@ def _backend_metadata(
     return {
         "backend": "stanza",
         "model": settings.stanza_model_packages[language],
-        "processors": settings.stanza_processors,
+        "processors": settings.stanza_processors_by_language[language],
         "stanza_version": importlib.metadata.version("stanza"),
         "resources_version": settings.stanza_resources_version,
     }
@@ -458,7 +458,9 @@ def compile_action_catalog(
                 "lemma_overrides": settings.lemma_overrides,
                 "stanza_model_packages": settings.stanza_model_packages,
                 "stanza_resources_version": settings.stanza_resources_version,
-                "stanza_processors": settings.stanza_processors,
+                "stanza_processors_by_language": (
+                    settings.stanza_processors_by_language
+                ),
                 "source_priorities": settings.source_priorities,
                 "supported_languages": sorted(settings.supported_languages),
                 "emit_compilation_analysis": settings.emit_compilation_analysis,
@@ -851,7 +853,10 @@ def main() -> int:
             language: settings.stanza_model_packages[language]
             for language in sorted(settings.supported_languages)
         },
-        processors=settings.stanza_processors,
+        processors={
+            language: settings.stanza_processors_by_language[language]
+            for language in sorted(settings.supported_languages)
+        },
         allow_download=settings.stanza_auto_download,
     )
     output_file = Path(settings.selected_compiled_rules_file)

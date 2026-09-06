@@ -517,7 +517,12 @@ agent:
       he: default
       es: default
       pt: default
-    stanza_processors: tokenize,mwt,pos,lemma,depparse
+    stanza_processors_by_language:
+      en: tokenize,mwt,pos,lemma,depparse
+      es: tokenize,mwt,pos,lemma,depparse
+      he: tokenize,mwt,pos,lemma,depparse
+      pt: tokenize,mwt,pos,lemma,depparse
+      ru: tokenize,pos,lemma,depparse
     stanza_use_gpu: false
     stanza_auto_download: true
     require_linguistic_backend: true
