@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import yaml
-
 from nerdush.config import load_settings
 from nerdush.prompts import render_prompt
 
@@ -63,6 +62,11 @@ def test_combined_prompt_requires_compact_default_response_formats(monkeypatch) 
     assert "Russian\nUser: Что случилось" in prompt
     assert "Spanish\nUser: ¿Qué pasa" in prompt
     assert "Portuguese\nUser: O que aconteceu" in prompt
+    assert "## Single-host status-card parity contract" in prompt
+    assert "sections=summary" in prompt
+    assert "time_range_minutes=60" in prompt
+    assert '"Show me what you know about host01"' in prompt
+    assert "**Services:** **OK 41**" in prompt
 
 
 def test_fireworks_chat_candidates_use_low_reasoning(monkeypatch) -> None:

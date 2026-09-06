@@ -787,21 +787,32 @@ def _resource_load_line(
             or lowered.startswith("ram")
         ) and "swap" not in lowered:
             memory = value
-        elif lowered.startswith("filesystem ") or lowered.startswith("nfs "):
+        elif lowered.startswith(("filesystem ", "nfs ")):
             mount = description.split(" ", 1)[1].strip()
             filesystems.append((value, mount))
 
     parts: list[str] = []
     if cpu is not None:
-        parts.append(f"CPU {_format_percent(cpu, language)}")
+        parts.append(f"CPU **{_format_percent(cpu, language)}**")
     if memory is not None:
-        parts.append(f"RAM {_format_percent(memory, language)}")
+        parts.append(f"RAM **{_format_percent(memory, language)}**")
     if filesystems:
         fill, mount = max(filesystems, key=lambda item: item[0])
         parts.append(
-            f"{labels['filesystem']} {mount} {_format_percent(fill, language)}"
+            f"{labels['filesystem']} {mount} **{_format_percent(fill, language)}**"
         )
-    return f"{labels['load']}: " + " | ".join(parts) if parts else ""
+    return f"**{labels['load']}:** " + " | ".join(parts) if parts else ""
+
+
+def _service_tally_line(tally: dict[int, int]) -> str:
+    """Emphasize the healthy total and any non-zero problem totals."""
+
+    rendered = []
+    for state, code in (("OK", 0), ("WARN", 1), ("CRIT", 2), ("UNKNOWN", 3)):
+        count = tally.get(code, 0)
+        value = f"{state} {count}"
+        rendered.append(f"**{value}**" if state == "OK" or count else value)
+    return "**Services:** " + " | ".join(rendered)
 
 
 def _host_summary_node(topology_result: object, host: str) -> dict[str, Any]:
@@ -888,7 +899,7 @@ def _addresses_line(resolved: object, address: str, labels: dict[str, str]) -> s
         segments.append(
             "`" + "`, `".join(shown) + "`" + (f" (+{extra} {labels['more']})" if extra else "")
         )
-    return f"{labels['addresses']}: " + " · ".join(segments)
+    return f"**{labels['addresses']}:** " + " · ".join(segments)
 
 
 def _section_result(sections: dict[str, Any], name: str) -> tuple[object | None, bool]:
@@ -940,10 +951,7 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
             except (TypeError, ValueError):
                 continue
         if services:
-            status_lines.append(
-                f"Services: OK {tally.get(0, 0)} | WARN {tally.get(1, 0)} | "
-                f"CRIT {tally.get(2, 0)} | UNKNOWN {tally.get(3, 0)}"
-            )
+            status_lines.append(_service_tally_line(tally))
             resource_line = _resource_load_line(services, language, labels)
             if resource_line:
                 status_lines.append(resource_line)
@@ -990,7 +998,7 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
     if topology_available and isinstance(topology_result, dict):
         node_count = len(topology_result.get("nodes", [])) if isinstance(topology_result.get("nodes"), list) else 0
         if node_count:
-            blocks.append(f"{labels['topology']}: {node_count}")
+            blocks.append(f"**{labels['topology']}:** {node_count}")
 
     return "\n\n".join(blocks)
 
