@@ -1,13 +1,14 @@
-"""Canonical model registry for deterministic linguistic routing."""
+"""Canonical Stanza model registry for deterministic linguistic routing."""
 
 from __future__ import annotations
 
-SPACY_LANGUAGE_MODELS: dict[str, str] = {
-    "en": "en_core_web_sm",
-    "es": "es_core_news_sm",
-    "pt": "pt_core_news_sm",
-    "ru": "ru_core_news_sm",
+STANZA_MODEL_DIR = "/opt/nerdush/nlp/stanza"
+STANZA_RESOURCES_VERSION = "1.14.0"
+STANZA_PROCESSORS = "tokenize,mwt,pos,lemma,depparse"
+STANZA_LANGUAGE_PACKAGES: dict[str, str] = {
+    "en": "default",
+    "es": "default",
+    "he": "default",
+    "pt": "default",
+    "ru": "default",
 }
-
-HEBREW_ANALYSIS_BACKEND = "stanza"
-HEBREW_MORPHOLOGY_MODEL = "default"

@@ -252,13 +252,19 @@ def test_action_definition_rejects_unknown_constant_tool_enum(tmp_path: Path) ->
         )
 
 
-def test_router_extracts_slot_from_spacy_match_alignment(tmp_path: Path) -> None:
+def test_router_extracts_slot_from_stanza_ud_frame(
+    tmp_path: Path, monkeypatch
+) -> None:
     compiled = tmp_path / "actions.yml"
     compiled.write_text(
         yaml.safe_dump(
             {
                 "schema": "nerdush-action-catalog/v2",
                 "rules_version": "v2",
+                "compiler": {
+                    "matcher_mode": "grammar_v5",
+                    "grammar_frame_schema": "nerdush-ud-grammar-frame/v5",
+                },
                 "actions": [_monitoring_action() | {"action_id": "host_status"}],
                 "rules": [
                     {
@@ -277,6 +283,41 @@ def test_router_extracts_slot_from_spacy_match_alignment(tmp_path: Path) -> None
                         "slot_bindings": {
                             "host": {"pattern_index": 3, "type": "asset_ref"}
                         },
+                        "grammar_frame": {
+                            "schema": "nerdush-ud-grammar-frame/v5",
+                            "standard": "universal-dependencies-v2",
+                            "language": "en",
+                            "lexical_anchor_count": 1,
+                            "semantic_anchor_count": 1,
+                            "expected_polarity": "positive",
+                            "reject_unmatched_predicates": True,
+                            "reject_unmatched_content": True,
+                            "match_scope": "full_clause",
+                            "nodes": [
+                                {
+                                    "id": "n0",
+                                    "kind": "token",
+                                    "lemma": "show",
+                                    "lower": "show",
+                                    "upos": "VERB",
+                                    "semantic": True,
+                                    "head": None,
+                                    "deprel": "root",
+                                    "required": True,
+                                },
+                                {
+                                    "id": "n1",
+                                    "kind": "slot",
+                                    "slot": "host",
+                                    "slot_type": "asset_ref",
+                                    "attachment_policy": "component",
+                                    "head": "n0",
+                                    "deprel": "obj",
+                                    "required": True,
+                                    "max_tokens": 1,
+                                },
+                            ],
+                        },
                     }
                 ],
             },
@@ -288,7 +329,28 @@ def test_router_extracts_slot_from_spacy_match_alignment(tmp_path: Path) -> None
         NlpRoutingSettings(supported_languages={"en"}, rules_version="v2"),
         compiled_rules_file=compiled,
         slot_validators={"asset_ref": AsyncMock(return_value=True)},
+        asset_reference_resolver=AsyncMock(
+            return_value={
+                "status": "matched",
+                "references": [
+                    {"status": "unique", "start": 15, "end": 20, "text": "node3"}
+                ],
+            }
+        ),
     )
+    document = AnalysisDocument(
+        language="en",
+        text="Show srv001",
+        normalized_text="Show srv001",
+        backend="stanza",
+        model="test",
+        processors="test",
+        tokens=(
+            AnalyzedToken("Show", "show", "VERB", head=0, deprel="root"),
+            AnalyzedToken("srv001", "srv001", "PROPN", head=1, deprel="obj"),
+        ),
+    )
+    monkeypatch.setattr(router, "_document_for", AsyncMock(return_value=document))
 
     decision = asyncio.run(
         router.route("Show status of node3", language="en", language_confidence=1.0)

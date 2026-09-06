@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,11 +24,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r sources/requirements.txt pytest ruff
-      - name: Prepare Hebrew linguistic model
+      - name: Prepare Stanza cache directory
         run: |
-          sudo mkdir -p /usr/local/share/stanza_resources
-          sudo chown -R "$USER":"$USER" /usr/local/share/stanza_resources
-          python -c "import stanza; stanza.download('he', model_dir='/usr/local/share/stanza_resources', package='default', processors='tokenize,mwt,pos,lemma,depparse', verbose=False)"
+          sudo mkdir -p /opt/nerdush/nlp/stanza
+          sudo chown -R "$USER":"$USER" /opt/nerdush/nlp/stanza
+      - name: Cache Stanza linguistic models
+        uses: actions/cache@v4
+        with:
+          path: /opt/nerdush/nlp/stanza
+          key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
+      - name: Prepare Stanza linguistic models
+        run: |
+          PYTHONPATH=sources python sources/scripts/prepare_nlp_models.py \
+            --config sources/config.yml
       - name: Compile
         run: python -m compileall -q sources/nerdush
       # Core runtime-error rules apply to every maintained Python source file.

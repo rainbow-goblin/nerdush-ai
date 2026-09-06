@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 import yaml
 from nerdush.config import NlpRoutingSettings
+from nerdush.routing.grammar_frames import GrammarFrameMatcher
 from nerdush.routing.linguistic_backend import (
     AnalysisDocument,
     AnalyzedToken,
-    SpacyBackend,
+    StanzaBackend,
     apply_lemma_overrides,
 )
 from nerdush.routing.nlp_compile import (
@@ -31,12 +32,21 @@ def _token(text: str, lemma: str, upos: str = "NOUN") -> AnalyzedToken:
     return AnalyzedToken(text=text, lemma=lemma, upos=upos)
 
 
-def _load_model(model_name: str):
-    spacy = pytest.importorskip("spacy")
+def _load_backend(language: str) -> StanzaBackend:
+    pytest.importorskip("stanza")
+    settings = NlpRoutingSettings()
     try:
-        return spacy.load(model_name)
-    except OSError:
-        pytest.skip(f"model not installed: {model_name}")
+        return StanzaBackend(
+            language,
+            model_dir=settings.stanza_model_dir,
+            package=settings.stanza_model_packages[language],
+            processors=settings.stanza_processors,
+            resources_version=settings.stanza_resources_version,
+            use_gpu=False,
+            lemma_overrides=dict(settings.lemma_overrides.get(language) or {}),
+        )
+    except RuntimeError:
+        pytest.skip(f"Stanza model not installed: {language}")
 
 
 def _rebuild_phrase(analysis: list[dict]) -> str:
@@ -54,7 +64,7 @@ def _rebuild_phrase(analysis: list[dict]) -> str:
 def _compiled_catalog() -> dict:
     settings = NlpRoutingSettings()
     candidates = [
-        Path(settings.compiled_rules_file),
+        Path(settings.selected_compiled_rules_file),
         REPOSITORY_ROOT / "routing" / "nlp" / "compiled" / "actions.v2.yml",
     ]
     for path in candidates:
@@ -130,83 +140,28 @@ def test_lemma_overrides_are_part_of_the_source_hash() -> None:
     )
 
 
-@pytest.mark.parametrize("language,model", [("en", "en_core_web_sm"), ("ru", "ru_core_news_sm")])
-def test_every_compiled_rule_matches_its_own_phrase(language: str, model: str) -> None:
+@pytest.mark.parametrize("language", ["en", "es", "he", "pt", "ru"])
+def test_every_compiled_rule_matches_its_own_phrase(language: str) -> None:
     """A rule that cannot match the phrase it was compiled from is dead weight."""
 
-    from spacy.matcher import Matcher
-
     catalog = _compiled_catalog()
-    nlp = _load_model(model)
+    backend = _load_backend(language)
     rules = [rule for rule in catalog["rules"] if rule["language"] == language]
     if not rules:
         pytest.skip(f"no compiled rules for language: {language}")
 
     dead: list[tuple[str, str]] = []
     for rule in rules:
-        phrase = _rebuild_phrase(rule["analysis"])
-        matcher = Matcher(nlp.vocab, validate=True)
-        matcher.add(rule["rule_id"], [rule["pattern"]])
-        if not matcher(nlp(phrase)):
+        phrase = str(rule.get("source_text") or "")
+        analysis = backend.analyze(phrase)
+        matcher = GrammarFrameMatcher(
+            {rule["rule_id"]: rule["grammar_frame"]},
+            expected_schema="nerdush-ud-grammar-frame/v5",
+        )
+        if not matcher(analysis.tokens):
             dead.append((rule["rule_id"], phrase))
 
     assert not dead, f"{language}: rules that cannot match their own phrase: {dead[:10]}"
-
-
-def test_hebrew_rules_match_under_runtime_processors() -> None:
-    """Hebrew compile and runtime paths must both retain UD dependencies."""
-
-    pytest.importorskip("stanza")
-    from nerdush.routing.linguistic_backend import StanzaHebrewBackend
-    from spacy.matcher import Matcher
-    from spacy.tokens import Doc
-
-    catalog = _compiled_catalog()
-    rules = [rule for rule in catalog["rules"] if rule["language"] == "he"]
-    if not rules:
-        pytest.skip("no compiled Hebrew rules")
-
-    settings = NlpRoutingSettings()
-    try:
-        backend = StanzaHebrewBackend(
-            model_dir=settings.hebrew_model_dir,
-            package=settings.hebrew_model_package,
-            processors=settings.hebrew_runtime_processors,
-            use_gpu=settings.hebrew_use_gpu,
-            lemma_overrides=dict(settings.lemma_overrides.get("he") or {}),
-        )
-    except RuntimeError:
-        pytest.skip("Hebrew Stanza models are unavailable")
-
-    import spacy
-
-    nlp = spacy.blank("he")
-    dead: list[tuple[str, str]] = []
-    for rule in rules:
-        phrase = _rebuild_phrase(rule["analysis"])
-        analysis = backend.analyze(phrase)
-        doc = Doc(
-            nlp.vocab,
-            words=[token.text for token in analysis.tokens],
-            spaces=[token.space_after for token in analysis.tokens],
-            lemmas=[token.lemma for token in analysis.tokens],
-            pos=[token.upos for token in analysis.tokens],
-            morphs=[token.feats for token in analysis.tokens],
-            heads=[
-                index if token.head == 0 else token.head - 1
-                for index, token in enumerate(analysis.tokens)
-            ],
-            deps=[
-                token.deprel or ("root" if token.head == 0 else "dep")
-                for token in analysis.tokens
-            ],
-        )
-        matcher = Matcher(nlp.vocab, validate=True)
-        matcher.add(rule["rule_id"], [rule["pattern"]])
-        if not matcher(doc):
-            dead.append((rule["rule_id"], phrase))
-
-    assert not dead, f"Hebrew rules dead under runtime processors: {dead[:10]}"
 
 
 def test_slot_template_requires_a_real_lexical_anchor() -> None:
@@ -217,8 +172,8 @@ def test_slot_template_requires_a_real_lexical_anchor() -> None:
     conversation into an infrastructure search instead of the model. This
     class of phrase must fail to compile rather than ship silently.
     """
-    nlp = _load_model("ru_core_news_sm")
-    backend = SpacyBackend("ru", "ru_core_news_sm")
+    backend = _load_backend("ru")
+    settings = NlpRoutingSettings(supported_languages={"ru"})
     slots = {"selector": {"type": "asset_selector", "required": True, "max_tokens": 8}}
 
     with pytest.raises(ValueError, match="lexical anchor"):
@@ -227,16 +182,15 @@ def test_slot_template_requires_a_real_lexical_anchor() -> None:
             "ru",
             slot_definitions=slots,
             backends={"ru": backend},
-            settings=None,
+            settings=settings,
         )
-    del nlp  # only needed to skip cleanly when the model is unavailable
 
 
 def test_slot_template_with_two_anchor_words_compiles() -> None:
     """The same slot with a real two-word anchor is not a catch-all."""
 
-    _load_model("ru_core_news_sm")
-    backend = SpacyBackend("ru", "ru_core_news_sm")
+    backend = _load_backend("ru")
+    settings = NlpRoutingSettings(supported_languages={"ru"})
     slots = {"selector": {"type": "asset_selector", "required": True, "max_tokens": 8}}
 
     pattern, _, _ = _template_pattern_for(
@@ -244,7 +198,7 @@ def test_slot_template_with_two_anchor_words_compiles() -> None:
         "ru",
         slot_definitions=slots,
         backends={"ru": backend},
-        settings=None,
+        settings=settings,
     )
     assert len(pattern) >= 3
 
@@ -255,11 +209,11 @@ def test_slot_free_phrase_is_not_subject_to_the_anchor_guard() -> None:
     'Status' only matches the literal word "status"; unlike a slot's
     OP:{1,N} wildcard, it cannot swallow arbitrary surrounding text.
     """
-    _load_model("en_core_web_sm")
-    backend = SpacyBackend("en", "en_core_web_sm")
+    backend = _load_backend("en")
+    settings = NlpRoutingSettings(supported_languages={"en"})
 
     pattern, _, _ = _template_pattern_for(
-        "Status", "en", slot_definitions={}, backends={"en": backend}, settings=None
+        "Status", "en", slot_definitions={}, backends={"en": backend}, settings=settings
     )
     assert pattern
 
@@ -267,8 +221,8 @@ def test_slot_free_phrase_is_not_subject_to_the_anchor_guard() -> None:
 def test_allow_short_anchor_opts_out_of_the_guard() -> None:
     """An explicit, reviewed override still compiles a short-anchor phrase."""
 
-    _load_model("ru_core_news_sm")
-    backend = SpacyBackend("ru", "ru_core_news_sm")
+    backend = _load_backend("ru")
+    settings = NlpRoutingSettings(supported_languages={"ru"})
     slots = {"selector": {"type": "asset_selector", "required": True, "max_tokens": 8}}
 
     pattern, _, _ = _template_pattern_for(
@@ -276,7 +230,7 @@ def test_allow_short_anchor_opts_out_of_the_guard() -> None:
         "ru",
         slot_definitions=slots,
         backends={"ru": backend},
-        settings=None,
+        settings=settings,
         allow_short_anchor=True,
     )
     assert pattern
@@ -307,9 +261,9 @@ class _StaticBackend:
         )
 
 
-def test_v4_short_slotless_phrase_requires_explicit_full_utterance_scope() -> None:
+def test_v5_short_slotless_phrase_requires_explicit_full_utterance_scope() -> None:
     settings = NlpRoutingSettings(
-        supported_languages={"en"}, matcher_mode="grammar_v4"
+        supported_languages={"en"}, matcher_mode="grammar_v5"
     )
     backend = _StaticBackend()
 
@@ -362,11 +316,7 @@ def test_catalog_has_no_implicit_short_rules_or_exact_duplicates() -> None:
                 continue
             if not isinstance(phrase, dict) or not phrase.get(
                 "allow_short_anchor"
-            ):
-                implicit_short.append(
-                    (str(path.relative_to(datasets)), str(text))
-                )
-            elif phrase.get("match_scope") != "full_utterance":
+            ) or phrase.get("match_scope") != "full_utterance":
                 implicit_short.append(
                     (str(path.relative_to(datasets)), str(text))
                 )
@@ -375,17 +325,18 @@ def test_catalog_has_no_implicit_short_rules_or_exact_duplicates() -> None:
     assert implicit_short == []
 
 
-def test_v4_full_catalog_compiles_with_strict_schema_and_provenance(
+def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
     tmp_path: Path,
 ) -> None:
+    pytest.importorskip("stanza")
     from nerdush.routing.grammar_frames import (
-        GRAMMAR_FRAME_SCHEMA_V4,
+        GRAMMAR_FRAME_SCHEMA_V5,
         grammar_frame_violations,
     )
 
-    settings = NlpRoutingSettings(matcher_mode="grammar_v4")
-    output = tmp_path / "actions.v4.yml"
-    report = tmp_path / "compilation-report.v4.json"
+    settings = NlpRoutingSettings(matcher_mode="grammar_v5")
+    output = tmp_path / "actions.v5.yml"
+    report = tmp_path / "compilation-report.v5.json"
 
     compiled = compile_action_catalog(
         REPOSITORY_ROOT / "routing/nlp/datasets",
@@ -396,14 +347,14 @@ def test_v4_full_catalog_compiles_with_strict_schema_and_provenance(
         settings=settings,
     )
 
-    assert compiled["compiler"]["matcher_mode"] == "grammar_v4"
+    assert compiled["compiler"]["matcher_mode"] == "grammar_v5"
     assert compiled["compiler"]["grammar_frame_schema"] == (
-        GRAMMAR_FRAME_SCHEMA_V4
+        GRAMMAR_FRAME_SCHEMA_V5
     )
     assert compiled["compiler"]["analysis_emitted"] is False
-    assert compiled["compiler"]["normative_syntax"] == "per-language"
+    assert compiled["compiler"]["normative_syntax"] == "universal-dependencies-v2"
     assert compiled["compiler"]["syntax_standards"] == {
-        "en": "spacy-en-core-web",
+        "en": "universal-dependencies-v2",
         "es": "universal-dependencies-v2",
         "he": "universal-dependencies-v2",
         "pt": "universal-dependencies-v2",

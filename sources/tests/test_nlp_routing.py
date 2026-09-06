@@ -12,7 +12,11 @@ import pytest
 import yaml
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
-from nerdush.routing.linguistic_backend import normalize_hebrew
+from nerdush.routing.linguistic_backend import (
+    AnalysisDocument,
+    AnalyzedToken,
+    normalize_hebrew,
+)
 from nerdush.routing.nlp_compile import (
     _dataset_phrase_entries,
     compile_action_catalog,
@@ -23,7 +27,17 @@ from nerdush.routing.nlp_router import CompiledRule, _RouteCandidate
 
 def _write_rules(path: Path, rules: list[dict]) -> None:
     path.write_text(
-        yaml.safe_dump({"rules_version": "v1", "rules": rules}, allow_unicode=True),
+        yaml.safe_dump(
+            {
+                "rules_version": "v1",
+                "compiler": {
+                    "matcher_mode": "grammar_v5",
+                    "grammar_frame_schema": "nerdush-ud-grammar-frame/v5",
+                },
+                "rules": rules,
+            },
+            allow_unicode=True,
+        ),
         encoding="utf-8",
     )
 
@@ -32,19 +46,22 @@ def _grammar_frame(
     *nodes: dict,
     semantic_anchor_count: int,
     lexical_anchor_count: int | None = None,
+    language: str = "ru",
 ) -> dict:
     return {
-        "schema": "nerdush-ud-grammar-frame/v3",
+        "schema": "nerdush-ud-grammar-frame/v5",
         "standard": "universal-dependencies-v2",
-        "language": "ru",
+        "language": language,
         "lexical_anchor_count": (
             semantic_anchor_count
             if lexical_anchor_count is None
             else lexical_anchor_count
         ),
         "semantic_anchor_count": semantic_anchor_count,
-        "allows_negation": False,
+        "expected_polarity": "positive",
         "reject_unmatched_predicates": True,
+        "reject_unmatched_content": True,
+        "match_scope": "full_clause",
         "nodes": list(nodes),
     }
 
@@ -102,7 +119,7 @@ class _DependencyToken:
     lemma_: str
     pos_: str
     dep_: str
-    head: "_DependencyToken | None" = None
+    head: _DependencyToken | None = None
     morph: str = ""
 
 
@@ -114,6 +131,37 @@ def _dependency_document(rows: list[tuple[str, str, str, str, int]]) -> list[_De
     for token, row in zip(tokens, rows):
         token.head = tokens[row[4]]
     return tokens
+
+
+class _FakeStanzaBackend:
+    backend_name = "stanza"
+
+    def __init__(self, language: str, **_kwargs) -> None:
+        self.language = language
+        self.model_name = "test"
+        self.processors = "tokenize,mwt,pos,lemma,depparse"
+
+    def analyze(self, text: str) -> AnalysisDocument:
+        words = re.findall(r"[\w.-]+", text, flags=re.UNICODE)
+        tokens = tuple(
+            AnalyzedToken(
+                text=word,
+                lemma=word.casefold(),
+                upos="NOUN",
+                head=0 if index == 0 else 1,
+                deprel="root" if index == 0 else "dep",
+            )
+            for index, word in enumerate(words)
+        )
+        return AnalysisDocument(
+            language=self.language,
+            text=text,
+            normalized_text=text,
+            backend=self.backend_name,
+            model=self.model_name,
+            processors=self.processors,
+            tokens=tokens,
+        )
 
 
 def test_hebrew_normalization_removes_niqqud_but_keeps_punctuation() -> None:
@@ -144,8 +192,46 @@ def test_phrase_sets_keep_manual_source_absolutely_highest(tmp_path: Path) -> No
     assert entries[1][:4] == ("dictionary", "external", 100, 9999)
 
 
-def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -> None:
+def test_router_selects_highest_priority_compiled_rule(
+    tmp_path: Path, caplog, monkeypatch
+) -> None:
     compiled = tmp_path / "routes.yml"
+    show_frame = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "показать",
+            "lower": "покажи",
+            "upos": "VERB",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        semantic_anchor_count=1,
+    )
+    status_frame = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "показать",
+            "lower": "покажи",
+            "upos": "VERB",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        {
+            "id": "n1",
+            "kind": "token",
+            "lemma": "статус",
+            "lower": "статус",
+            "upos": "NOUN",
+            "head": "n0",
+            "deprel": "obj",
+            "required": True,
+        },
+        semantic_anchor_count=2,
+    )
     _write_rules(
         compiled,
         [
@@ -156,6 +242,7 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
                 "language": "ru",
                 "priority": 10,
                 "pattern": [{"LOWER": "покажи"}],
+                "grammar_frame": show_frame,
             },
             {
                 "rule_id": "infra:ru:1",
@@ -168,15 +255,23 @@ def test_router_selects_highest_priority_compiled_rule(tmp_path: Path, caplog) -
                 "tool_group": "monitoring_read_only",
                 "delegation_policy": "evidence_required",
                 "policy": {"requires_live_evidence": True},
+                "grammar_frame": status_frame,
             },
         ],
     )
     router = NlpRouter(
         NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled
     )
+    document = _dependency_document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("статус", "статус", "NOUN", "obj", 0),
+        ]
+    )
+    monkeypatch.setattr(router, "_document_for", AsyncMock(return_value=document))
 
     with caplog.at_level(logging.INFO, logger="nerdush.routing.nlp_router"):
-        decision = asyncio.run(router.route("Покажи статус node3."))
+        decision = asyncio.run(router.route("Покажи статус"))
 
     assert decision.path_id == "infra_evidence"
     assert decision.destination == "infra_evidence"
@@ -283,19 +378,13 @@ def test_router_prefers_specific_grammar_frame_over_broad_asset_template(
     async def document_for(*_args):
         return document
 
-    class _NoLegacyMatches:
-        def __call__(self, *_args, **_kwargs):
-            return []
-
     monkeypatch.setattr(router, "_document_for", document_for)
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: _NoLegacyMatches())
 
     decision = asyncio.run(router.route("Покажи статус", language="ru"))
 
     assert decision.path_id == "monitoring_summary"
     assert decision.route_plan[0]["slots"] == {}
-    asset_validator.assert_awaited_once_with("статус")
+    asset_validator.assert_not_awaited()
 
 
 def test_router_rejects_unverified_asset_before_selecting_action(
@@ -350,19 +439,13 @@ def test_router_rejects_unverified_asset_before_selecting_action(
     async def document_for(*_args):
         return document
 
-    class _NoLegacyMatches:
-        def __call__(self, *_args, **_kwargs):
-            return []
-
     monkeypatch.setattr(router, "_document_for", document_for)
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: _NoLegacyMatches())
 
     decision = asyncio.run(router.route("Кто ты?", language="ru"))
 
     assert decision.path_id == "fallback_conversation"
     assert decision.destination == "conversation"
-    assert decision.reason == "no_pattern_matched"
+    assert decision.reason == "identity_index_unavailable"
     asset_validator.assert_not_awaited()
 
 
@@ -413,33 +496,40 @@ def test_router_accepts_exact_known_asset_slot(tmp_path: Path, monkeypatch) -> N
         NlpRoutingSettings(rules_version="v1"),
         compiled_rules_file=compiled,
         slot_validators={"asset_ref": asset_validator},
+        asset_reference_resolver=AsyncMock(
+            return_value={
+                "status": "matched",
+                "references": [
+                    {
+                        "status": "unique",
+                        "start": 7,
+                        "end": 14,
+                        "text": "intkvm1",
+                    }
+                ],
+            }
+        ),
     )
     document = _dependency_document(
         [
             ("Покажи", "показать", "VERB", "ROOT", 0),
-            ("intkvm1", "intkvm1", "PROPN", "obj", 0),
+            ("srv001", "srv001", "PROPN", "obj", 0),
         ]
     )
 
     async def document_for(*_args):
         return document
 
-    class _NoLegacyMatches:
-        def __call__(self, *_args, **_kwargs):
-            return []
-
     monkeypatch.setattr(router, "_document_for", document_for)
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: _NoLegacyMatches())
 
     decision = asyncio.run(router.route("Покажи intkvm1", language="ru"))
 
     assert decision.path_id == "host_status"
     assert decision.route_plan[0]["slots"] == {"host": "intkvm1"}
-    asset_validator.assert_awaited_once_with("intkvm1")
+    asset_validator.assert_not_awaited()
 
 
-def test_v3_router_normalizes_pre_resolved_asset_before_ud_matching(
+def test_v5_router_normalizes_pre_resolved_asset_before_ud_matching(
     tmp_path: Path, monkeypatch
 ) -> None:
     compiled = tmp_path / "routes.yml"
@@ -505,7 +595,7 @@ def test_v3_router_normalizes_pre_resolved_asset_before_ud_matching(
         }
     )
     router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v3"),
+        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v5"),
         compiled_rules_file=compiled,
         slot_validators={"asset_ref": asset_validator},
         asset_reference_resolver=reference_resolver,
@@ -517,13 +607,11 @@ def test_v3_router_normalizes_pre_resolved_asset_before_ud_matching(
         ]
     )
 
-    async def document_for(_language, text, _nlp):
+    async def document_for(_language, text):
         assert text == "Покажи srv001"
         return document
 
     monkeypatch.setattr(router, "_document_for", document_for)
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: None)
 
     decision = asyncio.run(router.route("Покажи pf01", language="ru"))
 
@@ -533,7 +621,7 @@ def test_v3_router_normalizes_pre_resolved_asset_before_ud_matching(
     asset_validator.assert_not_awaited()
 
 
-def test_v3_router_does_not_treat_arbitrary_noun_as_asset(
+def test_v5_router_does_not_treat_arbitrary_noun_as_asset(
     tmp_path: Path, monkeypatch
 ) -> None:
     compiled = tmp_path / "routes.yml"
@@ -583,7 +671,7 @@ def test_v3_router_does_not_treat_arbitrary_noun_as_asset(
     )
     asset_validator = AsyncMock(return_value=True)
     router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v3"),
+        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v5"),
         compiled_rules_file=compiled,
         slot_validators={"asset_ref": asset_validator},
         asset_reference_resolver=AsyncMock(
@@ -602,8 +690,6 @@ def test_v3_router_does_not_treat_arbitrary_noun_as_asset(
         return document
 
     monkeypatch.setattr(router, "_document_for", document_for)
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: None)
 
     decision = asyncio.run(
         router.route("Покажи состояние дел", language="ru")
@@ -614,13 +700,13 @@ def test_v3_router_does_not_treat_arbitrary_noun_as_asset(
     asset_validator.assert_not_awaited()
 
 
-def test_v3_identity_index_outage_is_explicit_in_route_reason(
+def test_v5_identity_index_outage_is_explicit_in_route_reason(
     tmp_path: Path, monkeypatch
 ) -> None:
     compiled = tmp_path / "routes.yml"
     _write_guarded_host_rule(compiled)
     router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v3"),
+        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v5"),
         compiled_rules_file=compiled,
         slot_validators={"asset_ref": AsyncMock(return_value=False)},
         asset_reference_resolver=AsyncMock(
@@ -638,8 +724,6 @@ def test_v3_identity_index_outage_is_explicit_in_route_reason(
         ]
     )
     monkeypatch.setattr(router, "_document_for", AsyncMock(return_value=document))
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: None)
 
     decision = asyncio.run(router.route("Покажи pf01", language="ru"))
 
@@ -656,13 +740,11 @@ def test_initialize_rejects_guarded_catalog_without_validator(
         NlpRoutingSettings(
             rules_version="v1",
             supported_languages={"ru"},
-            matcher_mode="grammar_v3",
+            matcher_mode="grammar_v5",
         ),
         compiled_rules_file=compiled,
         asset_reference_resolver=AsyncMock(return_value={"status": "matched"}),
     )
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: None)
     monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
 
     with pytest.raises(RuntimeError, match="nlp_asset_ref_validator_not_configured"):
@@ -678,7 +760,7 @@ def test_initialize_can_fail_closed_when_identity_index_is_empty(
         NlpRoutingSettings(
             rules_version="v1",
             supported_languages={"ru"},
-            matcher_mode="grammar_v3",
+            matcher_mode="grammar_v5",
             identity_index_startup_policy="fail",
         ),
         compiled_rules_file=compiled,
@@ -690,37 +772,27 @@ def test_initialize_can_fail_closed_when_identity_index_is_empty(
             }
         ),
     )
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: None)
     monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
 
     with pytest.raises(RuntimeError, match="nlp_identity_index_startup_unavailable"):
         asyncio.run(router.initialize())
 
 
-def test_grammar_only_catalog_does_not_build_empty_spacy_matcher(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_grammar_v5_has_no_legacy_matcher_path(tmp_path: Path) -> None:
     compiled = tmp_path / "routes.yml"
     _write_guarded_host_rule(compiled)
     router = NlpRouter(
         NlpRoutingSettings(
             rules_version="v1",
             supported_languages={"ru"},
-            matcher_mode="grammar_v3",
+            matcher_mode="grammar_v5",
         ),
         compiled_rules_file=compiled,
     )
-    monkeypatch.setattr(
-        router,
-        "_nlp_for",
-        lambda _language: (_ for _ in ()).throw(AssertionError("must not load model")),
-    )
-
-    assert router._matcher_for("ru") is None
+    assert not hasattr(router, "_matcher_for")
 
 
-def test_v4_selector_guard_normalizes_and_allows_only_canonical_fields() -> None:
+def test_v5_selector_guard_normalizes_and_allows_only_canonical_fields() -> None:
     rule = CompiledRule(
         rule_id="host_group_report:ru:test",
         path_id="host_group_report",
@@ -740,7 +812,7 @@ def test_v4_selector_guard_normalizes_and_allows_only_canonical_fields() -> None
             "selector": {"type": "asset_selector", "pattern_index": 1}
         },
     )
-    router = NlpRouter(NlpRoutingSettings(matcher_mode="grammar_v4"))
+    router = NlpRouter(NlpRoutingSettings(matcher_mode="grammar_v5"))
     accepted = _RouteCandidate(
         rule=rule,
         start=0,
@@ -759,15 +831,19 @@ def test_v4_selector_guard_normalizes_and_allows_only_canonical_fields() -> None
     assert asyncio.run(router._candidate_slots_are_valid(rejected, {})) is False
 
 
-def test_v4_refuses_to_reinterpret_a_v3_catalog(tmp_path: Path) -> None:
+def test_v5_refuses_to_reinterpret_a_v3_catalog(tmp_path: Path) -> None:
     compiled = tmp_path / "actions.v3.yml"
     _write_guarded_host_rule(compiled)
+    payload = yaml.safe_load(compiled.read_text(encoding="utf-8"))
+    payload["compiler"]["matcher_mode"] = "grammar_v3"
+    payload["compiler"]["grammar_frame_schema"] = "nerdush-ud-grammar-frame/v3"
+    compiled.write_text(yaml.safe_dump(payload), encoding="utf-8")
     router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v4"),
+        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v5"),
         compiled_rules_file=compiled,
     )
 
-    with pytest.raises(RuntimeError, match="not a grammar_v4 artifact"):
+    with pytest.raises(RuntimeError, match="not a grammar_v5 artifact"):
         router._load_rules()
 
 
@@ -785,24 +861,58 @@ def test_parser_and_matcher_do_not_block_the_event_loop(
                 "language": "en",
                 "priority": 10,
                 "pattern": [{"LOWER": "status"}],
+                "grammar_frame": _grammar_frame(
+                    {
+                        "id": "n0",
+                        "kind": "token",
+                        "lemma": "status",
+                        "lower": "status",
+                        "upos": "NOUN",
+                        "head": None,
+                        "deprel": "root",
+                        "required": True,
+                    },
+                    semantic_anchor_count=1,
+                    language="en",
+                ),
             }
         ],
     )
     router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1", matcher_mode="linear"),
+        NlpRoutingSettings(rules_version="v1"),
         compiled_rules_file=compiled,
     )
 
-    def slow_nlp(_text: str) -> list:
-        time.sleep(0.05)
-        return []
+    class SlowBackend:
+        def analyze(self, text: str):
+            from nerdush.routing.linguistic_backend import (
+                AnalysisDocument,
+                AnalyzedToken,
+            )
 
-    def slow_matcher(_doc, **_kwargs) -> list:
-        time.sleep(0.05)
-        return []
+            time.sleep(0.05)
+            return AnalysisDocument(
+                language="en",
+                text=text,
+                normalized_text=text,
+                backend="stanza",
+                model="test",
+                processors="test",
+                tokens=(
+                    AnalyzedToken(
+                        text="status",
+                        lemma="status",
+                        upos="NOUN",
+                        head=0,
+                        deprel="root",
+                    ),
+                ),
+            )
 
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: slow_nlp)
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: slow_matcher)
+    async def backend_for(_language: str):
+        return SlowBackend()
+
+    monkeypatch.setattr(router, "_backend_for", backend_for)
 
     async def scenario() -> int:
         task = asyncio.create_task(
@@ -818,70 +928,23 @@ def test_parser_and_matcher_do_not_block_the_event_loop(
     assert asyncio.run(scenario()) >= 10
 
 
-def test_linear_mode_is_an_operational_rollback_path(
-    tmp_path: Path, monkeypatch
-) -> None:
-    import spacy
-
-    compiled = tmp_path / "routes.yml"
-    _write_rules(
-        compiled,
-        [
-            {
-                "rule_id": "summary:ru:1",
-                "path_id": "monitoring_summary",
-                "destination": "deterministic_action",
-                "language": "ru",
-                "priority": 50,
-                "source_priority": 1000,
-                "action_priority": 50,
-                "pattern": [{"LOWER": "статус"}],
-                "grammar_frame": _grammar_frame(
-                    {
-                        "id": "n0",
-                        "kind": "token",
-                        "lemma": "статус",
-                        "lower": "статус",
-                        "upos": "NOUN",
-                        "head": None,
-                        "deprel": "root",
-                        "required": True,
-                    },
-                    semantic_anchor_count=1,
-                ),
-            }
-        ],
-    )
-    router = NlpRouter(
-        NlpRoutingSettings(rules_version="v1", matcher_mode="linear"),
-        compiled_rules_file=compiled,
-    )
-    nlp = spacy.blank("ru")
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: nlp)
-    monkeypatch.setattr(
-        router,
-        "_grammar_matcher_for",
-        lambda _language: (_ for _ in ()).throw(
-            AssertionError("linear mode must not invoke grammar matcher")
-        ),
-    )
-
-    decision = asyncio.run(router.route("Статус", language="ru"))
-
-    assert decision.path_id == "monitoring_summary"
-    assert decision.reason == "compiled_pattern_match"
+def test_removed_legacy_matcher_modes_fail_configuration() -> None:
+    with pytest.raises(ValueError, match="grammar_v5"):
+        NlpRoutingSettings(matcher_mode="linear")
 
 
 def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> None:
     """Exercise the real datasets and parser against the production failures."""
 
+    pytest.importorskip("stanza")
+
     source_root = Path(__file__).resolve().parents[1]
     settings = NlpRoutingSettings(
         supported_languages={"ru"},
         rules_version="v2",
-        matcher_mode="grammar_v4",
+        matcher_mode="grammar_v5",
     )
-    compiled_file = tmp_path / "actions.v4.yml"
+    compiled_file = tmp_path / "actions.v5.yml"
     compile_action_catalog(
         source_root / "routing/nlp/datasets",
         source_root / "routing/nlp/actions",
@@ -1039,14 +1102,15 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     assert sorted(durations)[p95_index] < 0.25
 
 
-def test_v4_english_host_report_recall_precision_and_latency(tmp_path: Path) -> None:
+def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> None:
+    pytest.importorskip("stanza")
     source_root = Path(__file__).resolve().parents[1]
     settings = NlpRoutingSettings(
         supported_languages={"en"},
         rules_version="v2",
-        matcher_mode="grammar_v4",
+        matcher_mode="grammar_v5",
     )
-    compiled_file = tmp_path / "actions.v4.yml"
+    compiled_file = tmp_path / "actions.v5.yml"
     compile_action_catalog(
         source_root / "routing/nlp/datasets",
         source_root / "routing/nlp/actions",
@@ -1148,7 +1212,16 @@ def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -
     assert decision.reason == "no_rules_for_language"
 
 
-def test_compiler_emits_reviewable_spacy_patterns(tmp_path: Path) -> None:
+def test_compiler_emits_reviewable_stanza_analysis(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "nerdush.routing.nlp_compile.StanzaBackend", _FakeStanzaBackend
+    )
+    monkeypatch.setattr(
+        "nerdush.routing.nlp_compile.importlib.metadata.version",
+        lambda _name: "test",
+    )
     source = tmp_path / "datasets" / "ru"
     source.mkdir(parents=True)
     (source / "conversation.yml").write_text(
@@ -1172,13 +1245,22 @@ examples:
     assert result["rules"][0]["pattern"][0]["LEMMA"]
     artifact = yaml.safe_load(output.read_text(encoding="utf-8"))
     assert artifact["rules_version"] == "v1"
-    assert artifact["linguistic_backends"]["ru"]["backend"] == "spacy"
-    assert artifact["linguistic_backends"]["ru"]["model"] == "ru_core_news_sm"
+    assert artifact["linguistic_backends"]["ru"]["backend"] == "stanza"
+    assert artifact["linguistic_backends"]["ru"]["model"] == "default"
     analysis = artifact["rules"][0]["analysis"]
     assert {"text", "lemma", "upos", "feats", "head", "deprel"} <= set(analysis[0])
 
 
-def test_compiler_preserves_route_policy_metadata(tmp_path: Path) -> None:
+def test_compiler_preserves_route_policy_metadata(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "nerdush.routing.nlp_compile.StanzaBackend", _FakeStanzaBackend
+    )
+    monkeypatch.setattr(
+        "nerdush.routing.nlp_compile.importlib.metadata.version",
+        lambda _name: "test",
+    )
     source = tmp_path / "datasets" / "ru"
     source.mkdir(parents=True)
     (source / "e3.yml").write_text(
@@ -1208,6 +1290,30 @@ examples:
 
 
 def test_hebrew_rules_consume_tokens_from_stanza_backend(tmp_path: Path) -> None:
+    frame = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "הצג",
+            "lower": "הצג",
+            "upos": "VERB",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        {
+            "id": "n1",
+            "kind": "token",
+            "lemma": "סטטוס",
+            "lower": "סטטוס",
+            "upos": "NOUN",
+            "head": "n0",
+            "deprel": "obj",
+            "required": True,
+        },
+        semantic_anchor_count=2,
+        language="he",
+    )
     compiled = tmp_path / "routes.yml"
     _write_rules(
         compiled,
@@ -1219,22 +1325,25 @@ def test_hebrew_rules_consume_tokens_from_stanza_backend(tmp_path: Path) -> None
                 "language": "he",
                 "priority": 10,
                 "pattern": [{"LOWER": "הצג"}, {"LOWER": "סטטוס"}],
+                "grammar_frame": frame,
             }
         ],
     )
     router = NlpRouter(NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled)
-    nlp = router._nlp_for("he")
-    from spacy.tokens import Doc
-
-    stanza_doc = Doc(nlp.vocab, words=["הצג", "סטטוס"])
-    router._stanza_doc = AsyncMock(return_value=stanza_doc)
+    stanza_doc = _dependency_document(
+        [
+            ("הצג", "הצג", "VERB", "ROOT", 0),
+            ("סטטוס", "סטטוס", "NOUN", "obj", 0),
+        ]
+    )
+    router._document_for = AsyncMock(return_value=stanza_doc)
 
     decision = asyncio.run(
         router.route("הצג סטטוס", language="he", language_confidence=1.0)
     )
 
     assert decision.path_id == "hebrew_conversation"
-    router._stanza_doc.assert_awaited_once_with("הצג סטטוס", nlp)
+    router._document_for.assert_awaited_once_with("he", "הצג סטטוס")
 
 
 def test_compiler_settings_are_loaded_from_config(tmp_path: Path) -> None:
@@ -1243,19 +1352,24 @@ def test_compiler_settings_are_loaded_from_config(tmp_path: Path) -> None:
         """
 agent:
   nlp_routing:
-    hebrew_model_dir: /srv/nerdush/stanza
-    hebrew_model_package: custom_fast
-    hebrew_runtime_processors: tokenize,mwt,pos,lemma,depparse
-    hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
+    stanza_model_dir: /srv/nerdush/stanza
+    stanza_resources_version: 1.14.0
+    stanza_model_packages:
+      en: default
+      es: default
+      he: custom_fast
+      pt: default
+      ru: default
+    stanza_processors: tokenize,mwt,pos,lemma,depparse
 """.strip(),
         encoding="utf-8",
     )
 
     settings = load_nlp_routing_settings(config)
 
-    assert settings.hebrew_model_dir == "/srv/nerdush/stanza"
-    assert settings.hebrew_model_package == "custom_fast"
-    assert settings.hebrew_use_gpu is False
+    assert settings.stanza_model_dir == "/srv/nerdush/stanza"
+    assert settings.stanza_model_packages["he"] == "custom_fast"
+    assert settings.stanza_use_gpu is False
 
 
 def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) -> None:
@@ -1275,18 +1389,29 @@ def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) ->
         "nerdush.routing.nlp_compile.compile_action_catalog",
         compile_catalog,
     )
-    monkeypatch.setattr(router, "_nlp_for", lambda _language: object())
-    monkeypatch.setattr(router, "_matcher_for", lambda _language: object())
     monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
-    router._stanza_doc = AsyncMock(return_value=object())
-
     asyncio.run(router.initialize())
 
     assert events == ["prepare", "compile"]
 
 
-def test_manual_source_has_absolute_priority_over_external(tmp_path: Path) -> None:
+def test_manual_source_has_absolute_priority_over_external(
+    tmp_path: Path, monkeypatch
+) -> None:
     compiled = tmp_path / "routes.yml"
+    status_frame = _grammar_frame(
+        {
+            "id": "n0",
+            "kind": "token",
+            "lemma": "статус",
+            "lower": "статус",
+            "upos": "NOUN",
+            "head": None,
+            "deprel": "root",
+            "required": True,
+        },
+        semantic_anchor_count=1,
+    )
     _write_rules(
         compiled,
         [
@@ -1301,6 +1426,7 @@ def test_manual_source_has_absolute_priority_over_external(tmp_path: Path) -> No
                 "phrase_priority": 9999,
                 "priority": 9999,
                 "pattern": [{"LOWER": "статус"}],
+                "grammar_frame": status_frame,
             },
             {
                 "rule_id": "manual:ru:1",
@@ -1313,11 +1439,21 @@ def test_manual_source_has_absolute_priority_over_external(tmp_path: Path) -> No
                 "phrase_priority": 0,
                 "priority": 1,
                 "pattern": [{"LOWER": "статус"}],
+                "grammar_frame": status_frame,
             },
         ],
     )
     router = NlpRouter(
         NlpRoutingSettings(rules_version="v1"), compiled_rules_file=compiled
+    )
+    monkeypatch.setattr(
+        router,
+        "_document_for",
+        AsyncMock(
+            return_value=_dependency_document(
+                [("Статус", "статус", "NOUN", "ROOT", 0)]
+            )
+        ),
     )
 
     decision = asyncio.run(router.route("Статус", language="ru"))

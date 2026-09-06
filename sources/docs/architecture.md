@@ -58,15 +58,15 @@ can require fresh data explicitly and render the verified tool output without an
 
 ## Language processing contract
 
-English, Russian, Spanish, and Portuguese use full trained SpaCy pipelines. Hebrew
-uses CPU Stanza in the same application Python environment—there is no separate
-virtual environment and no Hebrew subprocess worker. All backends produce a canonical
+English, Russian, Hebrew, Spanish and Portuguese use CPU Stanza in the same
+application Python environment. The unified backend produces a canonical
 token record with text, lemma, POS, morphology, dependency information, and offsets
 for compilation audit. Routing itself uses bounded matcher rules rather than a
 generative model.
 
-The application is intended for a CPU-only server. Hebrew Stanza models are installed
-when the image is built; normal starts do not download models or use a GPU.
+The application is intended for a CPU-only server. Stanza models are stored in the
+persistent `/opt/nerdush/nlp/stanza/` cache. Startup downloads them only when the
+versioned model manifest changes; requests never download models or use a GPU.
 
 ## Observability and data minimization
 

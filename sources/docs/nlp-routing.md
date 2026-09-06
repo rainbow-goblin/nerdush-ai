@@ -11,15 +11,13 @@ load context → detect language → full UD analysis → grammar-frame matcher
   → deterministic action | ordinary conversation fallback
 ~~~
 
-Universal Dependencies v2 is the normative syntax layer for Russian, Hebrew,
-Spanish and Portuguese. English continues to use the dependency scheme emitted
-by `en_core_web_sm`, and the v4 frame records that fact as
-`spacy-en-core-web` instead of claiming UD compatibility. Nerdush compiles the
-trees into `nerdush-ud-grammar-frame/v4` and matches semantic relations instead
-of requiring adjacent words. The v3 and linear matchers remain unchanged as
-rollback modes.
+Universal Dependencies v2 is the normative syntax layer for every supported
+language: English, Russian, Hebrew, Spanish and Portuguese. Stanza performs
+tokenization, morphology, lemmatization and dependency parsing for all five
+languages. Nerdush compiles the trees into `nerdush-ud-grammar-frame/v5` and
+matches semantic relations instead of requiring adjacent words.
 
-V4 enforces declared polarity and selected morphology constraints, validates a
+V5 enforces declared polarity and selected morphology constraints, validates a
 single connected dependency component, and rejects unmatched predicates and
 meaning-bearing content. Model-produced dependency forests are normalized in
 the same deterministic way at compile time and runtime; no literal edge is
@@ -42,10 +40,8 @@ One action requires one same-named dataset in every configured language. Generat
 output is runtime data, not source code:
 
 ~~~text
-/data/nerdush/nlp-routing/actions.v2.yml
-/data/nerdush/nlp-routing/compilation-report.v2.json
-/data/nerdush/nlp-routing/actions.v4.yml
-/data/nerdush/nlp-routing/compilation-report.v4.json
+/data/nerdush/nlp-routing/actions.v5.yml
+/data/nerdush/nlp-routing/compilation-report.v5.json
 ~~~
 
 ## Define an action and its order
@@ -144,9 +140,9 @@ Create the ru, pt, and es files with the same filename and matching action_id.
 Hebrew does not require a special authoring process: write natural Hebrew phrases and
 use the same ASCII placeholder, for example {host}. Do not manually supply POS,
 lemma, morphology, or dependency rules for normal phrases. Compilation performs the
-full SpaCy/Stanza analysis and stores the validated frame plus source text, source
+full Stanza UD analysis and stores the validated frame plus source text, source
 file, source position and a rule fingerprint. The large token-analysis dump is
-omitted from v4 artifacts by default; enable `emit_compilation_analysis` only for a
+omitted from v5 artifacts by default; enable `emit_compilation_analysis` only for a
 bounded compiler investigation.
 Every literal token explicitly authored in a phrase remains required, including
 function words. This prevents intent-bearing constructions such as `Что по {host}`
@@ -155,10 +151,10 @@ punctuation or a reviewed neutral politeness form. Thus
 `Покажи состояние {host}` accepts inserted `мне`, while
 `Покажи состояние {host} и перезагрузи его` is rejected as a compound request.
 
-Typed slots are validated before route selection. In `grammar_v3`, an `asset_ref`
+Typed slots are validated before route selection. In `grammar_v5`, an `asset_ref`
 is first located as an exact name, alias, IP address, FQDN, or MAC in a
 generation-scoped index of authoritative Check_MK hosts. Longest raw character spans
-are selected before SpaCy/Stanza tokenization, so punctuation inside FQDNs and MACs
+are selected before Stanza tokenization, so punctuation inside FQDNs and MACs
 cannot split the identity. The verified span is replaced with the same stable
 surrogate used at compile time; the grammar matcher may bind the slot only at that
 fixed position and therefore never enumerates arbitrary nouns as hosts. This is a
@@ -177,7 +173,7 @@ This handles short-command tagging drift without turning lemma similarity into a
 general wildcard.
 
 `asset_selector` is deliberately different from `asset_ref`: it is a bounded
-grouping field, not a host identity. Grammar v4 accepts only canonical fields in
+grouping field, not a host identity. Grammar v5 accepts only canonical fields in
 `asset_selector_allowlist`; arbitrary nouns fail closed. Release 0.9.07 starts with
 `monitoring.host_state`, `monitoring.service_state`,
 `monitoring.problem_service`, `monitoring.acknowledged`, and
@@ -234,7 +230,7 @@ Inspect the report:
 
 ~~~bash
 docker exec nerdush-ai sh -lc '
-  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v4.json
+  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v5.json
 '
 ~~~
 
@@ -254,20 +250,37 @@ action conflicts before it writes an artifact. An
 then resolved again by the action's mandatory `canonical_asset` step before inspection
 runs.
 
-## Matcher modes and identity-index policy
+## Matcher mode, model cache and identity-index policy
 
-The production configuration selects `agent.nlp_routing.matcher_mode: grammar_v4`.
-Three rollback modes remain available without reverting code:
+The production configuration selects `agent.nlp_routing.matcher_mode: grammar_v5`.
+Older compiled schemas are rejected at startup rather than reinterpreted with
+new parser semantics.
 
-- `grammar_v4`: validated full-clause coverage, polarity, typed selectors and
-  isolated v4 artifacts;
-- `grammar_v3`: anchor-first identity resolution and fixed typed slots;
-- `grammar_v2`: previous UD-frame matching followed by slot validation;
-- `linear`: compatibility SpaCy Matcher patterns, including rules that also carry a
-  grammar frame.
+Stanza resources live in `/opt/nerdush/nlp/stanza/`. A manifest fingerprints
+the installed Stanza package version, resources version, processors and
+per-language packages. Startup takes an exclusive filesystem lock and performs
+no download when the manifest and required language directories match. A
+changed fingerprint refreshes the configured models and replaces the manifest
+atomically. Request handling always constructs pipelines with downloads
+disabled.
+
+Prepare the cache explicitly, or repair it after damaged files, with:
+
+~~~bash
+docker exec nerdush-ai sh -lc '
+  cd /opt/nerdush/bot/code/sources &&
+  python3 scripts/prepare_nlp_models.py --config config.yml
+'
+
+# Force integrity repair even when the manifest matches:
+docker exec nerdush-ai sh -lc '
+  cd /opt/nerdush/bot/code/sources &&
+  python3 scripts/prepare_nlp_models.py --config config.yml --force
+'
+~~~
 
 `identity_index_startup_policy` is `warn` or `fail`. Startup always rejects a guarded
-catalog when its validator or v3 resolver is not wired. With `fail`, an absent/empty
+catalog when its validator or identity resolver is not wired. With `fail`, an absent/empty
 authoritative topology index also prevents startup; with `warn`, startup continues,
 emits an alert, and affected turns return `identity_index_unavailable` rather than a
 silent `no_pattern_matched`.
@@ -332,12 +345,11 @@ the local testing procedure.
 
 ## Backend contract
 
-English, Russian, Spanish, and Portuguese use full trained SpaCy pipelines. Hebrew
-uses CPU Stanza in the same application Python environment: there is no separate
-virtual environment and no Hebrew subprocess worker. Both compilation and runtime
-enable `tokenize,mwt,pos,lemma,depparse`; Stanza `head`/`deprel` values are transferred
-into the common SpaCy `Doc` representation. Hebrew resources are baked into the image,
-so ordinary container restarts do not download models or use a GPU.
+Every supported language uses CPU Stanza in the same application Python environment.
+Compilation and runtime enable `tokenize,mwt,pos,lemma,depparse` and consume the same
+backend-neutral UD token records directly. Models live in the persistent
+`/opt/nerdush/nlp/stanza/` cache; a matching versioned manifest prevents all download
+calls during ordinary starts, and request handling always disables downloads.
 
 Punctuation remains in the UD document. Sentence roots, `conj`, `parataxis`, `neg`
 and `punct` are safety signals: an unmatched coordinated command or unexpected

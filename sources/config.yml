@@ -492,17 +492,15 @@ agent:
   nlp_routing:
     enabled: true
     rules_version: v2
-    compiled_rules_file: /data/nerdush/nlp-routing/actions.v2.yml
-    compiled_rules_file_v4: /data/nerdush/nlp-routing/actions.v4.yml
+    compiled_rules_file_v5: /data/nerdush/nlp-routing/actions.v5.yml
     actions_dir: routing/nlp/actions
     datasets_dir: routing/nlp/datasets
     tool_catalog_file: routing/nlp/tool-catalog.v1.yml
-    compilation_report_file: /data/nerdush/nlp-routing/compilation-report.v2.json
-    compilation_report_file_v4: /data/nerdush/nlp-routing/compilation-report.v4.json
+    compilation_report_file_v5: /data/nerdush/nlp-routing/compilation-report.v5.json
     compile_on_startup: true
     fail_on_compile_error: true
     emit_compilation_analysis: false
-    matcher_mode: grammar_v4
+    matcher_mode: grammar_v5
     identity_index_startup_policy: warn
     asset_selector_allowlist:
       - monitoring.host_state
@@ -511,18 +509,18 @@ agent:
       - monitoring.acknowledged
       - monitoring.downtime
     supported_languages: [en, ru, he, pt, es]
-    language_models:
-      en: en_core_web_sm
-      ru: ru_core_news_sm
-      es: es_core_news_sm
-      pt: pt_core_news_sm
-    hebrew_backend: stanza
-    hebrew_model_dir: /usr/local/share/stanza_resources
-    hebrew_model_package: default
-    hebrew_compile_processors: tokenize,mwt,pos,lemma,depparse
-    hebrew_runtime_processors: tokenize,mwt,pos,lemma,depparse
-    hebrew_use_gpu: false
-    require_hebrew_backend: true
+    stanza_model_dir: /opt/nerdush/nlp/stanza
+    stanza_resources_version: 1.14.0
+    stanza_model_packages:
+      en: default
+      ru: default
+      he: default
+      es: default
+      pt: default
+    stanza_processors: tokenize,mwt,pos,lemma,depparse
+    stanza_use_gpu: false
+    stanza_auto_download: true
+    require_linguistic_backend: true
     source_priorities:
       manual: 1000
       curated: 500

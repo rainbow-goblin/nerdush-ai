@@ -18,22 +18,19 @@ from nerdush.routing.action_dsl import (
     load_tool_catalog,
 )
 from nerdush.routing.grammar_frames import (
-    GRAMMAR_FRAME_SCHEMA,
-    GRAMMAR_FRAME_SCHEMA_V4,
-    SPACY_EN_STANDARD,
+    GRAMMAR_FRAME_SCHEMA_V5,
     UD_STANDARD,
     GrammarFrameMatcher,
-    build_grammar_frame,
-    build_grammar_frame_v4,
+    build_grammar_frame_v5,
     slot_surrogate,
 )
 from nerdush.routing.linguistic_backend import (
     AnalysisDocument,
     AnalyzedToken,
     LinguisticBackend,
-    SpacyBackend,
-    StanzaHebrewBackend,
+    StanzaBackend,
 )
+from nerdush.routing.stanza_models import ensure_stanza_models
 
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
 _SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -76,21 +73,18 @@ def _backend_for(
     backend = backends.get(language)
     if backend is None:
         overrides = dict(settings.lemma_overrides.get(language) or {})
-        if language == "he":
-            backend = StanzaHebrewBackend(
-                model_dir=settings.hebrew_model_dir,
-                package=settings.hebrew_model_package,
-                processors=settings.hebrew_compile_processors,
-                use_gpu=settings.hebrew_use_gpu,
-                lemma_overrides=overrides,
-            )
-        else:
-            model_name = settings.language_models.get(language, "").strip()
-            if not model_name:
-                raise ValueError(
-                    f"No full SpaCy model is configured for language: {language}"
-                )
-            backend = SpacyBackend(language, model_name, lemma_overrides=overrides)
+        package = settings.stanza_model_packages.get(language, "").strip()
+        if not package:
+            raise ValueError(f"No Stanza model is configured for language: {language}")
+        backend = StanzaBackend(
+            language,
+            model_dir=settings.stanza_model_dir,
+            package=package,
+            processors=settings.stanza_processors,
+            resources_version=settings.stanza_resources_version,
+            use_gpu=settings.stanza_use_gpu,
+            lemma_overrides=overrides,
+        )
         backends[language] = backend
     return backend.analyze(text)
 
@@ -100,30 +94,18 @@ def _backend_metadata(
     backends: dict[str, LinguisticBackend],
     settings: NlpRoutingSettings,
 ) -> dict[str, str]:
-    backend = backends.get(language)
-    if language == "he":
-        return {
-            "backend": "stanza",
-            "model": settings.hebrew_model_package,
-            "processors": settings.hebrew_compile_processors,
-            "stanza_version": importlib.metadata.version("stanza"),
-        }
     return {
-        "backend": "spacy",
-        "model": settings.language_models[language],
-        "model_version": (
-            backend.model_version if isinstance(backend, SpacyBackend) else ""
-        ),
+        "backend": "stanza",
+        "model": settings.stanza_model_packages[language],
+        "processors": settings.stanza_processors,
+        "stanza_version": importlib.metadata.version("stanza"),
+        "resources_version": settings.stanza_resources_version,
     }
 
 
 def _syntax_standards(settings: NlpRoutingSettings) -> dict[str, str]:
     return {
-        language: (
-            SPACY_EN_STANDARD
-            if settings.matcher_mode == "grammar_v4" and language == "en"
-            else UD_STANDARD
-        )
+        language: UD_STANDARD
         for language in sorted(settings.supported_languages)
     }
 
@@ -303,24 +285,14 @@ def _compile_template(
         )
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
-    grammar_v4 = settings.matcher_mode == "grammar_v4"
-    grammar_frame = (
-        build_grammar_frame_v4(
-            language,
-            tokens,
-            marker_to_slot=marker_to_slot,
-            slot_definitions=slot_definitions,
-            match_scope=match_scope,
-        )
-        if grammar_v4
-        else build_grammar_frame(
-            language,
-            tokens,
-            marker_to_slot=marker_to_slot,
-            slot_definitions=slot_definitions,
-        )
+    grammar_frame = build_grammar_frame_v5(
+        language,
+        tokens,
+        marker_to_slot=marker_to_slot,
+        slot_definitions=slot_definitions,
+        match_scope=match_scope,
     )
-    if names or grammar_v4:
+    if names or settings.matcher_mode == "grammar_v5":
         # Preserve the existing reviewed short-template gate independently
         # from the UD frame. Every authored literal is required by that frame,
         # while this separate count prevents a deliberately short template
@@ -337,7 +309,7 @@ def _compile_template(
                 f"(dict form) if the short wording is confirmed safe."
             )
         if (
-            grammar_v4
+            settings.matcher_mode == "grammar_v5"
             and anchor_tokens < MIN_TEMPLATE_ANCHOR_TOKENS
             and match_scope != "full_utterance"
         ):
@@ -359,7 +331,7 @@ def _compile_template(
     }
     self_matches = GrammarFrameMatcher(
         {"compile:self": grammar_frame},
-        expected_schema=GRAMMAR_FRAME_SCHEMA_V4 if grammar_v4 else None,
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V5,
     )(
         tokens,
         fixed_slots=fixed_slots,
@@ -484,18 +456,13 @@ def compile_action_catalog(
         json.dumps(
             {
                 "lemma_overrides": settings.lemma_overrides,
-                "language_models": settings.language_models,
+                "stanza_model_packages": settings.stanza_model_packages,
+                "stanza_resources_version": settings.stanza_resources_version,
+                "stanza_processors": settings.stanza_processors,
                 "source_priorities": settings.source_priorities,
                 "supported_languages": sorted(settings.supported_languages),
-                "hebrew_model_package": settings.hebrew_model_package,
-                "hebrew_compile_processors": settings.hebrew_compile_processors,
-                "hebrew_runtime_processors": settings.hebrew_runtime_processors,
                 "emit_compilation_analysis": settings.emit_compilation_analysis,
-                "grammar_frame_schema": (
-                    GRAMMAR_FRAME_SCHEMA_V4
-                    if settings.matcher_mode == "grammar_v4"
-                    else GRAMMAR_FRAME_SCHEMA
-                ),
+                "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA_V5,
                 "syntax_standards": _syntax_standards(settings),
                 "matcher_mode": settings.matcher_mode,
             },
@@ -584,7 +551,7 @@ def compile_action_catalog(
                 if not isinstance(pattern, list) or not pattern or not all(
                     isinstance(token, dict) for token in pattern
                 ):
-                    raise ActionDefinitionError(f"Invalid SpaCy pattern in {path}")
+                    raise ActionDefinitionError(f"Invalid compatibility pattern in {path}")
                 signature = json.dumps(pattern, ensure_ascii=False, sort_keys=True)
                 signature_key = (language, signature)
                 rule_id = f"{action_id}:{language}:{number}"
@@ -596,7 +563,7 @@ def compile_action_catalog(
                 )
                 existing = signatures.get(signature_key)
                 if existing is not None:
-                    if existing[0] == action_id and settings.matcher_mode == "grammar_v4":
+                    if existing[0] == action_id and settings.matcher_mode == "grammar_v5":
                         raise ActionDefinitionError(
                             f"Duplicate NLP pattern in one action: {rule_id}={existing[1]}"
                         )
@@ -657,7 +624,7 @@ def compile_action_catalog(
                     "policy": dict(action.get("policy", {})),
                 }
                 if (
-                    settings.matcher_mode != "grammar_v4"
+                    settings.matcher_mode != "grammar_v5"
                     or settings.emit_compilation_analysis
                 ):
                     rule_payload["analysis"] = analysis
@@ -687,22 +654,15 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 7 if settings.matcher_mode == "grammar_v4" else 6,
-            "spacy_version": importlib.metadata.version("spacy"),
-            "normative_syntax": (
-                "per-language"
-                if settings.matcher_mode == "grammar_v4"
-                else UD_STANDARD
-            ),
+            "schema_version": 8,
+            "stanza_version": importlib.metadata.version("stanza"),
+            "stanza_resources_version": settings.stanza_resources_version,
+            "normative_syntax": UD_STANDARD,
             "syntax_standards": _syntax_standards(settings),
-            "grammar_frame_schema": (
-                GRAMMAR_FRAME_SCHEMA_V4
-                if settings.matcher_mode == "grammar_v4"
-                else GRAMMAR_FRAME_SCHEMA
-            ),
+            "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA_V5,
             "matcher_mode": settings.matcher_mode,
             "analysis_emitted": (
-                settings.matcher_mode != "grammar_v4"
+                settings.matcher_mode != "grammar_v5"
                 or settings.emit_compilation_analysis
             ),
         },
@@ -791,9 +751,9 @@ def compile_datasets(
                 raise TypeError(f"Invalid example in {path}")
             if not text or not language:
                 raise ValueError(f"Example requires text and language: {path}")
-            if language != "he" and not settings.language_models.get(language, "").strip():
+            if not settings.stanza_model_packages.get(language, "").strip():
                 raise ValueError(
-                    f"No full SpaCy model is configured for dataset language: {language}"
+                    f"No Stanza model is configured for dataset language: {language}"
                 )
             if pattern is None:
                 pattern, analysis = _pattern_for(
@@ -815,7 +775,7 @@ def compile_datasets(
                 or not pattern
                 or not all(isinstance(token, dict) for token in pattern)
             ):
-                raise ValueError(f"Invalid SpaCy pattern in {path}")
+                raise ValueError(f"Invalid compatibility pattern in {path}")
             used_languages.add(language)
             rules.append(
                 {
@@ -874,7 +834,7 @@ def compile_datasets(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Compile controlled NLP routing datasets into SpaCy Matcher rules."
+        description="Compile controlled NLP datasets into Stanza UD grammar frames."
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source-dir", type=Path)
@@ -884,6 +844,16 @@ def main() -> int:
     args = parser.parse_args()
 
     settings = load_nlp_routing_settings(args.config)
+    ensure_stanza_models(
+        model_dir=settings.stanza_model_dir,
+        resources_version=settings.stanza_resources_version,
+        packages={
+            language: settings.stanza_model_packages[language]
+            for language in sorted(settings.supported_languages)
+        },
+        processors=settings.stanza_processors,
+        allow_download=settings.stanza_auto_download,
+    )
     output_file = Path(settings.selected_compiled_rules_file)
     if not output_file.is_absolute():
         output_file = args.config.parent / output_file

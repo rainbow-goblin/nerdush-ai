@@ -27,7 +27,7 @@ phrases:
 ```
 
 The compiler protects placeholders, runs the full configured morphological
-model, emits reviewable lemma-based SpaCy matcher patterns, retains complete
+Stanza model, emits reviewable UD grammar frames, retains complete
 `LEMMA/POS/MORPH/DEP` analysis and records the slot position. Identifiers remain literal. It rejects missing translations,
 unknown placeholders, invalid tool arguments, forward step references and
 cross-action pattern collisions.

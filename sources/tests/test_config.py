@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import pytest
-
 from nerdush.config import load_settings
 from nerdush.models import EmbeddingRegistry
 
@@ -153,9 +152,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
-    from pydantic import ValidationError
-
     from nerdush.config import RedisSettings
+    from pydantic import ValidationError
 
     for field in ("vector_db", "checkpoint_db"):
         try:
@@ -237,35 +235,40 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.enabled is True
     assert settings.agent.nlp_routing.rules_version == "v2"
     assert settings.agent.nlp_routing.compile_on_startup is True
-    assert settings.agent.nlp_routing.matcher_mode == "grammar_v4"
+    assert settings.agent.nlp_routing.matcher_mode == "grammar_v5"
     assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
     assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
     assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
-    assert settings.agent.nlp_routing.compiled_rules_file == "/data/nerdush/nlp-routing/actions.v2.yml"
     assert settings.agent.nlp_routing.selected_compiled_rules_file == (
-        "/data/nerdush/nlp-routing/actions.v4.yml"
+        "/data/nerdush/nlp-routing/actions.v5.yml"
     )
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
-    assert settings.agent.nlp_routing.hebrew_backend == "stanza"
-    assert settings.agent.nlp_routing.hebrew_model_package == "default"
-    assert settings.agent.nlp_routing.hebrew_model_dir == "/usr/local/share/stanza_resources"
-    assert settings.agent.nlp_routing.hebrew_use_gpu is False
+    assert settings.agent.nlp_routing.stanza_model_packages == {
+        "en": "default",
+        "es": "default",
+        "he": "default",
+        "pt": "default",
+        "ru": "default",
+    }
+    assert settings.agent.nlp_routing.stanza_model_dir == "/opt/nerdush/nlp/stanza"
+    assert settings.agent.nlp_routing.stanza_resources_version == "1.14.0"
+    assert settings.agent.nlp_routing.stanza_use_gpu is False
     assert settings.agent.nlp_routing.source_priorities["manual"] > max(
         priority
         for source, priority in settings.agent.nlp_routing.source_priorities.items()
         if source != "manual"
     )
-    assert settings.agent.nlp_routing.require_hebrew_backend is True
+    assert settings.agent.nlp_routing.require_linguistic_backend is True
 
 
-def test_grammar_v4_uses_isolated_artifacts_and_selector_allowlist() -> None:
+def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
     from nerdush.config import NlpRoutingSettings
 
-    settings = NlpRoutingSettings(matcher_mode="grammar_v4")
+    settings = NlpRoutingSettings(matcher_mode="grammar_v5")
 
-    assert settings.selected_compiled_rules_file.endswith("actions.v4.yml")
+    assert settings.selected_compiled_rules_file.endswith("actions.v5.yml")
     assert settings.selected_compilation_report_file.endswith(
-        "compilation-report.v4.json"
+        "compilation-report.v5.json"
     )
     assert settings.asset_selector_allowlist == {
         "monitoring.host_state",

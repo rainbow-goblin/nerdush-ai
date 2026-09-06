@@ -50,9 +50,9 @@ class AnalysisDocument:
 
 
 def apply_lemma_overrides(
-    tokens: tuple["AnalyzedToken", ...],
+    tokens: tuple[AnalyzedToken, ...],
     overrides: dict[str, str] | None,
-) -> tuple["AnalyzedToken", ...]:
+) -> tuple[AnalyzedToken, ...]:
     """Pin lemmas for surface forms the statistical model gets wrong.
 
     Applied inside the backend so that compilation and runtime resolve the
@@ -77,96 +77,46 @@ class LinguisticBackend(Protocol):
     def analyze(self, text: str) -> AnalysisDocument: ...
 
 
-class SpacyBackend:
-    backend_name = "spacy"
-
-    def __init__(
-        self,
-        language: str,
-        model_name: str,
-        *,
-        lemma_overrides: dict[str, str] | None = None,
-    ) -> None:
-        import spacy
-
-        self.language = language
-        self.model_name = model_name
-        self.lemma_overrides = dict(lemma_overrides or {})
-        self.processors = "tokenize,lemma,pos,morph,depparse"
-        try:
-            self._nlp = spacy.load(model_name)
-        except Exception as exc:
-            raise RuntimeError(
-                f"Full SpaCy model is unavailable for {language}: {model_name}"
-            ) from exc
-
-    @property
-    def model_version(self) -> str:
-        return str(getattr(self._nlp, "meta", {}).get("version", ""))
-
-    def analyze(self, text: str) -> AnalysisDocument:
-        document = self._nlp(text)
-        tokens = tuple(
-            AnalyzedToken(
-                text=token.text,
-                lemma=token.lemma_,
-                upos=token.pos_,
-                feats=str(token.morph),
-                head=0 if token.dep_ == "ROOT" else token.head.i + 1,
-                deprel=token.dep_,
-                start=token.idx,
-                end=token.idx + len(token.text),
-                space_after=bool(token.whitespace_),
-            )
-            for token in document
-        )
-        tokens = apply_lemma_overrides(tokens, self.lemma_overrides)
-        return AnalysisDocument(
-            language=self.language,
-            text=text,
-            normalized_text=text,
-            backend=self.backend_name,
-            model=self.model_name,
-            processors=self.processors,
-            tokens=tokens,
-        )
-
-
-class StanzaHebrewBackend:
+class StanzaBackend:
     backend_name = "stanza"
 
     def __init__(
         self,
+        language: str,
         *,
         model_dir: str,
         package: str,
         processors: str,
+        resources_version: str,
         use_gpu: bool = False,
         lemma_overrides: dict[str, str] | None = None,
     ) -> None:
         import stanza
 
+        self.language = language
         self.lemma_overrides = dict(lemma_overrides or {})
         self.model_name = package
         self.processors = processors
         self.model_dir = str(Path(model_dir))
+        self.resources_version = resources_version
         try:
             self._nlp = stanza.Pipeline(
-                lang="he",
+                lang=language,
                 dir=self.model_dir,
                 package=package,
                 processors=processors,
                 use_gpu=use_gpu,
                 download_method=None,
+                resources_version=resources_version,
                 logging_level="WARN",
             )
         except Exception as exc:
             raise RuntimeError(
-                "Hebrew Stanza models are unavailable; rebuild the container image"
+                f"Stanza models are unavailable for {language} in {self.model_dir}"
             ) from exc
 
     def analyze(self, text: str) -> AnalysisDocument:
-        normalized = normalize_hebrew(text)
+        normalized = normalize_hebrew(text) if self.language == "he" else text
         document = self._nlp(normalized)
         analyzed: list[AnalyzedToken] = []
         sentence_offset = 0
@@ -195,7 +145,7 @@ class StanzaHebrewBackend:
                         or upos in {"", "_"}
                     ):
                         raise RuntimeError(
-                            "Hebrew Stanza returned an incomplete linguistic annotation"
+                            f"Stanza returned incomplete annotation for {self.language}"
                         )
                     word_head = int(word.head or 0)
                     analyzed.append(
@@ -219,10 +169,10 @@ class StanzaHebrewBackend:
                     )
             sentence_offset = len(analyzed)
         if normalized.strip() and not analyzed:
-            raise RuntimeError("Hebrew Stanza returned no tokens")
+            raise RuntimeError(f"Stanza returned no tokens for {self.language}")
         analyzed = list(apply_lemma_overrides(tuple(analyzed), self.lemma_overrides))
         return AnalysisDocument(
-            language="he",
+            language=self.language,
             text=text,
             normalized_text=normalized,
             backend=self.backend_name,

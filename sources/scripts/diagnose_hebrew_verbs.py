@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Печатает реальную разметку Stanza для командных глаголов иврита.
 
 Кладётся в sources/scripts/, рядом с compile_nlp_routing.py, и запускается
@@ -18,7 +17,7 @@ from __future__ import annotations
 import json
 
 from nerdush.config import load_nlp_routing_settings
-from nerdush.routing.linguistic_backend import StanzaHebrewBackend
+from nerdush.routing.linguistic_backend import StanzaBackend
 
 # Первое слово в каждой фразе — кандидат в императив, который MWT
 # может резать неверно. Взято из host_status.yml, host_group_report.yml
@@ -46,11 +45,14 @@ CANDIDATE_PHRASES = [
 
 def main() -> int:
     settings = load_nlp_routing_settings("config.yml")
-    backend = StanzaHebrewBackend(
-        model_dir=settings.hebrew_model_dir,
-        package=settings.hebrew_model_package,
-        processors=settings.hebrew_runtime_processors,  # тот же набор, что в рантайме
-        use_gpu=settings.hebrew_use_gpu,
+    backend = StanzaBackend(
+        "he",
+        model_dir=settings.stanza_model_dir,
+        package=settings.stanza_model_packages["he"],
+        processors=settings.stanza_processors,
+        resources_version=settings.stanza_resources_version,
+        use_gpu=settings.stanza_use_gpu,
+        lemma_overrides=dict(settings.lemma_overrides.get("he") or {}),
     )
 
     for phrase in CANDIDATE_PHRASES:

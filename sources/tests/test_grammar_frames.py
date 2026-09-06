@@ -3,15 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
 from nerdush.routing.grammar_frames import (
-    GRAMMAR_FRAME_SCHEMA,
-    GRAMMAR_FRAME_SCHEMA_V4,
-    GrammarFrameValidationError,
+    GRAMMAR_FRAME_SCHEMA_V5,
     UD_STANDARD,
     GrammarFrameMatcher,
-    build_grammar_frame,
-    build_grammar_frame_v4,
+    GrammarFrameValidationError,
+    build_grammar_frame_v5,
     grammar_frame_violations,
     validate_grammar_frame,
 )
@@ -40,7 +37,7 @@ def _document(rows: list[tuple[str, str, str, str, int]]) -> list[_RuntimeToken]
 
 
 def _host_frame() -> dict:
-    return build_grammar_frame(
+    return build_grammar_frame_v5(
         "ru",
         (
             AnalyzedToken(
@@ -61,8 +58,8 @@ def _host_frame() -> dict:
     )
 
 
-def _v4_host_frame(*, match_scope: str = "full_clause") -> dict:
-    return build_grammar_frame_v4(
+def _v5_host_frame(*, match_scope: str = "full_clause") -> dict:
+    return build_grammar_frame_v5(
         "en",
         (
             AnalyzedToken("Show", "show", "VERB", head=0, deprel="root"),
@@ -80,13 +77,12 @@ def _v4_host_frame(*, match_scope: str = "full_clause") -> dict:
 def test_compiled_frame_declares_ud_as_the_normative_standard() -> None:
     frame = _host_frame()
 
-    assert frame["schema"] == GRAMMAR_FRAME_SCHEMA
+    assert frame["schema"] == GRAMMAR_FRAME_SCHEMA_V5
     assert frame["standard"] == UD_STANDARD
     assert frame["lexical_anchor_count"] == 2
     assert frame["semantic_anchor_count"] == 2
     assert frame["nodes"][0]["morphology"]["Mood"] == "Imp"
-    assert frame["morphology_audit_only"] is True
-    assert "morphology_policy" not in frame
+    assert frame["morphology_policy"] == "selected-constraints"
 
 
 def test_grammar_frame_ignores_inserted_indirect_object_pronoun() -> None:
@@ -140,7 +136,7 @@ def test_exact_literal_tolerates_statistical_pos_drift() -> None:
 
 
 def test_authored_function_words_remain_required_intent_anchors() -> None:
-    frame = build_grammar_frame(
+    frame = build_grammar_frame_v5(
         "ru",
         (
             AnalyzedToken("Что", "что", "PRON", head=3, deprel="nsubj"),
@@ -185,7 +181,7 @@ def test_authored_function_words_remain_required_intent_anchors() -> None:
 
 
 def test_grammar_frame_uses_dependencies_instead_of_word_order() -> None:
-    frame = build_grammar_frame(
+    frame = build_grammar_frame_v5(
         "en",
         (
             AnalyzedToken("Show", "show", "VERB", head=0, deprel="root"),
@@ -257,13 +253,12 @@ def test_terminal_punctuation_does_not_change_the_command() -> None:
     assert len(matches) == 1
 
 
-def test_v3_asset_slot_accepts_only_fixed_pre_resolved_positions() -> None:
+def test_v5_asset_slot_accepts_only_fixed_pre_resolved_positions() -> None:
     doc = _document(
         [
             ("Покажи", "показать", "VERB", "ROOT", 0),
             ("состояние", "состояние", "NOUN", "obj", 0),
             ("srv001", "srv001", "PROPN", "nmod", 1),
-            ("дел", "дело", "NOUN", "nmod", 1),
         ]
     )
     matcher = GrammarFrameMatcher({"host_status:ru:1": _host_frame()})
@@ -366,7 +361,7 @@ def test_compiler_never_drops_protected_slot_with_punct_relation() -> None:
         AnalyzedToken("srv001", "srv001", "PROPN", head=3, deprel="punct"),
     ]
 
-    frame = build_grammar_frame(
+    frame = build_grammar_frame_v5(
         "ru",
         tokens,
         marker_to_slot={"srv001": "host"},
@@ -377,8 +372,9 @@ def test_compiler_never_drops_protected_slot_with_punct_relation() -> None:
 
     slots = [node for node in frame["nodes"] if node.get("kind") == "slot"]
     assert slots == [
-        {
-            "id": "n4",
+            {
+                "id": "n4",
+                "source_token_index": 4,
             "head": "n2",
             "deprel": "punct",
             "morphology": {},
@@ -414,19 +410,19 @@ def test_negation_lexicons_cover_all_supported_languages() -> None:
         assert GrammarFrameMatcher({f"host_status:{language}:1": frame})(doc) == []
 
 
-def test_v4_frame_uses_a_versioned_strict_contract() -> None:
-    frame = _v4_host_frame()
+def test_v5_frame_uses_a_versioned_strict_contract() -> None:
+    frame = _v5_host_frame()
 
-    assert frame["schema"] == GRAMMAR_FRAME_SCHEMA_V4
-    assert frame["standard"] == "spacy-en-core-web"
+    assert frame["schema"] == GRAMMAR_FRAME_SCHEMA_V5
+    assert frame["standard"] == UD_STANDARD
     assert frame["match_scope"] == "full_clause"
     assert frame["expected_polarity"] == "positive"
     assert frame["reject_unmatched_content"] is True
     assert grammar_frame_violations(frame) == ()
 
 
-def test_v4_validator_rejects_multiple_roots_and_dangling_heads() -> None:
-    frame = _v4_host_frame()
+def test_v5_validator_rejects_multiple_roots_and_dangling_heads() -> None:
+    frame = _v5_host_frame()
     frame["nodes"][1]["head"] = None
     frame["nodes"][1]["deprel"] = "root"
     frame["nodes"][2]["head"] = "missing"
@@ -440,7 +436,7 @@ def test_v4_validator_rejects_multiple_roots_and_dangling_heads() -> None:
 
 
 def test_v4_compiler_reattaches_children_of_removed_punctuation() -> None:
-    frame = build_grammar_frame_v4(
+    frame = build_grammar_frame_v5(
         "ru",
         (
             AnalyzedToken("Покажи", "показать", "VERB", head=0, deprel="root"),
@@ -457,7 +453,7 @@ def test_v4_compiler_reattaches_children_of_removed_punctuation() -> None:
 
 
 def test_v4_normalizes_parser_forests_without_weakening_literal_edges() -> None:
-    frame = build_grammar_frame_v4(
+    frame = build_grammar_frame_v5(
         "pt",
         (
             AnalyzedToken("Mostre", "Mostre", "PROPN", head=0, deprel="root"),
@@ -469,7 +465,7 @@ def test_v4_normalizes_parser_forests_without_weakening_literal_edges() -> None:
     )
     matcher = GrammarFrameMatcher(
         {"monitoring_summary:pt:show": frame},
-        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V5,
     )
     runtime = _document(
         [
@@ -497,8 +493,8 @@ def test_v4_rejects_unmatched_content_in_the_selected_clause() -> None:
         ]
     )
     matcher = GrammarFrameMatcher(
-        {"host_status:en:short": _v4_host_frame()},
-        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+        {"host_status:en:short": _v5_host_frame()},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V5,
     )
     diagnostics: dict = {}
 
@@ -526,8 +522,8 @@ def test_v4_allows_only_reviewed_neutral_politeness_as_extra_content() -> None:
         ]
     )
     matcher = GrammarFrameMatcher(
-        {"host_status:en:short": _v4_host_frame()},
-        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+        {"host_status:en:short": _v5_host_frame()},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V5,
     )
 
     matches = matcher(
@@ -542,7 +538,7 @@ def test_v4_allows_only_reviewed_neutral_politeness_as_extra_content() -> None:
 
 
 def test_v4_full_utterance_short_rule_does_not_match_inside_a_sentence() -> None:
-    frame = build_grammar_frame_v4(
+    frame = build_grammar_frame_v5(
         "en",
         (AnalyzedToken("Status", "status", "NOUN", head=0, deprel="root"),),
         marker_to_slot={},
@@ -551,7 +547,7 @@ def test_v4_full_utterance_short_rule_does_not_match_inside_a_sentence() -> None
     )
     matcher = GrammarFrameMatcher(
         {"monitoring_summary:en:short": frame},
-        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V5,
     )
 
     assert len(
@@ -567,9 +563,9 @@ def test_v4_full_utterance_short_rule_does_not_match_inside_a_sentence() -> None
     ) == []
 
 
-def test_v4_enforces_the_polarity_declared_by_the_source_phrase() -> None:
-    positive = _v4_host_frame()
-    negative = build_grammar_frame_v4(
+def test_v5_enforces_the_polarity_declared_by_the_source_phrase() -> None:
+    positive = _v5_host_frame()
+    negative = build_grammar_frame_v5(
         "en",
         (
             AnalyzedToken("Do", "do", "AUX", head=3, deprel="aux"),

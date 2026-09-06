@@ -15,7 +15,12 @@ from pydantic import (
     model_validator,
 )
 
-from nerdush.linguistic_models import SPACY_LANGUAGE_MODELS
+from nerdush.linguistic_models import (
+    STANZA_LANGUAGE_PACKAGES,
+    STANZA_MODEL_DIR,
+    STANZA_PROCESSORS,
+    STANZA_RESOURCES_VERSION,
+)
 from nerdush.prompts import render_prompt
 
 ConnectionDriver = Literal["openai", "fireworks", "google", "ollama"]
@@ -678,14 +683,12 @@ class NlpRoutingSettings(BaseModel):
 
     enabled: bool = True
     rules_version: str = "v2"
-    compiled_rules_file: str = "/data/nerdush/nlp-routing/actions.v2.yml"
-    compiled_rules_file_v4: str = "/data/nerdush/nlp-routing/actions.v4.yml"
+    compiled_rules_file_v5: str = "/data/nerdush/nlp-routing/actions.v5.yml"
     actions_dir: str = "routing/nlp/actions"
     datasets_dir: str = "routing/nlp/datasets"
     tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
-    compilation_report_file: str = "/data/nerdush/nlp-routing/compilation-report.v2.json"
-    compilation_report_file_v4: str = (
-        "/data/nerdush/nlp-routing/compilation-report.v4.json"
+    compilation_report_file_v5: str = (
+        "/data/nerdush/nlp-routing/compilation-report.v5.json"
     )
     compile_on_startup: bool = False
     fail_on_compile_error: bool = True
@@ -693,16 +696,15 @@ class NlpRoutingSettings(BaseModel):
     supported_languages: set[str] = Field(
         default_factory=lambda: {"ru", "en", "he", "es", "pt"}
     )
-    language_models: dict[str, str] = Field(
-        default_factory=lambda: dict(SPACY_LANGUAGE_MODELS)
+    stanza_model_dir: str = STANZA_MODEL_DIR
+    stanza_resources_version: str = STANZA_RESOURCES_VERSION
+    stanza_model_packages: dict[str, str] = Field(
+        default_factory=lambda: dict(STANZA_LANGUAGE_PACKAGES)
     )
-    hebrew_backend: Literal["stanza"] = "stanza"
-    hebrew_model_dir: str = "/usr/local/share/stanza_resources"
-    hebrew_model_package: str = "default"
-    hebrew_compile_processors: str = "tokenize,mwt,pos,lemma,depparse"
-    hebrew_runtime_processors: str = "tokenize,mwt,pos,lemma,depparse"
-    hebrew_use_gpu: bool = False
-    require_hebrew_backend: bool = True
+    stanza_processors: str = STANZA_PROCESSORS
+    stanza_use_gpu: bool = False
+    stanza_auto_download: bool = True
+    require_linguistic_backend: bool = True
     source_priorities: dict[str, int] = Field(
         default_factory=lambda: {"manual": 1000, "curated": 500, "external": 100}
     )
@@ -718,46 +720,32 @@ class NlpRoutingSettings(BaseModel):
             "monitoring.downtime",
         }
     )
-    matcher_mode: Literal[
-        "linear", "grammar_v2", "grammar_v3", "grammar_v4"
-    ] = "grammar_v2"
+    matcher_mode: Literal["grammar_v5"] = "grammar_v5"
     identity_index_startup_policy: Literal["warn", "fail"] = "warn"
 
     @property
     def selected_compiled_rules_file(self) -> str:
-        return (
-            self.compiled_rules_file_v4
-            if self.matcher_mode == "grammar_v4"
-            else self.compiled_rules_file
-        )
+        return self.compiled_rules_file_v5
 
     @property
     def selected_compilation_report_file(self) -> str:
-        return (
-            self.compilation_report_file_v4
-            if self.matcher_mode == "grammar_v4"
-            else self.compilation_report_file
-        )
+        return self.compilation_report_file_v5
 
     @model_validator(mode="after")
     def nlp_routing_is_valid(self) -> "NlpRoutingSettings":
         if not self.rules_version.strip():
             raise ValueError("agent.nlp_routing.rules_version cannot be empty")
-        if not self.compiled_rules_file.strip():
-            raise ValueError("agent.nlp_routing.compiled_rules_file cannot be empty")
-        if not self.compiled_rules_file_v4.strip():
-            raise ValueError("agent.nlp_routing.compiled_rules_file_v4 cannot be empty")
+        if not self.compiled_rules_file_v5.strip():
+            raise ValueError("agent.nlp_routing.compiled_rules_file_v5 cannot be empty")
         if not self.actions_dir.strip():
             raise ValueError("agent.nlp_routing.actions_dir cannot be empty")
         if not self.datasets_dir.strip():
             raise ValueError("agent.nlp_routing.datasets_dir cannot be empty")
         if not self.tool_catalog_file.strip():
             raise ValueError("agent.nlp_routing.tool_catalog_file cannot be empty")
-        if not self.compilation_report_file.strip():
-            raise ValueError("agent.nlp_routing.compilation_report_file cannot be empty")
-        if not self.compilation_report_file_v4.strip():
+        if not self.compilation_report_file_v5.strip():
             raise ValueError(
-                "agent.nlp_routing.compilation_report_file_v4 cannot be empty"
+                "agent.nlp_routing.compilation_report_file_v5 cannot be empty"
             )
         if not self.supported_languages:
             raise ValueError("agent.nlp_routing.supported_languages cannot be empty")
@@ -774,11 +762,12 @@ class NlpRoutingSettings(BaseModel):
         missing_models = sorted(
             language
             for language in self.supported_languages
-            if language != "he" and not self.language_models.get(language, "").strip()
+            if not self.stanza_model_packages.get(language, "").strip()
         )
         if missing_models:
             raise ValueError(
-                "agent.nlp_routing.language_models is required for: " + ", ".join(missing_models)
+                "agent.nlp_routing.stanza_model_packages is required for: "
+                + ", ".join(missing_models)
             )
         for language, overrides in self.lemma_overrides.items():
             if language not in self.supported_languages:
@@ -797,25 +786,19 @@ class NlpRoutingSettings(BaseModel):
                     raise ValueError(
                         f"agent.nlp_routing.lemma_overrides has an empty lemma: {language}/{surface}"
                     )
-        if not self.hebrew_model_dir.strip():
-            raise ValueError("agent.nlp_routing.hebrew_model_dir cannot be empty")
-        if not self.hebrew_model_package.strip():
-            raise ValueError("agent.nlp_routing.hebrew_model_package cannot be empty")
-        required_processors = {"tokenize", "mwt", "pos", "lemma", "depparse"}
-        runtime_processors = {
-            item.strip() for item in self.hebrew_runtime_processors.split(",") if item.strip()
-        }
-        compile_processors = {
-            item.strip() for item in self.hebrew_compile_processors.split(",") if item.strip()
-        }
-        if not required_processors.issubset(runtime_processors):
+        if not self.stanza_model_dir.strip():
+            raise ValueError("agent.nlp_routing.stanza_model_dir cannot be empty")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", self.stanza_resources_version):
             raise ValueError(
-                "agent.nlp_routing.hebrew_runtime_processors requires "
-                "tokenize,mwt,pos,lemma,depparse"
+                "agent.nlp_routing.stanza_resources_version must be X.Y.Z"
             )
-        if not required_processors.union({"depparse"}).issubset(compile_processors):
+        required_processors = {"tokenize", "mwt", "pos", "lemma", "depparse"}
+        processors = {
+            item.strip() for item in self.stanza_processors.split(",") if item.strip()
+        }
+        if not required_processors.issubset(processors):
             raise ValueError(
-                "agent.nlp_routing.hebrew_compile_processors requires "
+                "agent.nlp_routing.stanza_processors requires "
                 "tokenize,mwt,pos,lemma,depparse"
             )
         if not self.source_priorities or any(

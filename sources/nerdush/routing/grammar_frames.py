@@ -12,11 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 UD_STANDARD = "universal-dependencies-v2"
-SPACY_EN_STANDARD = "spacy-en-core-web"
-GRAMMAR_FRAME_SCHEMA_V3 = "nerdush-ud-grammar-frame/v3"
-GRAMMAR_FRAME_SCHEMA_V4 = "nerdush-ud-grammar-frame/v4"
-# Backward-compatible export used by the unchanged grammar_v3 compiler.
-GRAMMAR_FRAME_SCHEMA = GRAMMAR_FRAME_SCHEMA_V3
+GRAMMAR_FRAME_SCHEMA_V5 = "nerdush-ud-grammar-frame/v5"
 
 _NON_CONTENT_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SCONJ"})
 _NON_CONTENT_RELATIONS = frozenset(
@@ -28,14 +24,14 @@ _ASSET_SLOT_BLOCKED_UPOS = frozenset(
 _PREDICATE_RELATIONS = frozenset(
     {"root", "conj", "parataxis", "advcl", "ccomp", "xcomp"}
 )
-_V4_PREDICATE_RELATIONS = _PREDICATE_RELATIONS | frozenset(
+_V5_PREDICATE_RELATIONS = _PREDICATE_RELATIONS | frozenset(
     {"acomp", "pcomp", "relcl"}
 )
-_V4_FUNCTION_RELATIONS = frozenset(
+_V5_FUNCTION_RELATIONS = frozenset(
     {"aux", "case", "cc", "cop", "det", "discourse", "expl", "mark", "punct", "vocative"}
 )
-_V4_CONTENT_UPOS = frozenset({"ADJ", "ADV", "NOUN", "NUM", "PROPN", "VERB"})
-_V4_POLITE_LEMMAS: dict[str, frozenset[str]] = {
+_V5_CONTENT_UPOS = frozenset({"ADJ", "ADV", "NOUN", "NUM", "PROPN", "VERB"})
+_V5_POLITE_LEMMAS: dict[str, frozenset[str]] = {
     "en": frozenset({"i", "me", "please"}),
     "ru": frozenset({"мне", "я", "пожалуйста"}),
     "es": frozenset({"favor", "me", "yo"}),
@@ -97,9 +93,9 @@ class GrammarFrameValidationError(ValueError):
 def grammar_frame_violations(
     frame: Mapping[str, Any],
     *,
-    expected_schema: str = GRAMMAR_FRAME_SCHEMA_V4,
+    expected_schema: str = GRAMMAR_FRAME_SCHEMA_V5,
 ) -> tuple[str, ...]:
-    """Return deterministic structural violations for a v4 grammar frame."""
+    """Return deterministic structural violations for a v5 grammar frame."""
 
     violations: list[str] = []
     if str(frame.get("schema") or "") != expected_schema:
@@ -212,7 +208,7 @@ def grammar_frame_violations(
 def validate_grammar_frame(
     frame: Mapping[str, Any],
     *,
-    expected_schema: str = GRAMMAR_FRAME_SCHEMA_V4,
+    expected_schema: str = GRAMMAR_FRAME_SCHEMA_V5,
 ) -> None:
     """Raise one stable error when a compiled frame is not safe to load."""
 
@@ -223,105 +219,7 @@ def validate_grammar_frame(
         )
 
 
-def build_grammar_frame(
-    language: str,
-    tokens: Sequence[object],
-    *,
-    marker_to_slot: Mapping[str, str],
-    slot_definitions: Mapping[str, object],
-) -> dict[str, Any]:
-    """Compile one model-produced UD tree into a reviewable grammar frame."""
-
-    nodes: list[dict[str, Any]] = []
-    semantic_anchors = 0
-    lexical_anchors = 0
-    allows_negation = False
-    marker_lookup = {str(marker): str(slot) for marker, slot in marker_to_slot.items()}
-
-    for index, token in enumerate(tokens):
-        text = str(getattr(token, "text", "") or "")
-        lemma = str(getattr(token, "lemma", "") or "")
-        upos = str(getattr(token, "upos", "") or "").upper()
-        relation = _dep_base(getattr(token, "deprel", ""))
-        slot_name = marker_lookup.get(text)
-        # The statistical parser may occasionally attach an opaque surrogate
-        # with the ``punct`` relation even though its POS is PROPN.  Identity
-        # placeholders are compiler-protected tokens, so recognize them before
-        # filtering actual punctuation; otherwise a valid action frame can be
-        # emitted without its required slot.
-        if slot_name is None and (upos == "PUNCT" or relation == "punct"):
-            continue
-
-        head = int(getattr(token, "head", 0) or 0)
-        node: dict[str, Any] = {
-            "id": f"n{index}",
-            "head": None if head == 0 else f"n{head - 1}",
-            "deprel": relation or ("root" if head == 0 else "dep"),
-            "morphology": _morphology(getattr(token, "feats", "")),
-        }
-        if slot_name is not None:
-            definition = slot_definitions.get(slot_name)
-            spec = dict(definition) if isinstance(definition, Mapping) else {}
-            node.update(
-                {
-                    "kind": "slot",
-                    "slot": slot_name,
-                    "slot_type": str(spec.get("type", "text")),
-                    "attachment_policy": (
-                        "component"
-                        if str(spec.get("type", "text"))
-                        in {"asset_ref", "asset_selector"}
-                        else "exact"
-                    ),
-                    "required": bool(spec.get("required", False)),
-                    "max_tokens": int(spec.get("max_tokens", 3)),
-                }
-            )
-        else:
-            # Every literal authored in a reviewed phrase remains mandatory.
-            # UD function words are often intent-bearing (for example,
-            # Russian "что по {host}").  Treating PRON/ADP/iobj/case as
-            # automatically optional reduced such phrases to a naked slot
-            # that matched arbitrary conversation.
-            semantic = _is_content_anchor(token)
-            node.update(
-                {
-                    "kind": "token",
-                    "lemma": lemma.casefold(),
-                    "lower": text.casefold(),
-                    "upos": upos,
-                    "required": True,
-                    "semantic": semantic,
-                }
-            )
-            lexical_anchors += 1
-            semantic_anchors += int(semantic)
-
-        if (
-            relation == "neg"
-            or _has_negative_polarity(getattr(token, "feats", ""))
-            or lemma.casefold() in _NEGATION_LEMMAS.get(language, frozenset())
-        ):
-            allows_negation = True
-        nodes.append(node)
-
-    if not lexical_anchors:
-        raise ValueError("UD grammar frame contains no lexical anchors")
-    return {
-        "schema": GRAMMAR_FRAME_SCHEMA,
-        "standard": UD_STANDARD,
-        "language": language,
-        "lexical_anchor_count": lexical_anchors,
-        "semantic_anchor_count": semantic_anchors,
-        "allows_negation": allows_negation,
-        "reject_unmatched_predicates": True,
-        "punctuation_policy": "sentence-and-clause-aware",
-        "morphology_audit_only": True,
-        "nodes": nodes,
-    }
-
-
-def build_grammar_frame_v4(
+def build_grammar_frame_v5(
     language: str,
     tokens: Sequence[object],
     *,
@@ -329,10 +227,10 @@ def build_grammar_frame_v4(
     slot_definitions: Mapping[str, object],
     match_scope: str = "full_clause",
 ) -> dict[str, Any]:
-    """Compile a validated v4 frame without dangling punctuation heads."""
+    """Compile a validated v5 Universal Dependencies frame."""
 
     if match_scope not in {"full_clause", "full_utterance"}:
-        raise ValueError(f"Unsupported grammar v4 match scope: {match_scope}")
+        raise ValueError(f"Unsupported grammar v5 match scope: {match_scope}")
     marker_lookup = {
         str(marker): str(slot) for marker, slot in marker_to_slot.items()
     }
@@ -360,7 +258,7 @@ def build_grammar_frame_v4(
 
     roots = [index for index in sorted(retained) if retained_head(index) is None]
     if not roots:
-        raise ValueError("Grammar v4 dependency graph has no root")
+        raise ValueError("Grammar v5 dependency graph has no root")
     # Some small production language models emit a dependency forest for
     # imperative or elliptical phrases (for example Portuguese "Mostre o
     # status").  Preserve every parser edge and connect only the additional
@@ -421,7 +319,7 @@ def build_grammar_frame_v4(
             )
         else:
             if not lemma:
-                raise ValueError("Grammar v4 token has no lemma")
+                raise ValueError("Grammar v5 token has no lemma")
             semantic = _is_content_anchor(token)
             node.update(
                 {
@@ -452,12 +350,10 @@ def build_grammar_frame_v4(
         nodes.append(node)
 
     if not lexical_anchors:
-        raise ValueError("Grammar v4 frame contains no lexical anchors")
+        raise ValueError("Grammar v5 frame contains no lexical anchors")
     frame = {
-        "schema": GRAMMAR_FRAME_SCHEMA_V4,
-        "standard": (
-            SPACY_EN_STANDARD if language == "en" else UD_STANDARD
-        ),
+        "schema": GRAMMAR_FRAME_SCHEMA_V5,
+        "standard": UD_STANDARD,
         "language": language,
         "lexical_anchor_count": lexical_anchors,
         "semantic_anchor_count": semantic_anchors,
@@ -542,7 +438,7 @@ def _normalize_runtime_tokens(
     *,
     protected_positions: frozenset[int] = frozenset(),
 ) -> list[_Token]:
-    """Mirror v4 punctuation removal, child reattachment and forest joining."""
+    """Mirror v5 punctuation removal, child reattachment and forest joining."""
 
     by_index = {token.index: token for token in tokens}
     retained = {
@@ -648,14 +544,14 @@ def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     return True
 
 
-def _v4_token_is_neutral_extra(token: _Token, language: str) -> bool:
+def _v5_token_is_neutral_extra(token: _Token, language: str) -> bool:
     """Return true only for reviewed non-semantic clause additions."""
 
     if token.upos == "PUNCT" or token.deprel == "punct":
         return True
-    if token.lemma.casefold() in _V4_POLITE_LEMMAS.get(language, frozenset()):
+    if token.lemma.casefold() in _V5_POLITE_LEMMAS.get(language, frozenset()):
         return True
-    return token.deprel in _V4_FUNCTION_RELATIONS and token.upos not in {
+    return token.deprel in _V5_FUNCTION_RELATIONS and token.upos not in {
         "ADJ",
         "NOUN",
         "NUM",
@@ -783,7 +679,7 @@ class GrammarFrameMatcher:
         diagnostics: dict[str, Any] | None = None,
     ) -> list[GrammarMatch]:
         tokens = _tokens_from_doc(doc)
-        if self._expected_schema == GRAMMAR_FRAME_SCHEMA_V4:
+        if self._expected_schema == GRAMMAR_FRAME_SCHEMA_V5:
             protected_positions = frozenset(
                 position
                 for positions in (fixed_slots or {}).values()
@@ -954,7 +850,7 @@ class GrammarFrameMatcher:
         results: list[GrammarMatch] = []
         language = str(frame.get("language") or "")
         negative_lemmas = _NEGATION_LEMMAS.get(language, frozenset())
-        is_v4 = str(frame.get("schema") or "") == GRAMMAR_FRAME_SCHEMA_V4
+        is_v5 = str(frame.get("schema") or "") == GRAMMAR_FRAME_SCHEMA_V5
         rejected_for_negation = False
         rejected_for_extra_predicate = False
         rejected_for_extra_content = False
@@ -988,7 +884,7 @@ class GrammarFrameMatcher:
                 or token.lemma.casefold() in negative_lemmas
                 for token in component
             )
-            if is_v4:
+            if is_v5:
                 expected_polarity = str(
                     frame.get("expected_polarity") or "positive"
                 )
@@ -1030,7 +926,7 @@ class GrammarFrameMatcher:
                     if fixed_value is not None
                     else " ".join(by_index[index].text for index in positions).strip()
                 )
-            if is_v4:
+            if is_v5:
                 scope = str(frame.get("match_scope") or "full_clause")
                 scoped_tokens = tokens if scope == "full_utterance" else component
                 covered = set(span_positions)
@@ -1038,20 +934,20 @@ class GrammarFrameMatcher:
                     token
                     for token in scoped_tokens
                     if token.index not in covered
-                    and not _v4_token_is_neutral_extra(token, language)
+                    and not _v5_token_is_neutral_extra(token, language)
                 ]
                 if bool(frame.get("reject_unmatched_predicates", True)) and any(
                     token.upos in {"VERB", "AUX"}
-                    and token.deprel in _V4_PREDICATE_RELATIONS
+                    and token.deprel in _V5_PREDICATE_RELATIONS
                     for token in unmatched
                 ):
                     rejected_for_extra_predicate = True
                     continue
                 if bool(frame.get("reject_unmatched_content", True)) and any(
-                    token.upos in _V4_CONTENT_UPOS
+                    token.upos in _V5_CONTENT_UPOS
                     or (
                         token.upos == "PRON"
-                        and token.deprel not in _V4_FUNCTION_RELATIONS
+                        and token.deprel not in _V5_FUNCTION_RELATIONS
                     )
                     for token in unmatched
                 ):

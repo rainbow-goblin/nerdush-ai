@@ -38,7 +38,7 @@ cd /opt/nerdush
 docker compose restart nerdush-ai
 ```
 
-Changing `sources/requirements.txt`, the Dockerfile, or any baked language model
+Changing `sources/requirements.txt` or the Dockerfile
 requires an image build. Restarting alone cannot install a Python package:
 
 ```bash
@@ -62,7 +62,7 @@ For a healthy NLP startup, look for the preparation and compilation success even
 
 ```bash
 docker logs --tail 500 nerdush-ai | grep -E \
-  'NLP_LINGUISTIC_BACKENDS_READY|NLP_ACTION_CATALOG_COMPILED|ERROR|FAILED'
+  'STANZA_MODEL_CACHE_(HIT|READY)|NLP_LINGUISTIC_BACKENDS_READY|NLP_ACTION_CATALOG_COMPILED|ERROR|FAILED'
 ```
 
 Check the generated catalogue and report from inside the container:
@@ -70,13 +70,32 @@ Check the generated catalogue and report from inside the container:
 ```bash
 docker exec nerdush-ai sh -lc '
   ls -lh /data/nerdush/nlp-routing/
-  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v2.json | head -80
+  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v5.json | head -80
 '
 ```
 
 `/data/nerdush/nlp-routing/` is a container runtime path. Its persistence across a
 container replacement depends on the compose volume definition; it is always safe to
 recreate because startup compiles it again from the reviewed source datasets.
+
+Stanza models are different: `/opt/nerdush/nlp/stanza/` is a persistent cache
+and should be bind-mounted from the host. The compose service must include an
+equivalent volume mapping:
+
+```yaml
+volumes:
+  - /opt/nerdush/nlp/stanza:/opt/nerdush/nlp/stanza
+```
+
+Create the host directory before deployment:
+
+```bash
+mkdir -p /opt/nerdush/nlp/stanza
+```
+
+Startup downloads the configured model set only when its versioned manifest is
+absent or no longer matches. Use `scripts/prepare_nlp_models.py --force` for an
+explicit repair of a corrupt cache.
 
 ## Run the compiler manually
 

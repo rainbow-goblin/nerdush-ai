@@ -568,9 +568,7 @@ class AgentService:
                     "request_id": state["request_id"],
                     "language": language,
                     "confidence": confidence,
-                    "backend": "hebspacy"
-                    if language == "he"
-                    else "spacy",
+                    "backend": "stanza",
                 },
                 sort_keys=True,
             ),

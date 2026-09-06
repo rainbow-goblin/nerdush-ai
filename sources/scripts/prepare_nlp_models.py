@@ -3,26 +3,41 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 from pathlib import Path
 
 from nerdush.config import load_nlp_routing_settings
-from nerdush.routing import NlpRouter
+from nerdush.routing.stanza_models import ensure_stanza_models
 
 
-async def _run(config_path: Path) -> None:
-    router = NlpRouter(load_nlp_routing_settings(config_path))
-    await router.prepare_linguistic_backends()
-    print("linguistic_models_ready")
+def _run(config_path: Path, *, force: bool) -> None:
+    settings = load_nlp_routing_settings(config_path)
+    status = ensure_stanza_models(
+        model_dir=settings.stanza_model_dir,
+        resources_version=settings.stanza_resources_version,
+        packages={
+            language: settings.stanza_model_packages[language]
+            for language in sorted(settings.supported_languages)
+        },
+        processors=settings.stanza_processors,
+        allow_download=True,
+        force=force,
+    )
+    state = "refreshed" if status.refreshed else "cache_hit"
+    print(f"stanza_models_ready state={state} fingerprint={status.fingerprint}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Verify image-baked SpaCy and Stanza routing models without downloads."
+        description="Prepare or verify the versioned persistent Stanza model cache."
     )
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Refresh models even when the cache manifest matches.",
+    )
     args = parser.parse_args()
-    asyncio.run(_run(args.config))
+    _run(args.config, force=args.force)
     return 0
 
 
