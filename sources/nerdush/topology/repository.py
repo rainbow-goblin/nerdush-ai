@@ -5,6 +5,7 @@ import json
 import socket
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from nerdush.config import TopologySettings
@@ -16,11 +17,21 @@ from .hardware import (
 )
 from .identity import (
     addresses_from_interface,
+    host_selector_spans,
     host_selector_tokens,
     normalize_ipv4,
     normalize_mac,
 )
 from .projection import compact_diff, compact_graph, compact_node
+
+
+@dataclass(frozen=True, slots=True)
+class _HostIdentitySnapshot:
+    generation: str
+    references: dict[str, tuple[str, ...]]
+    reference_kinds: dict[str, str]
+    canonical_names: dict[str, str]
+    authoritative_host_count: int
 
 
 class TopologyRepository:
@@ -35,6 +46,8 @@ class TopologyRepository:
         self.redis = redis_client
         self.settings = settings
         self.prefix = settings.redis_prefix.rstrip(":")
+        self._host_identity_snapshot: _HostIdentitySnapshot | None = None
+        self._host_identity_snapshot_lock = asyncio.Lock()
 
     def _key(self, *parts: str) -> str:
         return ":".join((self.prefix, *parts))
@@ -831,6 +844,137 @@ class TopologyRepository:
             and not bool(attributes.get("unaccounted"))
         )
 
+    @staticmethod
+    def _host_reference_key(value: object, kind: str = "") -> str:
+        requested = str(value or "").strip()
+        address = normalize_ipv4(requested)
+        if kind == "ipv4" or address:
+            return address or ""
+        mac = normalize_mac(requested)
+        if kind == "mac" or mac:
+            return mac or ""
+        return requested.rstrip(".").casefold()
+
+    def _build_host_identity_snapshot(
+        self,
+        generation: str,
+        graph: Mapping[str, Any],
+    ) -> _HostIdentitySnapshot:
+        nodes = {
+            str(node.get("id")): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping)
+            and node.get("type") == "host"
+            and self._is_authoritative_host(node)
+        }
+        identities = self._host_identity_index(graph)
+        references: dict[str, set[str]] = defaultdict(set)
+        reference_kinds: dict[str, str] = {}
+        canonical_names: dict[str, str] = {}
+        for node_id, node in nodes.items():
+            canonical_names[node_id] = str(node.get("name") or node_id)
+            values = identities.get(node_id, {})
+            for collection, kind in (
+                ("names", "name"),
+                ("ips", "ipv4"),
+                ("macs", "mac"),
+            ):
+                for value in values.get(collection, set()):
+                    key = self._host_reference_key(value, kind)
+                    if not key:
+                        continue
+                    references[key].add(node_id)
+                    reference_kinds.setdefault(key, kind)
+        return _HostIdentitySnapshot(
+            generation=generation,
+            references={
+                key: tuple(sorted(node_ids))
+                for key, node_ids in references.items()
+            },
+            reference_kinds=reference_kinds,
+            canonical_names=canonical_names,
+            authoritative_host_count=len(nodes),
+        )
+
+    async def _host_identity_snapshot_for(
+        self, generation: str = "current"
+    ) -> _HostIdentitySnapshot | None:
+        selected = str(generation or "current")
+        if selected in {"", "current", "latest"}:
+            selected = await self.current_generation() or ""
+        if not selected:
+            return None
+        cached = self._host_identity_snapshot
+        if cached is not None and cached.generation == selected:
+            return cached
+        async with self._host_identity_snapshot_lock:
+            cached = self._host_identity_snapshot
+            if cached is not None and cached.generation == selected:
+                return cached
+            graph = await self.get_graph(selected)
+            if not graph:
+                return None
+            snapshot = self._build_host_identity_snapshot(selected, graph)
+            self._host_identity_snapshot = snapshot
+            return snapshot
+
+    async def find_host_references(
+        self, text: str, generation: str = "current"
+    ) -> dict[str, Any]:
+        """Find exact authoritative host references before NLP tokenization.
+
+        The returned source spans remain independent of SpaCy/Stanza token
+        boundaries.  An ambiguous alias is retained so a matched action can
+        enter its deterministic clarification branch rather than being
+        mistaken for ordinary conversation.
+        """
+
+        snapshot = await self._host_identity_snapshot_for(generation)
+        if snapshot is None:
+            candidates = host_selector_spans(text)
+            return {
+                "status": "unavailable",
+                "error": "host_identity_index_unavailable",
+                "references": [],
+                "identifier_like_count": sum(
+                    int(
+                        item.kind != "name"
+                        or any(character.isdigit() for character in item.text)
+                        or "." in item.text
+                        or "-" in item.text
+                    )
+                    for item in candidates
+                ),
+                "authoritative_host_count": 0,
+            }
+        references: list[dict[str, Any]] = []
+        for span in host_selector_spans(text):
+            key = self._host_reference_key(span.text, span.kind)
+            host_ids = snapshot.references.get(key, ())
+            if not host_ids:
+                continue
+            references.append(
+                {
+                    "status": "unique" if len(host_ids) == 1 else "ambiguous",
+                    "start": span.start,
+                    "end": span.end,
+                    "text": span.text,
+                    "normalized_reference": key,
+                    "reference_type": snapshot.reference_kinds.get(key, span.kind),
+                    "asset_ids": list(host_ids),
+                    "canonical_names": [
+                        snapshot.canonical_names[node_id]
+                        for node_id in host_ids
+                    ],
+                }
+            )
+        return {
+            "status": "matched" if references else "not_found",
+            "generation": snapshot.generation,
+            "references": references,
+            "authoritative_host_count": snapshot.authoritative_host_count,
+        }
+
     async def is_known_host_reference(
         self, selector: str, generation: str = "current"
     ) -> bool:
@@ -842,32 +986,15 @@ class TopologyRepository:
         resolver's responsibility after routing.
         """
 
-        graph = await self.get_graph(generation)
         requested = str(selector or "").strip()
-        if not graph or not requested:
+        if not requested:
             return False
-        normalized_ip = normalize_ipv4(requested)
-        normalized_mac = normalize_mac(requested)
-        normalized_name = requested.rstrip(".").casefold()
-        identities = self._host_identity_index(graph)
-        nodes = {
-            str(node.get("id")): node
-            for node in graph.get("nodes", [])
-            if isinstance(node, Mapping) and node.get("type") == "host"
-        }
-        matches = {
-            node_id
-            for node_id, values in identities.items()
-            if (normalized_ip and normalized_ip in values["ips"])
-            or (normalized_mac and normalized_mac in values["macs"])
-            or (normalized_name and normalized_name in values["names"])
-        }
-        authoritative = {
-            node_id
-            for node_id in matches
-            if node_id in nodes and self._is_authoritative_host(nodes[node_id])
-        }
-        return len(authoritative) == 1
+        snapshot = await self._host_identity_snapshot_for(generation)
+        if snapshot is None:
+            return False
+        return len(
+            snapshot.references.get(self._host_reference_key(requested), ())
+        ) == 1
 
     async def resolve_host_identity(
         self, selector: str, generation: str = "current"

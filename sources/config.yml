@@ -499,6 +499,8 @@ agent:
     compilation_report_file: /data/nerdush/nlp-routing/compilation-report.v2.json
     compile_on_startup: true
     fail_on_compile_error: true
+    matcher_mode: grammar_v3
+    identity_index_startup_policy: warn
     supported_languages: [en, ru, he, pt, es]
     language_models:
       en: en_core_web_sm

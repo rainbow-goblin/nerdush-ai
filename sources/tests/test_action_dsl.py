@@ -88,6 +88,7 @@ def test_action_executor_calls_declared_tool_and_renders_without_llm() -> None:
 
 
 def _fake_analysis(text: str) -> AnalysisDocument:
+    words = text.split()
     return AnalysisDocument(
         language="en",
         text=text,
@@ -96,7 +97,14 @@ def _fake_analysis(text: str) -> AnalysisDocument:
         model="test",
         processors="test",
         tokens=tuple(
-            AnalyzedToken(item, item.lower(), "NOUN") for item in text.split()
+            AnalyzedToken(
+                item,
+                item.lower(),
+                "NOUN",
+                head=0 if index == 0 else 1,
+                deprel="root" if index == 0 else "dep",
+            )
+            for index, item in enumerate(words)
         ),
     )
 

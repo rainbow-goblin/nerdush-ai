@@ -237,6 +237,7 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.enabled is True
     assert settings.agent.nlp_routing.rules_version == "v2"
     assert settings.agent.nlp_routing.compile_on_startup is True
+    assert settings.agent.nlp_routing.matcher_mode == "grammar_v3"
     assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
     assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
     assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"

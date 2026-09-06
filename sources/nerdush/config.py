@@ -703,6 +703,8 @@ class NlpRoutingSettings(BaseModel):
     lemma_overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     max_route_clauses: int = Field(default=3, ge=1, le=8)
+    matcher_mode: Literal["linear", "grammar_v2", "grammar_v3"] = "grammar_v2"
+    identity_index_startup_policy: Literal["warn", "fail"] = "warn"
 
     @model_validator(mode="after")
     def nlp_routing_is_valid(self) -> "NlpRoutingSettings":

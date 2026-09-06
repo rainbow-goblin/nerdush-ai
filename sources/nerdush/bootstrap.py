@@ -83,6 +83,7 @@ def build_container(settings: Settings) -> Container:
         slot_validators={
             "asset_ref": topology_repository.is_known_host_reference,
         },
+        asset_reference_resolver=topology_repository.find_host_references,
     )
     sessions = SessionRepository(
         redis.sessions,

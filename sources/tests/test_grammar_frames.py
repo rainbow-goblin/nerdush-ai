@@ -62,6 +62,8 @@ def test_compiled_frame_declares_ud_as_the_normative_standard() -> None:
     assert frame["lexical_anchor_count"] == 2
     assert frame["semantic_anchor_count"] == 2
     assert frame["nodes"][0]["morphology"]["Mood"] == "Imp"
+    assert frame["morphology_audit_only"] is True
+    assert "morphology_policy" not in frame
 
 
 def test_grammar_frame_ignores_inserted_indirect_object_pronoun() -> None:
@@ -230,6 +232,141 @@ def test_terminal_punctuation_does_not_change_the_command() -> None:
     matches = GrammarFrameMatcher({"host_status:ru:1": _host_frame()})(doc)
 
     assert len(matches) == 1
+
+
+def test_v3_asset_slot_accepts_only_fixed_pre_resolved_positions() -> None:
+    doc = _document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("состояние", "состояние", "NOUN", "obj", 0),
+            ("srv001", "srv001", "PROPN", "nmod", 1),
+            ("дел", "дело", "NOUN", "nmod", 1),
+        ]
+    )
+    matcher = GrammarFrameMatcher({"host_status:ru:1": _host_frame()})
+
+    matches = matcher(
+        doc,
+        fixed_slots={"host": {2: "pf01.evogrid.internal"}},
+        require_fixed_asset_slots=True,
+    )
+
+    assert len(matches) == 1
+    assert matches[0].slots == {"host": "pf01.evogrid.internal"}
+
+
+def test_v3_asset_frame_cannot_enumerate_arbitrary_nouns() -> None:
+    doc = _document(
+        [
+            ("Покажи", "показать", "VERB", "ROOT", 0),
+            ("состояние", "состояние", "NOUN", "obj", 0),
+            ("дел", "дело", "NOUN", "nmod", 1),
+        ]
+    )
+
+    matches = GrammarFrameMatcher({"host_status:ru:1": _host_frame()})(
+        doc,
+        require_fixed_asset_slots=True,
+    )
+
+    assert matches == []
+
+
+def test_literal_edge_to_protected_asset_tolerates_parser_relation_drift() -> None:
+    frame = {
+        "language": "ru",
+        "allows_negation": False,
+        "reject_unmatched_predicates": True,
+        "nodes": [
+            {
+                "id": "n0",
+                "head": "n2",
+                "deprel": "nsubj",
+                "kind": "token",
+                "lemma": "что",
+                "lower": "что",
+                "upos": "PRON",
+                "required": True,
+            },
+            {
+                "id": "n1",
+                "head": "n2",
+                "deprel": "case",
+                "kind": "token",
+                "lemma": "с",
+                "lower": "с",
+                "upos": "ADP",
+                "required": True,
+            },
+            {
+                "id": "n2",
+                "head": None,
+                "deprel": "root",
+                "kind": "slot",
+                "slot": "host",
+                "slot_type": "asset_ref",
+                "attachment_policy": "component",
+                "required": True,
+                "max_tokens": 1,
+            },
+        ],
+    }
+    matcher = GrammarFrameMatcher({"host_status:ru:short": frame})
+    doc = _document(
+        [
+            ("Что", "что", "PRON", "mark", 2),
+            ("с", "с", "ADP", "case", 2),
+            ("srv001", "srv001", "PROPN", "ROOT", 2),
+            ("?", "?", "PUNCT", "punct", 2),
+        ]
+    )
+
+    matches = matcher(
+        doc,
+        fixed_slots={"host": {2: "intkvm1"}},
+        require_fixed_asset_slots=True,
+    )
+
+    assert [(match.rule_id, match.slots) for match in matches] == [
+        ("host_status:ru:short", {"host": "intkvm1"})
+    ]
+
+
+def test_compiler_never_drops_protected_slot_with_punct_relation() -> None:
+    tokens = [
+        AnalyzedToken("что", "что", "PRON", head=3, deprel="nsubj"),
+        AnalyzedToken(
+            "не", "не", "PART", feats="Polarity=Neg", head=3, deprel="advmod"
+        ),
+        AnalyzedToken("так", "так", "ADV", head=0, deprel="ROOT"),
+        AnalyzedToken("с", "с", "ADP", head=3, deprel="case"),
+        AnalyzedToken("srv001", "srv001", "PROPN", head=3, deprel="punct"),
+    ]
+
+    frame = build_grammar_frame(
+        "ru",
+        tokens,
+        marker_to_slot={"srv001": "host"},
+        slot_definitions={
+            "host": {"type": "asset_ref", "required": True, "max_tokens": 1}
+        },
+    )
+
+    slots = [node for node in frame["nodes"] if node.get("kind") == "slot"]
+    assert slots == [
+        {
+            "id": "n4",
+            "head": "n2",
+            "deprel": "punct",
+            "morphology": {},
+            "kind": "slot",
+            "slot": "host",
+            "slot_type": "asset_ref",
+            "attachment_policy": "component",
+            "required": True,
+            "max_tokens": 1,
+        }
+    ]
 
 
 def test_negation_lexicons_cover_all_supported_languages() -> None:

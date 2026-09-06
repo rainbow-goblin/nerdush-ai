@@ -13,7 +13,11 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings
-from nerdush.routing.grammar_frames import GRAMMAR_FRAME_SCHEMA, GrammarFrameMatcher
+from nerdush.routing.grammar_frames import (
+    GRAMMAR_FRAME_SCHEMA,
+    GrammarFrameMatcher,
+    slot_surrogate,
+)
 from nerdush.routing.linguistic_backend import StanzaHebrewBackend
 
 logger = logging.getLogger(__name__)
@@ -29,6 +33,7 @@ _CYRILLIC_RE = re.compile(r"[\u0400-\u052f]")
 _GUARDED_SLOT_TYPES = frozenset({"asset_ref"})
 
 SlotValidator = Callable[[str], Awaitable[bool]]
+AssetReferenceResolver = Callable[[str], Awaitable[Mapping[str, Any]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +65,7 @@ class _RouteCandidate:
     alignments: tuple[int, ...] = ()
     slots: dict[str, str] | None = None
     match_kind: str = "linear"
+    guarded_slot_count: int = 0
     lexical_anchor_count: int = 0
     semantic_anchor_count: int = 0
 
@@ -117,6 +123,7 @@ class NlpRouter:
         *,
         compiled_rules_file: Path | None = None,
         slot_validators: Mapping[str, SlotValidator] | None = None,
+        asset_reference_resolver: AssetReferenceResolver | None = None,
     ) -> None:
         self.settings = settings
         self.compiled_rules_file = compiled_rules_file or (
@@ -131,6 +138,8 @@ class NlpRouter:
         self._hebrew_lock = asyncio.Lock()
         self._detector = None
         self._slot_validators = dict(slot_validators or {})
+        self._asset_reference_resolver = asset_reference_resolver
+        self._asset_index_unavailable_logged = False
 
     @staticmethod
     def _text(value: object) -> str:
@@ -387,18 +396,28 @@ class NlpRouter:
             ) from exc
 
     def _matcher_for(self, language: str):
-        existing = self._matchers.get(language)
-        if existing is not None:
-            return existing
+        if language in self._matchers:
+            return self._matchers[language]
+        legacy_rules = [
+            rule
+            for rule in self._load_rules().values()
+            if rule.language == language
+            and (
+                self.settings.matcher_mode == "linear"
+                or rule.grammar_frame is None
+            )
+        ]
+        if not legacy_rules:
+            self._matchers[language] = None
+            return None
         from spacy.matcher import Matcher
 
         nlp = self._nlp_for(language)
         matcher = Matcher(nlp.vocab, validate=True)
-        for rule in self._load_rules().values():
+        for rule in legacy_rules:
             # Newly compiled rules are routed by their normative UD frame.
             # Matcher remains a compatibility path for pre-v4/manual artifacts.
-            if rule.language == language and rule.grammar_frame is None:
-                matcher.add(rule.rule_id, [list(rule.pattern)])
+            matcher.add(rule.rule_id, [list(rule.pattern)])
         self._matchers[language] = matcher
         return matcher
 
@@ -442,6 +461,7 @@ class NlpRouter:
         self,
         candidate: _RouteCandidate,
         cache: dict[tuple[str, str], bool],
+        preverified_asset_values: frozenset[str] = frozenset(),
     ) -> bool:
         """Apply deterministic type guards before a route can be selected.
 
@@ -457,6 +477,11 @@ class NlpRouter:
             if slot_type not in _GUARDED_SLOT_TYPES:
                 continue
             value = str(slots.get(name) or "").strip()
+            if (
+                slot_type == "asset_ref"
+                and value.rstrip(".").casefold() in preverified_asset_values
+            ):
+                continue
             validator = self._slot_validators.get(slot_type)
             if not value or validator is None:
                 return False
@@ -474,6 +499,62 @@ class NlpRouter:
             if not cache[key]:
                 return False
         return True
+
+    @staticmethod
+    def _prepare_asset_text(
+        user_text: str,
+        resolution: Mapping[str, Any],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        references = [
+            dict(item)
+            for item in resolution.get("references", [])
+            if isinstance(item, Mapping)
+            and item.get("status") in {"unique", "ambiguous"}
+            and isinstance(item.get("start"), int)
+            and isinstance(item.get("end"), int)
+            and 0 <= int(item["start"]) < int(item["end"]) <= len(user_text)
+        ]
+        references.sort(key=lambda item: (int(item["start"]), int(item["end"])))
+        non_overlapping: list[dict[str, Any]] = []
+        previous_end = -1
+        for item in references:
+            if int(item["start"]) < previous_end:
+                continue
+            non_overlapping.append(item)
+            previous_end = int(item["end"])
+        normalized = user_text
+        marker = slot_surrogate("asset_ref", 0)
+        for item in reversed(non_overlapping):
+            start, end = int(item["start"]), int(item["end"])
+            normalized = normalized[:start] + marker + normalized[end:]
+        return normalized, non_overlapping
+
+    @staticmethod
+    def _fixed_asset_slots(
+        doc: object,
+        references: list[dict[str, Any]],
+        slot_names: frozenset[str],
+    ) -> tuple[dict[str, dict[int, str]], frozenset[str]]:
+        marker = slot_surrogate("asset_ref", 0).casefold()
+        marker_positions = [
+            int(getattr(token, "i", index))
+            for index, token in enumerate(doc)
+            if str(getattr(token, "text", "")).casefold() == marker
+        ]
+        if len(marker_positions) != len(references):
+            return {}, frozenset()
+        values = [str(item.get("text") or "").strip() for item in references]
+        positions = dict(zip(marker_positions, values))
+        return (
+            {name: dict(positions) for name in slot_names},
+            frozenset(value.rstrip(".").casefold() for value in values if value),
+        )
+
+    def _catalog_requires_guarded_slot(self, slot_type: str) -> bool:
+        return any(
+            slot_type in self._slot_types(rule).values()
+            for rule in self._load_rules().values()
+        )
 
     async def initialize(self) -> None:
         """Load and validate compiled routing rules before accepting requests."""
@@ -522,6 +603,27 @@ class NlpRouter:
                 )
                 if self.settings.fail_on_compile_error:
                     raise
+        if self._catalog_requires_guarded_slot("asset_ref"):
+            if "asset_ref" not in self._slot_validators:
+                raise RuntimeError("nlp_asset_ref_validator_not_configured")
+            if (
+                self.settings.matcher_mode == "grammar_v3"
+                and self._asset_reference_resolver is None
+            ):
+                raise RuntimeError("nlp_asset_reference_resolver_not_configured")
+            if self.settings.matcher_mode == "grammar_v3":
+                identity_state = await self._asset_reference_resolver("")
+                identity_unavailable = (
+                    identity_state.get("status") == "unavailable"
+                    or int(identity_state.get("authoritative_host_count", 0)) < 1
+                )
+                if identity_unavailable:
+                    logger.error(
+                        "NLP_IDENTITY_INDEX_STARTUP_UNAVAILABLE policy=%s",
+                        self.settings.identity_index_startup_policy,
+                    )
+                    if self.settings.identity_index_startup_policy == "fail":
+                        raise RuntimeError("nlp_identity_index_startup_unavailable")
         for language in sorted(self.settings.supported_languages):
             self._nlp_for(language)
             self._matcher_for(language)
@@ -565,8 +667,49 @@ class NlpRouter:
                     language_confidence=confidence,
                 )
             nlp = self._nlp_for(language)
+            routing_text = user_text
+            asset_resolution: Mapping[str, Any] = {
+                "status": "disabled",
+                "references": [],
+            }
+            asset_references: list[dict[str, Any]] = []
+            if self.settings.matcher_mode == "grammar_v3":
+                if self._asset_reference_resolver is None:
+                    asset_resolution = {
+                        "status": "unavailable",
+                        "error": "asset_reference_resolver_not_configured",
+                        "references": [],
+                    }
+                else:
+                    try:
+                        asset_resolution = await self._asset_reference_resolver(
+                            user_text
+                        )
+                    except Exception as exc:  # noqa: BLE001 - fail closed
+                        logger.warning(
+                            "NLP asset reference resolution unavailable error_type=%s",
+                            type(exc).__name__,
+                        )
+                        asset_resolution = {
+                            "status": "unavailable",
+                            "error": f"asset_reference_resolver:{type(exc).__name__}",
+                            "references": [],
+                        }
+                routing_text, asset_references = self._prepare_asset_text(
+                    user_text,
+                    asset_resolution,
+                )
+                if asset_resolution.get("status") == "unavailable":
+                    if not self._asset_index_unavailable_logged:
+                        logger.error(
+                            "NLP_IDENTITY_INDEX_UNAVAILABLE error=%s",
+                            asset_resolution.get("error", "unknown"),
+                        )
+                        self._asset_index_unavailable_logged = True
+                else:
+                    self._asset_index_unavailable_logged = False
             try:
-                doc = await self._document_for(language, user_text, nlp)
+                doc = await self._document_for(language, routing_text, nlp)
             except LinguisticBackendUnavailable:
                 if self.settings.require_hebrew_backend:
                     raise
@@ -583,6 +726,7 @@ class NlpRouter:
                 start: int,
                 end: int,
                 alignments: tuple[int, ...],
+                matched_doc: object,
             ) -> dict[str, str]:
                 slots: dict[str, str] = {}
                 for name, binding in (rule.slot_bindings or {}).items():
@@ -593,10 +737,38 @@ class NlpRouter:
                         if aligned == pattern_index and start + offset < end
                     ]
                     if positions:
-                        slots[name] = doc[min(positions) : max(positions) + 1].text.strip()
+                        slots[name] = matched_doc[
+                            min(positions) : max(positions) + 1
+                        ].text.strip()
                 return slots
 
-            grammar_matches = self._grammar_matcher_for(language)(doc)
+            asset_slot_names = frozenset(
+                name
+                for rule in language_rules
+                for name, slot_type in self._slot_types(rule).items()
+                if slot_type == "asset_ref"
+            )
+            fixed_slots: dict[str, dict[int, str]] = {}
+            preverified_asset_values: frozenset[str] = frozenset()
+            if self.settings.matcher_mode == "grammar_v3" and asset_references:
+                fixed_slots, preverified_asset_values = self._fixed_asset_slots(
+                    doc,
+                    asset_references,
+                    asset_slot_names,
+                )
+            grammar_diagnostics: dict[str, Any] = {}
+            grammar_matches = (
+                []
+                if self.settings.matcher_mode == "linear"
+                else self._grammar_matcher_for(language)(
+                    doc,
+                    fixed_slots=fixed_slots,
+                    require_fixed_asset_slots=(
+                        self.settings.matcher_mode == "grammar_v3"
+                    ),
+                    diagnostics=grammar_diagnostics,
+                )
+            )
             candidates: list[_RouteCandidate] = []
             for match in grammar_matches:
                 rule = rules.get(match.rule_id)
@@ -608,6 +780,12 @@ class NlpRouter:
                             end=match.end,
                             slots=dict(match.slots),
                             match_kind="grammar",
+                            guarded_slot_count=sum(
+                                1
+                                for name, slot_type in self._slot_types(rule).items()
+                                if slot_type in _GUARDED_SLOT_TYPES
+                                and str(match.slots.get(name) or "").strip()
+                            ),
                             lexical_anchor_count=int(
                                 (rule.grammar_frame or {}).get(
                                     "lexical_anchor_count", 0
@@ -622,37 +800,61 @@ class NlpRouter:
                     )
 
             matcher = self._matcher_for(language)
-            try:
-                matches = matcher(doc, with_alignments=True)
-            except TypeError:  # pragma: no cover - compatibility with old SpaCy
-                matches = matcher(doc)
-            for match in matches:
-                match_id, start, end = match[:3]
-                alignments = tuple(match[3]) if len(match) > 3 else ()
-                rule_id = nlp.vocab.strings[match_id]
-                rule = rules.get(rule_id)
-                if rule is not None:
-                    candidates.append(
-                        _RouteCandidate(
-                            rule=rule,
-                            start=start,
-                            end=end,
-                            alignments=alignments,
-                            slots=extracted_slots(rule, start, end, alignments),
+            if matcher is not None:
+                legacy_doc = (
+                    doc
+                    if routing_text == user_text
+                    else await self._document_for(language, user_text, nlp)
+                )
+                try:
+                    matches = matcher(legacy_doc, with_alignments=True)
+                except TypeError:  # pragma: no cover - old SpaCy compatibility
+                    matches = matcher(legacy_doc)
+                for match in matches:
+                    match_id, start, end = match[:3]
+                    alignments = tuple(match[3]) if len(match) > 3 else ()
+                    rule_id = nlp.vocab.strings[match_id]
+                    rule = rules.get(rule_id)
+                    if rule is not None:
+                        candidates.append(
+                            _RouteCandidate(
+                                rule=rule,
+                                start=start,
+                                end=end,
+                                alignments=alignments,
+                                slots=extracted_slots(
+                                    rule,
+                                    start,
+                                    end,
+                                    alignments,
+                                    legacy_doc,
+                                ),
+                                guarded_slot_count=sum(
+                                    1
+                                    for slot_type in self._slot_types(rule).values()
+                                    if slot_type in _GUARDED_SLOT_TYPES
+                                ),
+                            )
                         )
-                    )
 
             slot_validation_cache: dict[tuple[str, str], bool] = {}
             candidates = [
                 candidate
                 for candidate in candidates
                 if await self._candidate_slots_are_valid(
-                    candidate, slot_validation_cache
+                    candidate,
+                    slot_validation_cache,
+                    preverified_asset_values,
                 )
             ]
             candidates.sort(
                 key=lambda item: (
                     -item.rule.source_priority,
+                    # A candidate bound to a pre-resolved typed identity is
+                    # more specific than a host-agnostic frame matching a
+                    # subset of the same sentence (for example the generic
+                    # monitoring summary inside "Is everything OK on host?").
+                    -item.guarded_slot_count,
                     # A grammar frame with more reviewed lexical anchors is
                     # more specific than a broad template with a wildcard
                     # slot.  This must precede action priority: otherwise
@@ -680,10 +882,60 @@ class NlpRouter:
                 if len(selected) >= self.settings.max_route_clauses:
                     break
             if not selected:
+                reason = "no_pattern_matched"
+                if asset_resolution.get("status") == "unavailable":
+                    reason = "identity_index_unavailable"
+                elif asset_references and not fixed_slots:
+                    reason = "slot_normalization_failed"
+                elif asset_references:
+                    reason = "verified_asset_no_intent_match"
+                reason_counts = grammar_diagnostics.get("reason_counts", {})
+                if (
+                    reason == "no_pattern_matched"
+                    and int(reason_counts.get("asset_not_verified", 0)) > 0
+                ):
+                    reason = "asset_not_verified"
+                top_rejection_reason = (
+                    sorted(
+                        reason_counts,
+                        key=lambda item: (-int(reason_counts[item]), item),
+                    )[0]
+                    if reason_counts
+                    else "none"
+                )
+                top_rejection_rule = next(
+                    (
+                        rule_id
+                        for rule_id, rule_reason in sorted(
+                            grammar_diagnostics.get("rule_reasons", {}).items()
+                        )
+                        if rule_reason == top_rejection_reason
+                    ),
+                    "",
+                )
+                logger.info(
+                    "NLP_MATCHER_REJECTED %s",
+                    json.dumps(
+                        {
+                            "language": language,
+                            "matcher_mode": self.settings.matcher_mode,
+                            "reason": reason,
+                            "asset_resolution_status": asset_resolution.get(
+                                "status"
+                            ),
+                            "asset_reference_count": len(asset_references),
+                            "grammar_candidate_count": len(grammar_matches),
+                            "grammar_rejection_counts": reason_counts,
+                            "top_rejection_reason": top_rejection_reason,
+                            "top_rejection_rule": top_rejection_rule,
+                        },
+                        sort_keys=True,
+                    ),
+                )
                 return RouteDecision(
                     path_id="fallback_conversation",
                     path_map_version=self.settings.rules_version,
-                    reason="no_pattern_matched",
+                    reason=reason,
                     language=language,
                     language_confidence=confidence,
                 )
@@ -727,7 +979,9 @@ class NlpRouter:
                 json.dumps(
                     {
                         "language": language,
+                        "matcher_mode": self.settings.matcher_mode,
                         "rule_count": len(language_rules),
+                        "asset_reference_count": len(asset_references),
                         "matched_rule_ids": list(decision.matched_record_ids),
                         "path_id": decision.path_id,
                         "destination": decision.destination,

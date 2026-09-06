@@ -10,6 +10,9 @@ from nerdush.topology.repository import TopologyRepository
 
 def _repository() -> TopologyRepository:
     repository = TopologyRepository.__new__(TopologyRepository)
+    repository.current_generation = AsyncMock(return_value="test-generation")
+    repository._host_identity_snapshot = None
+    repository._host_identity_snapshot_lock = asyncio.Lock()
     repository.get_graph = AsyncMock(
         return_value={
             "nodes": [
@@ -124,6 +127,59 @@ def test_nlp_asset_guard_accepts_only_one_exact_authoritative_host() -> None:
         ]
 
     assert asyncio.run(scenario()) == [True, True, True, True, False, False]
+
+
+def test_host_reference_scan_preserves_source_spans_and_fqdn() -> None:
+    repository = _repository()
+
+    result = asyncio.run(
+        repository.find_host_references(
+            "Сравни node3.ocp4.internal. и 192.168.75.163"
+        )
+    )
+
+    assert result["status"] == "matched"
+    assert [item["text"] for item in result["references"]] == [
+        "node3.ocp4.internal",
+        "192.168.75.163",
+    ]
+    assert {item["canonical_names"][0] for item in result["references"]} == {
+        "node3"
+    }
+    assert all(item["status"] == "unique" for item in result["references"])
+
+
+def test_host_reference_index_is_built_once_per_generation() -> None:
+    async def scenario() -> tuple[bool, bool, int]:
+        repository = _repository()
+        first = await repository.is_known_host_reference("node3")
+        second = await repository.is_known_host_reference("192.168.75.163")
+        return first, second, repository.get_graph.await_count
+
+    assert asyncio.run(scenario()) == (True, True, 1)
+
+
+def test_host_reference_index_is_rebuilt_when_generation_changes() -> None:
+    async def scenario() -> tuple[bool, bool, int]:
+        repository = _repository()
+        repository.current_generation = AsyncMock(side_effect=["g1", "g2"])
+        graph = await repository.get_graph()
+        graph_v2 = {
+            "nodes": [dict(node) for node in graph["nodes"]],
+            "edges": [dict(edge) for edge in graph["edges"]],
+        }
+        graph_v2["nodes"][0] = {
+            **graph_v2["nodes"][0],
+            "name": "node4",
+            "aliases": ["node4"],
+        }
+        repository.get_graph = AsyncMock(side_effect=[graph, graph_v2])
+
+        first = await repository.is_known_host_reference("node3")
+        second = await repository.is_known_host_reference("node4")
+        return first, second, repository.get_graph.await_count
+
+    assert asyncio.run(scenario()) == (True, True, 2)
 
 
 def test_host_identity_text_resolution_keeps_one_canonical_target() -> None:
