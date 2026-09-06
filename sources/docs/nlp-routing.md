@@ -13,9 +13,13 @@ load context → detect language → full UD analysis → grammar-frame matcher
 
 Universal Dependencies v2 is the normative syntax layer. SpaCy and Stanza
 produce language-specific morphology and dependency trees; Nerdush compiles
-those trees into `nerdush-ud-grammar-frame/v2` and matches semantic relations
+those trees into `nerdush-ud-grammar-frame/v3` and matches semantic relations
 instead of requiring adjacent words. The legacy linear SpaCy Matcher remains
 available only for older or explicitly manual compiled rules.
+
+Morphological features remain in the compiled token audit for review, but v3
+does not claim to enforce them. Runtime matching uses reviewed lemmas, POS where
+stable, dependency structure, negation guards, and pre-resolved typed slots.
 
 ## Source layout
 
@@ -142,19 +146,31 @@ phrase are still allowed when the required UD relations remain intact, so
 `Покажи состояние {host}` accepts an inserted `мне` without making `мне` optional
 in the distinct phrase `Покажи мне {host}`.
 
-Typed slots are validated before route selection. An `asset_ref` capture must be an
-exact name, alias, IP address, or MAC belonging to one authoritative host in the
-current normalized topology. This is a bounded internal index lookup, not a tool call
-or evidence collection. The action's later `canonical_asset` resolver remains
-mandatory and performs the full fresh identity verification before inspection.
-Because protected placeholders and real host identifiers can receive different UD
-dependency labels, an `asset_ref` is constrained to the same dependency component
-rather than to the placeholder's exact relation. Other slot types keep exact UD
-attachment. The authoritative identity check makes this relaxation type-bounded.
+Typed slots are validated before route selection. In `grammar_v3`, an `asset_ref`
+is first located as an exact name, alias, IP address, FQDN, or MAC in a
+generation-scoped index of authoritative Check_MK hosts. Longest raw character spans
+are selected before SpaCy/Stanza tokenization, so punctuation inside FQDNs and MACs
+cannot split the identity. The verified span is replaced with the same stable
+surrogate used at compile time; the grammar matcher may bind the slot only at that
+fixed position and therefore never enumerates arbitrary nouns as hosts. This is a
+bounded in-process lookup, not a tool call or evidence collection.
+
+An alias shared by multiple authoritative hosts is retained as an ambiguous verified
+span. The action's mandatory `canonical_asset` resolver then produces its reviewed
+clarification instead of sending the utterance to conversation. Because protected
+surrogates receive statistically unstable dependency labels, an `asset_ref` proves
+same-clause membership rather than an exact slot edge. Authored literal anchors keep
+their dependency checks; a literal directly headed by that protected slot receives
+the same narrow treatment. Other slot types keep exact UD attachment.
 For literal anchors, an exact surface form plus its exact lemma may tolerate a
 statistical POS-tag difference; inflected forms still require the reviewed POS.
 This handles short-command tagging drift without turning lemma similarity into a
 general wildcard.
+
+`asset_selector` is deliberately different from `asset_ref`: it is a bounded search
+or grouping expression, not a host identity. It is accepted only inside reviewed
+`host_group_report` intent frames, but its vocabulary must be constrained separately
+by that action; the host identity index does not validate it.
 
 A placeholder must exist in the action slots mapping. Use literal identifiers for
 hostnames, IP addresses, versions, and command options.
@@ -164,11 +180,12 @@ hostnames, IP addresses, versions, and command options.
 Priority is lexicographic:
 
 1. source: manual > curated > external;
-2. semantic anchor count;
-3. required lexical anchor count;
-4. action priority;
-5. phrase-set and individual phrase priority;
-6. matched span length and stable rule ID.
+2. number of bound, verified typed slots;
+3. semantic anchor count;
+4. required lexical anchor count;
+5. action priority;
+6. phrase-set and individual phrase priority;
+7. matched span length and stable rule ID.
 
 This guarantees that a manually maintained phrase has higher precedence than a
 curated or external dictionary, regardless of numeric weights in that dictionary.
@@ -219,10 +236,34 @@ docker compose restart nerdush-ai
 The normal startup also compiles automatically. Manual compilation is useful for fast
 validation and diagnosis. The compiler rejects missing language files, invalid slots
 and references, stale grammar-frame schemas, tool schema errors, unsafe short selector
-frames, duplicate patterns, and action conflicts before it writes an artifact. An
+frames, frames that cannot match their own backend analysis, duplicate patterns, and
+action conflicts before it writes an artifact. An
 `asset_ref` is admitted by the matcher only after an exact topology-index check and is
 then resolved again by the action's mandatory `canonical_asset` step before inspection
 runs.
+
+## Matcher modes and identity-index policy
+
+The production configuration selects `agent.nlp_routing.matcher_mode: grammar_v3`.
+Two rollback modes remain available without reverting code:
+
+- `grammar_v3`: anchor-first identity resolution and fixed typed slots;
+- `grammar_v2`: previous UD-frame matching followed by slot validation;
+- `linear`: compatibility SpaCy Matcher patterns, including rules that also carry a
+  grammar frame.
+
+`identity_index_startup_policy` is `warn` or `fail`. Startup always rejects a guarded
+catalog when its validator or v3 resolver is not wired. With `fail`, an absent/empty
+authoritative topology index also prevents startup; with `warn`, startup continues,
+emits an alert, and affected turns return `identity_index_unavailable` rather than a
+silent `no_pattern_matched`.
+
+Rejected v3 matches log one aggregate `NLP_MATCHER_REJECTED` record containing counts
+for `lemma_mismatch`, `dependency_mismatch`, `extra_predicate`, `negation_mismatch`,
+`asset_not_verified`, and `slot_extraction_failed`, plus the top reason and rule. The
+router surfaces `asset_not_verified`, `identity_index_unavailable`,
+`slot_normalization_failed`, and `verified_asset_no_intent_match` in
+`RouteDecision.reason` where applicable; no per-token/per-frame trace is emitted.
 
 ## Use a lightweight model with collected action evidence
 

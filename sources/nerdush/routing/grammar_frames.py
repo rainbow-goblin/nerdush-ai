@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 UD_STANDARD = "universal-dependencies-v2"
-GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v2"
+GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v3"
 
 _NON_CONTENT_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "SCONJ"})
 _NON_CONTENT_RELATIONS = frozenset(
@@ -30,6 +30,16 @@ _NEGATION_LEMMAS: dict[str, frozenset[str]] = {
     "pt": frozenset({"não", "nunca", "jamais", "sem"}),
     "he": frozenset({"לא", "אין", "בלי", "לעולם"}),
 }
+
+
+def slot_surrogate(slot_type: str, position: int) -> str:
+    """Return the stable parser token shared by compile and runtime paths."""
+
+    if slot_type == "asset_ref":
+        return f"srv{position + 1:03d}"
+    if slot_type == "asset_selector":
+        return "selector" if position == 0 else f"selector{position + 1}"
+    return f"value{position + 1:03d}"
 
 
 def _dep_base(value: object) -> str:
@@ -81,7 +91,13 @@ def build_grammar_frame(
         lemma = str(getattr(token, "lemma", "") or "")
         upos = str(getattr(token, "upos", "") or "").upper()
         relation = _dep_base(getattr(token, "deprel", ""))
-        if upos == "PUNCT" or relation == "punct":
+        slot_name = marker_lookup.get(text)
+        # The statistical parser may occasionally attach an opaque surrogate
+        # with the ``punct`` relation even though its POS is PROPN.  Identity
+        # placeholders are compiler-protected tokens, so recognize them before
+        # filtering actual punctuation; otherwise a valid action frame can be
+        # emitted without its required slot.
+        if slot_name is None and (upos == "PUNCT" or relation == "punct"):
             continue
 
         head = int(getattr(token, "head", 0) or 0)
@@ -91,7 +107,6 @@ def build_grammar_frame(
             "deprel": relation or ("root" if head == 0 else "dep"),
             "morphology": _morphology(getattr(token, "feats", "")),
         }
-        slot_name = marker_lookup.get(text)
         if slot_name is not None:
             definition = slot_definitions.get(slot_name)
             spec = dict(definition) if isinstance(definition, Mapping) else {}
@@ -102,7 +117,8 @@ def build_grammar_frame(
                     "slot_type": str(spec.get("type", "text")),
                     "attachment_policy": (
                         "component"
-                        if str(spec.get("type", "text")) == "asset_ref"
+                        if str(spec.get("type", "text"))
+                        in {"asset_ref", "asset_selector"}
                         else "exact"
                     ),
                     "required": bool(spec.get("required", False)),
@@ -148,7 +164,7 @@ def build_grammar_frame(
         "allows_negation": allows_negation,
         "reject_unmatched_predicates": True,
         "punctuation_policy": "sentence-and-clause-aware",
-        "morphology_policy": "normalized-lemma-upos-with-safety-features",
+        "morphology_audit_only": True,
         "nodes": nodes,
     }
 
@@ -177,15 +193,40 @@ def _tokens_from_doc(doc: Iterable[object]) -> list[_Token]:
     for fallback_index, token in enumerate(doc):
         index = int(getattr(token, "i", fallback_index))
         head_token = getattr(token, "head", None)
-        head = int(getattr(head_token, "i", index)) if head_token is not None else index
+        if isinstance(head_token, int):
+            # ``AnalyzedToken`` stores Universal Dependencies heads as
+            # one-based indices with 0 denoting ROOT.  Supporting that form
+            # lets the compiler verify a frame against its own backend output.
+            head = index if head_token == 0 else head_token - 1
+        else:
+            head = (
+                int(getattr(head_token, "i", index))
+                if head_token is not None
+                else index
+            )
         result.append(
             _Token(
                 index=index,
                 text=str(getattr(token, "text", "") or ""),
-                lemma=str(getattr(token, "lemma_", "") or ""),
-                upos=str(getattr(token, "pos_", "") or "").upper(),
-                feats=str(getattr(token, "morph", "") or ""),
-                deprel=_dep_base(getattr(token, "dep_", "")),
+                lemma=str(
+                    getattr(token, "lemma_", "")
+                    or getattr(token, "lemma", "")
+                    or ""
+                ),
+                upos=str(
+                    getattr(token, "pos_", "")
+                    or getattr(token, "upos", "")
+                    or ""
+                ).upper(),
+                feats=str(
+                    getattr(token, "morph", "")
+                    or getattr(token, "feats", "")
+                    or ""
+                ),
+                deprel=_dep_base(
+                    getattr(token, "dep_", "")
+                    or getattr(token, "deprel", "")
+                ),
                 head=head,
             )
         )
@@ -206,10 +247,27 @@ def _root_of(token: _Token, by_index: Mapping[int, _Token]) -> int:
     return current.index
 
 
+def _frame_root(node_id: str, by_id: Mapping[str, Mapping[str, Any]]) -> str:
+    current = node_id
+    visited: set[str] = set()
+    while current not in visited:
+        visited.add(current)
+        node = by_id.get(current)
+        if node is None:
+            return current
+        head = node.get("head")
+        if head is None or str(head) not in by_id:
+            return current
+        current = str(head)
+    return current
+
+
 def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if node.get("kind") == "slot":
         if node.get("slot_type") == "asset_ref":
             return token.upos not in _ASSET_SLOT_BLOCKED_UPOS
+        if node.get("attachment_policy") == "component":
+            return token.upos != "PUNCT"
         return token.upos != "PUNCT" and token.deprel != "punct"
     lemma = _casefold(node.get("lemma"))
     lower = _casefold(node.get("lower"))
@@ -251,12 +309,24 @@ def _relations_hold(
             and node.get("attachment_policy") == "component"
         ):
             continue
+        # A literal whose authored head is the protected asset placeholder is
+        # subject to the same parser instability as the placeholder itself.
+        # For example, a terminal question mark changes Russian ``что`` from
+        # ``nsubj`` to ``mark`` in the same ``Что с srv001`` surface form.
+        # The reviewed literal remains mandatory and every mapped node must
+        # still belong to one dependency component, so this is not a wildcard.
+        head_id = node.get("head")
+        if (
+            head_id in by_id
+            and by_id[str(head_id)].get("kind") == "slot"
+            and by_id[str(head_id)].get("attachment_policy") == "component"
+        ):
+            continue
         expected_relation = _dep_base(node.get("deprel"))
         if expected_relation == "root":
             if token.deprel != "root" and token.head != token.index:
                 return False
             continue
-        head_id = node.get("head")
         if head_id in mapping:
             if token.head != mapping[str(head_id)]:
                 return False
@@ -314,12 +384,32 @@ class GrammarFrameMatcher:
     def add(self, rule_id: str, frame: Mapping[str, Any]) -> None:
         self._frames[rule_id] = dict(frame)
 
-    def __call__(self, doc: Iterable[object]) -> list[GrammarMatch]:
+    def __call__(
+        self,
+        doc: Iterable[object],
+        *,
+        fixed_slots: Mapping[str, Mapping[int, str]] | None = None,
+        require_fixed_asset_slots: bool = False,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> list[GrammarMatch]:
         tokens = _tokens_from_doc(doc)
         by_index = {token.index: token for token in tokens}
         matches: list[GrammarMatch] = []
         for rule_id, frame in self._frames.items():
-            matches.extend(self._match_frame(rule_id, frame, tokens, by_index))
+            frame_matches, reason = self._match_frame(
+                rule_id,
+                frame,
+                tokens,
+                by_index,
+                fixed_slots=fixed_slots or {},
+                require_fixed_asset_slots=require_fixed_asset_slots,
+            )
+            matches.extend(frame_matches)
+            if diagnostics is not None:
+                reason_counts = diagnostics.setdefault("reason_counts", {})
+                reason_counts[reason] = int(reason_counts.get(reason, 0)) + 1
+                rule_reasons = diagnostics.setdefault("rule_reasons", {})
+                rule_reasons[rule_id] = reason
         return matches
 
     def _match_frame(
@@ -328,15 +418,20 @@ class GrammarFrameMatcher:
         frame: Mapping[str, Any],
         tokens: Sequence[_Token],
         by_index: Mapping[int, _Token],
-    ) -> list[GrammarMatch]:
+        *,
+        fixed_slots: Mapping[str, Mapping[int, str]],
+        require_fixed_asset_slots: bool,
+    ) -> tuple[list[GrammarMatch], str]:
         raw_nodes = frame.get("nodes")
         if not isinstance(raw_nodes, list):
-            return []
+            return [], "invalid_frame"
         nodes = [dict(node) for node in raw_nodes if isinstance(node, Mapping)]
         required = [node for node in nodes if bool(node.get("required"))]
         by_id = {str(node["id"]): node for node in nodes if node.get("id")}
         if not required:
-            return []
+            return [], "invalid_frame"
+        if not any(node.get("kind") != "slot" for node in required):
+            return [], "invalid_frame"
 
         required.sort(
             key=lambda node: (
@@ -345,10 +440,89 @@ class GrammarFrameMatcher:
                 str(node.get("id")),
             )
         )
-        candidates = {
-            str(node["id"]): [token.index for token in tokens if _token_matches(node, token)]
-            for node in required
-        }
+        candidates: dict[str, list[int]] = {}
+        for node in required:
+            node_id = str(node["id"])
+            slot_name = str(node.get("slot") or "")
+            if node.get("kind") == "slot" and slot_name in fixed_slots:
+                candidates[node_id] = [
+                    token_index
+                    for token_index in fixed_slots[slot_name]
+                    if token_index in by_index
+                    and (
+                        node.get("slot_type") == "asset_ref"
+                        or _token_matches(node, by_index[token_index])
+                    )
+                ]
+            elif (
+                require_fixed_asset_slots
+                and node.get("kind") == "slot"
+                and node.get("slot_type") == "asset_ref"
+            ):
+                candidates[node_id] = []
+            else:
+                candidates[node_id] = [
+                    token.index for token in tokens if _token_matches(node, token)
+                ]
+        if any(not values for values in candidates.values()):
+            missing = [
+                node
+                for node in required
+                if not candidates.get(str(node["id"]), [])
+            ]
+            if any(node.get("kind") != "slot" for node in missing):
+                return [], "lemma_mismatch"
+            if any(
+                node.get("kind") == "slot"
+                and node.get("slot_type") == "asset_ref"
+                for node in missing
+            ):
+                # Report an unverified asset only when the reviewed intent
+                # anchors themselves can form a valid partial frame.  This
+                # keeps ordinary conversation from being diagnosed as a bad
+                # hostname merely because every host frame also needs a slot.
+                anchors = [node for node in required if node.get("kind") != "slot"]
+                anchor_match = False
+
+                def visit_anchors(
+                    position: int, mapping: dict[str, int], used: set[int]
+                ) -> None:
+                    nonlocal anchor_match
+                    if anchor_match:
+                        return
+                    if position == len(anchors):
+                        anchor_match = _relations_hold(
+                            anchors,
+                            mapping,
+                            by_id,
+                            by_index,
+                            complete=False,
+                        )
+                        return
+                    node = anchors[position]
+                    node_id = str(node["id"])
+                    for token_index in candidates[node_id]:
+                        if token_index in used:
+                            continue
+                        mapping[node_id] = token_index
+                        used.add(token_index)
+                        if _relations_hold(
+                            anchors[: position + 1],
+                            mapping,
+                            by_id,
+                            by_index,
+                        ):
+                            visit_anchors(position + 1, mapping, used)
+                        used.remove(token_index)
+                        mapping.pop(node_id, None)
+
+                visit_anchors(0, {}, set())
+                return (
+                    ([], "asset_not_verified")
+                    if anchor_match
+                    else ([], "dependency_mismatch")
+                )
+            return [], "slot_extraction_failed"
         found: list[dict[str, int]] = []
 
         def visit(position: int, mapping: dict[str, int], used: set[int]) -> None:
@@ -375,15 +549,35 @@ class GrammarFrameMatcher:
                 mapping.pop(node_id, None)
 
         visit(0, {}, set())
+        if not found:
+            return [], "dependency_mismatch"
         results: list[GrammarMatch] = []
         negative_lemmas = _NEGATION_LEMMAS.get(str(frame.get("language")), frozenset())
+        rejected_for_negation = False
+        rejected_for_extra_predicate = False
+        rejected_for_component = False
         for mapping in found:
-            component_roots = {_root_of(by_index[index], by_index) for index in mapping.values()}
-            if len(component_roots) != 1:
+            runtime_roots = {
+                node_id: _root_of(by_index[index], by_index)
+                for node_id, index in mapping.items()
+            }
+            frame_roots = {
+                node_id: _frame_root(node_id, by_id) for node_id in mapping
+            }
+            node_ids = tuple(mapping)
+            if any(
+                frame_roots[left] == frame_roots[right]
+                and runtime_roots[left] != runtime_roots[right]
+                for offset, left in enumerate(node_ids)
+                for right in node_ids[offset + 1 :]
+            ):
+                rejected_for_component = True
                 continue
-            component_root = next(iter(component_roots))
+            component_roots = set(runtime_roots.values())
             component = [
-                token for token in tokens if _root_of(token, by_index) == component_root
+                token
+                for token in tokens
+                if _root_of(token, by_index) in component_roots
             ]
             has_negation = any(
                 token.deprel == "neg"
@@ -392,6 +586,7 @@ class GrammarFrameMatcher:
                 for token in component
             )
             if has_negation and not bool(frame.get("allows_negation")):
+                rejected_for_negation = True
                 continue
             if bool(frame.get("reject_unmatched_predicates", True)):
                 mapped = set(mapping.values())
@@ -402,6 +597,7 @@ class GrammarFrameMatcher:
                     for token in component
                 )
                 if extra_predicate:
+                    rejected_for_extra_predicate = True
                     continue
 
             slots: dict[str, str] = {}
@@ -418,14 +614,18 @@ class GrammarFrameMatcher:
                 positions = _slot_positions(
                     slot_root,
                     max_tokens=int(node.get("max_tokens", 3)),
-                    component_root=component_root,
+                    component_root=_root_of(by_index[slot_root], by_index),
                     mapped_anchor_positions=anchor_positions,
                     by_index=by_index,
                 )
                 span_positions.update(positions)
-                slots[str(node["slot"])] = " ".join(
-                    by_index[index].text for index in positions
-                ).strip()
+                slot_name = str(node["slot"])
+                fixed_value = fixed_slots.get(slot_name, {}).get(slot_root)
+                slots[slot_name] = (
+                    fixed_value
+                    if fixed_value is not None
+                    else " ".join(by_index[index].text for index in positions).strip()
+                )
             if not span_positions:
                 continue
             results.append(
@@ -436,4 +636,12 @@ class GrammarFrameMatcher:
                     slots=slots,
                 )
             )
-        return results
+        if results:
+            return results, "matched"
+        if rejected_for_extra_predicate:
+            return [], "extra_predicate"
+        if rejected_for_negation:
+            return [], "negation_mismatch"
+        if rejected_for_component:
+            return [], "dependency_mismatch"
+        return [], "slot_extraction_failed"

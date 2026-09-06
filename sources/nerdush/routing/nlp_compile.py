@@ -27,7 +27,9 @@ from nerdush.routing.linguistic_backend import (
 from nerdush.routing.grammar_frames import (
     GRAMMAR_FRAME_SCHEMA,
     UD_STANDARD,
+    GrammarFrameMatcher,
     build_grammar_frame,
+    slot_surrogate,
 )
 
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
@@ -222,7 +224,13 @@ def _compile_template(
     if missing:
         raise ValueError("Required action slots are absent from phrase: " + ", ".join(missing))
 
-    markers = {name: f"NERDUSHSLOT{number}TOKEN" for number, name in enumerate(names)}
+    markers = {
+        name: slot_surrogate(
+            str(dict(slot_definitions[name]).get("type", "text")),
+            number,
+        )
+        for number, name in enumerate(names)
+    }
     protected = _SLOT.sub(lambda match: markers[match.group(1)], text)
     document = _backend_for(language, backends, protected, settings=settings)
     tokens = document.tokens
@@ -234,15 +242,15 @@ def _compile_template(
     seen_markers: set[str] = set()
     pending_punctuation = False
     for token in tokens:
-        if _is_punctuation(token):
+        token_text = token.text
+        slot_name = marker_to_slot.get(token_text)
+        if slot_name is None and _is_punctuation(token):
             pending_punctuation = bool(pattern)
             analysis.append(token.as_dict())
             continue
-        token_text = token.text
         if pending_punctuation:
             pattern.append(_punctuation_bridge())
             pending_punctuation = False
-        slot_name = marker_to_slot.get(token_text)
         if slot_name is not None:
             definition = dict(slot_definitions[slot_name])
             maximum = int(definition.get("max_tokens", 3))
@@ -273,7 +281,9 @@ def _compile_template(
         )
         analysis.append(token.as_dict())
     if seen_markers != set(names):
-        raise RuntimeError("Full linguistic model split or removed a slot marker")
+        raise RuntimeError(
+            f"Full linguistic model split or removed a slot marker: {text!r}"
+        )
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
     grammar_frame = build_grammar_frame(
@@ -303,6 +313,23 @@ def _compile_template(
         and str(slot_definitions[name].get("type")) == "asset_ref"
         for name in names
     )
+    fixed_slots = {
+        name: {
+            index: marker
+            for index, token in enumerate(tokens)
+            if token.text == marker
+        }
+        for name, marker in markers.items()
+    }
+    self_matches = GrammarFrameMatcher({"compile:self": grammar_frame})(
+        tokens,
+        fixed_slots=fixed_slots,
+        require_fixed_asset_slots=bool(grammar_frame["requires_verified_asset"]),
+    )
+    if not self_matches:
+        raise RuntimeError(
+            f"Compiled UD grammar frame does not match its source phrase: {text!r}"
+        )
     return pattern, bindings, analysis, grammar_frame
 
 
@@ -579,7 +606,7 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 5,
+            "schema_version": 6,
             "spacy_version": importlib.metadata.version("spacy"),
             "normative_syntax": UD_STANDARD,
             "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA,
