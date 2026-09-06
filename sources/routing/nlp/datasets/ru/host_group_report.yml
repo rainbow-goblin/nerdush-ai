@@ -68,7 +68,6 @@ phrases:
   - Активы с {selector}
   - Машины с {selector}
   - Узлы с {selector}
-  - "{selector} - у кого"
   - "{selector} - где стоит"
   - "{selector} - какие хосты"
   - "{selector}, кто использует"

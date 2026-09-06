@@ -1187,7 +1187,12 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
 
     positives, negatives, durations = asyncio.run(scenario())
 
-    assert all(decision.path_id == "host_status" for decision in positives)
+    positive_results = [
+        (text, decision.as_dict())
+        for text, decision in zip(accepted, positives)
+        if decision.path_id != "host_status"
+    ]
+    assert positive_results == []
     assert all(
         decision.route_plan[0]["slots"] == {"host": "node1"}
         for decision in positives
