@@ -63,8 +63,8 @@ def _v5_host_frame(*, match_scope: str = "full_clause") -> dict:
         "en",
         (
             AnalyzedToken("Show", "show", "VERB", head=0, deprel="root"),
-            AnalyzedToken("me", "I", "PRON", head=1, deprel="dative"),
-            AnalyzedToken("srv001", "srv001", "PROPN", head=1, deprel="dobj"),
+            AnalyzedToken("me", "I", "PRON", head=1, deprel="iobj"),
+            AnalyzedToken("srv001", "srv001", "PROPN", head=1, deprel="obj"),
         ),
         marker_to_slot={"srv001": "host"},
         slot_definitions={
@@ -435,6 +435,22 @@ def test_v5_validator_rejects_multiple_roots_and_dangling_heads() -> None:
         validate_grammar_frame(frame)
 
 
+def test_v5_normalizes_quoted_relations_and_rejects_unknown_relations() -> None:
+    frame = build_grammar_frame_v5(
+        "en",
+        (
+            AnalyzedToken("Show", "show", "VERB", head=0, deprel='"root"'),
+            AnalyzedToken("status", "status", "NOUN", head=1, deprel="'obj'"),
+        ),
+        marker_to_slot={},
+        slot_definitions={},
+    )
+
+    assert [node["deprel"] for node in frame["nodes"]] == ["root", "obj"]
+    frame["nodes"][1]["deprel"] = "made-up-relation"
+    assert "unknown_dependency_relation" in grammar_frame_violations(frame)
+
+
 def test_v4_compiler_reattaches_children_of_removed_punctuation() -> None:
     frame = build_grammar_frame_v5(
         "ru",
@@ -486,8 +502,8 @@ def test_v4_rejects_unmatched_content_in_the_selected_clause() -> None:
     doc = _document(
         [
             ("Show", "show", "VERB", "ROOT", 0),
-            ("me", "I", "PRON", "dative", 0),
-            ("everything", "everything", "PRON", "dobj", 0),
+            ("me", "I", "PRON", "iobj", 0),
+            ("everything", "everything", "PRON", "obj", 0),
             ("about", "about", "ADP", "prep", 2),
             ("srv001", "srv001", "PROPN", "pobj", 3),
         ]
@@ -517,8 +533,8 @@ def test_v4_allows_only_reviewed_neutral_politeness_as_extra_content() -> None:
         [
             ("Please", "please", "INTJ", "discourse", 1),
             ("show", "show", "VERB", "ROOT", 1),
-            ("me", "I", "PRON", "dative", 1),
-            ("srv001", "srv001", "PROPN", "dobj", 1),
+            ("me", "I", "PRON", "iobj", 1),
+            ("srv001", "srv001", "PROPN", "obj", 1),
         ]
     )
     matcher = GrammarFrameMatcher(
@@ -569,9 +585,9 @@ def test_v5_enforces_the_polarity_declared_by_the_source_phrase() -> None:
         "en",
         (
             AnalyzedToken("Do", "do", "AUX", head=3, deprel="aux"),
-            AnalyzedToken("not", "not", "PART", head=3, deprel="neg"),
+            AnalyzedToken("not", "not", "PART", head=3, deprel="advmod"),
             AnalyzedToken("show", "show", "VERB", head=0, deprel="root"),
-            AnalyzedToken("srv001", "srv001", "PROPN", head=3, deprel="dobj"),
+            AnalyzedToken("srv001", "srv001", "PROPN", head=3, deprel="obj"),
         ),
         marker_to_slot={"srv001": "host"},
         slot_definitions={
@@ -581,16 +597,16 @@ def test_v5_enforces_the_polarity_declared_by_the_source_phrase() -> None:
     positive_doc = _document(
         [
             ("Show", "show", "VERB", "ROOT", 0),
-            ("me", "I", "PRON", "dative", 0),
-            ("srv001", "srv001", "PROPN", "dobj", 0),
+            ("me", "I", "PRON", "iobj", 0),
+            ("srv001", "srv001", "PROPN", "obj", 0),
         ]
     )
     negative_doc = _document(
         [
             ("Do", "do", "AUX", "aux", 2),
-            ("not", "not", "PART", "neg", 2),
+            ("not", "not", "PART", "advmod", 2),
             ("show", "show", "VERB", "ROOT", 2),
-            ("srv001", "srv001", "PROPN", "dobj", 2),
+            ("srv001", "srv001", "PROPN", "obj", 2),
         ]
     )
 

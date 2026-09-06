@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -81,9 +82,18 @@ def _runtime(context: ContextTypes.DEFAULT_TYPE) -> TelegramRuntime:
     return context.application.bot_data["telegram_runtime"]
 
 
+def _topic_id(update: Update) -> int:
+    message = update.effective_message
+    if message is None or not bool(getattr(message, "is_topic_message", False)):
+        return 0
+    return int(getattr(message, "message_thread_id", None) or 0)
+
+
 def _conversation_id(update: Update) -> str:
-    topic_id = getattr(update.effective_message, "message_thread_id", None) or 0
-    return f"telegram:{update.effective_chat.id}:{topic_id}:{update.effective_user.id}"
+    return (
+        f"telegram:{update.effective_chat.id}:{_topic_id(update)}:"
+        f"{update.effective_user.id}"
+    )
 
 
 async def _thread_id(update: Update, container: Container) -> str:
@@ -1350,6 +1360,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
         return
 
+    routing_text = _message_text(update.effective_message)
     text = _compose_input(update)
     if not text:
         await update.effective_message.reply_text(
@@ -1408,6 +1419,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 for attempt in range(3):
                     try:
                         request.thread_id = await _thread_id(update, container)
+                        routing_fingerprint = hashlib.sha256(
+                            routing_text.encode("utf-8")
+                        ).hexdigest()[:16]
+                        logger.info(
+                            "TELEGRAM_REQUEST request_id=%s conversation_id=%s "
+                            "message_id=%s routing_fingerprint=%s reply_context=%s",
+                            request.request_id,
+                            conversation_id,
+                            getattr(update.effective_message, "message_id", None),
+                            routing_fingerprint,
+                            bool(getattr(update.effective_message, "reply_to_message", None)),
+                        )
                         if manager is not None:
                             async with manager.session_operation(request.thread_id):
                                 async with TelegramActivity(
@@ -1418,6 +1441,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                     answer = await container.agent.respond(
                                         request.thread_id,
                                         text,
+                                        routing_text=routing_text,
                                         request_id=request.request_id,
                                         progress_callback=activity.publish,
                                     )
@@ -1430,6 +1454,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                 answer = await container.agent.respond(
                                     request.thread_id,
                                     text,
+                                    routing_text=routing_text,
                                     request_id=request.request_id,
                                     progress_callback=activity.publish,
                                 )

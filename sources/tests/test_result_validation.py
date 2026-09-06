@@ -128,3 +128,23 @@ def test_no_match_route_candidate_does_not_activate_evidence_contract() -> None:
     )
 
     assert result.ok is True
+
+
+def test_mutation_request_cannot_create_unbacked_confirmation_flow() -> None:
+    result = validate_final_answer(
+        answer="Reply Confirm reboot node1 to continue.",
+        user_text="Show node1 and reboot it.",
+    )
+
+    assert result.error == "unbacked_action_confirmation"
+    assert result.repairable is True
+
+
+def test_real_action_proposal_may_request_confirmation() -> None:
+    result = validate_final_answer(
+        answer="Reply Confirm reboot node1 to continue.",
+        user_text="Show node1 and reboot it.",
+        final_metadata={"action_proposal_id": "proposal-123"},
+    )
+
+    assert result.ok is True

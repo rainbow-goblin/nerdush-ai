@@ -2203,7 +2203,7 @@ def build_agent_tools(
 
     @tool
     async def query_infrastructure(
-        operation: Literal["list", "search", "fields", "compare", "changes", "monitoring_overview"],
+        operation: Literal["list", "search", "fields", "compare", "changes", "monitoring_overview", "group"],
         targets: str = "",
         query: str = "",
         fields: str = "",
@@ -2217,7 +2217,8 @@ def build_agent_tools(
         Use list for complete compact asset coverage, search for an unknown
         identifier such as an IP/MAC/serial, fields for allow-listed fact-path
         selection, compare for the same fields across named targets, changes for
-        topology generations, and monitoring_overview for live fleet counts.
+        topology generations, monitoring_overview for live fleet counts, and
+        group for one allow-listed monitoring selector supplied in query.
         Results are bounded and always include coverage/truncation information.
         """
         bounded_limit = max(1, min(int(limit), 500))
@@ -2274,6 +2275,8 @@ def build_agent_tools(
                 return await _invoke_internal("get_topology_changes", {})
             if operation == "monitoring_overview":
                 return await _invoke_internal("get_monitoring_summary", {})
+            if operation == "group":
+                return await topology.group_hosts_by_monitoring_selector(query)
             return {"error": "unsupported_query_operation"}
 
         return await _execute_tool(

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nerdush.config import NlpRoutingSettings
+from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing.grammar_frames import GrammarFrameMatcher
 from nerdush.routing.linguistic_backend import (
     AnalysisDocument,
@@ -332,7 +332,7 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
         grammar_frame_violations,
     )
 
-    settings = NlpRoutingSettings(matcher_mode="grammar_v5")
+    settings = load_nlp_routing_settings(REPOSITORY_ROOT / "config.yml")
     output = tmp_path / "actions.v5.yml"
     report = tmp_path / "compilation-report.v5.json"
 
@@ -358,7 +358,12 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
         "pt": "universal-dependencies-v2",
         "ru": "universal-dependencies-v2",
     }
-    assert len(compiled["rules"]) == 1895
+    assert compiled["compiler"]["schema_version"] == 9
+    assert len(compiled["rules"]) == 1897
+    malformed_russian_lemmas = {
+        "вытать", "опредеть", "подтянить", "прогонить", "разать",
+        "сузать", "укажать", "инвентар", "инвентарема", "доступить",
+    }
     for rule in compiled["rules"]:
         assert grammar_frame_violations(rule["grammar_frame"]) == ()
         assert rule["source_text"]
@@ -366,5 +371,11 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
         assert rule["source_position"] > 0
         assert len(rule["rule_fingerprint"]) == 64
         assert "analysis" not in rule
+        if rule["language"] == "ru":
+            lemmas = {
+                str(node.get("lemma") or "")
+                for node in rule["grammar_frame"]["nodes"]
+            }
+            assert not malformed_russian_lemmas.intersection(lemmas)
     assert output.is_file()
     assert report.is_file()

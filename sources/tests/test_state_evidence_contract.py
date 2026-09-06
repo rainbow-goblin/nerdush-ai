@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from nerdush.agent.service import AgentService
@@ -38,6 +39,21 @@ class ContractModels:
 
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return [ResolvedChatCandidate("primary", "fireworks_primary")]
+
+
+def test_request_routing_envelope_uses_only_verified_current_message() -> None:
+    current = "Show me the status of worker4-hpc"
+    state = {
+        "user_text": "[Message being replied to]\nShow me pf01\n\n"
+        f"[Current user message]\n{current}",
+        "routing_text": current,
+        "request_fingerprint": hashlib.sha256(current.encode("utf-8")).hexdigest()[:16],
+    }
+
+    assert AgentService._verified_routing_text(state) == current
+    state["routing_text"] = "Show me pf01"
+    with pytest.raises(RuntimeError, match="request_routing_envelope_mismatch"):
+        AgentService._verified_routing_text(state)
 
 
 def _sessions():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,19 @@ _MANDATORY_MONITORING_TOOLS = {
     "get_recent_state_changes",
     "get_downtime_problems",
 }
+
+_MUTATION_REQUEST_RE = re.compile(
+    r"(?i)\b(reboot|restart|delete|remove|shutdown|перезагруз|перезапуст|удал|выключ|"
+    r"reiniciar|apagar|desligar)\w*\b|(?:אתחל|מחק|כבה)"
+)
+_UNBACKED_CONFIRMATION_RE = re.compile(
+    r"(?i)(reply|respond|type|say)\s+.{0,30}\bconfirm\b|"
+    r"\bconfirm(?:ation)?\b.{0,50}\b(reboot|restart|delete|shutdown)\b|"
+    r"\bproceed\s+with\b.{0,50}\?|"
+    r"подтверд\w*.{0,60}(перезагруз|перезапуск|удален|выключ)|"
+    r"(?:confirme|confirmar).{0,60}(reinici|apag)|"
+    r"(?:אשר|לאשר).{0,60}(אתחול|מחיקה|כיבוי)"
+)
 
 
 def _evidence_is_expired(record: dict[str, Any], current_time: float) -> bool:
@@ -50,6 +64,14 @@ def validate_final_answer(
         return ValidationResult(False, "hidden_reasoning_exposed", repairable=True)
     if not tool_envelopes_closed:
         return ValidationResult(False, "unclosed_tool_call_envelope")
+
+    metadata = final_metadata or {}
+    if (
+        _MUTATION_REQUEST_RE.search(user_text)
+        and _UNBACKED_CONFIRMATION_RE.search(value)
+        and not str(metadata.get("action_proposal_id") or "").strip()
+    ):
+        return ValidationResult(False, "unbacked_action_confirmation", repairable=True)
 
     # Do not reject technical English identifiers in a Russian answer.  Reject
     # only an answer whose dominant natural-language script is Hebrew despite a

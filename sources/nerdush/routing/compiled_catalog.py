@@ -26,7 +26,7 @@ CATALOG_SCHEMA = "nerdush-action-catalog/v2"
 GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v5"
 REPORT_SCHEMA = "nerdush-action-compilation-report/v2"
 LOCK_FILENAME = ".nerdush-compiled-catalog.lock"
-COMPILER_SCHEMA_VERSION = 8
+COMPILER_SCHEMA_VERSION = 9
 
 Compiler = Callable[..., dict[str, Any]]
 
@@ -53,6 +53,16 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError, TypeError):
         return None
     return payload if isinstance(payload, dict) else None
+
+def _cleanup_orphaned_compilations(parent: Path) -> int:
+    """Remove abandoned temporary builds while the catalog lock is held."""
+
+    removed = 0
+    for path in parent.glob(".compiled-*"):
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+            removed += int(not path.exists())
+    return removed
 
 
 def _source_files(
@@ -240,6 +250,9 @@ def ensure_compiled_catalog(
     lock_file = manifest_file.parent / LOCK_FILENAME
 
     with _exclusive_lock(lock_file):
+        removed = _cleanup_orphaned_compilations(manifest_file.parent)
+        if removed:
+            logger.warning("NLP_COMPILED_CATALOG_ORPHANS_REMOVED count=%d", removed)
         manifest = _read_json(manifest_file)
         reason = (
             "forced"

@@ -1052,6 +1052,48 @@ def _render_infrastructure_search_v1(arguments: dict[str, Any]) -> str:
     return "\n\n".join([header, "\n".join(lines)])
 
 
+_GROUP_LABELS: dict[str, tuple[str, str, str, str]] = {
+    "en": ("Grouping", "groups", "hosts", "No matching hosts."),
+    "ru": ("Группировка", "групп", "хостов", "Подходящих хостов нет."),
+    "he": ("קיבוץ", "קבוצות", "מארחים", "לא נמצאו מארחים מתאימים."),
+    "pt": ("Agrupamento", "grupos", "hosts", "Nenhum host correspondente."),
+    "es": ("Agrupación", "grupos", "hosts", "No hay hosts coincidentes."),
+}
+
+
+def _render_host_group_report_v1(arguments: dict[str, Any]) -> str:
+    data = arguments.get("data")
+    data = data if isinstance(data, dict) else {}
+    result = data.get("result") if isinstance(data.get("result"), dict) else data
+    language = str(arguments.get("language", "en"))
+    title, groups_label, hosts_label, empty_text = _GROUP_LABELS.get(
+        language, _GROUP_LABELS["en"]
+    )
+    selector = str(result.get("selector") or "").strip()
+    groups = _rows(result.get("groups"))
+    if result.get("error"):
+        return f"**{title}: `{selector}`**\n\n{empty_text}"
+    header = (
+        f"**{title}: `{selector}`** — {len(groups)} {groups_label}, "
+        f"{int(result.get('host_count', 0))} {hosts_label}"
+    )
+    if not groups:
+        return f"{header}\n\n{empty_text}"
+    lines = []
+    for group in groups:
+        hosts = [str(host) for host in group.get("hosts", [])]
+        object_count = int(group.get("host_objects", 0)) + int(
+            group.get("service_objects", 0)
+        )
+        suffix = f" · {object_count} objects" if object_count else ""
+        lines.append(
+            f"**{group.get('value', '?')}** ({len(hosts)}): "
+            + (", ".join(hosts) if hosts else "—")
+            + suffix
+        )
+    return "\n\n".join([header, "\n".join(lines)])
+
+
 # Single source of truth: a renderer exists if and only if it has an entry
 # here. SUPPORTED_RENDERERS (used by the load-time validator) and _render()
 # (used at execution time) both derive from this registry, so it is no
@@ -1066,6 +1108,7 @@ _RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "markdown_table_v1": _render_markdown_table_v1,
     "host_status_v1": _render_host_status_v1,
     "infrastructure_search_v1": _render_infrastructure_search_v1,
+    "host_group_report_v1": _render_host_group_report_v1,
 }
 
 SUPPORTED_RENDERERS = frozenset(_RENDERERS)

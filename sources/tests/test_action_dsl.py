@@ -611,3 +611,34 @@ def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
         in output
     )
     assert "**Related assets:** 2" in output
+
+
+def test_host_group_report_renders_typed_monitoring_groups() -> None:
+    output = _render(
+        "host_group_report_v1",
+        {
+            "language": "en",
+            "data": {
+                "selector": "monitoring.host_state",
+                "host_count": 3,
+                "groups": [
+                    {
+                        "value": "UP",
+                        "hosts": ["node1", "node2"],
+                        "host_objects": 2,
+                        "service_objects": 0,
+                    },
+                    {
+                        "value": "DOWN",
+                        "hosts": ["node3"],
+                        "host_objects": 1,
+                        "service_objects": 0,
+                    },
+                ],
+            },
+        },
+    )
+
+    assert "**Grouping: `monitoring.host_state`** — 2 groups, 3 hosts" in output
+    assert "**UP** (2): node1, node2" in output
+    assert "**DOWN** (1): node3" in output

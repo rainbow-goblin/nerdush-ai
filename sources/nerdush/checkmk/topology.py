@@ -135,6 +135,124 @@ class TopologyService:
             },
         }
 
+    async def group_hosts_by_monitoring_selector(
+        self,
+        selector: str,
+    ) -> dict[str, Any]:
+        """Group monitored hosts by one code-owned selector.
+
+        The selector vocabulary is deliberately closed. This is a fleet
+        grouping query, not arbitrary Livestatus expression execution.
+        """
+
+        selected = str(selector).strip().casefold()
+        supported = {
+            "monitoring.host_state",
+            "monitoring.service_state",
+            "monitoring.problem_service",
+            "monitoring.acknowledged",
+            "monitoring.downtime",
+        }
+        if selected not in supported:
+            return {
+                "error": "unsupported_monitoring_selector",
+                "selector": selected,
+                "supported_selectors": sorted(supported),
+            }
+
+        host_rows: list[dict[str, Any]] = []
+        service_rows: list[dict[str, Any]] = []
+        if selected == "monitoring.host_state":
+            host_rows = await self.client.query("hosts", ["name", "state"])
+        elif selected == "monitoring.service_state":
+            service_rows = await self.client.query(
+                "services", ["host_name", "description", "state"]
+            )
+        elif selected == "monitoring.problem_service":
+            service_rows = await self.client.query(
+                "services",
+                ["host_name", "description", "state"],
+                ["state != 0"],
+            )
+        elif selected == "monitoring.acknowledged":
+            host_rows, service_rows = await asyncio.gather(
+                self.client.query(
+                    "hosts", ["name", "state", "acknowledged"], ["acknowledged > 0"]
+                ),
+                self.client.query(
+                    "services",
+                    ["host_name", "description", "state", "acknowledged"],
+                    ["acknowledged > 0"],
+                ),
+            )
+        else:
+            host_rows, service_rows = await asyncio.gather(
+                self.client.query(
+                    "hosts",
+                    ["name", "state", "scheduled_downtime_depth"],
+                    ["scheduled_downtime_depth > 0"],
+                ),
+                self.client.query(
+                    "services",
+                    ["host_name", "description", "state", "scheduled_downtime_depth"],
+                    ["scheduled_downtime_depth > 0"],
+                ),
+            )
+
+        grouped: dict[str, dict[str, Any]] = {}
+
+        def add(group: str, host: str, *, object_kind: str) -> None:
+            bucket = grouped.setdefault(
+                group,
+                {
+                    "value": group,
+                    "hosts": set(),
+                    "host_objects": 0,
+                    "service_objects": 0,
+                },
+            )
+            bucket["hosts"].add(host)
+            bucket[f"{object_kind}_objects"] += 1
+
+        for row in host_rows:
+            if selected == "monitoring.host_state":
+                group = HOST_STATES.get(int(row.get("state", 3)), "PENDING")
+            elif selected == "monitoring.acknowledged":
+                group = "acknowledged"
+            else:
+                group = "downtime"
+            add(group, str(row.get("name") or "?"), object_kind="host")
+
+        for row in service_rows:
+            state = SERVICE_STATES.get(int(row.get("state", 3)), "UNKNOWN")
+            if selected == "monitoring.service_state":
+                group = state
+            elif selected == "monitoring.problem_service":
+                group = str(row.get("description") or "unknown service")
+            elif selected == "monitoring.acknowledged":
+                group = "acknowledged"
+            else:
+                group = "downtime"
+            add(group, str(row.get("host_name") or "?"), object_kind="service")
+
+        groups = []
+        for value, bucket in sorted(grouped.items()):
+            hosts = sorted(bucket.pop("hosts"))
+            groups.append(
+                {**bucket, "value": value, "host_count": len(hosts), "hosts": hosts}
+            )
+        return {
+            "selector": selected,
+            "queried_at": int(time.time()),
+            "group_count": len(groups),
+            "host_count": len(
+                {host for group in groups for host in group["hosts"]}
+            ),
+            "object_count": len(host_rows) + len(service_rows),
+            "groups": groups,
+            "coverage": {"complete": True, "source": "checkmk_livestatus"},
+        }
+
     async def problem_hosts(
         self,
         host: str = "",

@@ -10,6 +10,7 @@ from telegram.error import BadRequest, RetryAfter, TimedOut
 from nerdush.config import TelegramActivitySettings
 from nerdush.hitl import ActionProposal
 from nerdush.telegram.handlers import (
+    _conversation_id,
     _format_nmap_networks,
     _large_result_caption,
     _reply_chunks,
@@ -593,6 +594,7 @@ def test_handle_reply_preserves_replied_message_as_context() -> None:
     user_text = agent.respond.await_args.args[1]
     assert "[Message being replied to]\nHost node3 is DOWN" in user_text
     assert "[Current user message]\nAnalyze this" in user_text
+    assert agent.respond.await_args.kwargs["routing_text"] == "Analyze this"
 
 
 def test_oversized_agent_reply_is_delivered_as_document() -> None:
@@ -698,3 +700,17 @@ def test_oversized_deterministic_reply_is_delivered_as_document() -> None:
     kwargs = message.reply_document.await_args.kwargs
     assert kwargs["filename"].startswith("nerdush-result-")
     assert kwargs["filename"].endswith(".txt")
+
+
+def test_conversation_id_ignores_thread_id_outside_forum_topics() -> None:
+    message = SimpleNamespace(message_thread_id=1457, is_topic_message=False)
+    update = _update(message)
+
+    assert _conversation_id(update) == "telegram:123:0:456"
+
+
+def test_conversation_id_preserves_real_forum_topic() -> None:
+    message = SimpleNamespace(message_thread_id=1457, is_topic_message=True)
+    update = _update(message)
+
+    assert _conversation_id(update) == "telegram:123:1457:456"

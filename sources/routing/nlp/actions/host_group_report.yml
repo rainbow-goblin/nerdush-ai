@@ -13,7 +13,7 @@ steps:
     type: tool
     tool: query_infrastructure
     arguments:
-      operation: search
+      operation: group
       query: $slots.selector
       view: summary
       include_dependencies: false
@@ -21,7 +21,7 @@ steps:
       offset: 0
   - id: render
     type: renderer
-    renderer: infrastructure_search_v1
+    renderer: host_group_report_v1
     arguments:
       data: $steps.select_hosts
       language: $context.language

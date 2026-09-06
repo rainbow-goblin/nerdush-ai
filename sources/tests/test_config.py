@@ -279,6 +279,8 @@ def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
     assert settings.selected_compilation_manifest_file.endswith(
         "compilation-manifest.v5.json"
     )
+    assert settings.stanza_preload_on_startup is True
+    assert settings.identity_index_startup_policy == "fail"
     assert settings.asset_selector_allowlist == {
         "monitoring.host_state",
         "monitoring.service_state",

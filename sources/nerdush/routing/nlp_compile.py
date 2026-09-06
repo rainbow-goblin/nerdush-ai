@@ -451,6 +451,7 @@ def compile_action_catalog(
     rules: list[dict[str, Any]] = []
     backends: dict[str, LinguisticBackend] = {}
     conflicts: list[dict[str, object]] = []
+    deduplicated_rules = 0
     unresolved_conflicts: list[dict[str, object]] = []
     signatures: dict[
         tuple[str, str], tuple[str, str, tuple[int, int, int, int]]
@@ -591,6 +592,8 @@ def compile_action_catalog(
                                 "winner": existing[1],
                             }
                         )
+                        deduplicated_rules += 1
+                        continue
                     if existing[0] != action_id:
                         conflict = {
                             "language": language,
@@ -678,7 +681,7 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 8,
+            "schema_version": 9,
             "stanza_version": importlib.metadata.version("stanza"),
             "stanza_resources_version": settings.stanza_resources_version,
             "normative_syntax": UD_STANDARD,
@@ -709,6 +712,7 @@ def compile_action_catalog(
         "rules": len(rules),
         "phrases": phrase_counts,
         "conflicts": conflicts,
+        "deduplicated_rules": deduplicated_rules,
         "languages": sorted(required_languages),
         "normative_syntax": compiled["compiler"]["normative_syntax"],
         "syntax_standards": compiled["compiler"]["syntax_standards"],

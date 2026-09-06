@@ -46,6 +46,18 @@ _NEGATION_LEMMAS: dict[str, frozenset[str]] = {
     "he": frozenset({"לא", "אין", "בלי", "לעולם"}),
 }
 
+_UD_V2_BASE_RELATIONS = frozenset(
+    {
+        "acl", "advcl", "advmod", "amod", "appos", "aux", "case", "cc",
+        "ccomp", "clf", "compound", "conj", "cop", "csubj", "dep", "det",
+        "discourse", "dislocated", "expl", "fixed", "flat", "goeswith", "iobj",
+        "list", "mark", "nmod", "nsubj", "nummod", "obj", "obl", "orphan",
+        "parataxis", "punct", "reparandum", "root", "vocative", "xcomp",
+        # Accepted parser compatibility relations normalized by grammar_v5.
+        "acomp", "pcomp", "relcl",
+    }
+)
+
 
 def slot_surrogate(slot_type: str, position: int) -> str:
     """Return the stable parser token shared by compile and runtime paths."""
@@ -58,7 +70,10 @@ def slot_surrogate(slot_type: str, position: int) -> str:
 
 
 def _dep_base(value: object) -> str:
-    return str(value or "").strip().lower().split(":", 1)[0]
+    relation = str(value or "").strip().lower()
+    if len(relation) >= 2 and relation[0] == relation[-1] and relation[0] in "'\"":
+        relation = relation[1:-1].strip()
+    return relation.split(":", 1)[0]
 
 
 def _casefold(value: object) -> str:
@@ -202,6 +217,12 @@ def grammar_frame_violations(
         elif slot in seen_slots:
             violations.append("slot_duplicate")
         seen_slots.add(slot)
+    if any(
+        relation not in _UD_V2_BASE_RELATIONS
+        for node in nodes
+        if (relation := _dep_base(node.get("deprel")))
+    ):
+        violations.append("unknown_dependency_relation")
     return tuple(dict.fromkeys(violations))
 
 

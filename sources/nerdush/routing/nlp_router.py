@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -671,6 +672,22 @@ class NlpRouter:
                         raise RuntimeError("nlp_identity_index_startup_unavailable")
         for language in sorted(self.settings.supported_languages):
             self._grammar_matcher_for(language)
+        if self.settings.compile_on_startup and self.settings.stanza_preload_on_startup:
+            warmups = {
+                "en": "Show monitoring status",
+                "ru": "Покажи состояние мониторинга",
+                "he": "הצג מצב ניטור",
+                "es": "Muestra el estado del monitoreo",
+                "pt": "Mostre o estado do monitoramento",
+            }
+            # Keep peak memory bounded while Stanza constructs every language
+            # pipeline. Once loaded, normal requests reuse the same instances.
+            for language in sorted(self.settings.supported_languages):
+                await self._document_for(language, warmups[language])
+            logger.info(
+                "NLP_STANZA_PIPELINES_PRELOADED languages=%s",
+                ",".join(sorted(self.settings.supported_languages)),
+            )
 
     async def prepare_linguistic_backends(self) -> None:
         """Provision the exact configured Stanza model set outside requests."""
@@ -700,6 +717,7 @@ class NlpRouter:
         language_confidence: float | None = None,
     ) -> RouteDecision:
         route_started = time.perf_counter()
+        routing_fingerprint = hashlib.sha256(user_text.encode("utf-8")).hexdigest()[:16]
         if not self.settings.enabled:
             return RouteDecision(
                 path_id="fallback_conversation",
@@ -934,6 +952,7 @@ class NlpRouter:
                     json.dumps(
                         {
                             "language": language,
+                            "routing_fingerprint": routing_fingerprint,
                             "matcher_mode": self.settings.matcher_mode,
                             "reason": reason,
                             "asset_resolution_status": asset_resolution.get(
@@ -999,6 +1018,7 @@ class NlpRouter:
                 json.dumps(
                     {
                         "language": language,
+                        "routing_fingerprint": routing_fingerprint,
                         "matcher_mode": self.settings.matcher_mode,
                         "rule_count": len(language_rules),
                         "asset_reference_count": len(asset_references),

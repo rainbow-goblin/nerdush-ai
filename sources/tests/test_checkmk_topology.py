@@ -77,3 +77,35 @@ def test_monitoring_summary_adds_problem_totals() -> None:
 
     assert summary["hosts"]["problem"] == 1
     assert summary["services"]["problem"] == 3
+
+
+def test_group_hosts_by_problem_service_uses_closed_selector_query() -> None:
+    client = FakeLivestatus()
+    topology = TopologyService(client)
+
+    result = asyncio.run(
+        topology.group_hosts_by_monitoring_selector("monitoring.problem_service")
+    )
+
+    assert result["selector"] == "monitoring.problem_service"
+    assert result["coverage"]["complete"] is True
+    assert result["groups"] == [
+        {
+            "value": "Memory",
+            "host_objects": 0,
+            "service_objects": 1,
+            "host_count": 1,
+            "hosts": ["node2"],
+        }
+    ]
+    assert client.queries[0]["filters"] == ["state != 0"]
+
+
+def test_group_hosts_rejects_unknown_selector_without_querying_livestatus() -> None:
+    client = FakeLivestatus()
+    topology = TopologyService(client)
+
+    result = asyncio.run(topology.group_hosts_by_monitoring_selector("os.family"))
+
+    assert result["error"] == "unsupported_monitoring_selector"
+    assert client.queries == []

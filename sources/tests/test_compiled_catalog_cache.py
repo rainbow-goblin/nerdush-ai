@@ -73,7 +73,7 @@ def _compiler(calls: list[int]):
             "schema": "nerdush-action-catalog/v2",
             "rules_version": settings.rules_version,
             "compiler": {
-                "schema_version": 8,
+                "schema_version": 9,
                 "matcher_mode": "grammar_v5",
                 "grammar_frame_schema": "nerdush-ud-grammar-frame/v5",
             },
@@ -213,3 +213,22 @@ def test_compiled_catalog_lock_prevents_duplicate_concurrent_compilation(
 
     assert len(calls) == 1
     assert sorted(status.refreshed for status in statuses) == [False, True]
+
+
+def test_compiled_catalog_removes_abandoned_temporary_builds(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "nerdush.routing.compiled_catalog.importlib.metadata.version",
+        lambda _package: "1.14.0",
+    )
+    paths = _inputs(tmp_path)
+    orphan = paths["output_file"].parent / ".compiled-abandoned"
+    orphan.mkdir(parents=True)
+    (orphan / "partial.yml").write_text("incomplete", encoding="utf-8")
+
+    ensure_compiled_catalog(
+        **paths, settings=_settings(), compiler=_compiler([])
+    )
+
+    assert not orphan.exists()

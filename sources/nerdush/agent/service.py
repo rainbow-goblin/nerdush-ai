@@ -106,6 +106,12 @@ from .validation import validate_final_answer
 logger = logging.getLogger(__name__)
 
 
+def _text_fingerprint(value: str) -> str:
+    """Return a short, content-free request correlation fingerprint."""
+
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
 def _message_fingerprint(message) -> dict:
     return {
         "type": type(message).__name__,
@@ -551,10 +557,12 @@ class AgentService:
     async def _detect_language_node(self, state: AgentState) -> dict:
         """Detect the input language before evaluating compiled NLP rules."""
 
+        routing_text = self._verified_routing_text(state)
+
         if self.nlp_router is None:
             return {"detected_language": "xx", "language_confidence": None}
         try:
-            language, confidence = self.nlp_router.detect_language(state["user_text"])
+            language, confidence = self.nlp_router.detect_language(routing_text)
         except Exception as exc:  # noqa: BLE001 - fallback remains deterministic
             logger.warning(
                 "NLP language detection unavailable error_type=%s",
@@ -581,6 +589,7 @@ class AgentService:
     async def _route_request_node(self, state: AgentState) -> dict:
         """Route solely through the compiled NLP catalog after language detection."""
 
+        routing_text = self._verified_routing_text(state)
         language = str(state.get("detected_language", "")).strip().lower() or None
         confidence = state.get("language_confidence")
         if self.nlp_router is None:
@@ -594,7 +603,7 @@ class AgentService:
             )
         else:
             decision = await self.nlp_router.route(
-                state["user_text"],
+                routing_text,
                 list(state.get("messages", [])),
                 language=language,
                 language_confidence=confidence,
@@ -632,6 +641,17 @@ class AgentService:
                 policy.get("requires_live_evidence", False)
             ),
         }
+
+    @staticmethod
+    def _verified_routing_text(state: AgentState) -> str:
+        """Fail closed if request-local graph channels were mixed or replaced."""
+
+        routing_text = str(state.get("routing_text") or state.get("user_text") or "")
+        expected = str(state.get("request_fingerprint") or "")
+        actual = _text_fingerprint(routing_text)
+        if expected and actual != expected:
+            raise RuntimeError("request_routing_envelope_mismatch")
+        return routing_text
 
     def _routing_is_active(self) -> bool:
         settings = getattr(self.settings, "nlp_routing", None)
@@ -869,7 +889,10 @@ class AgentService:
             content=(
                 "Rewrite the following final answer in the same language as the "
                 "user's request. Preserve only supported facts; do not call tools, "
-                "add facts, explain this instruction, or expose reasoning.\n\n"
+                "add facts, explain this instruction, or expose reasoning. Never "
+                "ask for confirmation unless the answer preserves a real action "
+                "proposal ID created by the runtime; if no mutation capability exists, "
+                "state that no action was taken.\n\n"
                 f"User request:\n{state['user_text']}\n\nDraft answer:\n{state['answer']}"
             )
         )
@@ -2542,10 +2565,13 @@ class AgentService:
         thread_id: str,
         user_text: str,
         *,
+        routing_text: str | None = None,
         request_id: str | None = None,
         progress_callback: ProgressCallback | None = None,
     ) -> str:
         request_id = request_id or str(uuid.uuid4())
+        routing_text = user_text if routing_text is None else routing_text
+        request_fingerprint = _text_fingerprint(routing_text)
         self.request_timings.start(request_id, thread_id)
         self._publish_progress(
             progress_callback,
@@ -2569,14 +2595,18 @@ class AgentService:
                         time.perf_counter() - lock_started,
                     )
                     logger.info(
-                        "Agent request started request_id=%s thread_id=%s",
+                        "Agent request started request_id=%s thread_id=%s "
+                        "routing_fingerprint=%s",
                         request_id,
                         thread_id,
+                        request_fingerprint,
                     )
                     answer = await self._execute_request(
                         request_id=request_id,
                         thread_id=thread_id,
                         user_text=user_text,
+                        routing_text=routing_text,
+                        request_fingerprint=request_fingerprint,
                         progress_callback=progress_callback,
                     )
                 logger.info("Agent request completed request_id=%s", request_id)
@@ -2648,6 +2678,8 @@ class AgentService:
         request_id: str,
         thread_id: str,
         user_text: str,
+        routing_text: str,
+        request_fingerprint: str,
         progress_callback: ProgressCallback | None,
     ) -> str:
         with tool_request_scope(
@@ -2681,6 +2713,8 @@ class AgentService:
                         "request_id": request_id,
                         "thread_id": thread_id,
                         "user_text": user_text,
+                        "routing_text": routing_text,
+                        "request_fingerprint": request_fingerprint,
                         "user_received_at": time.time(),
                     }
                     graph_config = {"configurable": {"thread_id": thread_id}}

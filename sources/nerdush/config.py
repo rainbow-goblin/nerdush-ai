@@ -709,6 +709,7 @@ class NlpRoutingSettings(BaseModel):
     )
     stanza_use_gpu: bool = False
     stanza_auto_download: bool = True
+    stanza_preload_on_startup: bool = True
     require_linguistic_backend: bool = True
     source_priorities: dict[str, int] = Field(
         default_factory=lambda: {"manual": 1000, "curated": 500, "external": 100}
@@ -726,7 +727,7 @@ class NlpRoutingSettings(BaseModel):
         }
     )
     matcher_mode: Literal["grammar_v5"] = "grammar_v5"
-    identity_index_startup_policy: Literal["warn", "fail"] = "warn"
+    identity_index_startup_policy: Literal["warn", "fail"] = "fail"
 
     @property
     def selected_compiled_rules_file(self) -> str:
