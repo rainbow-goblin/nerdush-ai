@@ -42,7 +42,6 @@ phrases:
   - Who has {selector}
   - Who is running {selector}
   - Who owns {selector}
-  - Where is {selector}
   - Where do we have {selector}
   - Where can I find {selector}
   - Where does {selector} live
@@ -55,7 +54,6 @@ phrases:
   - Do we have anything with {selector}
   - Do we have hosts with {selector}
   - Is there a host with {selector}
-  - Is there anything with {selector}
   - Are there any assets with {selector}
   - Are there servers with {selector}
   - Does anything here have {selector}
@@ -63,12 +61,10 @@ phrases:
   - Any chance we have {selector}
   - Is {selector} anywhere in the estate
   # colloquial / elliptical
-  - Anything with {selector}
   - Anyone running {selector}
   - Any hosts with {selector}
   - Any boxes with {selector}
   - Anything matching {selector}
-  - Anything on {selector}
   - "{selector} - which hosts"
   - "{selector} - where do we have it"
   - "{selector} - who is running that"

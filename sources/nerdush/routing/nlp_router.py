@@ -15,6 +15,7 @@ import yaml
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing.grammar_frames import (
     GRAMMAR_FRAME_SCHEMA,
+    GRAMMAR_FRAME_SCHEMA_V4,
     GrammarFrameMatcher,
     slot_surrogate,
 )
@@ -31,6 +32,7 @@ class LinguisticBackendUnavailable(RuntimeError):
 _HEBREW_RE = re.compile(r"[\u0590-\u05ff]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u052f]")
 _GUARDED_SLOT_TYPES = frozenset({"asset_ref"})
+_GRAMMAR_ASSET_MODES = frozenset({"grammar_v3", "grammar_v4"})
 
 SlotValidator = Callable[[str], Awaitable[bool]]
 AssetReferenceResolver = Callable[[str], Awaitable[Mapping[str, Any]]]
@@ -127,13 +129,15 @@ class NlpRouter:
     ) -> None:
         self.settings = settings
         self.compiled_rules_file = compiled_rules_file or (
-            Path(__file__).resolve().parents[2] / settings.compiled_rules_file
+            Path(__file__).resolve().parents[2]
+            / settings.selected_compiled_rules_file
         )
         self._rules: dict[str, CompiledRule] | None = None
         self._actions: dict[str, dict[str, Any]] | None = None
         self._matchers: dict[str, object] = {}
         self._grammar_matchers: dict[str, GrammarFrameMatcher] = {}
         self._nlp_by_language: dict[str, object] = {}
+        self._nlp_locks: dict[str, asyncio.Lock] = {}
         self._hebrew_stanza: StanzaHebrewBackend | None = None
         self._hebrew_lock = asyncio.Lock()
         self._detector = None
@@ -160,6 +164,13 @@ class NlpRouter:
             raise TypeError("Compiled NLP routing rules must be a mapping")
         if self._text(raw.get("rules_version")) != self.settings.rules_version:
             raise RuntimeError("Compiled NLP rules version does not match config")
+        compiler = raw.get("compiler")
+        compiler = compiler if isinstance(compiler, Mapping) else {}
+        if self.settings.matcher_mode == "grammar_v4":
+            if self._text(compiler.get("matcher_mode")) != "grammar_v4":
+                raise RuntimeError("Compiled NLP catalog is not a grammar_v4 artifact")
+            if self._text(compiler.get("grammar_frame_schema")) != GRAMMAR_FRAME_SCHEMA_V4:
+                raise RuntimeError("Compiled NLP frame schema does not match grammar_v4")
         actions: dict[str, dict[str, Any]] = {}
         for raw_action in raw.get("actions", []):
             if not isinstance(raw_action, dict):
@@ -224,7 +235,15 @@ class NlpRouter:
                 ),
             )
             frame = rules[rule_id].grammar_frame
-            if frame is not None and self._text(frame.get("schema")) != GRAMMAR_FRAME_SCHEMA:
+            expected_frame_schema = (
+                GRAMMAR_FRAME_SCHEMA_V4
+                if self.settings.matcher_mode == "grammar_v4"
+                else GRAMMAR_FRAME_SCHEMA
+            )
+            if (
+                frame is not None
+                and self._text(frame.get("schema")) != expected_frame_schema
+            ):
                 raise RuntimeError(f"Unsupported UD grammar frame schema: {rule_id}")
             if rules[rule_id].action_id and rules[rule_id].action_id not in actions:
                 raise RuntimeError(f"Compiled NLP rule references an unknown action: {rule_id}")
@@ -376,7 +395,10 @@ class NlpRouter:
 
     async def _document_for(self, language: str, text: str, nlp):
         if language != "he":
-            return self._apply_runtime_lemma_overrides(language, nlp(text))
+            lock = self._nlp_locks.setdefault(language, asyncio.Lock())
+            async with lock:
+                document = await asyncio.to_thread(nlp, text)
+            return self._apply_runtime_lemma_overrides(language, document)
         try:
             # StanzaHebrewBackend.analyze() already pins overrides (see
             # _stanza_backend) before the Doc is built, so the Hebrew branch
@@ -430,7 +452,12 @@ class NlpRouter:
                 rule.rule_id: rule.grammar_frame
                 for rule in self._load_rules().values()
                 if rule.language == language and rule.grammar_frame is not None
-            }
+            },
+            expected_schema=(
+                GRAMMAR_FRAME_SCHEMA_V4
+                if self.settings.matcher_mode == "grammar_v4"
+                else None
+            ),
         )
         self._grammar_matchers[language] = matcher
         return matcher
@@ -457,6 +484,17 @@ class NlpRouter:
             )
         return slot_types
 
+    def _guarded_slot_types(self) -> frozenset[str]:
+        """Return slot types that must be proven before route selection."""
+
+        if self.settings.matcher_mode == "grammar_v4":
+            return _GUARDED_SLOT_TYPES | {"asset_selector"}
+        return _GUARDED_SLOT_TYPES
+
+    @staticmethod
+    def _normalize_asset_selector(value: str) -> str:
+        return re.sub(r"\s*\.\s*", ".", value.strip().casefold())
+
     async def _candidate_slots_are_valid(
         self,
         candidate: _RouteCandidate,
@@ -473,10 +511,17 @@ class NlpRouter:
         """
 
         slots = candidate.slots or {}
+        guarded_slot_types = self._guarded_slot_types()
         for name, slot_type in self._slot_types(candidate.rule).items():
-            if slot_type not in _GUARDED_SLOT_TYPES:
+            if slot_type not in guarded_slot_types:
                 continue
             value = str(slots.get(name) or "").strip()
+            if slot_type == "asset_selector":
+                canonical = self._normalize_asset_selector(value)
+                if canonical not in self.settings.asset_selector_allowlist:
+                    return False
+                slots[name] = canonical
+                continue
             if (
                 slot_type == "asset_ref"
                 and value.rstrip(".").casefold() in preverified_asset_values
@@ -583,9 +628,11 @@ class NlpRouter:
                 compile_action_catalog(
                     configured(self.settings.datasets_dir),
                     configured(self.settings.actions_dir),
-                    configured(self.settings.compiled_rules_file),
+                    configured(self.settings.selected_compiled_rules_file),
                     tool_catalog_file=configured(self.settings.tool_catalog_file),
-                    report_file=configured(self.settings.compilation_report_file),
+                    report_file=configured(
+                        self.settings.selected_compilation_report_file
+                    ),
                     settings=self.settings,
                 )
                 self._rules = None
@@ -607,11 +654,11 @@ class NlpRouter:
             if "asset_ref" not in self._slot_validators:
                 raise RuntimeError("nlp_asset_ref_validator_not_configured")
             if (
-                self.settings.matcher_mode == "grammar_v3"
+                self.settings.matcher_mode in _GRAMMAR_ASSET_MODES
                 and self._asset_reference_resolver is None
             ):
                 raise RuntimeError("nlp_asset_reference_resolver_not_configured")
-            if self.settings.matcher_mode == "grammar_v3":
+            if self.settings.matcher_mode in _GRAMMAR_ASSET_MODES:
                 identity_state = await self._asset_reference_resolver("")
                 identity_unavailable = (
                     identity_state.get("status") == "unavailable"
@@ -644,6 +691,7 @@ class NlpRouter:
         language: str | None = None,
         language_confidence: float | None = None,
     ) -> RouteDecision:
+        route_started = time.perf_counter()
         if not self.settings.enabled:
             return RouteDecision(
                 path_id="fallback_conversation",
@@ -673,7 +721,7 @@ class NlpRouter:
                 "references": [],
             }
             asset_references: list[dict[str, Any]] = []
-            if self.settings.matcher_mode == "grammar_v3":
+            if self.settings.matcher_mode in _GRAMMAR_ASSET_MODES:
                 if self._asset_reference_resolver is None:
                     asset_resolution = {
                         "status": "unavailable",
@@ -750,25 +798,27 @@ class NlpRouter:
             )
             fixed_slots: dict[str, dict[int, str]] = {}
             preverified_asset_values: frozenset[str] = frozenset()
-            if self.settings.matcher_mode == "grammar_v3" and asset_references:
+            if (
+                self.settings.matcher_mode in _GRAMMAR_ASSET_MODES
+                and asset_references
+            ):
                 fixed_slots, preverified_asset_values = self._fixed_asset_slots(
                     doc,
                     asset_references,
                     asset_slot_names,
                 )
             grammar_diagnostics: dict[str, Any] = {}
-            grammar_matches = (
-                []
-                if self.settings.matcher_mode == "linear"
-                else self._grammar_matcher_for(language)(
+            grammar_matches = []
+            if self.settings.matcher_mode != "linear":
+                grammar_matches = await asyncio.to_thread(
+                    self._grammar_matcher_for(language),
                     doc,
                     fixed_slots=fixed_slots,
                     require_fixed_asset_slots=(
-                        self.settings.matcher_mode == "grammar_v3"
+                        self.settings.matcher_mode in _GRAMMAR_ASSET_MODES
                     ),
                     diagnostics=grammar_diagnostics,
                 )
-            )
             candidates: list[_RouteCandidate] = []
             for match in grammar_matches:
                 rule = rules.get(match.rule_id)
@@ -783,7 +833,7 @@ class NlpRouter:
                             guarded_slot_count=sum(
                                 1
                                 for name, slot_type in self._slot_types(rule).items()
-                                if slot_type in _GUARDED_SLOT_TYPES
+                                if slot_type in self._guarded_slot_types()
                                 and str(match.slots.get(name) or "").strip()
                             ),
                             lexical_anchor_count=int(
@@ -807,9 +857,13 @@ class NlpRouter:
                     else await self._document_for(language, user_text, nlp)
                 )
                 try:
-                    matches = matcher(legacy_doc, with_alignments=True)
+                    matches = await asyncio.to_thread(
+                        matcher,
+                        legacy_doc,
+                        with_alignments=True,
+                    )
                 except TypeError:  # pragma: no cover - old SpaCy compatibility
-                    matches = matcher(legacy_doc)
+                    matches = await asyncio.to_thread(matcher, legacy_doc)
                 for match in matches:
                     match_id, start, end = match[:3]
                     alignments = tuple(match[3]) if len(match) > 3 else ()
@@ -832,7 +886,7 @@ class NlpRouter:
                                 guarded_slot_count=sum(
                                     1
                                     for slot_type in self._slot_types(rule).values()
-                                    if slot_type in _GUARDED_SLOT_TYPES
+                                    if slot_type in self._guarded_slot_types()
                                 ),
                             )
                         )
@@ -928,6 +982,10 @@ class NlpRouter:
                             "grammar_rejection_counts": reason_counts,
                             "top_rejection_reason": top_rejection_reason,
                             "top_rejection_rule": top_rejection_rule,
+                            "latency_ms": round(
+                                (time.perf_counter() - route_started) * 1000,
+                                3,
+                            ),
                         },
                         sort_keys=True,
                     ),
@@ -987,13 +1045,21 @@ class NlpRouter:
                         "destination": decision.destination,
                         "route_plan_size": len(decision.route_plan),
                         "match_kind": primary.match_kind,
+                        "latency_ms": round(
+                            (time.perf_counter() - route_started) * 1000,
+                            3,
+                        ),
                     },
                     sort_keys=True,
                 ),
             )
             return decision
         except Exception as exc:  # noqa: BLE001 - generic fallback must stay available
-            logger.warning("NLP routing unavailable error_type=%s", type(exc).__name__)
+            logger.warning(
+                "NLP routing unavailable error_type=%s latency_ms=%.3f",
+                type(exc).__name__,
+                (time.perf_counter() - route_started) * 1000,
+            )
             return RouteDecision(
                 path_id="fallback_conversation",
                 path_map_version=self.settings.rules_version,

@@ -7,12 +7,18 @@ phrases:
   - Show a brief monitoring summary
   - Show a brief monitoring
   - Show a brief
-  - Brief
+  - text: Brief
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Display the current monitoring overview
-  - Status
+  - text: Status
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Show status
   - Give me the status
-  - Summary
+  - text: Summary
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Show the summary
   - Give me a summary
   - What do we have?

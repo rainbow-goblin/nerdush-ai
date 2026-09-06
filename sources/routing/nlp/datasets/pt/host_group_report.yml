@@ -59,15 +59,11 @@ phrases:
   - Está registrado {selector}
   - Consta {selector} no inventário
   # coloquial e curto
-  - Algo com {selector}
-  - Alguém com {selector}
   - Hosts com {selector}
   - Servidores com {selector}
   - Ativos com {selector}
   - Máquinas com {selector}
-  - Nós com {selector}
   - "{selector} - quem tem"
-  - "{selector} - onde está"
   - "{selector} - quais hosts"
   - "{selector}, quem usa"
   - E o que tem com {selector}

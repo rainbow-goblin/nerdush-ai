@@ -70,11 +70,9 @@ phrases:
   - נכסים עם {selector}
   - מכונות עם {selector}
   - צמתים עם {selector}
-  - "{selector} - אצל מי"
   - "{selector} - איפה מותקן"
   - "{selector} - אילו מארחים"
   - "{selector}, מי משתמש"
-  - ומה עם {selector}
   # צורך מוצהר
   - אני צריך מארחים עם {selector}
   - אני צריך רשימה של מכונות עם {selector}

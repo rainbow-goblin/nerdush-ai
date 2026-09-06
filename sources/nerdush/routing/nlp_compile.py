@@ -17,19 +17,22 @@ from nerdush.routing.action_dsl import (
     load_action_definitions,
     load_tool_catalog,
 )
+from nerdush.routing.grammar_frames import (
+    GRAMMAR_FRAME_SCHEMA,
+    GRAMMAR_FRAME_SCHEMA_V4,
+    SPACY_EN_STANDARD,
+    UD_STANDARD,
+    GrammarFrameMatcher,
+    build_grammar_frame,
+    build_grammar_frame_v4,
+    slot_surrogate,
+)
 from nerdush.routing.linguistic_backend import (
     AnalysisDocument,
     AnalyzedToken,
     LinguisticBackend,
     SpacyBackend,
     StanzaHebrewBackend,
-)
-from nerdush.routing.grammar_frames import (
-    GRAMMAR_FRAME_SCHEMA,
-    UD_STANDARD,
-    GrammarFrameMatcher,
-    build_grammar_frame,
-    slot_surrogate,
 )
 
 _LITERAL_TOKEN = re.compile(r"^(?:[A-Za-z]+)?\d[\w.:/_-]*$|^(?:\d+[\w.:/_-]*)$")
@@ -111,6 +114,17 @@ def _backend_metadata(
         "model_version": (
             backend.model_version if isinstance(backend, SpacyBackend) else ""
         ),
+    }
+
+
+def _syntax_standards(settings: NlpRoutingSettings) -> dict[str, str]:
+    return {
+        language: (
+            SPACY_EN_STANDARD
+            if settings.matcher_mode == "grammar_v4" and language == "en"
+            else UD_STANDARD
+        )
+        for language in sorted(settings.supported_languages)
     }
 
 
@@ -199,6 +213,7 @@ def _compile_template(
     backends: dict[str, LinguisticBackend],
     settings: NlpRoutingSettings,
     allow_short_anchor: bool = False,
+    match_scope: str = "full_clause",
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -206,6 +221,8 @@ def _compile_template(
     dict[str, Any],
 ]:
     """Compile linear compatibility data and a normative UD grammar frame."""
+
+    settings = settings or NlpRoutingSettings()
 
     names = _SLOT.findall(text)
     if len(names) != len(set(names)):
@@ -286,13 +303,24 @@ def _compile_template(
         )
     if not pattern:
         raise ValueError("Phrase contains no matchable tokens")
-    grammar_frame = build_grammar_frame(
-        language,
-        tokens,
-        marker_to_slot=marker_to_slot,
-        slot_definitions=slot_definitions,
+    grammar_v4 = settings.matcher_mode == "grammar_v4"
+    grammar_frame = (
+        build_grammar_frame_v4(
+            language,
+            tokens,
+            marker_to_slot=marker_to_slot,
+            slot_definitions=slot_definitions,
+            match_scope=match_scope,
+        )
+        if grammar_v4
+        else build_grammar_frame(
+            language,
+            tokens,
+            marker_to_slot=marker_to_slot,
+            slot_definitions=slot_definitions,
+        )
     )
-    if names:  # only phrases with a slot carry wildcard/extraction risk
+    if names or grammar_v4:
         # Preserve the existing reviewed short-template gate independently
         # from the UD frame. Every authored literal is required by that frame,
         # while this separate count prevents a deliberately short template
@@ -308,6 +336,14 @@ def _compile_template(
                 f"anchor words, or set allow_short_anchor: true on this phrase "
                 f"(dict form) if the short wording is confirmed safe."
             )
+        if (
+            grammar_v4
+            and anchor_tokens < MIN_TEMPLATE_ANCHOR_TOKENS
+            and match_scope != "full_utterance"
+        ):
+            raise ValueError(
+                f"Short phrase {text!r} must declare match_scope: full_utterance"
+            )
     grammar_frame["requires_verified_asset"] = any(
         isinstance(slot_definitions.get(name), dict)
         and str(slot_definitions[name].get("type")) == "asset_ref"
@@ -321,7 +357,10 @@ def _compile_template(
         }
         for name, marker in markers.items()
     }
-    self_matches = GrammarFrameMatcher({"compile:self": grammar_frame})(
+    self_matches = GrammarFrameMatcher(
+        {"compile:self": grammar_frame},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V4 if grammar_v4 else None,
+    )(
         tokens,
         fixed_slots=fixed_slots,
         require_fixed_asset_slots=bool(grammar_frame["requires_verified_asset"]),
@@ -341,6 +380,7 @@ def _template_pattern_for(
     backends: dict[str, LinguisticBackend],
     settings: NlpRoutingSettings,
     allow_short_anchor: bool = False,
+    match_scope: str = "full_clause",
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, dict[str, Any]],
@@ -355,6 +395,7 @@ def _template_pattern_for(
         backends=backends,
         settings=settings,
         allow_short_anchor=allow_short_anchor,
+        match_scope=match_scope,
     )
     return pattern, bindings, analysis
 
@@ -449,8 +490,14 @@ def compile_action_catalog(
                 "hebrew_model_package": settings.hebrew_model_package,
                 "hebrew_compile_processors": settings.hebrew_compile_processors,
                 "hebrew_runtime_processors": settings.hebrew_runtime_processors,
-                "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA,
-                "normative_syntax": UD_STANDARD,
+                "emit_compilation_analysis": settings.emit_compilation_analysis,
+                "grammar_frame_schema": (
+                    GRAMMAR_FRAME_SCHEMA_V4
+                    if settings.matcher_mode == "grammar_v4"
+                    else GRAMMAR_FRAME_SCHEMA
+                ),
+                "syntax_standards": _syntax_standards(settings),
+                "matcher_mode": settings.matcher_mode,
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -490,11 +537,17 @@ def compile_action_catalog(
                     manual_pattern = None
                     phrase_priority = set_priority
                     allow_short_anchor = False
+                    match_scope = "full_clause"
                 elif isinstance(phrase, dict):
                     text = str(phrase.get("text", "")).strip()
                     manual_pattern = phrase.get("pattern")
                     phrase_priority = int(phrase.get("priority", set_priority))
-                    allow_short_anchor = bool(phrase.get("allow_short_anchor", False))
+                    allow_short_anchor = bool(
+                        phrase.get("allow_short_anchor", False)
+                    )
+                    match_scope = str(
+                        phrase.get("match_scope", "full_clause")
+                    ).strip()
                 else:
                     raise ActionDefinitionError(f"Invalid phrase in {path}")
                 if not text:
@@ -507,6 +560,7 @@ def compile_action_catalog(
                         backends=backends,
                         settings=settings,
                         allow_short_anchor=allow_short_anchor,
+                        match_scope=match_scope,
                     )
                     pattern_mode = "lemma-slots"
                 else:
@@ -542,6 +596,10 @@ def compile_action_catalog(
                 )
                 existing = signatures.get(signature_key)
                 if existing is not None:
+                    if existing[0] == action_id and settings.matcher_mode == "grammar_v4":
+                        raise ActionDefinitionError(
+                            f"Duplicate NLP pattern in one action: {rule_id}={existing[1]}"
+                        )
                     if existing[0] != action_id:
                         conflict = {
                             "language": language,
@@ -560,27 +618,50 @@ def compile_action_catalog(
                             unresolved_conflicts.append(conflict)
                 else:
                     signatures[signature_key] = (action_id, rule_id, rank)
-                rules.append(
-                    {
-                        "rule_id": rule_id,
-                        "path_id": action_id,
-                        "action_id": action_id,
-                        "destination": "deterministic_action",
-                        "language": language,
-                        "source": source,
-                        "phrase_set": phrase_set,
-                        "source_priority": source_priority,
-                        "action_priority": action_priority,
-                        "phrase_priority": phrase_priority,
-                        "priority": action_priority,
-                        "pattern_mode": pattern_mode,
-                        "pattern": pattern,
-                        "grammar_frame": grammar_frame,
-                        "slot_bindings": bindings,
-                        "analysis": analysis,
-                        "policy": dict(action.get("policy", {})),
-                    }
-                )
+                source_text = text
+                source_file = str(path.relative_to(hash_root))
+                fingerprint_payload = {
+                    "action_id": action_id,
+                    "language": language,
+                    "phrase_set": phrase_set,
+                    "source_text": source_text,
+                    "grammar_frame": grammar_frame,
+                }
+                rule_fingerprint = hashlib.sha256(
+                    json.dumps(
+                        fingerprint_payload,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()
+                rule_payload = {
+                    "rule_id": rule_id,
+                    "path_id": action_id,
+                    "action_id": action_id,
+                    "destination": "deterministic_action",
+                    "language": language,
+                    "source": source,
+                    "phrase_set": phrase_set,
+                    "source_priority": source_priority,
+                    "action_priority": action_priority,
+                    "phrase_priority": phrase_priority,
+                    "priority": action_priority,
+                    "pattern_mode": pattern_mode,
+                    "source_text": source_text,
+                    "source_file": source_file,
+                    "source_position": number,
+                    "rule_fingerprint": rule_fingerprint,
+                    "pattern": pattern,
+                    "grammar_frame": grammar_frame,
+                    "slot_bindings": bindings,
+                    "policy": dict(action.get("policy", {})),
+                }
+                if (
+                    settings.matcher_mode != "grammar_v4"
+                    or settings.emit_compilation_analysis
+                ):
+                    rule_payload["analysis"] = analysis
+                rules.append(rule_payload)
                 emitted += 1
             phrase_counts[action_id][language] = emitted
 
@@ -606,10 +687,24 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 6,
+            "schema_version": 7 if settings.matcher_mode == "grammar_v4" else 6,
             "spacy_version": importlib.metadata.version("spacy"),
-            "normative_syntax": UD_STANDARD,
-            "grammar_frame_schema": GRAMMAR_FRAME_SCHEMA,
+            "normative_syntax": (
+                "per-language"
+                if settings.matcher_mode == "grammar_v4"
+                else UD_STANDARD
+            ),
+            "syntax_standards": _syntax_standards(settings),
+            "grammar_frame_schema": (
+                GRAMMAR_FRAME_SCHEMA_V4
+                if settings.matcher_mode == "grammar_v4"
+                else GRAMMAR_FRAME_SCHEMA
+            ),
+            "matcher_mode": settings.matcher_mode,
+            "analysis_emitted": (
+                settings.matcher_mode != "grammar_v4"
+                or settings.emit_compilation_analysis
+            ),
         },
         "linguistic_backends": {
             language: _backend_metadata(language, backends, settings)
@@ -631,7 +726,8 @@ def compile_action_catalog(
         "phrases": phrase_counts,
         "conflicts": conflicts,
         "languages": sorted(required_languages),
-        "normative_syntax": UD_STANDARD,
+        "normative_syntax": compiled["compiler"]["normative_syntax"],
+        "syntax_standards": compiled["compiler"]["syntax_standards"],
     }
     if report_file is not None:
         report_file.parent.mkdir(parents=True, exist_ok=True)
@@ -788,7 +884,7 @@ def main() -> int:
     args = parser.parse_args()
 
     settings = load_nlp_routing_settings(args.config)
-    output_file = Path(settings.compiled_rules_file)
+    output_file = Path(settings.selected_compiled_rules_file)
     if not output_file.is_absolute():
         output_file = args.config.parent / output_file
     def configured_path(value: str) -> Path:
@@ -798,7 +894,9 @@ def main() -> int:
     source_dir = args.source_dir or configured_path(settings.datasets_dir)
     actions_dir = args.actions_dir or configured_path(settings.actions_dir)
     tool_catalog = args.tool_catalog or configured_path(settings.tool_catalog_file)
-    report_file = args.report_file or configured_path(settings.compilation_report_file)
+    report_file = args.report_file or configured_path(
+        settings.selected_compilation_report_file
+    )
     if settings.rules_version == "v2":
         result = compile_action_catalog(
             source_dir,

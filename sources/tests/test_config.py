@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.9.06"
+    assert __version__ == "0.9.07"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
@@ -237,11 +237,14 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.enabled is True
     assert settings.agent.nlp_routing.rules_version == "v2"
     assert settings.agent.nlp_routing.compile_on_startup is True
-    assert settings.agent.nlp_routing.matcher_mode == "grammar_v3"
+    assert settings.agent.nlp_routing.matcher_mode == "grammar_v4"
     assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
     assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
     assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
     assert settings.agent.nlp_routing.compiled_rules_file == "/data/nerdush/nlp-routing/actions.v2.yml"
+    assert settings.agent.nlp_routing.selected_compiled_rules_file == (
+        "/data/nerdush/nlp-routing/actions.v4.yml"
+    )
     assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
     assert settings.agent.nlp_routing.hebrew_backend == "stanza"
     assert settings.agent.nlp_routing.hebrew_model_package == "default"
@@ -253,6 +256,33 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
         if source != "manual"
     )
     assert settings.agent.nlp_routing.require_hebrew_backend is True
+
+
+def test_grammar_v4_uses_isolated_artifacts_and_selector_allowlist() -> None:
+    from nerdush.config import NlpRoutingSettings
+
+    settings = NlpRoutingSettings(matcher_mode="grammar_v4")
+
+    assert settings.selected_compiled_rules_file.endswith("actions.v4.yml")
+    assert settings.selected_compilation_report_file.endswith(
+        "compilation-report.v4.json"
+    )
+    assert settings.asset_selector_allowlist == {
+        "monitoring.host_state",
+        "monitoring.service_state",
+        "monitoring.problem_service",
+        "monitoring.acknowledged",
+        "monitoring.downtime",
+    }
+
+
+def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
+    from nerdush.config import NlpRoutingSettings
+
+    with pytest.raises(ValueError, match="canonical selectors"):
+        NlpRoutingSettings(
+            asset_selector_allowlist={"Linux", "monitoring.host_state"}
+        )
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:

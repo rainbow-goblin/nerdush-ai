@@ -6,12 +6,18 @@ priority: 0
 phrases:
   - הצג סיכום קצר של הניטור
   - הצג את מצב הניטור הנוכחי
-  - סטטוס
-  - מצב
+  - text: סטטוס
+    allow_short_anchor: true
+    match_scope: full_utterance
+  - text: מצב
+    allow_short_anchor: true
+    match_scope: full_utterance
   - הצג מצב
   - הצג סטטוס
   - תן לי סטטוס
-  - סיכום
+  - text: סיכום
+    allow_short_anchor: true
+    match_scope: full_utterance
   - הצג סיכום
   - תן לי סיכום
   - מה יש לנו?
@@ -169,7 +175,6 @@ phrases:
   - הצג כל מה שחשוב
   - איך הפרודקשן מתפקד?
   - הצג סיכום ניטור קצר
-  - הצג את מצב הניטור הנוכחי
   - אז, מה המצב אצלנו?
   - מה קורה?
   - איך אנחנו?

@@ -11,15 +11,19 @@ load context → detect language → full UD analysis → grammar-frame matcher
   → deterministic action | ordinary conversation fallback
 ~~~
 
-Universal Dependencies v2 is the normative syntax layer. SpaCy and Stanza
-produce language-specific morphology and dependency trees; Nerdush compiles
-those trees into `nerdush-ud-grammar-frame/v3` and matches semantic relations
-instead of requiring adjacent words. The legacy linear SpaCy Matcher remains
-available only for older or explicitly manual compiled rules.
+Universal Dependencies v2 is the normative syntax layer for Russian, Hebrew,
+Spanish and Portuguese. English continues to use the dependency scheme emitted
+by `en_core_web_sm`, and the v4 frame records that fact as
+`spacy-en-core-web` instead of claiming UD compatibility. Nerdush compiles the
+trees into `nerdush-ud-grammar-frame/v4` and matches semantic relations instead
+of requiring adjacent words. The v3 and linear matchers remain unchanged as
+rollback modes.
 
-Morphological features remain in the compiled token audit for review, but v3
-does not claim to enforce them. Runtime matching uses reviewed lemmas, POS where
-stable, dependency structure, negation guards, and pre-resolved typed slots.
+V4 enforces declared polarity and selected morphology constraints, validates a
+single connected dependency component, and rejects unmatched predicates and
+meaning-bearing content. Model-produced dependency forests are normalized in
+the same deterministic way at compile time and runtime; no literal edge is
+loosened to make a malformed tree pass.
 
 ## Source layout
 
@@ -40,6 +44,8 @@ output is runtime data, not source code:
 ~~~text
 /data/nerdush/nlp-routing/actions.v2.yml
 /data/nerdush/nlp-routing/compilation-report.v2.json
+/data/nerdush/nlp-routing/actions.v4.yml
+/data/nerdush/nlp-routing/compilation-report.v4.json
 ~~~
 
 ## Define an action and its order
@@ -138,13 +144,16 @@ Create the ru, pt, and es files with the same filename and matching action_id.
 Hebrew does not require a special authoring process: write natural Hebrew phrases and
 use the same ASCII placeholder, for example {host}. Do not manually supply POS,
 lemma, morphology, or dependency rules for normal phrases. Compilation performs the
-full SpaCy/Stanza analysis and stores both the token audit and compiled UD frame.
+full SpaCy/Stanza analysis and stores the validated frame plus source text, source
+file, source position and a rule fingerprint. The large token-analysis dump is
+omitted from v4 artifacts by default; enable `emit_compilation_analysis` only for a
+bounded compiler investigation.
 Every literal token explicitly authored in a phrase remains required, including
 function words. This prevents intent-bearing constructions such as `Что по {host}`
-from collapsing into a naked wildcard. Extra tokens not present in the authored
-phrase are still allowed when the required UD relations remain intact, so
-`Покажи состояние {host}` accepts an inserted `мне` without making `мне` optional
-in the distinct phrase `Покажи мне {host}`.
+from collapsing into a naked wildcard. Extra tokens are accepted only when they are
+punctuation or a reviewed neutral politeness form. Thus
+`Покажи состояние {host}` accepts inserted `мне`, while
+`Покажи состояние {host} и перезагрузи его` is rejected as a compound request.
 
 Typed slots are validated before route selection. In `grammar_v3`, an `asset_ref`
 is first located as an exact name, alias, IP address, FQDN, or MAC in a
@@ -167,10 +176,13 @@ statistical POS-tag difference; inflected forms still require the reviewed POS.
 This handles short-command tagging drift without turning lemma similarity into a
 general wildcard.
 
-`asset_selector` is deliberately different from `asset_ref`: it is a bounded search
-or grouping expression, not a host identity. It is accepted only inside reviewed
-`host_group_report` intent frames, but its vocabulary must be constrained separately
-by that action; the host identity index does not validate it.
+`asset_selector` is deliberately different from `asset_ref`: it is a bounded
+grouping field, not a host identity. Grammar v4 accepts only canonical fields in
+`asset_selector_allowlist`; arbitrary nouns fail closed. Release 0.9.07 starts with
+`monitoring.host_state`, `monitoring.service_state`,
+`monitoring.problem_service`, `monitoring.acknowledged`, and
+`monitoring.downtime`. Expanding this into a typed cross-source query language is a
+separate change from matcher remediation.
 
 A placeholder must exist in the action slots mapping. Use literal identifiers for
 hostnames, IP addresses, versions, and command options.
@@ -222,7 +234,7 @@ Inspect the report:
 
 ~~~bash
 docker exec nerdush-ai sh -lc '
-  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v2.json
+  python3 -m json.tool /data/nerdush/nlp-routing/compilation-report.v4.json
 '
 ~~~
 
@@ -244,9 +256,11 @@ runs.
 
 ## Matcher modes and identity-index policy
 
-The production configuration selects `agent.nlp_routing.matcher_mode: grammar_v3`.
-Two rollback modes remain available without reverting code:
+The production configuration selects `agent.nlp_routing.matcher_mode: grammar_v4`.
+Three rollback modes remain available without reverting code:
 
+- `grammar_v4`: validated full-clause coverage, polarity, typed selectors and
+  isolated v4 artifacts;
 - `grammar_v3`: anchor-first identity resolution and fixed typed slots;
 - `grammar_v2`: previous UD-frame matching followed by slot validation;
 - `linear`: compatibility SpaCy Matcher patterns, including rules that also carry a
@@ -258,12 +272,14 @@ authoritative topology index also prevents startup; with `warn`, startup continu
 emits an alert, and affected turns return `identity_index_unavailable` rather than a
 silent `no_pattern_matched`.
 
-Rejected v3 matches log one aggregate `NLP_MATCHER_REJECTED` record containing counts
+Rejected grammar matches log one aggregate `NLP_MATCHER_REJECTED` record containing counts
 for `lemma_mismatch`, `dependency_mismatch`, `extra_predicate`, `negation_mismatch`,
 `asset_not_verified`, and `slot_extraction_failed`, plus the top reason and rule. The
 router surfaces `asset_not_verified`, `identity_index_unavailable`,
 `slot_normalization_failed`, and `verified_asset_no_intent_match` in
 `RouteDecision.reason` where applicable; no per-token/per-frame trace is emitted.
+Both accepted and rejected records include end-to-end routing latency. Trained model
+parsing and Python frame matching run outside the asyncio event loop.
 
 ## Use a lightweight model with collected action evidence
 

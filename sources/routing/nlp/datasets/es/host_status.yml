@@ -18,7 +18,6 @@ phrases:
   # formas breves
   - Revisa el estado de {host}
   - Mira cómo está {host}
-  - Verifica el estado de {host}
   # disponibilidad
   - "{host} está vivo"
   - "{host} está arriba"

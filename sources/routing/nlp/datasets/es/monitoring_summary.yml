@@ -6,10 +6,14 @@ priority: 0
 phrases:
   - Muestra un resumen de la monitorización
   - Presenta el estado actual de la monitorización
-  - Estado
+  - text: Estado
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Muestra el estado
   - Dame el estado
-  - Resumen
+  - text: Resumen
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Muestra el resumen
   - Dame un resumen
   - ¿Qué tenemos?

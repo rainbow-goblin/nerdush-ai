@@ -6,10 +6,14 @@ priority: 0
 phrases:
   - Mostre um resumo do monitoramento
   - Exiba o estado atual do monitoramento
-  - Status
+  - text: Status
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Mostre o status
   - Me dê o status
-  - Resumo
+  - text: Resumo
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Mostre o resumo
   - Me dê um resumo
   - O que temos?
@@ -167,7 +171,6 @@ phrases:
   - Mostre tudo o que importa
   - Como vai a produção?
   - Mostre um resumo curto do monitoramento
-  - Exiba o estado atual do monitoramento
   - Então, como estamos?
   - E aí?
   - Como estamos?

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -678,12 +679,17 @@ class NlpRoutingSettings(BaseModel):
     enabled: bool = True
     rules_version: str = "v2"
     compiled_rules_file: str = "/data/nerdush/nlp-routing/actions.v2.yml"
+    compiled_rules_file_v4: str = "/data/nerdush/nlp-routing/actions.v4.yml"
     actions_dir: str = "routing/nlp/actions"
     datasets_dir: str = "routing/nlp/datasets"
     tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
     compilation_report_file: str = "/data/nerdush/nlp-routing/compilation-report.v2.json"
+    compilation_report_file_v4: str = (
+        "/data/nerdush/nlp-routing/compilation-report.v4.json"
+    )
     compile_on_startup: bool = False
     fail_on_compile_error: bool = True
+    emit_compilation_analysis: bool = False
     supported_languages: set[str] = Field(
         default_factory=lambda: {"ru", "en", "he", "es", "pt"}
     )
@@ -703,8 +709,35 @@ class NlpRoutingSettings(BaseModel):
     lemma_overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
     language_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     max_route_clauses: int = Field(default=3, ge=1, le=8)
-    matcher_mode: Literal["linear", "grammar_v2", "grammar_v3"] = "grammar_v2"
+    asset_selector_allowlist: set[str] = Field(
+        default_factory=lambda: {
+            "monitoring.host_state",
+            "monitoring.service_state",
+            "monitoring.problem_service",
+            "monitoring.acknowledged",
+            "monitoring.downtime",
+        }
+    )
+    matcher_mode: Literal[
+        "linear", "grammar_v2", "grammar_v3", "grammar_v4"
+    ] = "grammar_v2"
     identity_index_startup_policy: Literal["warn", "fail"] = "warn"
+
+    @property
+    def selected_compiled_rules_file(self) -> str:
+        return (
+            self.compiled_rules_file_v4
+            if self.matcher_mode == "grammar_v4"
+            else self.compiled_rules_file
+        )
+
+    @property
+    def selected_compilation_report_file(self) -> str:
+        return (
+            self.compilation_report_file_v4
+            if self.matcher_mode == "grammar_v4"
+            else self.compilation_report_file
+        )
 
     @model_validator(mode="after")
     def nlp_routing_is_valid(self) -> "NlpRoutingSettings":
@@ -712,6 +745,8 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError("agent.nlp_routing.rules_version cannot be empty")
         if not self.compiled_rules_file.strip():
             raise ValueError("agent.nlp_routing.compiled_rules_file cannot be empty")
+        if not self.compiled_rules_file_v4.strip():
+            raise ValueError("agent.nlp_routing.compiled_rules_file_v4 cannot be empty")
         if not self.actions_dir.strip():
             raise ValueError("agent.nlp_routing.actions_dir cannot be empty")
         if not self.datasets_dir.strip():
@@ -720,8 +755,22 @@ class NlpRoutingSettings(BaseModel):
             raise ValueError("agent.nlp_routing.tool_catalog_file cannot be empty")
         if not self.compilation_report_file.strip():
             raise ValueError("agent.nlp_routing.compilation_report_file cannot be empty")
+        if not self.compilation_report_file_v4.strip():
+            raise ValueError(
+                "agent.nlp_routing.compilation_report_file_v4 cannot be empty"
+            )
         if not self.supported_languages:
             raise ValueError("agent.nlp_routing.supported_languages cannot be empty")
+        invalid_selectors = sorted(
+            selector
+            for selector in self.asset_selector_allowlist
+            if not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+", selector)
+        )
+        if invalid_selectors:
+            raise ValueError(
+                "agent.nlp_routing.asset_selector_allowlist contains invalid "
+                "canonical selectors: " + ", ".join(invalid_selectors)
+            )
         missing_models = sorted(
             language
             for language in self.supported_languages

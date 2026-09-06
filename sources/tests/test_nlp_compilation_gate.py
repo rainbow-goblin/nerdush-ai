@@ -10,14 +10,19 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing.linguistic_backend import (
+    AnalysisDocument,
     AnalyzedToken,
     SpacyBackend,
     apply_lemma_overrides,
 )
-from nerdush.routing.nlp_compile import _lemma_pattern, _template_pattern_for
+from nerdush.routing.nlp_compile import (
+    _compile_template,
+    _lemma_pattern,
+    _template_pattern_for,
+    compile_action_catalog,
+)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
@@ -152,10 +157,9 @@ def test_hebrew_rules_match_under_runtime_processors() -> None:
     """Hebrew compile and runtime paths must both retain UD dependencies."""
 
     pytest.importorskip("stanza")
+    from nerdush.routing.linguistic_backend import StanzaHebrewBackend
     from spacy.matcher import Matcher
     from spacy.tokens import Doc
-
-    from nerdush.routing.linguistic_backend import StanzaHebrewBackend
 
     catalog = _compiled_catalog()
     rules = [rule for rule in catalog["rules"] if rule["language"] == "he"]
@@ -276,3 +280,142 @@ def test_allow_short_anchor_opts_out_of_the_guard() -> None:
         allow_short_anchor=True,
     )
     assert pattern
+
+
+class _StaticBackend:
+    backend_name = "test"
+    model_name = "test"
+    processors = "tokenize,lemma,pos,depparse"
+
+    def analyze(self, text: str) -> AnalysisDocument:
+        return AnalysisDocument(
+            language="en",
+            text=text,
+            normalized_text=text,
+            backend=self.backend_name,
+            model=self.model_name,
+            processors=self.processors,
+            tokens=(
+                AnalyzedToken(
+                    text=text,
+                    lemma=text.casefold(),
+                    upos="NOUN",
+                    head=0,
+                    deprel="root",
+                ),
+            ),
+        )
+
+
+def test_v4_short_slotless_phrase_requires_explicit_full_utterance_scope() -> None:
+    settings = NlpRoutingSettings(
+        supported_languages={"en"}, matcher_mode="grammar_v4"
+    )
+    backend = _StaticBackend()
+
+    with pytest.raises(ValueError, match="lexical anchor"):
+        _compile_template(
+            "Status",
+            "en",
+            slot_definitions={},
+            backends={"en": backend},
+            settings=settings,
+        )
+    with pytest.raises(ValueError, match="full_utterance"):
+        _compile_template(
+            "Status",
+            "en",
+            slot_definitions={},
+            backends={"en": backend},
+            settings=settings,
+            allow_short_anchor=True,
+        )
+
+    _, _, _, frame = _compile_template(
+        "Status",
+        "en",
+        slot_definitions={},
+        backends={"en": backend},
+        settings=settings,
+        allow_short_anchor=True,
+        match_scope="full_utterance",
+    )
+
+    assert frame["match_scope"] == "full_utterance"
+
+
+def test_catalog_has_no_implicit_short_rules_or_exact_duplicates() -> None:
+    datasets = REPOSITORY_ROOT / "routing/nlp/datasets"
+    duplicates: list[tuple[str, str]] = []
+    implicit_short: list[tuple[str, str]] = []
+
+    for path in sorted(datasets.rglob("*.yml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        seen: set[str] = set()
+        for phrase in raw.get("phrases", []):
+            text = phrase if isinstance(phrase, str) else phrase.get("text", "")
+            normalized = " ".join(str(text).casefold().split())
+            if normalized in seen:
+                duplicates.append((str(path.relative_to(datasets)), str(text)))
+            seen.add(normalized)
+            if len(normalized.split()) >= 2:
+                continue
+            if not isinstance(phrase, dict) or not phrase.get(
+                "allow_short_anchor"
+            ):
+                implicit_short.append(
+                    (str(path.relative_to(datasets)), str(text))
+                )
+            elif phrase.get("match_scope") != "full_utterance":
+                implicit_short.append(
+                    (str(path.relative_to(datasets)), str(text))
+                )
+
+    assert duplicates == []
+    assert implicit_short == []
+
+
+def test_v4_full_catalog_compiles_with_strict_schema_and_provenance(
+    tmp_path: Path,
+) -> None:
+    from nerdush.routing.grammar_frames import (
+        GRAMMAR_FRAME_SCHEMA_V4,
+        grammar_frame_violations,
+    )
+
+    settings = NlpRoutingSettings(matcher_mode="grammar_v4")
+    output = tmp_path / "actions.v4.yml"
+    report = tmp_path / "compilation-report.v4.json"
+
+    compiled = compile_action_catalog(
+        REPOSITORY_ROOT / "routing/nlp/datasets",
+        REPOSITORY_ROOT / "routing/nlp/actions",
+        output,
+        tool_catalog_file=REPOSITORY_ROOT / "routing/nlp/tool-catalog.v1.yml",
+        report_file=report,
+        settings=settings,
+    )
+
+    assert compiled["compiler"]["matcher_mode"] == "grammar_v4"
+    assert compiled["compiler"]["grammar_frame_schema"] == (
+        GRAMMAR_FRAME_SCHEMA_V4
+    )
+    assert compiled["compiler"]["analysis_emitted"] is False
+    assert compiled["compiler"]["normative_syntax"] == "per-language"
+    assert compiled["compiler"]["syntax_standards"] == {
+        "en": "spacy-en-core-web",
+        "es": "universal-dependencies-v2",
+        "he": "universal-dependencies-v2",
+        "pt": "universal-dependencies-v2",
+        "ru": "universal-dependencies-v2",
+    }
+    assert len(compiled["rules"]) == 1894
+    for rule in compiled["rules"]:
+        assert grammar_frame_violations(rule["grammar_frame"]) == ()
+        assert rule["source_text"]
+        assert rule["source_file"].startswith("datasets/")
+        assert rule["source_position"] > 0
+        assert len(rule["rule_fingerprint"]) == 64
+        assert "analysis" not in rule
+    assert output.is_file()
+    assert report.is_file()

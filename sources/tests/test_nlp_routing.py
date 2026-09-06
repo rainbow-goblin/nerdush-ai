@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-import yaml
 import pytest
+import yaml
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
 from nerdush.routing.linguistic_backend import normalize_hebrew
@@ -18,6 +18,7 @@ from nerdush.routing.nlp_compile import (
     compile_action_catalog,
     compile_datasets,
 )
+from nerdush.routing.nlp_router import CompiledRule, _RouteCandidate
 
 
 def _write_rules(path: Path, rules: list[dict]) -> None:
@@ -719,6 +720,104 @@ def test_grammar_only_catalog_does_not_build_empty_spacy_matcher(
     assert router._matcher_for("ru") is None
 
 
+def test_v4_selector_guard_normalizes_and_allows_only_canonical_fields() -> None:
+    rule = CompiledRule(
+        rule_id="host_group_report:ru:test",
+        path_id="host_group_report",
+        destination="deterministic_action",
+        language="ru",
+        priority=85,
+        source="manual",
+        source_priority=1000,
+        action_priority=85,
+        phrase_priority=0,
+        pattern=({"LOWER": "покажи"},),
+        evidence_profile="none",
+        tool_group="none",
+        delegation_policy="disallowed",
+        policy={},
+        slot_bindings={
+            "selector": {"type": "asset_selector", "pattern_index": 1}
+        },
+    )
+    router = NlpRouter(NlpRoutingSettings(matcher_mode="grammar_v4"))
+    accepted = _RouteCandidate(
+        rule=rule,
+        start=0,
+        end=1,
+        slots={"selector": "monitoring . host_state"},
+    )
+    rejected = _RouteCandidate(
+        rule=rule,
+        start=0,
+        end=1,
+        slots={"selector": "Linux"},
+    )
+
+    assert asyncio.run(router._candidate_slots_are_valid(accepted, {})) is True
+    assert accepted.slots == {"selector": "monitoring.host_state"}
+    assert asyncio.run(router._candidate_slots_are_valid(rejected, {})) is False
+
+
+def test_v4_refuses_to_reinterpret_a_v3_catalog(tmp_path: Path) -> None:
+    compiled = tmp_path / "actions.v3.yml"
+    _write_guarded_host_rule(compiled)
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1", matcher_mode="grammar_v4"),
+        compiled_rules_file=compiled,
+    )
+
+    with pytest.raises(RuntimeError, match="not a grammar_v4 artifact"):
+        router._load_rules()
+
+
+def test_parser_and_matcher_do_not_block_the_event_loop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    compiled = tmp_path / "routes.yml"
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "summary:en:1",
+                "path_id": "monitoring_summary",
+                "destination": "deterministic_action",
+                "language": "en",
+                "priority": 10,
+                "pattern": [{"LOWER": "status"}],
+            }
+        ],
+    )
+    router = NlpRouter(
+        NlpRoutingSettings(rules_version="v1", matcher_mode="linear"),
+        compiled_rules_file=compiled,
+    )
+
+    def slow_nlp(_text: str) -> list:
+        time.sleep(0.05)
+        return []
+
+    def slow_matcher(_doc, **_kwargs) -> list:
+        time.sleep(0.05)
+        return []
+
+    monkeypatch.setattr(router, "_nlp_for", lambda _language: slow_nlp)
+    monkeypatch.setattr(router, "_matcher_for", lambda _language: slow_matcher)
+
+    async def scenario() -> int:
+        task = asyncio.create_task(
+            router.route("status", language="en", language_confidence=1.0)
+        )
+        ticks = 0
+        while not task.done():
+            await asyncio.sleep(0.005)
+            ticks += 1
+        await task
+        return ticks
+
+    assert asyncio.run(scenario()) >= 10
+
+
 def test_linear_mode_is_an_operational_rollback_path(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -780,9 +879,9 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     settings = NlpRoutingSettings(
         supported_languages={"ru"},
         rules_version="v2",
-        matcher_mode="grammar_v3",
+        matcher_mode="grammar_v4",
     )
-    compiled_file = tmp_path / "actions.v2.yml"
+    compiled_file = tmp_path / "actions.v4.yml"
     compile_action_catalog(
         source_root / "routing/nlp/datasets",
         source_root / "routing/nlp/actions",
@@ -859,9 +958,12 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         "Я работаю с intkvm1",
         "Не показывай intkvm1",
         "Покажи intkvm1 и перезагрузи его",
+        "Покажи intkvm1. Перезагрузи его",
     )
 
-    async def scenario() -> tuple[list, object, list, object, object, list[float]]:
+    async def scenario() -> tuple[
+        list, object, list, object, object, object, list[float]
+    ]:
         hosts = []
         durations = []
         for text in host_requests:
@@ -878,7 +980,7 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
             for text in conversation_requests
         ]
         group = await router.route(
-            "Покажи хосты по признаку Linux",
+            "Покажи хосты по признаку monitoring.host_state",
             language="ru",
             language_confidence=1.0,
         )
@@ -887,11 +989,30 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
             language="ru",
             language_confidence=1.0,
         )
-        return hosts, summary, conversations, group, unrelated_group, durations
+        unsupported_group = await router.route(
+            "Покажи хосты по признаку Linux",
+            language="ru",
+            language_confidence=1.0,
+        )
+        return (
+            hosts,
+            summary,
+            conversations,
+            group,
+            unrelated_group,
+            unsupported_group,
+            durations,
+        )
 
-    hosts, summary, conversations, group, unrelated_group, durations = asyncio.run(
-        scenario()
-    )
+    (
+        hosts,
+        summary,
+        conversations,
+        group,
+        unrelated_group,
+        unsupported_group,
+        durations,
+    ) = asyncio.run(scenario())
 
     for text, decision in zip(host_requests, hosts):
         assert decision.path_id == "host_status", (
@@ -902,8 +1023,11 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     assert summary.path_id == "monitoring_summary", summary.as_dict()
     assert summary.route_plan[0]["slots"] == {}
     assert group.path_id == "host_group_report", group.as_dict()
-    assert group.route_plan[0]["slots"] == {"selector": "Linux"}
+    assert group.route_plan[0]["slots"] == {
+        "selector": "monitoring.host_state"
+    }
     assert unrelated_group.path_id == "fallback_conversation"
+    assert unsupported_group.path_id == "fallback_conversation"
     for text, decision in zip(conversation_requests, conversations):
         assert decision.path_id == "fallback_conversation", (
             text,
@@ -911,7 +1035,105 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         )
         assert decision.destination == "conversation"
     p95_index = max(0, int(len(durations) * 0.95) - 1)
-    assert sorted(durations)[p95_index] < 0.5
+    assert sorted(durations)[len(durations) // 2] < 0.125
+    assert sorted(durations)[p95_index] < 0.25
+
+
+def test_v4_english_host_report_recall_precision_and_latency(tmp_path: Path) -> None:
+    source_root = Path(__file__).resolve().parents[1]
+    settings = NlpRoutingSettings(
+        supported_languages={"en"},
+        rules_version="v2",
+        matcher_mode="grammar_v4",
+    )
+    compiled_file = tmp_path / "actions.v4.yml"
+    compile_action_catalog(
+        source_root / "routing/nlp/datasets",
+        source_root / "routing/nlp/actions",
+        compiled_file,
+        tool_catalog_file=source_root / "routing/nlp/tool-catalog.v1.yml",
+        settings=settings,
+    )
+
+    async def known_asset(value: str) -> bool:
+        return value.casefold() == "node1"
+
+    async def known_asset_references(text: str) -> dict:
+        references = [
+            {
+                "status": "unique",
+                "start": match.start(),
+                "end": match.end(),
+                "text": match.group(0),
+                "asset_ids": ["host:node1"],
+                "canonical_names": ["node1"],
+            }
+            for match in re.finditer(
+                r"(?<![A-Za-z0-9_.-])node1(?![A-Za-z0-9_.-])",
+                text,
+                re.IGNORECASE,
+            )
+        ]
+        return {
+            "status": "matched" if references else "not_found",
+            "generation": "test",
+            "references": references,
+        }
+
+    router = NlpRouter(
+        settings,
+        compiled_rules_file=compiled_file,
+        slot_validators={"asset_ref": known_asset},
+        asset_reference_resolver=known_asset_references,
+    )
+    accepted = (
+        "Show me node1",
+        "Show the status of node1",
+        "Show me the status of node1",
+        "Show me what you know about node1",
+        "Show me everything about node1",
+        "What is known about node1?",
+        "What is going on with node1?",
+        "Tell me about node1",
+    )
+    adversarial = (
+        "Who are you?",
+        "What is your name?",
+        "What about the project?",
+        "node1",
+        "Do not show node1",
+        "Show node1 and reboot it",
+        "Show node1. Reboot it",
+    )
+
+    async def scenario() -> tuple[list, list, list[float]]:
+        positives = []
+        durations = []
+        for text in accepted:
+            started = time.perf_counter()
+            positives.append(
+                await router.route(text, language="en", language_confidence=1.0)
+            )
+            durations.append(time.perf_counter() - started)
+        negatives = [
+            await router.route(text, language="en", language_confidence=1.0)
+            for text in adversarial
+        ]
+        return positives, negatives, durations
+
+    positives, negatives, durations = asyncio.run(scenario())
+
+    assert all(decision.path_id == "host_status" for decision in positives)
+    assert all(
+        decision.route_plan[0]["slots"] == {"host": "node1"}
+        for decision in positives
+    )
+    assert all(
+        decision.path_id == "fallback_conversation" for decision in negatives
+    )
+    p95_index = max(0, int(len(durations) * 0.95) - 1)
+    assert sorted(durations)[len(durations) // 2] < 0.125
+    assert sorted(durations)[p95_index] < 0.25
 
 
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:

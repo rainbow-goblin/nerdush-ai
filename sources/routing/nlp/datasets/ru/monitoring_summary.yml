@@ -4,10 +4,14 @@ language: ru
 source: manual
 priority: 0
 phrases:
-  - Статус
+  - text: Статус
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Покажи статус
   - Дай статус
-  - Сводка
+  - text: Сводка
+    allow_short_anchor: true
+    match_scope: full_utterance
   - Покажи сводку
   - Дай сводку
   - Что у нас?

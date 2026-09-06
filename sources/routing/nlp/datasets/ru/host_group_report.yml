@@ -62,8 +62,6 @@ phrases:
   - Встречается ли где-то {selector}
   - Числится ли за нами {selector}
   # разговорные и краткие
-  - Что-нибудь с {selector}
-  - Кто-нибудь с {selector}
   - Хоть где-то {selector}
   - Хосты с {selector}
   - Серверы с {selector}
@@ -75,7 +73,6 @@ phrases:
   - "{selector} - какие хосты"
   - "{selector}, кто использует"
   - А с {selector} что есть
-  - А у кого {selector}
   # заявленная потребность
   - Мне нужны хосты с {selector}
   - Мне нужен список машин с {selector}

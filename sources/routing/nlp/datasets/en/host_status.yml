@@ -8,6 +8,9 @@ phrases:
   - Show the status of {host}
   - Check the current state of {host}
   - Show me {host}
+  - Show me what you know about {host}
+  - Show me everything about {host}
+  - What is known about {host}
   - Give me the status of {host}
   - Pull up {host}
   - Bring up {host}

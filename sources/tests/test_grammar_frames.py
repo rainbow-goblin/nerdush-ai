@@ -2,11 +2,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from nerdush.routing.grammar_frames import (
     GRAMMAR_FRAME_SCHEMA,
+    GRAMMAR_FRAME_SCHEMA_V4,
+    GrammarFrameValidationError,
     UD_STANDARD,
     GrammarFrameMatcher,
     build_grammar_frame,
+    build_grammar_frame_v4,
+    grammar_frame_violations,
+    validate_grammar_frame,
 )
 from nerdush.routing.linguistic_backend import AnalyzedToken
 
@@ -19,7 +26,7 @@ class _RuntimeToken:
     pos_: str
     dep_: str
     morph: str = ""
-    head: "_RuntimeToken | None" = None
+    head: _RuntimeToken | None = None
 
 
 def _document(rows: list[tuple[str, str, str, str, int]]) -> list[_RuntimeToken]:
@@ -51,6 +58,22 @@ def _host_frame() -> dict:
         slot_definitions={
             "host": {"type": "asset_ref", "required": True, "max_tokens": 1}
         },
+    )
+
+
+def _v4_host_frame(*, match_scope: str = "full_clause") -> dict:
+    return build_grammar_frame_v4(
+        "en",
+        (
+            AnalyzedToken("Show", "show", "VERB", head=0, deprel="root"),
+            AnalyzedToken("me", "I", "PRON", head=1, deprel="dative"),
+            AnalyzedToken("srv001", "srv001", "PROPN", head=1, deprel="dobj"),
+        ),
+        marker_to_slot={"srv001": "host"},
+        slot_definitions={
+            "host": {"type": "asset_ref", "required": True, "max_tokens": 1}
+        },
+        match_scope=match_scope,
     )
 
 
@@ -389,3 +412,199 @@ def test_negation_lexicons_cover_all_supported_languages() -> None:
         )
 
         assert GrammarFrameMatcher({f"host_status:{language}:1": frame})(doc) == []
+
+
+def test_v4_frame_uses_a_versioned_strict_contract() -> None:
+    frame = _v4_host_frame()
+
+    assert frame["schema"] == GRAMMAR_FRAME_SCHEMA_V4
+    assert frame["standard"] == "spacy-en-core-web"
+    assert frame["match_scope"] == "full_clause"
+    assert frame["expected_polarity"] == "positive"
+    assert frame["reject_unmatched_content"] is True
+    assert grammar_frame_violations(frame) == ()
+
+
+def test_v4_validator_rejects_multiple_roots_and_dangling_heads() -> None:
+    frame = _v4_host_frame()
+    frame["nodes"][1]["head"] = None
+    frame["nodes"][1]["deprel"] = "root"
+    frame["nodes"][2]["head"] = "missing"
+
+    violations = grammar_frame_violations(frame)
+
+    assert "root_count" in violations
+    assert "dangling_head" in violations
+    with pytest.raises(GrammarFrameValidationError):
+        validate_grammar_frame(frame)
+
+
+def test_v4_compiler_reattaches_children_of_removed_punctuation() -> None:
+    frame = build_grammar_frame_v4(
+        "ru",
+        (
+            AnalyzedToken("Покажи", "показать", "VERB", head=0, deprel="root"),
+            AnalyzedToken(",", ",", "PUNCT", head=1, deprel="punct"),
+            AnalyzedToken("статус", "статус", "NOUN", head=2, deprel="obj"),
+        ),
+        marker_to_slot={},
+        slot_definitions={},
+    )
+
+    assert [node["id"] for node in frame["nodes"]] == ["n0", "n1"]
+    assert frame["nodes"][1]["head"] == "n0"
+    assert grammar_frame_violations(frame) == ()
+
+
+def test_v4_normalizes_parser_forests_without_weakening_literal_edges() -> None:
+    frame = build_grammar_frame_v4(
+        "pt",
+        (
+            AnalyzedToken("Mostre", "Mostre", "PROPN", head=0, deprel="root"),
+            AnalyzedToken("o", "o", "DET", head=3, deprel="det"),
+            AnalyzedToken("status", "status", "NOUN", head=0, deprel="root"),
+        ),
+        marker_to_slot={},
+        slot_definitions={},
+    )
+    matcher = GrammarFrameMatcher(
+        {"monitoring_summary:pt:show": frame},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+    )
+    runtime = _document(
+        [
+            ("Mostre", "Mostre", "PROPN", "ROOT", 0),
+            ("o", "o", "DET", "det", 2),
+            ("status", "status", "NOUN", "ROOT", 2),
+        ]
+    )
+
+    roots = [node for node in frame["nodes"] if node["head"] is None]
+
+    assert len(roots) == 1
+    assert frame["nodes"][2]["deprel"] == "parataxis"
+    assert len(matcher(runtime)) == 1
+
+
+def test_v4_rejects_unmatched_content_in_the_selected_clause() -> None:
+    doc = _document(
+        [
+            ("Show", "show", "VERB", "ROOT", 0),
+            ("me", "I", "PRON", "dative", 0),
+            ("everything", "everything", "PRON", "dobj", 0),
+            ("about", "about", "ADP", "prep", 2),
+            ("srv001", "srv001", "PROPN", "pobj", 3),
+        ]
+    )
+    matcher = GrammarFrameMatcher(
+        {"host_status:en:short": _v4_host_frame()},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+    )
+    diagnostics: dict = {}
+
+    matches = matcher(
+        doc,
+        fixed_slots={"host": {4: "pf01"}},
+        require_fixed_asset_slots=True,
+        diagnostics=diagnostics,
+    )
+
+    assert matches == []
+    assert diagnostics["rule_reasons"]["host_status:en:short"] in {
+        "dependency_mismatch",
+        "unmatched_content",
+    }
+
+
+def test_v4_allows_only_reviewed_neutral_politeness_as_extra_content() -> None:
+    doc = _document(
+        [
+            ("Please", "please", "INTJ", "discourse", 1),
+            ("show", "show", "VERB", "ROOT", 1),
+            ("me", "I", "PRON", "dative", 1),
+            ("srv001", "srv001", "PROPN", "dobj", 1),
+        ]
+    )
+    matcher = GrammarFrameMatcher(
+        {"host_status:en:short": _v4_host_frame()},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+    )
+
+    matches = matcher(
+        doc,
+        fixed_slots={"host": {3: "pf01"}},
+        require_fixed_asset_slots=True,
+    )
+
+    assert [(match.rule_id, match.slots) for match in matches] == [
+        ("host_status:en:short", {"host": "pf01"})
+    ]
+
+
+def test_v4_full_utterance_short_rule_does_not_match_inside_a_sentence() -> None:
+    frame = build_grammar_frame_v4(
+        "en",
+        (AnalyzedToken("Status", "status", "NOUN", head=0, deprel="root"),),
+        marker_to_slot={},
+        slot_definitions={},
+        match_scope="full_utterance",
+    )
+    matcher = GrammarFrameMatcher(
+        {"monitoring_summary:en:short": frame},
+        expected_schema=GRAMMAR_FRAME_SCHEMA_V4,
+    )
+
+    assert len(
+        matcher(_document([("Status", "status", "NOUN", "ROOT", 0)]))
+    ) == 1
+    assert matcher(
+        _document(
+            [
+                ("Status", "status", "NOUN", "ROOT", 0),
+                ("project", "project", "NOUN", "nmod", 0),
+            ]
+        )
+    ) == []
+
+
+def test_v4_enforces_the_polarity_declared_by_the_source_phrase() -> None:
+    positive = _v4_host_frame()
+    negative = build_grammar_frame_v4(
+        "en",
+        (
+            AnalyzedToken("Do", "do", "AUX", head=3, deprel="aux"),
+            AnalyzedToken("not", "not", "PART", head=3, deprel="neg"),
+            AnalyzedToken("show", "show", "VERB", head=0, deprel="root"),
+            AnalyzedToken("srv001", "srv001", "PROPN", head=3, deprel="dobj"),
+        ),
+        marker_to_slot={"srv001": "host"},
+        slot_definitions={
+            "host": {"type": "asset_ref", "required": True, "max_tokens": 1}
+        },
+    )
+    positive_doc = _document(
+        [
+            ("Show", "show", "VERB", "ROOT", 0),
+            ("me", "I", "PRON", "dative", 0),
+            ("srv001", "srv001", "PROPN", "dobj", 0),
+        ]
+    )
+    negative_doc = _document(
+        [
+            ("Do", "do", "AUX", "aux", 2),
+            ("not", "not", "PART", "neg", 2),
+            ("show", "show", "VERB", "ROOT", 2),
+            ("srv001", "srv001", "PROPN", "dobj", 2),
+        ]
+    )
+
+    assert GrammarFrameMatcher({"positive": positive})(
+        negative_doc,
+        fixed_slots={"host": {3: "pf01"}},
+        require_fixed_asset_slots=True,
+    ) == []
+    assert GrammarFrameMatcher({"negative": negative})(
+        positive_doc,
+        fixed_slots={"host": {2: "pf01"}},
+        require_fixed_asset_slots=True,
+    ) == []
