@@ -4,7 +4,7 @@ tools:
     arguments:
       operation:
         required: true
-        enum: [list, search, fields, compare, changes, monitoring_overview, group]
+        enum: [list, search, fields, compare, evidence, changes, monitoring_overview, group]
       targets: {required: false}
       query: {required: false}
       fields: {required: false}

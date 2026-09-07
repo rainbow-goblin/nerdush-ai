@@ -729,6 +729,9 @@ _PERF_PERCENT = re.compile(
     r"(?:^|\s)(?P<metric>[^\s=]+)=(?P<value>-?\d+(?:[.,]\d+)?)%"
 )
 _OUTPUT_PERCENT = re.compile(r"(?<![\d.,])(?P<value>\d+(?:[.,]\d+)?)\s*%")
+_MEMORY_USED_PATH = (
+    "checkmk.services[Memory].metrics[mem_used_percent].value"
+)
 
 
 def _service_percent(row: dict[str, Any]) -> float | None:
@@ -764,11 +767,13 @@ def _resource_load_line(
     services: list[dict[str, Any]],
     language: str,
     labels: dict[str, str],
+    *,
+    projected_memory: tuple[bool, float | None] = (False, None),
 ) -> str:
     """Compact current CPU, RAM and most-filled filesystem summary."""
 
     cpu: float | None = None
-    memory: float | None = None
+    memory_is_projected, memory = projected_memory
     filesystems: list[tuple[float, str]] = []
     for service in services:
         description = str(service.get("description") or "").strip()
@@ -780,7 +785,7 @@ def _resource_load_line(
             marker in lowered for marker in ("util", "usage", "load")
         ):
             cpu = value
-        elif memory is None and (
+        elif not memory_is_projected and memory is None and (
             lowered == "memory"
             or "memory usage" in lowered
             or "memory used" in lowered
@@ -802,6 +807,93 @@ def _resource_load_line(
             f"{labels['filesystem']} {mount} **{_format_percent(fill, language)}**"
         )
     return f"**{labels['load']}:** " + " | ".join(parts) if parts else ""
+
+
+def _projected_memory(value: object, host: str) -> tuple[bool, float | None]:
+    """Return (projection supplied, fresh value) for the canonical memory path."""
+
+    if not isinstance(value, dict) or value.get("schema") != "nerdush-evidence-projection/v1":
+        return False, None
+    records = value.get("records")
+    if not isinstance(records, dict):
+        return True, None
+    target = records.get(host)
+    if not isinstance(target, dict) and len(records) == 1:
+        target = next(iter(records.values()))
+    if not isinstance(target, dict):
+        return True, None
+    leaf = target.get(_MEMORY_USED_PATH)
+    if not isinstance(leaf, dict) or leaf.get("status") != "present":
+        return True, None
+    try:
+        result = float(leaf.get("value"))
+    except (TypeError, ValueError):
+        return True, None
+    return True, result if 0 <= result <= 100 else None
+
+
+_COMPARE_MEMORY_PATHS: tuple[tuple[str, str], ...] = (
+    ("Used", _MEMORY_USED_PATH),
+    ("Available", "checkmk.services[Memory].metrics[mem_available].value"),
+    ("Total", "checkmk.services[Memory].metrics[mem_total].value"),
+    ("Swap", "checkmk.services[Memory].metrics[swap_total].value"),
+)
+_COMPARE_MEMORY_LABELS: dict[str, tuple[str, str, str]] = {
+    "en": ("Memory comparison", "Host", "unavailable"),
+    "ru": ("Сравнение памяти", "Хост", "недоступно"),
+    "he": ("השוואת זיכרון", "מארח", "לא זמין"),
+    "pt": ("Comparação de memória", "Host", "indisponível"),
+    "es": ("Comparación de memoria", "Host", "no disponible"),
+}
+
+
+def _render_projected_metric(leaf: object, language: str, unavailable: str) -> str:
+    if not isinstance(leaf, dict) or leaf.get("status") != "present":
+        if isinstance(leaf, dict):
+            status = str(leaf.get("status") or unavailable)
+            reason = str(leaf.get("reason") or "")
+            return status + (f" ({reason})" if reason else "")
+        return unavailable
+    try:
+        value = float(leaf.get("value"))
+    except (TypeError, ValueError):
+        return unavailable
+    unit = str(leaf.get("unit") or "")
+    if unit == "percent":
+        return _format_percent(value, language)
+    if unit == "bytes":
+        return f"{value / (1024**3):.2f} GiB"
+    return f"{value:g}" + (f" {unit}" if unit else "")
+
+
+def _render_compare_hosts_v1(arguments: dict[str, Any]) -> str:
+    data = arguments.get("data")
+    data = data if isinstance(data, dict) else {}
+    language = str(arguments.get("language", "en"))
+    title, host_label, unavailable = _COMPARE_MEMORY_LABELS.get(
+        language,
+        _COMPARE_MEMORY_LABELS["en"],
+    )
+    targets = [str(item) for item in data.get("targets", [])]
+    records = data.get("records") if isinstance(data.get("records"), dict) else {}
+    rows: list[list[object]] = []
+    for target in targets:
+        values = records.get(target) if isinstance(records.get(target), dict) else {}
+        rows.append(
+            [
+                target,
+                *[
+                    _render_projected_metric(values.get(path), language, unavailable)
+                    for _, path in _COMPARE_MEMORY_PATHS
+                ],
+            ]
+        )
+    if not rows:
+        return f"### {title}\n\n{unavailable}"
+    return f"### {title}\n\n" + _markdown_table(
+        [host_label, *[label for label, _ in _COMPARE_MEMORY_PATHS]],
+        rows,
+    )
 
 
 def _service_tally_line(tally: dict[int, int]) -> str:
@@ -952,7 +1044,15 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
                 continue
         if services:
             status_lines.append(_service_tally_line(tally))
-            resource_line = _resource_load_line(services, language, labels)
+            resource_line = _resource_load_line(
+                services,
+                language,
+                labels,
+                projected_memory=_projected_memory(
+                    arguments.get("evidence"),
+                    str(host),
+                ),
+            )
             if resource_line:
                 status_lines.append(resource_line)
     elif not status_available:
@@ -1107,6 +1207,7 @@ _RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "monitoring_summary_table_v1": _render_monitoring_summary_table_v1,
     "markdown_table_v1": _render_markdown_table_v1,
     "host_status_v1": _render_host_status_v1,
+    "compare_hosts_v1": _render_compare_hosts_v1,
     "infrastructure_search_v1": _render_infrastructure_search_v1,
     "host_group_report_v1": _render_host_group_report_v1,
 }

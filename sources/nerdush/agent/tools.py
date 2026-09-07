@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -23,6 +24,7 @@ from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
+from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
@@ -2027,7 +2029,29 @@ def build_agent_tools(
                 payload: object = json.loads(_content_text(raw))
             except (TypeError, ValueError, json.JSONDecodeError):
                 payload = _content_text(raw)
-            return {"source_tool": name, "result": payload}
+            entry = lookup_entry(name, call_arguments)
+            if (
+                entry is not None
+                and isinstance(payload, dict)
+                and payload.get("cache_hit") is True
+                and payload.get("evidence_id") == entry.evidence_id
+            ):
+                try:
+                    payload = json.loads(entry.payload)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    payload = entry.payload
+            outcome: dict[str, Any] = {"source_tool": name, "result": payload}
+            if entry is not None:
+                outcome["evidence"] = {
+                    "evidence_id": entry.evidence_id,
+                    "source": entry.source,
+                    "observed_at": datetime.fromtimestamp(
+                        entry.fetched_at,
+                        tz=UTC,
+                    ).isoformat().replace("+00:00", "Z"),
+                    "payload_hash": entry.payload_hash,
+                }
+            return outcome
         except Exception as exc:  # noqa: BLE001 - capability boundary
             return {
                 "source_tool": name,
@@ -2331,10 +2355,61 @@ def build_agent_tools(
             force_refresh=force_refresh,
         )
 
+    registry = PathRegistry()
+
+    async def _fetch_projection_source(
+        source: str,
+        section: str,
+        target: str,
+    ) -> SourceResult:
+        if (source, section) != ("checkmk_livestatus", "host_services"):
+            return SourceResult(
+                source=source,
+                section=section,
+                error="source_not_available",
+            )
+        outcome = await _invoke_internal("get_host_context", {"host": target})
+        evidence = outcome.get("evidence")
+        provenance: tuple[EvidenceRef, ...] = ()
+        if isinstance(evidence, dict) and evidence.get("evidence_id"):
+            provenance = (
+                EvidenceRef(
+                    evidence_id=str(evidence["evidence_id"]),
+                    source=str(evidence.get("source") or source),
+                    observed_at=str(evidence.get("observed_at") or ""),
+                    payload_hash=str(evidence.get("payload_hash") or ""),
+                ),
+            )
+        payload = outcome.get("result")
+        source_error = str(outcome.get("error") or "")
+        if not source_error and isinstance(payload, dict) and payload.get("error"):
+            source_error = str(payload["error"])
+        return SourceResult(
+            source=source,
+            section=section,
+            payload=payload,
+            provenance=provenance,
+            error=source_error,
+        )
+
+    evidence_resolver = EvidenceResolver(
+        _fetch_projection_source,
+        registry=registry,
+    )
+
     @tool
     async def query_infrastructure(
-        operation: Literal["list", "search", "fields", "compare", "changes", "monitoring_overview", "group"],
-        targets: str = "",
+        operation: Literal[
+            "list",
+            "search",
+            "fields",
+            "compare",
+            "evidence",
+            "changes",
+            "monitoring_overview",
+            "group",
+        ],
+        targets: str | list[str] = "",
         query: str = "",
         fields: str = "",
         view: Literal["summary", "details"] = "summary",
@@ -2346,16 +2421,22 @@ def build_agent_tools(
 
         Use list for complete compact asset coverage, search for an unknown
         identifier such as an IP/MAC/serial, fields for allow-listed fact-path
-        selection, compare for the same fields across named targets, changes for
-        topology generations, monitoring_overview for live fleet counts, and
-        group for one allow-listed monitoring selector supplied in query.
+        selection, compare for retained facts across named targets, evidence for
+        registered live Check_MK paths across named targets, changes for topology
+        generations, monitoring_overview for live fleet counts, and group for one
+        allow-listed monitoring selector supplied in query.
         Results are bounded and always include coverage/truncation information.
         """
+        target_text = (
+            ",".join(str(item).strip() for item in targets if str(item).strip())
+            if isinstance(targets, list)
+            else str(targets)
+        )
         bounded_limit = max(1, min(int(limit), 500))
         bounded_offset = max(0, int(offset))
         arguments = {
             "operation": operation,
-            "targets": targets,
+            "targets": target_text,
             "query": query,
             "fields": fields,
             "view": view,
@@ -2365,11 +2446,37 @@ def build_agent_tools(
         }
 
         async def operation_impl() -> object:
+            if operation in {"evidence", "compare"}:
+                requested_paths = [
+                    item.strip() for item in str(fields).split(",") if item.strip()
+                ]
+                use_projection = operation == "evidence" or any(
+                    path.startswith("checkmk.") for path in requested_paths
+                )
+                if use_projection:
+                    requested_targets = [
+                        item.strip()
+                        for item in target_text.split(",")
+                        if item.strip()
+                    ]
+                    try:
+                        projection = await evidence_resolver.resolve(
+                            requested_paths,
+                            requested_targets,
+                        )
+                    except ValueError as exc:
+                        return {
+                            "error": "invalid_evidence_request",
+                            "detail": str(exc),
+                            "registry_version": registry.VERSION,
+                            "supported_paths": registry.describe(),
+                        }
+                    return projection.as_dict()
             if operation == "list":
                 return await _invoke_internal(
                     "get_network_inventory",
                     {
-                        "hosts": targets,
+                        "hosts": target_text,
                         "view": view,
                         "include_dependencies": include_dependencies,
                         "limit": bounded_limit,
@@ -2383,7 +2490,7 @@ def build_agent_tools(
                     "search_infrastructure_inventory",
                     {
                         "query": query,
-                        "host": targets,
+                        "host": target_text,
                         "include_hardware": True,
                         "include_topology": True,
                         "limit": bounded_limit,
@@ -2396,7 +2503,7 @@ def build_agent_tools(
                     "query_hardware_inventory",
                     {
                         "paths": fields,
-                        "hosts": targets,
+                        "hosts": target_text,
                         "limit": bounded_limit,
                         "offset": bounded_offset,
                     },
