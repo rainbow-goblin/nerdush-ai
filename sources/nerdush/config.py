@@ -1194,6 +1194,27 @@ class HitlSettings(BaseModel):
     max_description_chars: int = Field(default=2000, ge=100, le=10_000)
 
 
+class ResponseLanguageSettings(BaseModel):
+    """Bind the answer language to the deterministically detected input language.
+
+    The runtime already knows the language of the current user message with high
+    confidence. Leaving that decision to model attention over a multilingual L1
+    history makes the answer language depend on earlier turns.
+    """
+
+    enabled: bool = True
+    min_confidence: float = Field(default=0.60, ge=0.0, le=1.0)
+    names: dict[str, str] = Field(
+        default_factory=lambda: {
+            "en": "English",
+            "ru": "Russian",
+            "he": "Hebrew",
+            "es": "Spanish",
+            "pt": "Portuguese",
+        }
+    )
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -1207,6 +1228,9 @@ class AgentSettings(BaseModel):
         default_factory=ShadowRoutingSettings
     )
     nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
+    response_language: ResponseLanguageSettings = Field(
+        default_factory=ResponseLanguageSettings
+    )
     conversation_segments: ConversationSegmentSettings = Field(
         default_factory=ConversationSegmentSettings
     )

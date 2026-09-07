@@ -1837,6 +1837,35 @@ class AgentService:
             }
         }
 
+    def _response_language_block(self, state: AgentState) -> str:
+        """Bind the answer language to the language detected for this message.
+
+        Placed in the request-local dynamic context, below the L1 history, so it
+        never invalidates the static prompt prefix cache.
+        """
+
+        settings = getattr(self.settings, "response_language", None)
+        if settings is None or not settings.enabled:
+            return ""
+        language = str(state.get("detected_language", "")).strip().lower()
+        if not language or language == "xx":
+            return ""
+        confidence = state.get("language_confidence")
+        if confidence is None or float(confidence) < settings.min_confidence:
+            return ""
+        name = settings.names.get(language)
+        if not name:
+            return ""
+        return (
+            "RESPONSE LANGUAGE\n"
+            f"Write the entire answer in {name} ({language}). The current user "
+            "message was detected as that language with confidence "
+            f"{float(confidence):.3f}. Earlier turns in this conversation may use "
+            "other languages; they do not govern this answer. Host names, service "
+            "names, check names, metric names, field names and command output stay "
+            "verbatim in their original form."
+        )
+
     async def _prepare_prompt_node(self, state: AgentState) -> dict:
         """Prepare the bounded provider transcript and request-local prompt suffix."""
 
@@ -1874,6 +1903,11 @@ class AgentService:
                     ),
                 )
                 if block
+            )
+        language_block = self._response_language_block(state)
+        if language_block:
+            dynamic_context = "\n\n".join(
+                block for block in (dynamic_context, language_block) if block
             )
         if self.segment_manager is not None:
             configured_context = None

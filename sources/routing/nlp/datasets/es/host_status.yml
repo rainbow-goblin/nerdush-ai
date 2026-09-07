@@ -116,3 +116,6 @@ phrases:
   - Dame la foto actual de {host}
   - Confirma que {host} está bien
   - Verifica el estado de {host}
+  - ¿Cuál es el estado de {host}?
+  - ¿Cuál es el estado de {host}
+  - ¿Qué sabes de {host}?

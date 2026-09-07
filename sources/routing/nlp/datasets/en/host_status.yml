@@ -121,6 +121,9 @@ phrases:
   - Is {host} acknowledged
   # investigative
   - Tell me about {host}
+  - What do you know about {host}
+  - What can you tell me about {host}
+  - Do you know anything about {host}
   - Tell me the state of {host}
   - Let me know how {host} is
   - Walk me through {host}

@@ -117,3 +117,6 @@ phrases:
   - Confirme que {host} está bem
   - Verifique o estado de {host}
   - Confira de novo {host}
+  - Qual é o estado do {host}?
+  - Qual é o estado de {host}
+  - O que você sabe sobre {host}?

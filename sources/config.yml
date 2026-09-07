@@ -489,6 +489,15 @@ agent:
   max_tool_iterations: 12
   max_model_calls: 13
   max_model_output_tokens: 2400
+  response_language:
+    enabled: true
+    min_confidence: 0.60
+    names:
+      en: English
+      ru: Russian
+      he: Hebrew
+      es: Spanish
+      pt: Portuguese
   nlp_routing:
     enabled: true
     rules_version: v2
