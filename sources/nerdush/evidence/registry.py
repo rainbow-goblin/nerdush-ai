@@ -1,0 +1,283 @@
+"""Versioned evidence-path declarations and deterministic extractors."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from nerdush.checkmk.perfdata import PerfMetric, parse_perf_data
+
+from .records import Status
+
+
+@dataclass(frozen=True, slots=True)
+class Extraction:
+    status: Status
+    value: Any = None
+    unit: str | None = None
+    reason: str = ""
+    source_value: Any = None
+    unmapped: tuple[dict[str, Any], ...] = ()
+
+
+Extractor = Callable[[Any, tuple[str, ...], str], Extraction]
+
+
+@dataclass(frozen=True, slots=True)
+class PathSpec:
+    pattern: str
+    value_type: str
+    unit: str | None
+    applicability: str
+    freshness_seconds: int
+    source: str
+    section: str
+    normalizer: str
+    extractor: str
+    priority: tuple[str, ...]
+    remedy_tool: str
+
+
+@dataclass(frozen=True, slots=True)
+class BoundPath:
+    path: str
+    spec: PathSpec
+    instances: tuple[str, ...]
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [dict(item) for item in value if isinstance(item, Mapping)]
+    if not isinstance(value, Mapping):
+        return []
+    if value.get("format") == "table-v1":
+        columns = [str(item) for item in value.get("columns", [])]
+        result: list[dict[str, Any]] = []
+        for row in value.get("rows", []):
+            if isinstance(row, list):
+                result.append(dict(zip(columns, row)))
+        return result
+    return []
+
+
+def _service(payload: Any, name: str) -> dict[str, Any] | None:
+    if not isinstance(payload, Mapping):
+        return None
+    expected = name.casefold()
+    return next(
+        (
+            row
+            for row in _rows(payload.get("services"))
+            if str(row.get("description", "")).casefold() == expected
+        ),
+        None,
+    )
+
+
+def extract_host_state(payload: Any, instances: tuple[str, ...], field: str) -> Extraction:
+    if not isinstance(payload, Mapping) or not payload.get("found"):
+        return Extraction(Status.SOURCE_FAILED, reason="host_not_found")
+    host = payload.get("host")
+    if not isinstance(host, Mapping):
+        return Extraction(Status.UNMAPPED, reason="host_record_unmapped")
+    value = host.get("state_name") if field == "state" else host.get(field)
+    if value is None:
+        return Extraction(Status.UNMAPPED, reason=f"host_field_unmapped:{field}")
+    return Extraction(Status.PRESENT, value=value, source_value=value)
+
+
+def extract_service_field(payload: Any, instances: tuple[str, ...], field: str) -> Extraction:
+    row = _service(payload, instances[0])
+    if row is None:
+        return Extraction(Status.NOT_APPLICABLE, reason="service_not_monitored")
+    if field not in row:
+        return Extraction(Status.UNMAPPED, reason=f"service_field_unmapped:{field}")
+    value = row[field]
+    return Extraction(Status.PRESENT, value=value, source_value=value)
+
+
+_UNIT_ALIASES = {
+    "%": ("percent", 1.0),
+    "B": ("bytes", 1.0),
+    "KB": ("bytes", 1000.0),
+    "MB": ("bytes", 1000.0**2),
+    "GB": ("bytes", 1000.0**3),
+    "TB": ("bytes", 1000.0**4),
+    "s": ("seconds", 1.0),
+    "ms": ("seconds", 0.001),
+    "us": ("seconds", 0.000001),
+    "c": ("celsius", 1.0),
+}
+
+_IMPLIED_UNITS = {
+    "mem_used_percent": "percent",
+    "mem_available": "bytes",
+    "mem_total": "bytes",
+    "swap_total": "bytes",
+    "swap_free": "bytes",
+    "swap_cached": "bytes",
+    "hardware_corrupted": "bytes",
+}
+
+
+def _canonical_metric(metric: PerfMetric) -> tuple[float | None, str | None]:
+    if metric.unit in _UNIT_ALIASES:
+        unit, factor = _UNIT_ALIASES[metric.unit]
+        return (
+            metric.value * factor if metric.value is not None else None,
+            unit,
+        )
+    return metric.value, metric.unit or _IMPLIED_UNITS.get(metric.name)
+
+
+def extract_service_metric(payload: Any, instances: tuple[str, ...], field: str) -> Extraction:
+    service_name, metric_name = instances
+    row = _service(payload, service_name)
+    if row is None:
+        return Extraction(Status.NOT_APPLICABLE, reason="service_not_monitored")
+    perf_data = row.get("perf_data")
+    if not isinstance(perf_data, str) or not perf_data.strip():
+        return Extraction(Status.NOT_APPLICABLE, reason="service_has_no_perf_data")
+    try:
+        metrics = parse_perf_data(perf_data)
+    except ValueError as exc:
+        return Extraction(
+            Status.UNMAPPED,
+            reason="perf_data_parse_failed",
+            unmapped=({"service": service_name, "detail": str(exc)},),
+        )
+    metric = metrics.get(metric_name)
+    if metric is None:
+        return Extraction(Status.NOT_APPLICABLE, reason="metric_not_reported")
+    value, unit = _canonical_metric(metric)
+    if value is None:
+        return Extraction(
+            Status.UNMAPPED,
+            value=None,
+            unit=unit,
+            reason="metric_value_unknown",
+            source_value=metric.raw_value,
+        )
+    selected = {
+        "value": value,
+        "warn": metric.warn,
+        "crit": metric.crit,
+        "minimum": metric.minimum,
+        "maximum": metric.maximum,
+    }
+    if field not in selected:
+        return Extraction(Status.UNMAPPED, reason=f"metric_field_unmapped:{field}")
+    field_value = selected[field]
+    if field_value is None and field != "value":
+        return Extraction(Status.NOT_APPLICABLE, reason=f"metric_{field}_not_declared")
+    return Extraction(
+        Status.PRESENT,
+        value=field_value,
+        unit=unit,
+        source_value=metric.raw_value,
+    )
+
+
+HANDLERS: dict[str, Extractor] = {
+    "extract_host_state": extract_host_state,
+    "extract_service_field": extract_service_field,
+    "extract_service_metric": extract_service_metric,
+}
+
+PATHS: tuple[PathSpec, ...] = (
+    PathSpec(
+        pattern="checkmk.host.state",
+        value_type="string",
+        unit=None,
+        applicability="checkmk_livestatus",
+        freshness_seconds=300,
+        source="checkmk_livestatus",
+        section="host_services",
+        normalizer="identity",
+        extractor="extract_host_state",
+        priority=("checkmk_livestatus",),
+        remedy_tool="get_host_context",
+    ),
+    PathSpec(
+        pattern="checkmk.services[*].state",
+        value_type="string",
+        unit=None,
+        applicability="service_monitored",
+        freshness_seconds=300,
+        source="checkmk_livestatus",
+        section="host_services",
+        normalizer="checkmk_host_context",
+        extractor="extract_service_field",
+        priority=("checkmk_livestatus",),
+        remedy_tool="get_host_context",
+    ),
+    PathSpec(
+        pattern="checkmk.services[*].plugin_output",
+        value_type="string",
+        unit=None,
+        applicability="service_monitored",
+        freshness_seconds=300,
+        source="checkmk_livestatus",
+        section="host_services",
+        normalizer="checkmk_host_context",
+        extractor="extract_service_field",
+        priority=("checkmk_livestatus",),
+        remedy_tool="get_host_context",
+    ),
+    PathSpec(
+        pattern="checkmk.services[*].metrics[*].value",
+        value_type="number",
+        unit="source",
+        applicability="service_metric_reported",
+        freshness_seconds=300,
+        source="checkmk_livestatus",
+        section="host_services",
+        normalizer="parse_perf_data",
+        extractor="extract_service_metric",
+        priority=("checkmk_livestatus",),
+        remedy_tool="get_host_context",
+    ),
+)
+
+
+def _pattern_regex(pattern: str) -> re.Pattern[str]:
+    escaped = re.escape(pattern).replace(r"\[\*\]", r"\[([^\]]+)\]")
+    return re.compile(f"^{escaped}$")
+
+
+class PathRegistry:
+    VERSION = 1
+
+    def __init__(self, paths: Iterable[PathSpec] = PATHS) -> None:
+        self._paths = tuple(paths)
+        self._compiled = tuple(
+            (spec, _pattern_regex(spec.pattern)) for spec in self._paths
+        )
+        unknown = sorted(
+            {spec.extractor for spec in self._paths if spec.extractor not in HANDLERS}
+        )
+        if unknown:
+            raise ValueError(f"unknown evidence extractors: {', '.join(unknown)}")
+
+    def bind(self, path: str) -> BoundPath:
+        for spec, pattern in self._compiled:
+            match = pattern.fullmatch(path)
+            if match is not None:
+                return BoundPath(path=path, spec=spec, instances=match.groups())
+        raise ValueError(f"unsupported evidence path: {path}")
+
+    def describe(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "pattern": spec.pattern,
+                "type": spec.value_type,
+                "unit": spec.unit,
+                "source": spec.source,
+                "section": spec.section,
+                "freshness_seconds": spec.freshness_seconds,
+                "remedy_tool": spec.remedy_tool,
+            }
+            for spec in self._paths
+        ]

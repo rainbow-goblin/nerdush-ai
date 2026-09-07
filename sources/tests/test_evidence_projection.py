@@ -1,0 +1,139 @@
+"""Evidence projection registry, extraction and symmetry contracts."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+
+import pytest
+from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
+
+
+def _source(target: str, *, observed_at: str = "2026-09-07T11:51:10Z") -> SourceResult:
+    values = {"worker4-hpc": (5.58, 0), "worker10-hpc": (6.215185, 0)}
+    used, swap = values[target]
+    return SourceResult(
+        source="checkmk_livestatus",
+        section="host_services",
+        payload={
+            "found": True,
+            "host": {"name": target, "state_name": "UP"},
+            "services": {
+                "format": "table-v1",
+                "columns": ["host_name", "description", "state_name", "plugin_output", "perf_data"],
+                "rows": [[target, "Memory", "OK", "memory is healthy", f"mem_used_percent={used};;;; swap_total={swap};;;;"]],
+            },
+        },
+        provenance=(
+            EvidenceRef(
+                evidence_id="E6" if target == "worker4-hpc" else "E12",
+                source="checkmk_livestatus",
+                observed_at=observed_at,
+                payload_hash=f"hash-{target}",
+            ),
+        ),
+    )
+
+
+def test_registry_rejects_unknown_path_before_source_access() -> None:
+    calls: list[tuple[str, str, str]] = []
+
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        calls.append((source, section, target))
+        return _source(target)
+
+    resolver = EvidenceResolver(fetch)
+    with pytest.raises(ValueError, match="unsupported evidence path"):
+        asyncio.run(resolver.resolve(["checkmk.unknown.value"], ["worker4-hpc"]))
+    assert calls == []
+
+
+def test_multiple_paths_share_one_source_section_fetch_per_target() -> None:
+    calls: list[tuple[str, str, str]] = []
+
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        calls.append((source, section, target))
+        return _source(target)
+
+    resolver = EvidenceResolver(fetch, now=lambda: datetime(2026, 9, 7, 11, 52, tzinfo=UTC).timestamp())
+    projection = asyncio.run(
+        resolver.resolve(
+            [
+                "checkmk.host.state",
+                "checkmk.services[Memory].metrics[mem_used_percent].value",
+                "checkmk.services[Memory].metrics[swap_total].value",
+            ],
+            ["worker4-hpc", "worker10-hpc"],
+        )
+    )
+
+    assert len(calls) == 2
+    result = projection.as_dict()
+    assert result["coverage"] == {
+        "complete": True,
+        "expected_leaves": 6,
+        "returned_leaves": 6,
+        "symmetric": True,
+    }
+    for target in result["targets"]:
+        assert tuple(result["records"][target]) == tuple(result["paths"])
+        assert result["records"][target]["checkmk.services[Memory].metrics[swap_total].value"]["value"] == 0.0
+
+
+def test_comparison_keeps_each_targets_value_and_provenance() -> None:
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        return _source(target)
+
+    resolver = EvidenceResolver(fetch, now=lambda: datetime(2026, 9, 7, 11, 52, tzinfo=UTC).timestamp())
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+    result = asyncio.run(
+        resolver.resolve([path], ["worker4-hpc", "worker10-hpc"])
+    ).as_dict()
+
+    left = result["records"]["worker4-hpc"][path]
+    right = result["records"]["worker10-hpc"][path]
+    assert left["value"] == pytest.approx(5.58)
+    assert right["value"] == pytest.approx(6.215185)
+    assert left["unit"] == right["unit"] == "percent"
+    assert left["provenance"][0]["evidence_id"] == "E6"
+    assert right["provenance"][0]["evidence_id"] == "E12"
+
+
+def test_missing_service_is_explicit_and_symmetric() -> None:
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        value = _source(target)
+        if target == "worker10-hpc":
+            value.payload["services"]["rows"] = []
+        return value
+
+    resolver = EvidenceResolver(fetch, now=lambda: datetime(2026, 9, 7, 11, 52, tzinfo=UTC).timestamp())
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+    result = asyncio.run(
+        resolver.resolve([path], ["worker4-hpc", "worker10-hpc"])
+    ).as_dict()
+
+    assert result["records"]["worker4-hpc"][path]["status"] == "present"
+    missing = result["records"]["worker10-hpc"][path]
+    assert missing["status"] == "not_applicable"
+    assert missing["reason"] == "service_not_monitored"
+    assert result["coverage"]["symmetric"] is True
+
+
+def test_stale_value_is_retained_with_provenance() -> None:
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        return _source(target, observed_at="2026-09-07T03:33:45Z")
+
+    resolver = EvidenceResolver(fetch, now=lambda: datetime(2026, 9, 7, 11, 52, tzinfo=UTC).timestamp())
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+    leaf = asyncio.run(resolver.resolve([path], ["worker4-hpc"])).as_dict()["records"]["worker4-hpc"][path]
+
+    assert leaf["status"] == "stale"
+    assert leaf["value"] == pytest.approx(5.58)
+    assert leaf["provenance"][0]["evidence_id"] == "E6"
+
+
+def test_registry_describes_handlers_as_versionable_data() -> None:
+    descriptions = PathRegistry().describe()
+
+    assert any(item["pattern"] == "checkmk.services[*].metrics[*].value" for item in descriptions)
+    assert all(item["source"] and item["section"] for item in descriptions)
