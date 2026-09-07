@@ -138,3 +138,41 @@ def test_oversized_result_uses_explicit_semantic_safety_summary() -> None:
     assert decoded["coverage"]["complete"] is False
     assert decoded["coverage"]["reason"] == "model_result_budget"
     assert decoded["summary"]["hosts"]["count"] == 40
+
+
+def test_marginally_oversized_result_keeps_scalar_leaf_values() -> None:
+    """A result that only slightly exceeds the budget must not lose every value.
+
+    Regression for the 0.9.10 conversation-path defect where a 20k-character
+    inspect_infrastructure result collapsed into a ~700-character field-name
+    skeleton, and the model correctly reported that no monitoring details were
+    returned.
+    """
+
+    source = {
+        "targets": {
+            "intkvm1": {
+                "monitoring": {
+                    "host": "intkvm1",
+                    "state": "UP",
+                    "services": {"ok": 48, "warn": 0, "crit": 0},
+                },
+                "inventory": {
+                    "interfaces": [
+                        {"name": f"eth{index}", "notes": "y" * 160}
+                        for index in range(120)
+                    ]
+                },
+            }
+        }
+    }
+
+    serialized = serialize_tool_result(source, max_model_chars=16_000)
+    decoded = json.loads(serialized.payload)
+
+    assert serialized.encoding == SEMANTIC_SUMMARY_FORMAT
+    assert serialized.payload_chars <= 16_000
+    monitoring = decoded["summary"]["targets"]["intkvm1"]["monitoring"]
+    assert monitoring["state"] == "UP"
+    assert monitoring["services"]["ok"] == 48
+    assert decoded["coverage"]["detail_level"]["max_depth"] >= 4

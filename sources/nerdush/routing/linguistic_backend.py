@@ -12,6 +12,38 @@ _HEBREW_DIACRITICS = re.compile(
     r"[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]"
 )
 
+# Zero-width and bidirectional formatting characters carry no linguistic content
+# in any supported language. Telegram clients running an RTL interface wrap
+# outgoing message text in bidi isolates (U+2066..U+2069) and directional marks,
+# which the UD tokenizers admit as real tokens. The resulting extra node
+# perturbs the dependency tree and prevents reviewed grammar frames from
+# matching text that is visually identical to a curated dataset phrase.
+# ZWNJ (U+200C) and ZWJ (U+200D) are deliberately retained: they are orthographic
+# in scripts the router may support later.
+_FORMAT_CONTROLS = re.compile(
+    "["
+    "\u00ad"              # soft hyphen
+    "\u061c"              # Arabic letter mark
+    "\u200b"              # zero width space
+    "\u200e\u200f"        # LRM / RLM
+    "\u202a-\u202e"       # embedding and override controls
+    "\u2060-\u2064"       # word joiner and invisible operators
+    "\u2066-\u2069"       # directional isolates
+    "\ufeff"              # BOM / zero width no-break space
+    "]"
+)
+
+
+def strip_format_controls(text: str) -> str:
+    """Remove zero-width and bidirectional controls before linguistic analysis.
+
+    Applied identically on the compilation and runtime paths so a curated
+    dataset phrase and the user message that renders identically produce the
+    same token sequence.
+    """
+
+    return _FORMAT_CONTROLS.sub("", text)
+
 
 def normalize_hebrew(text: str) -> str:
     """Normalize Hebrew while preserving identifiers, punctuation and spacing."""
@@ -116,7 +148,9 @@ class StanzaBackend:
             ) from exc
 
     def analyze(self, text: str) -> AnalysisDocument:
-        normalized = normalize_hebrew(text) if self.language == "he" else text
+        normalized = strip_format_controls(text)
+        if self.language == "he":
+            normalized = normalize_hebrew(normalized)
         document = self._nlp(normalized)
         analyzed: list[AnalyzedToken] = []
         sentence_offset = 0

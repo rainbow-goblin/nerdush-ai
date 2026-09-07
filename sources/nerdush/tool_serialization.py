@@ -74,15 +74,28 @@ def _compact_structure(value: object) -> object:
     return value
 
 
-def _semantic_value(value: object, *, depth: int = 0) -> object:
+def _semantic_value(
+    value: object,
+    *,
+    depth: int = 0,
+    max_depth: int,
+    list_sample: int,
+    text_prefix: int,
+) -> object:
     """Return a bounded, explicitly lossy description of arbitrary tool data.
 
     This is a universal safety fuse, not the normal representation for inventory
     tools. Domain tools should normally return complete compact projections first.
+
+    The fuse preserves scalar leaf values for as long as the caller's character
+    budget allows. Collapsing a structure to field names alone is the last
+    resort, never the first, because a value-free skeleton reads to the model as
+    an absence of evidence.
     """
+
     if isinstance(value, dict):
         keys = list(value)
-        if depth >= 2:
+        if depth >= max_depth:
             return {
                 "kind": "object",
                 "field_count": len(keys),
@@ -90,8 +103,14 @@ def _semantic_value(value: object, *, depth: int = 0) -> object:
                 "omitted_fields": max(0, len(keys) - 24),
             }
         selected = keys[:24]
-        result = {
-            str(key): _semantic_value(value[key], depth=depth + 1)
+        result: dict[str, Any] = {
+            str(key): _semantic_value(
+                value[key],
+                depth=depth + 1,
+                max_depth=max_depth,
+                list_sample=list_sample,
+                text_prefix=text_prefix,
+            )
             for key in selected
         }
         if len(keys) > len(selected):
@@ -99,41 +118,85 @@ def _semantic_value(value: object, *, depth: int = 0) -> object:
         return result
 
     if isinstance(value, list):
-        sample = value[:6]
+        if depth >= max_depth:
+            return {
+                "kind": "collection",
+                "count": len(value),
+                "sample": [],
+                "omitted_items": len(value),
+            }
+        sample = value[:list_sample]
         return {
             "kind": "collection",
             "count": len(value),
-            "sample": [_semantic_value(item, depth=depth + 1) for item in sample],
+            "sample": [
+                _semantic_value(
+                    item,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                    list_sample=list_sample,
+                    text_prefix=text_prefix,
+                )
+                for item in sample
+            ],
             "omitted_items": max(0, len(value) - len(sample)),
         }
 
-    if isinstance(value, str) and len(value) > 512:
+    if isinstance(value, str) and len(value) > text_prefix:
         return {
             "kind": "text",
             "chars": len(value),
-            "prefix": value[:512],
+            "prefix": value[:text_prefix],
             "truncated": True,
         }
     return value
 
 
+# Descending detail levels as (max_depth, list_sample, text_prefix). The first
+# level that fits the caller's budget wins, so a payload that only marginally
+# exceeds the budget keeps nearly all of its values.
+SEMANTIC_SUMMARY_LADDER: tuple[tuple[int, int, int], ...] = (
+    (24, 200, 4096),
+    (16, 100, 2048),
+    (12, 50, 1024),
+    (8, 24, 512),
+    (6, 12, 512),
+    (4, 8, 512),
+    (3, 6, 512),
+    (2, 6, 512),
+)
+
+
 def _semantic_summary(value: object, *, baseline_chars: int, max_chars: int) -> str:
-    envelope = {
-        "format": SEMANTIC_SUMMARY_FORMAT,
-        "coverage": {
-            "complete": False,
-            "reason": "model_result_budget",
-            "source_chars": baseline_chars,
-        },
-        "summary": _semantic_value(value),
-        "guidance": (
-            "This is a lossy safety summary. Use a more specific tool/query or "
-            "a compact inventory view for record-level evidence."
-        ),
-    }
-    payload = _json(envelope, compact=True)
-    if len(payload) <= max_chars:
-        return payload
+    for max_depth, list_sample, text_prefix in SEMANTIC_SUMMARY_LADDER:
+        envelope = {
+            "format": SEMANTIC_SUMMARY_FORMAT,
+            "coverage": {
+                "complete": False,
+                "reason": "model_result_budget",
+                "source_chars": baseline_chars,
+                "detail_level": {
+                    "max_depth": max_depth,
+                    "list_sample": list_sample,
+                    "text_prefix": text_prefix,
+                },
+            },
+            "summary": _semantic_value(
+                value,
+                max_depth=max_depth,
+                list_sample=list_sample,
+                text_prefix=text_prefix,
+            ),
+            "guidance": (
+                "This is a lossy safety summary. Values shown are current "
+                "evidence; omitted items are counted explicitly. Use a more "
+                "specific tool/query or a compact inventory view for "
+                "record-level evidence."
+            ),
+        }
+        payload = _json(envelope, compact=True)
+        if len(payload) <= max_chars:
+            return payload
 
     minimal = {
         "format": SEMANTIC_SUMMARY_FORMAT,
