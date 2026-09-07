@@ -84,6 +84,9 @@ _mandatory_delegation: ContextVar[bool] = ContextVar(
 _evidence_may_reach_model: ContextVar[bool] = ContextVar(
     "nerdush_evidence_may_reach_model", default=True
 )
+_internal_tool_call: ContextVar[bool] = ContextVar(
+    "nerdush_internal_tool_call", default=False
+)
 
 
 def _normalize(value: Any) -> Any:
@@ -161,6 +164,33 @@ def deterministic_evidence_scope() -> Iterator[None]:
 
 def evidence_may_reach_model() -> bool:
     return _evidence_may_reach_model.get()
+
+
+@contextmanager
+def internal_tool_scope() -> Iterator[None]:
+    """Mark a collector call made by an aggregating tool, not by a model.
+
+    An aggregating tool (inspect_infrastructure, query_infrastructure) invokes
+    collectors through _invoke_internal and immediately parses their payload
+    back into a dict to assemble a larger structure. That intermediate payload
+    is never shown to a model: only the aggregate is.
+
+    Applying the model prompt budget to it therefore discards values before the
+    aggregator has had any chance to filter them, and the aggregate is then
+    bounded a second time on the way out. Evidence recording, caching and
+    logging stay unchanged inside this scope -- only the lossy size fuse is
+    lifted.
+    """
+
+    token = _internal_tool_call.set(True)
+    try:
+        yield
+    finally:
+        _internal_tool_call.reset(token)
+
+
+def is_internal_tool_call() -> bool:
+    return _internal_tool_call.get()
 
 
 @contextmanager

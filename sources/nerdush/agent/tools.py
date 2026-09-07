@@ -35,6 +35,8 @@ from nerdush.tool_runtime import (
     entry_age_seconds,
     entry_is_fresh,
     evidence_may_reach_model,
+    internal_tool_scope,
+    is_internal_tool_call,
     loggable_arguments,
     lookup_entry,
     mark_visible,
@@ -395,7 +397,9 @@ async def _execute_tool(
         result,
         mode=result_encoding,
         max_model_chars=(
-            DEFAULT_MAX_MODEL_RESULT_CHARS if evidence_may_reach_model() else None
+            DEFAULT_MAX_MODEL_RESULT_CHARS
+            if evidence_may_reach_model() and not is_internal_tool_call()
+            else None
         ),
     )
     payload = serialized.payload
@@ -458,6 +462,114 @@ async def _execute_tool(
         logger.info("TOOL_END %s", _json(event))
     _tool_progress_completed(name, arguments)
     return payload
+
+
+def _apply_selector_to_outcome(
+    section: str, outcome: dict[str, Any], value: str
+) -> dict[str, Any]:
+    """Filter a status/problems outcome to services matching `value`.
+
+    `selector` is forwarded as a live query argument for sections that
+    accept one natively (diagnostics, logs, hardware, configuration).
+    status and problems instead return a fixed Check_MK payload, so
+    without this step `selector` was silently ignored for exactly the
+    two sections most commonly paired with it: a service-name filter
+    such as "Memory" or "Filesystem /". The unfiltered status payload
+    can carry 30-90 service rows, and a service that is currently OK
+    never appears in the problems payload at all, so the caller had no
+    reliable way to isolate the one row it asked for.
+    """
+
+    if section not in {"status", "problems"}:
+        return outcome
+    needle = value.strip().lower()
+    if not needle:
+        return outcome
+    result = outcome.get("result")
+
+    if section == "status" and isinstance(result, dict):
+        services = result.get("services")
+        rows = services.get("rows") if isinstance(services, dict) else None
+        if isinstance(rows, list):
+            columns = services.get("columns") or []
+            description_index = (
+                columns.index("description")
+                if "description" in columns
+                else 1
+            )
+            matched = [
+                row
+                for row in rows
+                if isinstance(row, list)
+                and len(row) > description_index
+                and needle in str(row[description_index]).lower()
+            ]
+            filtered_services = dict(services)
+            filtered_services["rows"] = matched
+            filtered_result = dict(result)
+            filtered_result["services"] = filtered_services
+            return {
+                **outcome,
+                "result": filtered_result,
+                "selector_filter": {
+                    "selector": value,
+                    "matched": len(matched),
+                    "total": len(rows),
+                },
+            }
+        if isinstance(result, dict) and "message" in result:
+            # Deduplicated against evidence already visible to the
+            # model this request: no local payload to filter, so make
+            # the pointer itself carry the filter intent instead of a
+            # generic "reuse that evidence" instruction.
+            return {
+                **outcome,
+                "result": {
+                    **result,
+                    "message": (
+                        result["message"]
+                        + f" Within that evidence, look at the services "
+                        f"table for the row whose description matches "
+                        f"'{value}'; do not report it as unavailable "
+                        f"without checking that table."
+                    ),
+                },
+            }
+
+    if section == "problems":
+        if isinstance(result, list):
+            matched = [
+                item
+                for item in result
+                if isinstance(item, dict)
+                and needle in str(item.get("description", "")).lower()
+            ]
+            return {
+                **outcome,
+                "result": matched,
+                "selector_filter": {
+                    "selector": value,
+                    "matched": len(matched),
+                    "total": len(result),
+                },
+            }
+        if isinstance(result, dict) and "message" in result:
+            return {
+                **outcome,
+                "result": {
+                    **result,
+                    "message": (
+                        result["message"]
+                        + f" Within that evidence, check whether a "
+                        f"service matching '{value}' is present; a "
+                        f"service in OK state will not appear in the "
+                        f"problems list at all, which does not mean "
+                        f"its metric is unavailable."
+                    ),
+                },
+            }
+
+    return outcome
 
 
 def build_agent_tools(
@@ -1909,7 +2021,8 @@ def build_agent_tools(
         }:
             call_arguments["force_refresh"] = True
         try:
-            raw = await selected.ainvoke(call_arguments)
+            with internal_tool_scope():
+                raw = await selected.ainvoke(call_arguments)
             try:
                 payload: object = json.loads(_content_text(raw))
             except (TypeError, ValueError, json.JSONDecodeError):
@@ -1977,6 +2090,17 @@ def build_agent_tools(
         monitoring-and-topology baseline. The tool selects the suitable read-only
         source internally (Check_MK, topology, stored discovery, Linux, Junos or
         pfSense), returns source provenance per section, and never changes state.
+
+        selector narrows a specific section rather than the whole result: for
+        status and problems it is a case-insensitive substring match against the
+        Check_MK service description (e.g. "Memory", "Filesystem /"); a service
+        currently in OK state will not appear under problems at all regardless of
+        selector, so an empty problems match does not mean the metric is
+        unavailable, only that it is not currently a problem. For diagnostics it
+        selects the Linux/Junos diagnostic name; for logs it is a free-text log
+        query; for configuration it is a Junos hierarchy or pfSense config
+        section. It has no effect on changes, downtime, hardware, interfaces,
+        storage, os, virtualization or topology.
         """
         requested_sections, unknown_sections = _selected_sections(sections)
         bounded_minutes = max(5, min(int(time_range_minutes), 10_080))
@@ -2012,6 +2136,7 @@ def build_agent_tools(
                     },
                     "coverage": {"complete": True},
                 }
+
 
             async def inspect_one(requested: str) -> dict[str, Any]:
                 topology = await _invoke_internal(
@@ -2166,6 +2291,11 @@ def build_agent_tools(
                         for _, source_name, source_arguments in calls
                     )
                 )
+                if selector:
+                    outcomes = [
+                        _apply_selector_to_outcome(section, outcome, selector)
+                        for (section, _, _), outcome in zip(calls, outcomes)
+                    ]
                 return {
                     "requested_target": requested,
                     "canonical_host": canonical,
