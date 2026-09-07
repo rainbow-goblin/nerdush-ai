@@ -568,6 +568,54 @@ def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
     assert "Текущих проблем нет." in output
 
 
+def test_host_status_renderer_prefers_registered_memory_projection() -> None:
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+    output = _render(
+        "host_status_v1",
+        {
+            "language": "en",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "worker4-hpc",
+                        "sections": {
+                            "status": {
+                                "result": {
+                                    "found": True,
+                                    "host": {"state": 0},
+                                    "services": [
+                                        {
+                                            "description": "Memory",
+                                            "state": 0,
+                                            "plugin_output": "RAM used: 99%",
+                                        }
+                                    ],
+                                }
+                            },
+                            "problems": {"result": []},
+                        },
+                    }
+                ]
+            },
+            "evidence": {
+                "schema": "nerdush-evidence-projection/v1",
+                "records": {
+                    "worker4-hpc": {
+                        path: {
+                            "status": "present",
+                            "value": 5.58,
+                            "unit": "percent",
+                        }
+                    }
+                },
+            },
+        },
+    )
+
+    assert "RAM **5.58%**" in output
+    assert "99%" not in output
+
+
 def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
     output = _render(
         "host_status_v1",
