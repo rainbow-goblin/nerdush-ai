@@ -112,6 +112,55 @@ def test_evidence_projection_rejects_unknown_paths_before_collection() -> None:
     topology.host_context.assert_not_awaited()
 
 
+def test_compare_routes_registered_checkmk_paths_through_symmetric_projection() -> None:
+    async def host_context(*, host: str) -> dict:
+        values = {"worker4-hpc": 5.58, "worker10-hpc": 6.215185}
+        return {
+            "found": True,
+            "host": {"name": host, "state_name": "UP"},
+            "services": [
+                {
+                    "host_name": host,
+                    "description": "Memory",
+                    "state_name": "OK",
+                    "plugin_output": "memory is healthy",
+                    "perf_data": f"mem_used_percent={values[host]};;;;",
+                }
+            ],
+            "children": [],
+        }
+
+    topology = SimpleNamespace(host_context=AsyncMock(side_effect=host_context))
+    tools = build_agent_tools(
+        topology=topology,
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+    )
+    broker = next(item for item in tools if item.name == "query_infrastructure")
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+
+    with tool_request_scope("evidence-compare"):
+        payload = asyncio.run(
+            broker.ainvoke(
+                {
+                    "operation": "compare",
+                    "targets": "worker4-hpc,worker10-hpc",
+                    "fields": path,
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    assert result["coverage"]["symmetric"] is True
+    assert result["records"]["worker4-hpc"][path]["value"] == 5.58
+    assert result["records"]["worker10-hpc"][path]["value"] == 6.215185
+    assert result["records"]["worker4-hpc"][path]["provenance"][0][
+        "evidence_id"
+    ] != result["records"]["worker10-hpc"][path]["provenance"][0]["evidence_id"]
+    assert topology.host_context.await_count == 2
+
+
 def test_agent_exposes_network_discovery_when_configured() -> None:
     tools = build_agent_tools(
         topology=object(),

@@ -2437,6 +2437,32 @@ def build_agent_tools(
         }
 
         async def operation_impl() -> object:
+            if operation in {"evidence", "compare"}:
+                requested_paths = [
+                    item.strip() for item in str(fields).split(",") if item.strip()
+                ]
+                use_projection = operation == "evidence" or any(
+                    path.startswith("checkmk.") for path in requested_paths
+                )
+                if use_projection:
+                    requested_targets = [
+                        item.strip()
+                        for item in str(targets).split(",")
+                        if item.strip()
+                    ]
+                    try:
+                        projection = await evidence_resolver.resolve(
+                            requested_paths,
+                            requested_targets,
+                        )
+                    except ValueError as exc:
+                        return {
+                            "error": "invalid_evidence_request",
+                            "detail": str(exc),
+                            "registry_version": registry.VERSION,
+                            "supported_paths": registry.describe(),
+                        }
+                    return projection.as_dict()
             if operation == "list":
                 return await _invoke_internal(
                     "get_network_inventory",
@@ -2473,26 +2499,6 @@ def build_agent_tools(
                         "offset": bounded_offset,
                     },
                 )
-            if operation == "evidence":
-                requested_paths = [
-                    item.strip() for item in str(fields).split(",") if item.strip()
-                ]
-                requested_targets = [
-                    item.strip() for item in str(targets).split(",") if item.strip()
-                ]
-                try:
-                    projection = await evidence_resolver.resolve(
-                        requested_paths,
-                        requested_targets,
-                    )
-                except ValueError as exc:
-                    return {
-                        "error": "invalid_evidence_request",
-                        "detail": str(exc),
-                        "registry_version": registry.VERSION,
-                        "supported_paths": registry.describe(),
-                    }
-                return projection.as_dict()
             if operation == "changes":
                 return await _invoke_internal("get_topology_changes", {})
             if operation == "monitoring_overview":
@@ -2757,4 +2763,3 @@ def _content_text(content: object) -> str:
                 chunks.append(str(block["text"]))
         return "\n".join(chunks)
     return str(content)
-
