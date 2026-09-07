@@ -616,6 +616,46 @@ def test_host_status_renderer_prefers_registered_memory_projection() -> None:
     assert "99%" not in output
 
 
+def test_compare_hosts_renderer_preserves_symmetric_projected_values() -> None:
+    used = "checkmk.services[Memory].metrics[mem_used_percent].value"
+    total = "checkmk.services[Memory].metrics[mem_total].value"
+    output = _render(
+        "compare_hosts_v1",
+        {
+            "language": "en",
+            "data": {
+                "schema": "nerdush-evidence-projection/v1",
+                "targets": ["worker4-hpc", "worker10-hpc"],
+                "records": {
+                    "worker4-hpc": {
+                        used: {"status": "present", "value": 5.58, "unit": "percent"},
+                        total: {
+                            "status": "present",
+                            "value": 405688565760,
+                            "unit": "bytes",
+                        },
+                    },
+                    "worker10-hpc": {
+                        used: {
+                            "status": "present",
+                            "value": 6.215185,
+                            "unit": "percent",
+                        },
+                        total: {"status": "source_failed", "reason": "checkmk_failed"},
+                    },
+                },
+            },
+        },
+    )
+
+    assert "worker4-hpc" in output
+    assert "worker10-hpc" in output
+    assert "5.58%" in output
+    assert "6.22%" in output
+    assert "377.83 GiB" in output
+    assert "source_failed (checkmk_failed)" in output
+
+
 def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
     output = _render(
         "host_status_v1",

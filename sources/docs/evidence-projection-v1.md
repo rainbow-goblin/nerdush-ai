@@ -47,6 +47,11 @@ Use `query_infrastructure(operation="evidence")` for registered live paths.
 requested path starts with `checkmk.`; retained hardware comparisons keep their
 existing behavior.
 
+The reviewed `compare_hosts` action maps memory-comparison phrases in English,
+Russian, Hebrew, Spanish, and Portuguese to four fixed registered metrics. It
+resolves both asset identities before collection and renders the projection
+without an LLM step.
+
 ## Required invariants
 
 CI fixtures must keep these properties:

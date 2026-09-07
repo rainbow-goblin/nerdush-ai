@@ -2409,7 +2409,7 @@ def build_agent_tools(
             "monitoring_overview",
             "group",
         ],
-        targets: str = "",
+        targets: str | list[str] = "",
         query: str = "",
         fields: str = "",
         view: Literal["summary", "details"] = "summary",
@@ -2427,11 +2427,16 @@ def build_agent_tools(
         allow-listed monitoring selector supplied in query.
         Results are bounded and always include coverage/truncation information.
         """
+        target_text = (
+            ",".join(str(item).strip() for item in targets if str(item).strip())
+            if isinstance(targets, list)
+            else str(targets)
+        )
         bounded_limit = max(1, min(int(limit), 500))
         bounded_offset = max(0, int(offset))
         arguments = {
             "operation": operation,
-            "targets": targets,
+            "targets": target_text,
             "query": query,
             "fields": fields,
             "view": view,
@@ -2451,7 +2456,7 @@ def build_agent_tools(
                 if use_projection:
                     requested_targets = [
                         item.strip()
-                        for item in str(targets).split(",")
+                        for item in target_text.split(",")
                         if item.strip()
                     ]
                     try:
@@ -2471,7 +2476,7 @@ def build_agent_tools(
                 return await _invoke_internal(
                     "get_network_inventory",
                     {
-                        "hosts": targets,
+                        "hosts": target_text,
                         "view": view,
                         "include_dependencies": include_dependencies,
                         "limit": bounded_limit,
@@ -2485,7 +2490,7 @@ def build_agent_tools(
                     "search_infrastructure_inventory",
                     {
                         "query": query,
-                        "host": targets,
+                        "host": target_text,
                         "include_hardware": True,
                         "include_topology": True,
                         "limit": bounded_limit,
@@ -2498,7 +2503,7 @@ def build_agent_tools(
                     "query_hardware_inventory",
                     {
                         "paths": fields,
-                        "hosts": targets,
+                        "hosts": target_text,
                         "limit": bounded_limit,
                         "offset": bounded_offset,
                     },
