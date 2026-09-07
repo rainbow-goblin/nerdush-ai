@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
+
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
     DelegationSettings,
@@ -115,7 +116,6 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
 
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
-
 
 def _origin_exposes_evidence(origin: str) -> bool:
     return origin in {"agent", "runtime-evidence"}
@@ -495,7 +495,9 @@ def _apply_selector_to_outcome(
         if isinstance(rows, list):
             columns = services.get("columns") or []
             description_index = (
-                columns.index("description") if "description" in columns else 1
+                columns.index("description")
+                if "description" in columns
+                else 1
             )
             matched = [
                 row
@@ -559,7 +561,8 @@ def _apply_selector_to_outcome(
                 "result": {
                     **result,
                     "message": (
-                        result["message"] + f" Within that evidence, check whether a "
+                        result["message"]
+                        + f" Within that evidence, check whether a "
                         f"service matching '{value}' is present; a "
                         f"service in OK state will not appear in the "
                         f"problems list at all, which does not mean "
@@ -602,27 +605,19 @@ def build_agent_tools(
             return requested, requested, None
         resolved = await topology_repository.resolve_host_identity(requested)
         if resolved.get("status") != "verified":
-            return (
-                "",
-                "",
-                {
-                    "error": str(resolved.get("error") or "host_identity_not_found"),
-                    "query": requested,
-                },
-            )
+            return "", "", {
+                "error": str(resolved.get("error") or "host_identity_not_found"),
+                "query": requested,
+            }
         canonical = str(resolved.get("canonical_name") or "").strip()
         locators = resolved.get("locators")
         locators = locators if isinstance(locators, dict) else {}
         locator = str(locators.get(f"{backend}_host") or "").strip()
         if not locator:
-            return (
-                "",
-                "",
-                {
-                    "error": f"{backend}_locator_unavailable",
-                    "canonical_host": canonical,
-                },
-            )
+            return "", "", {
+                "error": f"{backend}_locator_unavailable",
+                "canonical_host": canonical,
+            }
         return canonical, locator, None
 
     async def _linux_query(
@@ -1236,18 +1231,13 @@ def build_agent_tools(
         @tool
         async def get_junos_system(host: str, force_refresh: bool = False) -> str:
             """Get read-only live Junos system identity/version information for one exact generated-inventory host. Results are Redis-cached across requests. force_refresh bypasses data cache but never the per-device safety cooldown."""
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {"host": canonical or host, "operation": "system"}
             return await _execute_tool(
                 "get_junos_system",
                 arguments,
-                lambda: (
-                    identity_error
-                    or juniper_netconf.query(
-                        inventory_host, "system", force_refresh=force_refresh
-                    )
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host, "system", force_refresh=force_refresh
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1259,18 +1249,13 @@ def build_agent_tools(
         @tool
         async def get_junos_chassis(host: str, force_refresh: bool = False) -> str:
             """Get read-only Junos chassis hardware inventory, including installed components and serial numbers. Uses a long-lived Redis cache; force_refresh cannot bypass the device cooldown."""
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {"host": canonical or host, "operation": "chassis"}
             return await _execute_tool(
                 "get_junos_chassis",
                 arguments,
-                lambda: (
-                    identity_error
-                    or juniper_netconf.query(
-                        inventory_host, "chassis", force_refresh=force_refresh
-                    )
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host, "chassis", force_refresh=force_refresh
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1290,9 +1275,7 @@ def build_agent_tools(
             if detail and not interface.strip():
                 return _json({"error": "detail_requires_exact_interface", "host": host})
             operation = "interface_detail" if detail else "interfaces"
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
                 "host": canonical or host,
                 "operation": operation,
@@ -1301,14 +1284,11 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_junos_interfaces",
                 arguments,
-                lambda: (
-                    identity_error
-                    or juniper_netconf.query(
-                        inventory_host,
-                        operation,
-                        selector=interface,
-                        force_refresh=force_refresh,
-                    )
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
+                    operation,
+                    selector=interface,
+                    force_refresh=force_refresh,
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1343,9 +1323,7 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Run one allow-listed read-only Junos diagnostic. Health operations cover alarms, chassis environment, routing-engine load/memory and storage. Protocol operations cover LLDP, LACP, BGP, OSPF, IS-IS, route summary and VLANs. selector is an exact interface for optics/LACP/optional LLDP, neighbor IP for BGP, destination prefix for route, IP for ARP, or exact MAC for mac_table. Large unfiltered route, ARP and MAC tables are prohibited. Redis cache, single-flight and per-device cooldown always apply."""
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
                 "host": canonical or host,
                 "operation": diagnostic,
@@ -1355,15 +1333,12 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_junos_diagnostics",
                 arguments,
-                lambda: (
-                    identity_error
-                    or juniper_netconf.query(
-                        inventory_host,
-                        diagnostic,
-                        selector=selector,
-                        table=table,
-                        force_refresh=force_refresh,
-                    )
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
+                    diagnostic,
+                    selector=selector,
+                    table=table,
+                    force_refresh=force_refresh,
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1391,9 +1366,7 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Get one allow-listed hierarchy from the committed Junos configuration in display-set form. Candidate configuration and write operations are inaccessible. Credentials, communities and key material are redacted before caching or model exposure."""
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
             arguments = {
                 "host": canonical or host,
                 "operation": "config",
@@ -1402,14 +1375,11 @@ def build_agent_tools(
             return await _execute_tool(
                 "get_junos_committed_config",
                 arguments,
-                lambda: (
-                    identity_error
-                    or juniper_netconf.query(
-                        inventory_host,
-                        "config",
-                        selector=hierarchy,
-                        force_refresh=force_refresh,
-                    )
+                lambda: identity_error or juniper_netconf.query(
+                    inventory_host,
+                    "config",
+                    selector=hierarchy,
+                    force_refresh=force_refresh,
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1614,25 +1584,16 @@ def build_agent_tools(
             force_refresh: bool = False,
         ) -> str:
             """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
-            arguments = {
-                "host": canonical or host,
-                "section": section,
-                "selector": selector,
-            }
+            canonical, inventory_host, identity_error = await _host_locator(host, backend="inventory")
+            arguments = {"host": canonical or host, "section": section, "selector": selector}
             return await _execute_tool(
                 "get_pfsense_config",
                 arguments,
-                lambda: (
-                    identity_error
-                    or pfsense_config.query(
-                        inventory_host,
-                        section,
-                        selector=selector,
-                        force_refresh=force_refresh,
-                    )
+                lambda: identity_error or pfsense_config.query(
+                    inventory_host,
+                    section,
+                    selector=selector,
+                    force_refresh=force_refresh,
                 ),
                 tool_logging,
                 tool_result_encoding,
@@ -1772,9 +1733,7 @@ def build_agent_tools(
                         "error": "action_evidence_not_permitted",
                     }
                 )
-            if action_evidence is not None and not isinstance(
-                action_evidence, (dict, list)
-            ):
+            if action_evidence is not None and not isinstance(action_evidence, (dict, list)):
                 return _json(
                     {
                         "delegated_final": False,
@@ -2074,10 +2033,8 @@ def build_agent_tools(
             if (
                 entry is not None
                 and isinstance(payload, dict)
-                and (
-                    payload.get("cache_hit") is True
-                    and payload.get("evidence_id") == entry.evidence_id
-                )
+                and payload.get("cache_hit") is True
+                and payload.get("evidence_id") == entry.evidence_id
             ):
                 try:
                     payload = json.loads(entry.payload)
@@ -2091,9 +2048,7 @@ def build_agent_tools(
                     "observed_at": datetime.fromtimestamp(
                         entry.fetched_at,
                         tz=UTC,
-                    )
-                    .isoformat()
-                    .replace("+00:00", "Z"),
+                    ).isoformat().replace("+00:00", "Z"),
                     "payload_hash": entry.payload_hash,
                 }
             return outcome
@@ -2194,7 +2149,9 @@ def build_agent_tools(
             ]
             if not raw_targets:
                 overview = await _invoke_internal("get_monitoring_summary", {})
-                problems = await _invoke_internal("get_problem_hosts", {"limit": 100})
+                problems = await _invoke_internal(
+                    "get_problem_hosts", {"limit": 100}
+                )
                 return {
                     "scope": "infrastructure",
                     "sections": {
@@ -2203,6 +2160,7 @@ def build_agent_tools(
                     },
                     "coverage": {"complete": True},
                 }
+
 
             async def inspect_one(requested: str) -> dict[str, Any]:
                 topology = await _invoke_internal(
@@ -2261,11 +2219,7 @@ def build_agent_tools(
                     )
                 if "downtime" in requested_sections:
                     calls.append(
-                        (
-                            "downtime",
-                            "get_downtime_problems",
-                            {"host": canonical, "limit": 100},
-                        )
+                        ("downtime", "get_downtime_problems", {"host": canonical, "limit": 100})
                     )
                 if "topology" in requested_sections:
                     calls.append(
@@ -2378,9 +2332,7 @@ def build_agent_tools(
                     "topology_identity": topology,
                 }
 
-            inspected = await asyncio.gather(
-                *(inspect_one(item) for item in raw_targets)
-            )
+            inspected = await asyncio.gather(*(inspect_one(item) for item in raw_targets))
             return {
                 "scope": "targets",
                 "requested_sections": requested_sections,
@@ -2559,9 +2511,7 @@ def build_agent_tools(
 
     @tool
     async def explore_topology(
-        operation: Literal[
-            "resolve", "search", "neighborhood", "impact", "unaccounted"
-        ],
+        operation: Literal["resolve", "search", "neighborhood", "impact", "unaccounted"],
         target: str = "",
         query: str = "",
         relations: str = "",
@@ -2591,7 +2541,9 @@ def build_agent_tools(
                 value = target or query
                 if not value:
                     return {"error": "target_required"}
-                return await _invoke_internal("resolve_host_identity", {"query": value})
+                return await _invoke_internal(
+                    "resolve_host_identity", {"query": value}
+                )
             if operation == "search":
                 if not query:
                     return {"error": "search_query_required"}
@@ -2635,9 +2587,7 @@ def build_agent_tools(
     async def run_network_diagnostics(
         operation: Literal["probe", "discover"],
         target: str = "",
-        probe: Literal[
-            "ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"
-        ] = "ping",
+        probe: Literal["ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"] = "ping",
         source: str = "monitoring",
         network_id: str = "",
         port: int = 0,
@@ -2733,11 +2683,7 @@ def build_agent_tools(
 
         return await _execute_tool(
             "search_web",
-            {
-                "query": query,
-                "max_results": bounded_results,
-                "search_depth": search_depth,
-            },
+            {"query": query, "max_results": bounded_results, "search_depth": search_depth},
             operation_impl,
             tool_logging,
             tool_result_encoding,
@@ -2811,3 +2757,4 @@ def _content_text(content: object) -> str:
                 chunks.append(str(block["text"]))
         return "\n".join(chunks)
     return str(content)
+
