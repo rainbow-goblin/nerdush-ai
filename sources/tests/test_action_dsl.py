@@ -584,7 +584,7 @@ def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
     )
 
     assert (
-        "**Нагрузка:** CPU **2,21%** | RAM **43,81%** | ФС /mnt/vmstore/vm **62,09%**"
+        "**Нагрузка:** CPU **2,21%** | ОЗУ **43,81%** | ФС /mnt/vmstore/vm **62,09%**"
     ) in output
     assert "**Сервисы:** **OK 4** | WARN 0 | CRIT 0 | UNKNOWN 0" in output
     assert "Текущих проблем нет." in output
