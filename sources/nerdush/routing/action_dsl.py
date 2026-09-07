@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
 from nerdush.tool_runtime import deterministic_evidence_scope
 
 logger = logging.getLogger(__name__)
@@ -187,12 +186,16 @@ def _validate_steps(
         if step_type == "llm" and "evidence" in step:
             evidence = step["evidence"]
             if not isinstance(evidence, (dict, list)):
-                raise ActionDefinitionError("llm step evidence must be a mapping or list")
+                raise ActionDefinitionError(
+                    "llm step evidence must be a mapping or list"
+                )
         if step_type in {"tool", "llm"}:
             _validate_tool_arguments(step, tool_catalog=tool_catalog)
         elif step_type == "resolver":
             if str(step.get("resolver", "")) != "canonical_asset":
-                raise ActionDefinitionError("only canonical_asset resolver is supported")
+                raise ActionDefinitionError(
+                    "only canonical_asset resolver is supported"
+                )
         elif step_type == "transform":
             if str(step.get("operation", "")) not in SUPPORTED_TRANSFORMS:
                 raise ActionDefinitionError("unsupported transform operation")
@@ -219,7 +222,9 @@ def _validate_steps(
                 raise ActionDefinitionError("foreach variable cannot be empty")
             maximum = int(step.get("max_items", 0))
             if maximum < 1 or maximum > 500:
-                raise ActionDefinitionError("foreach max_items must be between 1 and 500")
+                raise ActionDefinitionError(
+                    "foreach max_items must be between 1 and 500"
+                )
             _validate_steps(
                 _sequence(step.get("steps", []), label=f"foreach steps for {step_id}"),
                 slots=slots,
@@ -252,7 +257,9 @@ def validate_action_definition(
 ) -> dict[str, Any]:
     action = _mapping(raw, label=f"action {expected_action_id}")
     if str(action.get("schema", "")) != ACTION_SCHEMA:
-        raise ActionDefinitionError(f"action {expected_action_id} uses an invalid schema")
+        raise ActionDefinitionError(
+            f"action {expected_action_id} uses an invalid schema"
+        )
     action_id = str(action.get("action_id", "")).strip()
     if action_id != expected_action_id:
         raise ActionDefinitionError(
@@ -430,7 +437,9 @@ def _transform(operation: str, value: object, arguments: dict[str, Any]) -> obje
         return [
             row
             for row in rows
-            if _condition(condition, {"slots": {}, "context": {}, "steps": {}, "vars": row})
+            if _condition(
+                condition, {"slots": {}, "context": {}, "steps": {}, "vars": row}
+            )
         ]
     if operation == "project":
         fields = [str(item) for item in arguments.get("fields", [])]
@@ -438,7 +447,11 @@ def _transform(operation: str, value: object, arguments: dict[str, Any]) -> obje
     if operation == "sort":
         field = str(arguments.get("field", ""))
         reverse = str(arguments.get("direction", "ascending")) == "descending"
-        return sorted(rows, key=lambda row: (row.get(field) is None, row.get(field)), reverse=reverse)
+        return sorted(
+            rows,
+            key=lambda row: (row.get(field) is None, row.get(field)),
+            reverse=reverse,
+        )
     if operation == "aggregate":
         group_by = str(arguments.get("group_by", ""))
         counts: dict[str, int] = {}
@@ -485,7 +498,10 @@ def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
     def cell(value: object) -> str:
         return str(value if value is not None else "").replace("\n", " ")
 
-    matrix = [[cell(item) for item in headers], *[[cell(item) for item in row] for row in rows]]
+    matrix = [
+        [cell(item) for item in headers],
+        *[[cell(item) for item in row] for row in rows],
+    ]
     widths = [max(len(row[index]) for row in matrix) for index in range(len(headers))]
 
     def line(row: list[str]) -> str:
@@ -521,7 +537,11 @@ def _state_age_label(value: object) -> str:
 def _critical_alerts(value: object) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         value = value.get("result", value.get("services", value.get("items", [])))
-    return [dict(item) for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+    return (
+        [dict(item) for item in value if isinstance(item, dict)]
+        if isinstance(value, list)
+        else []
+    )
 
 
 def _analysis_text(value: object) -> str:
@@ -533,9 +553,11 @@ def _analysis_text(value: object) -> str:
 
 
 def _render_json_pretty(arguments: dict[str, Any]) -> str:
-    return "```json\n" + json.dumps(
-        arguments.get("data"), ensure_ascii=False, indent=2, default=str
-    ) + "\n```"
+    return (
+        "```json\n"
+        + json.dumps(arguments.get("data"), ensure_ascii=False, indent=2, default=str)
+        + "\n```"
+    )
 
 
 def _monitoring_summary_fields(arguments: dict[str, Any]) -> tuple[dict, dict, str]:
@@ -544,7 +566,9 @@ def _monitoring_summary_fields(arguments: dict[str, Any]) -> tuple[dict, dict, s
     summary = arguments.get("summary")
     summary = summary if isinstance(summary, dict) else {}
     hosts = summary.get("hosts") if isinstance(summary.get("hosts"), dict) else {}
-    services = summary.get("services") if isinstance(summary.get("services"), dict) else {}
+    services = (
+        summary.get("services") if isinstance(summary.get("services"), dict) else {}
+    )
     language = str(arguments.get("language", "en"))
     return hosts, services, language
 
@@ -572,7 +596,9 @@ _HOST_STATE_LABELS: dict[int, tuple[str, str]] = {
 }
 
 
-def _alert_line(host: str, description: str, output: str, label: str, emoji: str, age: str) -> str:
+def _alert_line(
+    host: str, description: str, output: str, label: str, emoji: str, age: str
+) -> str:
     """One Telegram blockquote line: emoji + bold host + bold state/age.
 
     Shared by every renderer that lists Check_MK problems, so a host or
@@ -584,7 +610,9 @@ def _alert_line(host: str, description: str, output: str, label: str, emoji: str
     return f"> {emoji} **{host}** — {description}: {output}; **{label} {age}**."
 
 
-def _service_alert_lines(rows: list[dict[str, Any]], language: str, now: float | None = None) -> list[str]:
+def _service_alert_lines(
+    rows: list[dict[str, Any]], language: str, now: float | None = None
+) -> list[str]:
     now = time.time() if now is None else now
     lines = []
     for row in rows:
@@ -604,7 +632,9 @@ def _service_alert_lines(rows: list[dict[str, Any]], language: str, now: float |
     return lines
 
 
-def _host_alert_lines(rows: list[dict[str, Any]], language: str, now: float | None = None) -> list[str]:
+def _host_alert_lines(
+    rows: list[dict[str, Any]], language: str, now: float | None = None
+) -> list[str]:
     now = time.time() if now is None else now
     lines = []
     for row in rows:
@@ -619,7 +649,11 @@ def _host_alert_lines(rows: list[dict[str, Any]], language: str, now: float | No
         except (TypeError, ValueError):
             state_code = -1
         label, emoji = _HOST_STATE_LABELS.get(state_code, ("DOWN", "🔴"))
-        lines.append(_alert_line(host, "host", output or "no additional output", label, emoji, age))
+        lines.append(
+            _alert_line(
+                host, "host", output or "no additional output", label, emoji, age
+            )
+        )
     return lines
 
 
@@ -629,8 +663,14 @@ def _render_monitoring_status_report_v1(arguments: dict[str, Any]) -> str:
         "en": ("Critical services", "No current CRIT service details were returned."),
         "ru": ("Критические сервисы", "Нет текущих подробностей по CRIT-сервисам."),
         "he": ("שירותים קריטיים", "לא הוחזרו פרטים עדכניים על שירותי CRIT."),
-        "pt": ("Serviços críticos", "Não foram retornados detalhes atuais de serviços CRIT."),
-        "es": ("Servicios críticos", "No se devolvieron detalles actuales de servicios CRIT."),
+        "pt": (
+            "Serviços críticos",
+            "Não foram retornados detalhes atuais de serviços CRIT.",
+        ),
+        "es": (
+            "Servicios críticos",
+            "No se devolvieron detalles actuales de servicios CRIT.",
+        ),
     }
     title, empty_text = labels.get(language, labels["en"])
     summary_text = _monitoring_summary_line(hosts, services)
@@ -677,12 +717,34 @@ def _render_monitoring_summary_table_v1(arguments: dict[str, Any]) -> str:
         "ru": ("Сводка мониторинга", "Область", "Хосты", "Сервисы", "Проблемы"),
         "he": ("סיכום ניטור", "תחום", "מארחים", "שירותים", "תקלות"),
         "pt": ("Resumo do monitoramento", "Escopo", "Hosts", "Serviços", "Problemas"),
-        "es": ("Resumen de monitorización", "Ámbito", "Hosts", "Servicios", "Problemas"),
+        "es": (
+            "Resumen de monitorización",
+            "Ámbito",
+            "Hosts",
+            "Servicios",
+            "Problemas",
+        ),
     }
-    title, scope, host_label, service_label, problems = labels.get(language, labels["en"])
+    title, scope, host_label, service_label, problems = labels.get(
+        language, labels["en"]
+    )
     rows = [
-        [host_label, hosts.get("up", 0), "—", hosts.get("down", 0), hosts.get("unreachable", 0), hosts.get("problem", 0)],
-        [service_label, services.get("ok", 0), services.get("warn", 0), services.get("crit", 0), services.get("unknown", 0), services.get("problem", 0)],
+        [
+            host_label,
+            hosts.get("up", 0),
+            "—",
+            hosts.get("down", 0),
+            hosts.get("unreachable", 0),
+            hosts.get("problem", 0),
+        ],
+        [
+            service_label,
+            services.get("ok", 0),
+            services.get("warn", 0),
+            services.get("crit", 0),
+            services.get("unknown", 0),
+            services.get("problem", 0),
+        ],
     ]
     return f"### {title}\n\n" + _markdown_table(
         [scope, "OK/UP", "WARN", "CRIT/DOWN", "UNKNOWN", problems], rows
@@ -692,32 +754,108 @@ def _render_monitoring_summary_table_v1(arguments: dict[str, Any]) -> str:
 def _render_markdown_table_v1(arguments: dict[str, Any]) -> str:
     rows = _rows(arguments.get("rows"))
     columns = _sequence(arguments.get("columns", []), label="renderer columns")
-    headers = [str(_mapping(column, label="column").get("header", "")) for column in columns]
-    fields = [str(_mapping(column, label="column").get("field", "")) for column in columns]
-    return _markdown_table(headers, [[row.get(field) for field in fields] for row in rows])
+    headers = [
+        str(_mapping(column, label="column").get("header", "")) for column in columns
+    ]
+    fields = [
+        str(_mapping(column, label="column").get("field", "")) for column in columns
+    ]
+    return _markdown_table(
+        headers, [[row.get(field) for field in fields] for row in rows]
+    )
 
 
 _HOST_STATUS_LABELS: dict[str, dict[str, str]] = {
-    "en": {"problems": "Problems", "changes": "Recent changes", "downtime": "In downtime",
-           "topology": "Related assets", "no_problems": "No current problems.",
-           "unavailable": "unavailable", "vm_on": "VM on", "physical": "physical",
-           "addresses": "Addresses", "more": "more", "load": "Load", "filesystem": "FS"},
-    "ru": {"problems": "Проблемы", "changes": "Недавние изменения", "downtime": "В простое",
-           "topology": "Связанные объекты", "no_problems": "Текущих проблем нет.",
-           "unavailable": "недоступно", "vm_on": "ВМ на", "physical": "физический",
-           "addresses": "Адреса", "more": "ещё", "load": "Нагрузка", "filesystem": "ФС"},
-    "he": {"problems": "בעיות", "changes": "שינויים אחרונים", "downtime": "בהשבתה",
-           "topology": "נכסים קשורים", "no_problems": "אין בעיות כרגע.",
-           "unavailable": "לא זמין", "vm_on": "מכונה וירטואלית על", "physical": "פיזי",
-           "addresses": "כתובות", "more": "עוד", "load": "עומס", "filesystem": "מערכת קבצים"},
-    "pt": {"problems": "Problemas", "changes": "Mudanças recentes", "downtime": "Em downtime",
-           "topology": "Ativos relacionados", "no_problems": "Sem problemas no momento.",
-           "unavailable": "indisponível", "vm_on": "VM em", "physical": "físico",
-           "addresses": "Endereços", "more": "mais", "load": "Carga", "filesystem": "FS"},
-    "es": {"problems": "Problemas", "changes": "Cambios recientes", "downtime": "En downtime",
-           "topology": "Activos relacionados", "no_problems": "Sin problemas actuales.",
-           "unavailable": "no disponible", "vm_on": "VM en", "physical": "físico",
-           "addresses": "Direcciones", "more": "más", "load": "Carga", "filesystem": "FS"},
+    "en": {
+        "problems": "Problems",
+        "changes": "Recent changes",
+        "downtime": "In downtime",
+        "topology": "Related assets",
+        "no_problems": "No current problems.",
+        "unavailable": "unavailable",
+        "vm_on": "VM on",
+        "physical": "physical",
+        "addresses": "Addresses",
+        "more": "more",
+        "load": "Load",
+        "filesystem": "FS",
+        "services": "Services",
+        "since": "for",
+        "ram": "RAM",
+        "gpu": "GPU",
+    },
+    "ru": {
+        "problems": "Проблемы",
+        "changes": "Недавние изменения",
+        "downtime": "В простое",
+        "topology": "Связанные объекты",
+        "no_problems": "Текущих проблем нет.",
+        "unavailable": "недоступно",
+        "vm_on": "ВМ на",
+        "physical": "физический",
+        "addresses": "Адреса",
+        "more": "ещё",
+        "load": "Нагрузка",
+        "filesystem": "ФС",
+        "services": "Сервисы",
+        "since": "в течение",
+        "ram": "ОЗУ",
+        "gpu": "GPU",
+    },
+    "he": {
+        "problems": "בעיות",
+        "changes": "שינויים אחרונים",
+        "downtime": "בהשבתה",
+        "topology": "נכסים קשורים",
+        "no_problems": "אין בעיות כרגע.",
+        "unavailable": "לא זמין",
+        "vm_on": "מכונה וירטואלית על",
+        "physical": "פיזי",
+        "addresses": "כתובות",
+        "more": "עוד",
+        "load": "עומס",
+        "filesystem": "מערכת קבצים",
+        "services": "שירותים",
+        "since": "במשך",
+        "ram": "זיכרון",
+        "gpu": "GPU",
+    },
+    "pt": {
+        "problems": "Problemas",
+        "changes": "Mudanças recentes",
+        "downtime": "Em downtime",
+        "topology": "Ativos relacionados",
+        "no_problems": "Sem problemas no momento.",
+        "unavailable": "indisponível",
+        "vm_on": "VM em",
+        "physical": "físico",
+        "addresses": "Endereços",
+        "more": "mais",
+        "load": "Carga",
+        "filesystem": "FS",
+        "services": "Serviços",
+        "since": "por",
+        "ram": "RAM",
+        "gpu": "GPU",
+    },
+    "es": {
+        "problems": "Problemas",
+        "changes": "Cambios recientes",
+        "downtime": "En downtime",
+        "topology": "Activos relacionados",
+        "no_problems": "Sin problemas actuales.",
+        "unavailable": "no disponible",
+        "vm_on": "VM en",
+        "physical": "físico",
+        "addresses": "Direcciones",
+        "more": "más",
+        "load": "Carga",
+        "filesystem": "FS",
+        "services": "Servicios",
+        "since": "durante",
+        "ram": "RAM",
+        "gpu": "GPU",
+    },
 }
 
 # Kept deliberately small: this is the quick status card, not a full
@@ -725,13 +863,9 @@ _HOST_STATUS_LABELS: dict[str, dict[str, str]] = {
 # topology/resolver steps -- no extra tool call is made for any of it.
 _MAX_LISTED_ADDRESSES = 6
 _MAX_LISTED_MACS = 4
-_PERF_PERCENT = re.compile(
-    r"(?:^|\s)(?P<metric>[^\s=]+)=(?P<value>-?\d+(?:[.,]\d+)?)%"
-)
+_PERF_PERCENT = re.compile(r"(?:^|\s)(?P<metric>[^\s=]+)=(?P<value>-?\d+(?:[.,]\d+)?)%")
 _OUTPUT_PERCENT = re.compile(r"(?<![\d.,])(?P<value>\d+(?:[.,]\d+)?)\s*%")
-_MEMORY_USED_PATH = (
-    "checkmk.services[Memory].metrics[mem_used_percent].value"
-)
+_MEMORY_USED_PATH = "checkmk.services[Memory].metrics[mem_used_percent].value"
 
 
 def _service_percent(row: dict[str, Any]) -> float | None:
@@ -769,50 +903,85 @@ def _resource_load_line(
     labels: dict[str, str],
     *,
     projected_memory: tuple[bool, float | None] = (False, None),
+    projected_resources: tuple[bool, dict[str, Any]] | None = None,
 ) -> str:
     """Compact current CPU, RAM and most-filled filesystem summary."""
 
+    resources_are_projected, resource_values = projected_resources or (False, {})
     cpu: float | None = None
     memory_is_projected, memory = projected_memory
     filesystems: list[tuple[float, str]] = []
-    for service in services:
+    for service in [] if resources_are_projected else services:
         description = str(service.get("description") or "").strip()
         lowered = description.casefold()
         value = _service_percent(service)
         if value is None:
             continue
-        if cpu is None and "cpu" in lowered and any(
-            marker in lowered for marker in ("util", "usage", "load")
+        if (
+            cpu is None
+            and "cpu" in lowered
+            and any(marker in lowered for marker in ("util", "usage", "load"))
         ):
             cpu = value
-        elif not memory_is_projected and memory is None and (
-            lowered == "memory"
-            or "memory usage" in lowered
-            or "memory used" in lowered
-            or lowered.startswith("ram")
-        ) and "swap" not in lowered:
+        elif (
+            not memory_is_projected
+            and memory is None
+            and (
+                lowered == "memory"
+                or "memory usage" in lowered
+                or "memory used" in lowered
+                or lowered.startswith("ram")
+            )
+            and "swap" not in lowered
+        ):
             memory = value
         elif lowered.startswith(("filesystem ", "nfs ")):
             mount = description.split(" ", 1)[1].strip()
             filesystems.append((value, mount))
 
+    gpu_text = ""
+    if resources_are_projected:
+        cpu_value = resource_values.get("cpu", {})
+        memory_value = resource_values.get("memory", {})
+        storage_value = resource_values.get("storage", {})
+        gpu_value = resource_values.get("gpu", {})
+        if isinstance(cpu_value, dict) and cpu_value.get("status") == "present":
+            cpu = float(cpu_value["used_percent"])
+        if isinstance(memory_value, dict) and memory_value.get("status") == "present":
+            memory = float(memory_value["used_percent"])
+        if isinstance(storage_value, dict):
+            filesystems = [
+                (float(item["used_percent"]), str(item["mount"]))
+                for item in storage_value.get("filesystems", [])
+                if isinstance(item, dict)
+                and item.get("used_percent") is not None
+                and item.get("mount") is not None
+            ]
+        if isinstance(gpu_value, dict) and gpu_value.get("status") == "present":
+            gpu_text = str(len(gpu_value.get("devices", [])))
+
     parts: list[str] = []
     if cpu is not None:
         parts.append(f"CPU **{_format_percent(cpu, language)}**")
     if memory is not None:
-        parts.append(f"RAM **{_format_percent(memory, language)}**")
+        parts.append(f"{labels['ram']} **{_format_percent(memory, language)}**")
     if filesystems:
         fill, mount = max(filesystems, key=lambda item: item[0])
         parts.append(
             f"{labels['filesystem']} {mount} **{_format_percent(fill, language)}**"
         )
+    if gpu_text:
+        parts.append(f"{labels['gpu']} **{gpu_text}**")
     return f"**{labels['load']}:** " + " | ".join(parts) if parts else ""
 
 
 def _projected_memory(value: object, host: str) -> tuple[bool, float | None]:
     """Return (projection supplied, fresh value) for the canonical memory path."""
 
-    if not isinstance(value, dict) or value.get("schema") != "nerdush-evidence-projection/v1":
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != "nerdush-evidence-projection/v1"
+    ):
         return False, None
     records = value.get("records")
     if not isinstance(records, dict):
@@ -830,6 +999,27 @@ def _projected_memory(value: object, host: str) -> tuple[bool, float | None]:
     except (TypeError, ValueError):
         return True, None
     return True, result if 0 <= result <= 100 else None
+
+
+def _projected_resources(value: object, host: str) -> tuple[bool, dict[str, Any]]:
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != "nerdush-evidence-projection/v1"
+    ):
+        return False, {}
+    records = value.get("records")
+    if not isinstance(records, dict):
+        return True, {}
+    target = records.get(host)
+    if not isinstance(target, dict) and len(records) == 1:
+        target = next(iter(records.values()))
+    if not isinstance(target, dict):
+        return True, {}
+    leaf = target.get("checkmk.resources.summary")
+    if not isinstance(leaf, dict) or leaf.get("status") != "present":
+        return True, {}
+    projected = leaf.get("value")
+    return True, dict(projected) if isinstance(projected, dict) else {}
 
 
 _COMPARE_MEMORY_PATHS: tuple[tuple[str, str], ...] = (
@@ -896,7 +1086,7 @@ def _render_compare_hosts_v1(arguments: dict[str, Any]) -> str:
     )
 
 
-def _service_tally_line(tally: dict[int, int]) -> str:
+def _service_tally_line(tally: dict[int, int], labels: dict[str, str]) -> str:
     """Emphasize the healthy total and any non-zero problem totals."""
 
     rendered = []
@@ -904,7 +1094,7 @@ def _service_tally_line(tally: dict[int, int]) -> str:
         count = tally.get(code, 0)
         value = f"{state} {count}"
         rendered.append(f"**{value}**" if state == "OK" or count else value)
-    return "**Services:** " + " | ".join(rendered)
+    return f"**{labels['services']}:** " + " | ".join(rendered)
 
 
 def _host_summary_node(topology_result: object, host: str) -> dict[str, Any]:
@@ -949,7 +1139,7 @@ def _hardware_line(node: dict[str, Any], labels: dict[str, str]) -> str:
         resources.append(f"{vcpus} vCPU")
     if memory_mb:
         try:
-            resources.append(f"{int(memory_mb) / 1024:.0f} GiB RAM")
+            resources.append(f"{int(memory_mb) / 1024:.0f} GiB {labels['ram']}")
         except (TypeError, ValueError):
             pass
     if resources:
@@ -972,9 +1162,15 @@ def _addresses_line(resolved: object, address: str, labels: dict[str, str]) -> s
 
     if not isinstance(resolved, dict):
         return ""
-    identity = resolved.get("identity") if isinstance(resolved.get("identity"), dict) else {}
-    ips = [str(item) for item in _sequence(identity.get("ipv4", []), label="ipv4") if item]
-    macs = [str(item) for item in _sequence(identity.get("macs", []), label="macs") if item]
+    identity = (
+        resolved.get("identity") if isinstance(resolved.get("identity"), dict) else {}
+    )
+    ips = [
+        str(item) for item in _sequence(identity.get("ipv4", []), label="ipv4") if item
+    ]
+    macs = [
+        str(item) for item in _sequence(identity.get("macs", []), label="macs") if item
+    ]
     # The primary address is already shown on the status line above.
     ips = [item for item in ips if item != address]
     if not ips and not macs:
@@ -984,12 +1180,17 @@ def _addresses_line(resolved: object, address: str, labels: dict[str, str]) -> s
     if ips:
         shown = ips[:_MAX_LISTED_ADDRESSES]
         extra = len(ips) - len(shown)
-        segments.append(", ".join(shown) + (f" (+{extra} {labels['more']})" if extra else ""))
+        segments.append(
+            ", ".join(shown) + (f" (+{extra} {labels['more']})" if extra else "")
+        )
     if macs:
         shown = macs[:_MAX_LISTED_MACS]
         extra = len(macs) - len(shown)
         segments.append(
-            "`" + "`, `".join(shown) + "`" + (f" (+{extra} {labels['more']})" if extra else "")
+            "`"
+            + "`, `".join(shown)
+            + "`"
+            + (f" (+{extra} {labels['more']})" if extra else "")
         )
     return f"**{labels['addresses']}:** " + " · ".join(segments)
 
@@ -1010,20 +1211,36 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
     labels = _HOST_STATUS_LABELS.get(language, _HOST_STATUS_LABELS["en"])
     records = data.get("records") if isinstance(data.get("records"), list) else []
     if not records or not isinstance(records[0], dict):
-        return "```json\n" + json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n```"
+        return (
+            "```json\n"
+            + json.dumps(data, ensure_ascii=False, indent=2, default=str)
+            + "\n```"
+        )
     record = records[0]
     host = record.get("canonical_host") or record.get("requested_target") or "host"
     platform = str(record.get("platform") or "").strip()
-    sections = record.get("sections") if isinstance(record.get("sections"), dict) else {}
+    sections = (
+        record.get("sections") if isinstance(record.get("sections"), dict) else {}
+    )
     now = time.time()
 
-    header = f"**{host}**" + (f" ({platform})" if platform and platform != "unknown" else "")
+    header = f"**{host}**" + (
+        f" ({platform})" if platform and platform != "unknown" else ""
+    )
 
     status_result, status_available = _section_result(sections, "status")
     status_lines = [header]
     address = ""
-    if status_available and isinstance(status_result, dict) and status_result.get("found"):
-        host_row = status_result.get("host") if isinstance(status_result.get("host"), dict) else {}
+    if (
+        status_available
+        and isinstance(status_result, dict)
+        and status_result.get("found")
+    ):
+        host_row = (
+            status_result.get("host")
+            if isinstance(status_result.get("host"), dict)
+            else {}
+        )
         try:
             state_code = int(host_row.get("state"))
         except (TypeError, ValueError):
@@ -1033,9 +1250,14 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
         age = _format_duration(now - float(changed), language) if changed else "?"
         address = str(host_row.get("address") or "").strip()
         status_lines.append(
-            f"{emoji} **{label}** since {age}" + (f" — {address}" if address else "")
+            f"{emoji} **{label}** {labels['since']} {age}"
+            + (f" — {address}" if address else "")
         )
-        services = status_result.get("services") if isinstance(status_result.get("services"), list) else []
+        services = (
+            status_result.get("services")
+            if isinstance(status_result.get("services"), list)
+            else []
+        )
         tally: dict[int, int] = {}
         for svc in services:
             try:
@@ -1043,12 +1265,16 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
             except (TypeError, ValueError):
                 continue
         if services:
-            status_lines.append(_service_tally_line(tally))
+            status_lines.append(_service_tally_line(tally, labels))
             resource_line = _resource_load_line(
                 services,
                 language,
                 labels,
                 projected_memory=_projected_memory(
+                    arguments.get("evidence"),
+                    str(host),
+                ),
+                projected_resources=_projected_resources(
                     arguments.get("evidence"),
                     str(host),
                 ),
@@ -1063,7 +1289,9 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
     # cpu/memory, os), and the canonical_asset resolver step carries every
     # known IP and MAC. Neither requires an additional tool call.
     topology_result, topology_available = _section_result(sections, "topology")
-    summary_node = _host_summary_node(topology_result, str(host)) if topology_available else {}
+    summary_node = (
+        _host_summary_node(topology_result, str(host)) if topology_available else {}
+    )
     if summary_node:
         for line in (_hardware_line(summary_node, labels), _os_line(summary_node)):
             if line:
@@ -1078,29 +1306,266 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
     if problems_available:
         problem_lines = _service_alert_lines(_rows(problems_result), language, now)
         blocks.append(
-            f"**{labels['problems']}:**\n" + ("\n".join(problem_lines) if problem_lines else labels["no_problems"])
+            f"**{labels['problems']}:**\n"
+            + ("\n".join(problem_lines) if problem_lines else labels["no_problems"])
         )
 
     changes_result, changes_available = _section_result(sections, "changes")
     if changes_available and isinstance(changes_result, dict):
-        change_lines = _host_alert_lines(_rows(changes_result.get("hosts")), language, now)
-        change_lines += _service_alert_lines(_rows(changes_result.get("services")), language, now)
+        change_lines = _host_alert_lines(
+            _rows(changes_result.get("hosts")), language, now
+        )
+        change_lines += _service_alert_lines(
+            _rows(changes_result.get("services")), language, now
+        )
         if change_lines:
             blocks.append(f"**{labels['changes']}:**\n" + "\n".join(change_lines))
 
     downtime_result, downtime_available = _section_result(sections, "downtime")
     if downtime_available and isinstance(downtime_result, dict):
-        downtime_lines = _host_alert_lines(_rows(downtime_result.get("hosts")), language, now)
-        downtime_lines += _service_alert_lines(_rows(downtime_result.get("services")), language, now)
+        downtime_lines = _host_alert_lines(
+            _rows(downtime_result.get("hosts")), language, now
+        )
+        downtime_lines += _service_alert_lines(
+            _rows(downtime_result.get("services")), language, now
+        )
         if downtime_lines:
             blocks.append(f"**{labels['downtime']}:**\n" + "\n".join(downtime_lines))
 
     if topology_available and isinstance(topology_result, dict):
-        node_count = len(topology_result.get("nodes", [])) if isinstance(topology_result.get("nodes"), list) else 0
+        node_count = (
+            len(topology_result.get("nodes", []))
+            if isinstance(topology_result.get("nodes"), list)
+            else 0
+        )
         if node_count:
             blocks.append(f"**{labels['topology']}:** {node_count}")
 
     return "\n\n".join(blocks)
+
+
+_FLEET_LABELS = {
+    "en": (
+        "Fleet resources",
+        "Host",
+        "State",
+        "CPU",
+        "RAM",
+        "Storage",
+        "GPU",
+        "unavailable",
+        "Coverage",
+    ),
+    "ru": (
+        "Ресурсы инфраструктуры",
+        "Хост",
+        "Состояние",
+        "CPU",
+        "ОЗУ",
+        "Хранилище",
+        "GPU",
+        "недоступно",
+        "Покрытие",
+    ),
+    "he": (
+        "משאבי התשתית",
+        "מארח",
+        "מצב",
+        "CPU",
+        "זיכרון",
+        "אחסון",
+        "GPU",
+        "לא זמין",
+        "כיסוי",
+    ),
+    "pt": (
+        "Recursos da infraestrutura",
+        "Host",
+        "Estado",
+        "CPU",
+        "RAM",
+        "Armazenamento",
+        "GPU",
+        "indisponível",
+        "Cobertura",
+    ),
+    "es": (
+        "Recursos de infraestructura",
+        "Host",
+        "Estado",
+        "CPU",
+        "RAM",
+        "Almacenamiento",
+        "GPU",
+        "no disponible",
+        "Cobertura",
+    ),
+}
+
+
+def _resource_cell(value: object, key: str, language: str, unavailable: str) -> str:
+    if not isinstance(value, dict):
+        return unavailable
+    item = value.get(key)
+    if not isinstance(item, dict) or item.get("status") != "present":
+        return "—"
+    if key in {"cpu", "memory"}:
+        try:
+            return _format_percent(float(item["used_percent"]), language)
+        except (KeyError, TypeError, ValueError):
+            return unavailable
+    if key == "storage":
+        filesystems = item.get("filesystems")
+        if not isinstance(filesystems, list) or not filesystems:
+            return "—"
+        fullest = filesystems[0]
+        try:
+            return f"{fullest['mount']} {_format_percent(float(fullest['used_percent']), language)}"
+        except (KeyError, TypeError, ValueError):
+            return unavailable
+    devices = item.get("devices")
+    return str(len(devices)) if isinstance(devices, list) else unavailable
+
+
+def _render_fleet_resources_v1(arguments: dict[str, Any]) -> str:
+    data = arguments.get("data")
+    data = data if isinstance(data, dict) else {}
+    language = str(arguments.get("language", "en"))
+    (
+        title,
+        host_label,
+        state_label,
+        cpu_label,
+        ram_label,
+        storage_label,
+        gpu_label,
+        unavailable,
+        coverage_label,
+    ) = _FLEET_LABELS.get(language, _FLEET_LABELS["en"])
+    records = data.get("records") if isinstance(data.get("records"), dict) else {}
+    rows: list[list[object]] = []
+    for host in sorted(records):
+        values = records[host] if isinstance(records[host], dict) else {}
+        state = values.get("checkmk.host.state")
+        state_text = (
+            str(state.get("value"))
+            if isinstance(state, dict) and state.get("status") == "present"
+            else unavailable
+        )
+        resources = values.get("checkmk.resources.summary")
+        resource_value = (
+            resources.get("value")
+            if isinstance(resources, dict) and resources.get("status") == "present"
+            else {}
+        )
+        rows.append(
+            [
+                host,
+                state_text,
+                _resource_cell(resource_value, "cpu", language, unavailable),
+                _resource_cell(resource_value, "memory", language, unavailable),
+                _resource_cell(resource_value, "storage", language, unavailable),
+                _resource_cell(resource_value, "gpu", language, unavailable),
+            ]
+        )
+    fleet = (
+        data.get("fleet_coverage")
+        if isinstance(data.get("fleet_coverage"), dict)
+        else {}
+    )
+    coverage = (
+        f"**{coverage_label}:** {int(fleet.get('returned_hosts', len(rows)))}/"
+        f"{int(fleet.get('monitored_hosts', len(rows)))}"
+        + (" ✓" if fleet.get("inventory_complete") else " ⚠")
+    )
+    body = (
+        _markdown_table(
+            [host_label, state_label, cpu_label, ram_label, storage_label, gpu_label],
+            rows,
+        )
+        if rows
+        else unavailable
+    )
+    return f"### {title}\n\n{coverage}\n\n{body}"
+
+
+_LOG_LABELS = {
+    "en": (
+        "System log",
+        "No log events in the requested window.",
+        "Log source unavailable",
+        "Window",
+    ),
+    "ru": (
+        "Системный журнал",
+        "За запрошенный период записей нет.",
+        "Источник системного журнала недоступен",
+        "Период",
+    ),
+    "he": (
+        "יומן מערכת",
+        "אין אירועי יומן בטווח המבוקש.",
+        "מקור יומן המערכת אינו זמין",
+        "טווח",
+    ),
+    "pt": (
+        "Log do sistema",
+        "Não há eventos no período solicitado.",
+        "Fonte de log indisponível",
+        "Período",
+    ),
+    "es": (
+        "Registro del sistema",
+        "No hay eventos en el período solicitado.",
+        "Fuente de registro no disponible",
+        "Período",
+    ),
+}
+
+
+def _render_host_logs_v1(arguments: dict[str, Any]) -> str:
+    data = arguments.get("data")
+    data = data if isinstance(data, dict) else {}
+    language = str(arguments.get("language", "en"))
+    title, empty_text, unavailable, window_label = _LOG_LABELS.get(
+        language, _LOG_LABELS["en"]
+    )
+    records = data.get("records") if isinstance(data.get("records"), list) else []
+    record = records[0] if records and isinstance(records[0], dict) else {}
+    host = str(record.get("canonical_host") or record.get("requested_target") or "host")
+    section = (
+        record.get("sections", {}).get("logs")
+        if isinstance(record.get("sections"), dict)
+        else None
+    )
+    outcome = section if isinstance(section, dict) else {}
+    result = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+    if record.get("error") or outcome.get("error") or result.get("error"):
+        error = record.get("error") or outcome.get("error") or result.get("error")
+        return f"**{title}: {host}**\n\n{unavailable}: `{error}`."
+    log_data = result.get("data") if isinstance(result.get("data"), dict) else result
+    events = log_data.get("events") if isinstance(log_data.get("events"), list) else []
+    window = (
+        data.get("time_window") if isinstance(data.get("time_window"), dict) else {}
+    )
+    header = (
+        f"**{title}: {host}**\n"
+        f"**{window_label}:** {window.get('kind', 'rolling')} · "
+        f"{window.get('minutes', log_data.get('requested_window_minutes', '?'))} min"
+        + (f" · {window['timezone']}" if window.get("timezone") else "")
+    )
+    if not events:
+        return f"{header}\n\n{empty_text}"
+    lines = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        timestamp = str(event.get("timestamp") or "?")
+        severity = str(event.get("severity") or "info").upper()
+        message = " ".join(str(event.get("message") or "").split())[:1000]
+        lines.append(f"- `{timestamp}` **{severity}** — {message}")
+    suffix = "\n\n⚠ truncated" if log_data.get("truncated") else ""
+    return header + "\n\n" + ("\n".join(lines) if lines else empty_text) + suffix
 
 
 _SEARCH_LABELS: dict[str, tuple[str, str]] = {
@@ -1132,7 +1597,9 @@ def _render_infrastructure_search_v1(arguments: dict[str, Any]) -> str:
     count = result.get("count", len(matches))
     truncated = bool(result.get("truncated"))
 
-    header = f"**{title}: \u00ab{query}\u00bb** — {count}" + (" (+)" if truncated else "")
+    header = f"**{title}: \u00ab{query}\u00bb** — {count}" + (
+        " (+)" if truncated else ""
+    )
     if not matches:
         return f"{header}\n\n{empty_text}"
 
@@ -1210,6 +1677,8 @@ _RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "compare_hosts_v1": _render_compare_hosts_v1,
     "infrastructure_search_v1": _render_infrastructure_search_v1,
     "host_group_report_v1": _render_host_group_report_v1,
+    "fleet_resources_v1": _render_fleet_resources_v1,
+    "host_logs_v1": _render_host_logs_v1,
 }
 
 SUPPORTED_RENDERERS = frozenset(_RENDERERS)
@@ -1225,7 +1694,9 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
 class ActionExecutor:
     """Execute reviewed Action DSL without arbitrary code evaluation."""
 
-    def __init__(self, actions: Mapping[str, dict[str, Any]], tools: Mapping[str, object]):
+    def __init__(
+        self, actions: Mapping[str, dict[str, Any]], tools: Mapping[str, object]
+    ):
         self.actions = {str(name): dict(action) for name, action in actions.items()}
         self.tools = dict(tools)
 
@@ -1241,10 +1712,18 @@ class ActionExecutor:
                 name = str(step.get("tool", ""))
                 tool = self.tools.get(name)
                 if tool is None:
-                    raise ActionDefinitionError(f"runtime action tool is unavailable: {name}")
+                    raise ActionDefinitionError(
+                        f"runtime action tool is unavailable: {name}"
+                    )
                 schema = getattr(tool, "args_schema", None)
-                fields = getattr(schema, "model_fields", {}) if schema is not None else {}
-                unexpected = sorted(set(step.get("arguments", {})) - set(fields)) if fields else []
+                fields = (
+                    getattr(schema, "model_fields", {}) if schema is not None else {}
+                )
+                unexpected = (
+                    sorted(set(step.get("arguments", {})) - set(fields))
+                    if fields
+                    else []
+                )
                 if unexpected:
                     raise ActionDefinitionError(
                         f"runtime tool arguments do not match {name}: {', '.join(unexpected)}"
@@ -1252,7 +1731,8 @@ class ActionExecutor:
                 missing = sorted(
                     field_name
                     for field_name, field in fields.items()
-                    if field.is_required() and field_name not in step.get("arguments", {})
+                    if field.is_required()
+                    and field_name not in step.get("arguments", {})
                 )
                 if missing:
                     raise ActionDefinitionError(
@@ -1273,11 +1753,18 @@ class ActionExecutor:
         language: str,
         context: Mapping[str, object] | None = None,
     ) -> ActionExecutionResult:
-        action_ids = tuple(str(item.get("action_id") or item.get("path_id") or "") for item in route_plan)
+        action_ids = tuple(
+            str(item.get("action_id") or item.get("path_id") or "")
+            for item in route_plan
+        )
         actions = [self.actions.get(action_id) for action_id in action_ids]
         if not action_ids or any(action is None for action in actions):
-            return ActionExecutionResult("failed", "", action_ids, (), "action_not_found")
-        if len(actions) > 1 and any(not bool(action.get("composable", False)) for action in actions if action):
+            return ActionExecutionResult(
+                "failed", "", action_ids, (), "action_not_found"
+            )
+        if len(actions) > 1 and any(
+            not bool(action.get("composable", False)) for action in actions if action
+        ):
             return ActionExecutionResult(
                 "clarification",
                 "The matched actions cannot be executed together. Please split the request.",
@@ -1302,7 +1789,11 @@ class ActionExecutor:
                 if missing:
                     raise ActionClarification("missing slots: " + ", ".join(missing))
                 for name, spec in action.get("slots", {}).items():
-                    if name not in slots and isinstance(spec, dict) and "default" in spec:
+                    if (
+                        name not in slots
+                        and isinstance(spec, dict)
+                        and "default" in spec
+                    ):
                         slots[name] = spec["default"]
                 answer, action_trace = await self._execute_action(
                     action,
@@ -1326,7 +1817,10 @@ class ActionExecutor:
                 "failed", "", action_ids, tuple(trace), type(exc).__name__
             )
         return ActionExecutionResult(
-            "completed", "\n\n".join(answer for answer in answers if answer), action_ids, tuple(trace)
+            "completed",
+            "\n\n".join(answer for answer in answers if answer),
+            action_ids,
+            tuple(trace),
         )
 
     async def _execute_action(
@@ -1344,7 +1838,10 @@ class ActionExecutor:
             "steps": {},
             "vars": {},
         }
-        budget = {"tool_calls": 0, "max_tool_calls": int(limits.get("max_tool_calls", 16))}
+        budget = {
+            "tool_calls": 0,
+            "max_tool_calls": int(limits.get("max_tool_calls", 16)),
+        }
         timeout = float(limits.get("timeout_seconds", 60.0))
         trace: list[dict[str, Any]] = []
         # allow_llm is validated at load time: it is True only when the action
@@ -1355,7 +1852,9 @@ class ActionExecutor:
         # deterministic renderer cannot use (see _render_host_status_v1's
         # raw-JSON fallback path for what that looks like when it happens).
         allows_llm_evidence = bool(action.get("result", {}).get("allow_llm"))
-        evidence_scope = nullcontext() if allows_llm_evidence else deterministic_evidence_scope()
+        evidence_scope = (
+            nullcontext() if allows_llm_evidence else deterministic_evidence_scope()
+        )
         with evidence_scope:
             await asyncio.wait_for(
                 self._execute_steps(
@@ -1429,7 +1928,9 @@ class ActionExecutor:
         if step_type == "llm":
             evidence = resolve_value(step.get("evidence", {}), environment)
             if not isinstance(evidence, (dict, list)):
-                raise ActionExecutionError("llm step evidence must resolve to a mapping or list")
+                raise ActionExecutionError(
+                    "llm step evidence must resolve to a mapping or list"
+                )
             return await self._invoke_tool(
                 step,
                 environment=environment,
@@ -1437,21 +1938,29 @@ class ActionExecutor:
                 injected_arguments={"action_evidence": evidence},
             )
         if step_type == "resolver":
-            candidate = resolve_value(step.get("arguments", {}).get("candidate"), environment)
+            candidate = resolve_value(
+                step.get("arguments", {}).get("candidate"), environment
+            )
             resolver_step = {
                 "tool": "resolve_host_identity",
                 "arguments": {"query": candidate, "from_text": False},
             }
-            result = await self._invoke_tool(resolver_step, environment=environment, budget=budget)
+            result = await self._invoke_tool(
+                resolver_step, environment=environment, budget=budget
+            )
             if not isinstance(result, dict) or result.get("status") != "verified":
-                status = str(result.get("status", "")) if isinstance(result, dict) else ""
+                status = (
+                    str(result.get("status", "")) if isinstance(result, dict) else ""
+                )
                 behavior = str(
                     step.get("on_not_found", "fail")
                     if status in {"not_found", "absent"}
                     else step.get("on_ambiguous", "clarify")
                 )
                 if behavior == "clarify":
-                    raise ActionClarification("Target identity is missing or ambiguous.")
+                    raise ActionClarification(
+                        "Target identity is missing or ambiguous."
+                    )
                 raise ActionExecutionError("canonical_asset_resolution_failed")
             return result
         if step_type == "transform":
@@ -1462,21 +1971,38 @@ class ActionExecutor:
             arguments = resolve_value(step.get("arguments", {}), environment)
             return {"output": _render(str(step.get("renderer")), dict(arguments))}
         if step_type == "branch":
-            branch = step.get("then", []) if _condition(step.get("when"), environment) else step.get("else", [])
+            branch = (
+                step.get("then", [])
+                if _condition(step.get("when"), environment)
+                else step.get("else", [])
+            )
             nested = {**environment, "steps": dict(environment["steps"])}
             await self._execute_steps(
-                branch, environment=nested, budget=budget, trace=trace, action_id=action_id
+                branch,
+                environment=nested,
+                budget=budget,
+                trace=trace,
+                action_id=action_id,
             )
             return {"steps": nested["steps"]}
         if step_type == "parallel":
+
             async def run(raw: object) -> dict[str, object]:
                 nested = {**environment, "steps": dict(environment["steps"])}
                 await self._execute_steps(
-                    [raw], environment=nested, budget=budget, trace=trace, action_id=action_id
+                    [raw],
+                    environment=nested,
+                    budget=budget,
+                    trace=trace,
+                    action_id=action_id,
                 )
                 return dict(nested["steps"])
 
-            return {"steps": await asyncio.gather(*(run(item) for item in step.get("steps", [])))}
+            return {
+                "steps": await asyncio.gather(
+                    *(run(item) for item in step.get("steps", []))
+                )
+            }
         if step_type == "foreach":
             items = resolve_value(step.get("input"), environment)
             if not isinstance(items, list):
@@ -1502,7 +2028,9 @@ class ActionExecutor:
                 outputs.append(nested["steps"])
             return {"items": outputs}
         if step_type == "clarify":
-            raise ActionClarification(str(step.get("message", "Additional input is required.")))
+            raise ActionClarification(
+                str(step.get("message", "Additional input is required."))
+            )
         if step_type == "fail":
             raise ActionExecutionError(str(step.get("error", "action_failed")))
         raise ActionExecutionError(f"unsupported action step: {step_type}")
@@ -1524,7 +2052,9 @@ class ActionExecutor:
             raise ActionExecutionError(f"action tool is unavailable: {name}")
         arguments = resolve_value(step.get("arguments", {}), environment)
         if not isinstance(arguments, dict):
-            raise ActionExecutionError("action tool arguments must resolve to a mapping")
+            raise ActionExecutionError(
+                "action tool arguments must resolve to a mapping"
+            )
         if injected_arguments:
             arguments = {**arguments, **dict(injected_arguments)}
         return _decoded(await tool.ainvoke(arguments))

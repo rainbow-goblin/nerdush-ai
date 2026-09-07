@@ -4,7 +4,7 @@ tools:
     arguments:
       operation:
         required: true
-        enum: [list, search, fields, compare, evidence, changes, monitoring_overview, group]
+        enum: [list, search, fields, compare, evidence, fleet_evidence, changes, monitoring_overview, group]
       targets: {required: false}
       query: {required: false}
       fields: {required: false}
@@ -24,6 +24,12 @@ tools:
       detail:
         required: false
         enum: [summary, details]
+      time_window:
+        required: false
+        enum: [rolling, today]
+      log_mode:
+        required: false
+        enum: [anomalies, all]
       force_refresh: {required: false}
   search_operational_knowledge:
     arguments:

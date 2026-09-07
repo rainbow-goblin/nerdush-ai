@@ -82,16 +82,15 @@ def normalize_checkmk_perf_data(
     if not isinstance(payload, Mapping):
         return payload, ()
     requested_services = {
-        item.instances[0].casefold()
-        for item in paths
-        if item.instances
+        item.instances[0].casefold() for item in paths if item.instances
     }
+    parse_every_service = not requested_services
     services: list[dict[str, Any]] = []
     unmapped: list[dict[str, Any]] = []
     for row in _rows(payload.get("services")):
         item = dict(row)
         service = str(item.get("description") or "")
-        if service.casefold() in requested_services:
+        if parse_every_service or service.casefold() in requested_services:
             perf_data = item.get("perf_data")
             if isinstance(perf_data, str) and perf_data.strip():
                 try:
@@ -119,7 +118,9 @@ def _service(payload: Any, name: str) -> dict[str, Any] | None:
     )
 
 
-def extract_host_state(payload: Any, instances: tuple[str, ...], field: str) -> Extraction:
+def extract_host_state(
+    payload: Any, instances: tuple[str, ...], field: str
+) -> Extraction:
     if not isinstance(payload, Mapping) or not payload.get("found"):
         return Extraction(Status.SOURCE_FAILED, reason="host_not_found")
     host = payload.get("host")
@@ -131,7 +132,9 @@ def extract_host_state(payload: Any, instances: tuple[str, ...], field: str) -> 
     return Extraction(Status.PRESENT, value=value, source_value=value)
 
 
-def extract_service_field(payload: Any, instances: tuple[str, ...], field: str) -> Extraction:
+def extract_service_field(
+    payload: Any, instances: tuple[str, ...], field: str
+) -> Extraction:
     row = _service(payload, instances[0])
     if row is None:
         return Extraction(Status.NOT_APPLICABLE, reason="service_not_monitored")
@@ -175,7 +178,9 @@ def _canonical_metric(metric: PerfMetric) -> tuple[float | None, str | None]:
     return metric.value, metric.unit or _IMPLIED_UNITS.get(metric.name)
 
 
-def extract_service_metric(payload: Any, instances: tuple[str, ...], field: str) -> Extraction:
+def extract_service_metric(
+    payload: Any, instances: tuple[str, ...], field: str
+) -> Extraction:
     service_name, metric_name = instances
     row = _service(payload, service_name)
     if row is None:
@@ -225,10 +230,118 @@ def extract_service_metric(payload: Any, instances: tuple[str, ...], field: str)
     )
 
 
+def _percent_metric(row: Mapping[str, Any], preferred: tuple[str, ...]) -> float | None:
+    metrics = row.get("_parsed_perf_data")
+    if not isinstance(metrics, Mapping):
+        return None
+    ordered = [metrics.get(name) for name in preferred]
+    ordered.extend(metric for name, metric in metrics.items() if name not in preferred)
+    for metric in ordered:
+        if not isinstance(metric, PerfMetric):
+            continue
+        value, unit = _canonical_metric(metric)
+        if value is not None and unit == "percent" and 0 <= value <= 100:
+            return float(value)
+    return None
+
+
+def extract_resource_summary(
+    payload: Any, instances: tuple[str, ...], field: str
+) -> Extraction:
+    """Project comparable CPU, RAM, storage and GPU facts from all services."""
+
+    if not isinstance(payload, Mapping):
+        return Extraction(Status.SOURCE_FAILED, reason="host_context_unavailable")
+    rows = _rows(payload.get("services"))
+    cpu: dict[str, Any] = {"status": "not_applicable"}
+    memory: dict[str, Any] = {"status": "not_applicable"}
+    filesystems: list[dict[str, Any]] = []
+    gpus: list[dict[str, Any]] = []
+    for row in rows:
+        description = str(row.get("description") or "").strip()
+        lowered = description.casefold()
+        if "cpu" in lowered and any(
+            marker in lowered for marker in ("util", "usage", "load")
+        ):
+            value = _percent_metric(row, ("util", "cpu_utilization", "used"))
+            if value is not None:
+                cpu = {
+                    "status": "present",
+                    "used_percent": value,
+                    "service": description,
+                }
+        if lowered == "memory" or (
+            any(marker in lowered for marker in ("memory usage", "memory used", "ram"))
+            and "swap" not in lowered
+        ):
+            value = _percent_metric(row, ("mem_used_percent", "used", "util"))
+            if value is not None:
+                memory = {
+                    "status": "present",
+                    "used_percent": value,
+                    "service": description,
+                }
+        if lowered.startswith(("filesystem ", "nfs ")):
+            value = _percent_metric(row, ("fs_used", "used", "util"))
+            if value is not None:
+                filesystems.append(
+                    {
+                        "mount": description.split(" ", 1)[1].strip(),
+                        "used_percent": value,
+                        "service": description,
+                    }
+                )
+        if any(marker in lowered for marker in ("gpu", "nvidia", "accelerator")):
+            metrics = row.get("_parsed_perf_data")
+            projected = {}
+            if isinstance(metrics, Mapping):
+                for name, metric in metrics.items():
+                    if isinstance(metric, PerfMetric):
+                        value, unit = _canonical_metric(metric)
+                        if value is not None:
+                            projected[str(name)] = {"value": value, "unit": unit}
+            gpus.append(
+                {
+                    "service": description,
+                    "state": row.get("state_name") or row.get("state"),
+                    "metrics": projected,
+                }
+            )
+    value = {
+        "cpu": cpu,
+        "memory": memory,
+        "storage": (
+            {
+                "status": "present",
+                "filesystems": sorted(
+                    filesystems,
+                    key=lambda item: (-item["used_percent"], item["mount"]),
+                ),
+            }
+            if filesystems
+            else {"status": "not_applicable", "filesystems": []}
+        ),
+        "gpu": (
+            {
+                "status": "present",
+                "devices": sorted(gpus, key=lambda item: item["service"]),
+            }
+            if gpus
+            else {"status": "not_applicable", "devices": []}
+        ),
+    }
+    if all(value[name]["status"] == "not_applicable" for name in value):
+        return Extraction(
+            Status.NOT_APPLICABLE, value=value, reason="resource_services_not_monitored"
+        )
+    return Extraction(Status.PRESENT, value=value, source_value="checkmk_host_context")
+
+
 HANDLERS: dict[str, Extractor] = {
     "extract_host_state": extract_host_state,
     "extract_service_field": extract_service_field,
     "extract_service_metric": extract_service_metric,
+    "extract_resource_summary": extract_resource_summary,
 }
 
 NORMALIZERS: dict[str, Normalizer] = {
@@ -248,6 +361,19 @@ PATHS: tuple[PathSpec, ...] = (
         section="host_services",
         normalizer="identity",
         extractor="extract_host_state",
+        priority=("checkmk_livestatus",),
+        remedy_tool="get_host_context",
+    ),
+    PathSpec(
+        pattern="checkmk.resources.summary",
+        value_type="object",
+        unit=None,
+        applicability="resource_services_monitored",
+        freshness_seconds=300,
+        source="checkmk_livestatus",
+        section="host_services",
+        normalizer="parse_perf_data",
+        extractor="extract_resource_summary",
         priority=("checkmk_livestatus",),
         remedy_tool="get_host_context",
     ),
@@ -320,8 +446,7 @@ class PathRegistry:
         )
         if unknown_normalizers:
             raise ValueError(
-                "unknown evidence normalizers: "
-                + ", ".join(unknown_normalizers)
+                "unknown evidence normalizers: " + ", ".join(unknown_normalizers)
             )
 
     def bind(self, path: str) -> BoundPath:

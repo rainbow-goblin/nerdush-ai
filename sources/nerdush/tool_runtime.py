@@ -64,6 +64,10 @@ class ToolRequestState:
     next_evidence_number: int = 1
     progress_active_tools: int = 0
     progress_completed_tools: int = 0
+    model_tool_calls: int = 0
+    model_tool_keys: dict[str, int] = field(default_factory=dict)
+    max_model_tool_calls: int = 6
+    max_identical_model_tool_calls: int = 1
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -124,11 +128,15 @@ def tool_request_scope(
     *,
     user_text: str = "",
     evidence_ttl_seconds: float = 120.0,
+    max_model_tool_calls: int = 6,
+    max_identical_model_tool_calls: int = 1,
 ) -> Iterator[ToolRequestState]:
     state = ToolRequestState(
         request_id=request_id,
         user_text=str(user_text),
         evidence_ttl_seconds=max(0.0, float(evidence_ttl_seconds)),
+        max_model_tool_calls=max(1, int(max_model_tool_calls)),
+        max_identical_model_tool_calls=max(1, int(max_identical_model_tool_calls)),
     )
     token = _current_state.set(state)
     try:
@@ -214,6 +222,40 @@ def current_origin() -> str:
 
 def current_tool_state() -> ToolRequestState | None:
     return _current_state.get()
+
+
+def reserve_model_tool_call(
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    max_calls: int | None = None,
+    max_identical_calls: int | None = None,
+) -> tuple[bool, str]:
+    """Reserve one model-visible tool call within the current request.
+
+    Deterministic actions and collector fan-out are deliberately outside this
+    budget. The budget stops an agent from repeatedly invoking broad brokers
+    after sufficient evidence has already been collected.
+    """
+
+    state = current_tool_state()
+    if state is None or current_origin() != "agent" or is_internal_tool_call():
+        return True, ""
+    key = tool_cache_key(name, arguments)
+    identical = state.model_tool_keys.get(key, 0)
+    call_limit = state.max_model_tool_calls if max_calls is None else max_calls
+    identical_limit = (
+        state.max_identical_model_tool_calls
+        if max_identical_calls is None
+        else max_identical_calls
+    )
+    if identical >= max(1, int(identical_limit)):
+        return False, "identical_model_tool_call_limit"
+    if state.model_tool_calls >= max(1, int(call_limit)):
+        return False, "model_tool_call_limit"
+    state.model_tool_calls += 1
+    state.model_tool_keys[key] = identical + 1
+    return True, ""
 
 
 def lookup_entry(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:

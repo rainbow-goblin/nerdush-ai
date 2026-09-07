@@ -359,7 +359,7 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
         "ru": "universal-dependencies-v2",
     }
     assert compiled["compiler"]["schema_version"] == 9
-    assert len(compiled["rules"]) == 1915
+    assert len(compiled["rules"]) == 1945
     malformed_russian_lemmas = {
         "вытать", "опредеть", "подтянить", "прогонить", "разать",
         "сузать", "укажать", "инвентар", "инвентарема", "доступить",

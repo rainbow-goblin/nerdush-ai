@@ -100,9 +100,7 @@ def test_linux_probes_are_fixed_read_only_and_validate_selectors():
 
 
 def test_log_anomalies_are_deduplicated_classified_and_locally_filtered():
-    selector = json.dumps(
-        {"since_minutes": 60, "query": "storage", "max_events": 10}
-    )
+    selector = json.dumps({"since_minutes": 60, "query": "storage", "max_events": 10})
     data = normalise_probe_data(
         "log_anomalies",
         {
@@ -237,6 +235,20 @@ boot-id
     assert result["load_average"] == {"1m": 0.1, "5m": 0.2, "15m": 0.3}
 
 
+def test_hardware_probe_collects_and_normalises_gpu_inventory() -> None:
+    probe = build_linux_probe("hardware")
+    assert "nvidia-smi" in probe.command
+    assert "lspci" in probe.command
+    data = normalise_probe_data(
+        "hardware",
+        {"command:nvidia_gpus": ("0, NVIDIA A100, GPU-123, 40960, 1024, 61, 54")},
+    )
+
+    assert data["gpu_count"] == 1
+    assert data["gpus"][0]["name"] == "NVIDIA A100"
+    assert data["gpus"][0]["utilization_percent"] == 61
+
+
 def test_transport_uses_direct_openssh_with_fixed_probe():
     with patch(
         "nerdush.discovery.linux_proc_tools.execute_ssh_command",
@@ -323,4 +335,3 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
-

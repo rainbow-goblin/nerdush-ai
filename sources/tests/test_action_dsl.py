@@ -33,7 +33,13 @@ class _QueryTool:
                 "source_tool": "get_monitoring_summary",
                 "result": {
                     "hosts": {"up": 9, "down": 1, "unreachable": 0, "problem": 1},
-                    "services": {"ok": 90, "warn": 2, "crit": 1, "unknown": 0, "problem": 3},
+                    "services": {
+                        "ok": 90,
+                        "warn": 2,
+                        "crit": 1,
+                        "unknown": 0,
+                        "problem": 3,
+                    },
                 },
             }
         )
@@ -57,7 +63,10 @@ def _monitoring_action() -> dict:
                 "id": "render",
                 "type": "renderer",
                 "renderer": "monitoring_summary_table_v1",
-                "arguments": {"data": "$steps.collect.result", "language": "$context.language"},
+                "arguments": {
+                    "data": "$steps.collect.result",
+                    "language": "$context.language",
+                },
             },
         ],
         "result": {"source": "$steps.render.output", "allow_llm": False},
@@ -109,7 +118,9 @@ def _fake_analysis(text: str) -> AnalysisDocument:
     )
 
 
-def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Path, Path]:
+def _write_catalog_fixture(
+    root: Path, *, languages: set[str]
+) -> tuple[Path, Path, Path]:
     actions = root / "actions"
     datasets = root / "datasets"
     actions.mkdir()
@@ -121,7 +132,7 @@ def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Pa
                     "query_infrastructure": {
                         "arguments": {"operation": {"required": True}, "query": {}}
                     }
-                }
+                },
             }
         ),
         encoding="utf-8",
@@ -133,7 +144,9 @@ def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Pa
                 "action_id": "host_status",
                 "priority": 90,
                 "composable": True,
-                "slots": {"host": {"type": "asset_ref", "required": True, "max_tokens": 2}},
+                "slots": {
+                    "host": {"type": "asset_ref", "required": True, "max_tokens": 2}
+                },
                 "steps": [
                     {
                         "id": "query",
@@ -173,7 +186,9 @@ def _write_catalog_fixture(root: Path, *, languages: set[str]) -> tuple[Path, Pa
     return actions, datasets, root / "tool-catalog.yml"
 
 
-def test_action_compiler_preserves_typed_slot_alignment(tmp_path: Path, monkeypatch) -> None:
+def test_action_compiler_preserves_typed_slot_alignment(
+    tmp_path: Path, monkeypatch
+) -> None:
     actions, datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
 
     def fake_doc(_language, _backends, text: str, **_kwargs):
@@ -252,9 +267,7 @@ def test_action_definition_rejects_unknown_constant_tool_enum(tmp_path: Path) ->
         )
 
 
-def test_router_extracts_slot_from_stanza_ud_frame(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_router_extracts_slot_from_stanza_ud_frame(tmp_path: Path, monkeypatch) -> None:
     compiled = tmp_path / "actions.yml"
     compiled.write_text(
         yaml.safe_dump(
@@ -365,21 +378,30 @@ def test_langgraph_routes_deterministic_action_to_executor_and_validation() -> N
     service = AgentService.__new__(AgentService)
     service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=True))
 
-    assert service._route_after_decision(
-        {
-            "route_decision": {
-                "decision_status": "selected",
-                "path_id": "host_status",
-                "destination": "deterministic_action",
+    assert (
+        service._route_after_decision(
+            {
+                "route_decision": {
+                    "decision_status": "selected",
+                    "path_id": "host_status",
+                    "destination": "deterministic_action",
+                }
             }
-        }
-    ) == "action"
-    assert service._route_after_action_execution(
-        {"action_execution": {"status": "completed"}}
-    ) == "validate"
-    assert service._route_after_action_execution(
-        {"action_execution": {"status": "failed"}}
-    ) == "failure"
+        )
+        == "action"
+    )
+    assert (
+        service._route_after_action_execution(
+            {"action_execution": {"status": "completed"}}
+        )
+        == "validate"
+    )
+    assert (
+        service._route_after_action_execution(
+            {"action_execution": {"status": "failed"}}
+        )
+        == "failure"
+    )
 
 
 def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> None:
@@ -409,12 +431,13 @@ def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> 
     assert "Hosts: UP 93 | DOWN 0 | UNREACHABLE 0 | PENDING 0" in output
     assert "Services: OK 3872 | WARN 18 | CRIT 7 | UNKNOWN 0" in output
     assert "Critical services:" in output
-    assert "- worker6-hpc — Check_MK Agent; connection failure has lasted 1h 5m." in output
+    assert (
+        "- worker6-hpc — Check_MK Agent; connection failure has lasted 1h 5m." in output
+    )
     assert "worker6-hpc" in output
     assert "```" not in output
     assert "Risk outlook" not in output
     assert "Agent connection failed" not in output
-    
 
 
 class _LlmArguments(BaseModel):
@@ -561,10 +584,9 @@ def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
     )
 
     assert (
-        "**Нагрузка:** CPU **2,21%** | RAM **43,81%** | "
-        "ФС /mnt/vmstore/vm **62,09%**"
+        "**Нагрузка:** CPU **2,21%** | RAM **43,81%** | ФС /mnt/vmstore/vm **62,09%**"
     ) in output
-    assert "**Services:** **OK 4** | WARN 0 | CRIT 0 | UNKNOWN 0" in output
+    assert "**Сервисы:** **OK 4** | WARN 0 | CRIT 0 | UNKNOWN 0" in output
     assert "Текущих проблем нет." in output
 
 
@@ -656,6 +678,112 @@ def test_compare_hosts_renderer_preserves_symmetric_projected_values() -> None:
     assert "source_failed (checkmk_failed)" in output
 
 
+def test_fleet_renderer_is_symmetric_and_preserves_zero_gpu_count() -> None:
+    output = _render(
+        "fleet_resources_v1",
+        {
+            "language": "ru",
+            "data": {
+                "records": {
+                    "worker4-hpc": {
+                        "checkmk.host.state": {"status": "present", "value": "UP"},
+                        "checkmk.resources.summary": {
+                            "status": "present",
+                            "value": {
+                                "cpu": {"status": "present", "used_percent": 12.5},
+                                "memory": {"status": "present", "used_percent": 5.58},
+                                "storage": {
+                                    "status": "present",
+                                    "filesystems": [
+                                        {"mount": "/", "used_percent": 31.4}
+                                    ],
+                                },
+                                "gpu": {"status": "present", "devices": []},
+                            },
+                        },
+                    },
+                    "worker10-hpc": {
+                        "checkmk.host.state": {"status": "source_failed"},
+                        "checkmk.resources.summary": {"status": "source_failed"},
+                    },
+                },
+                "fleet_coverage": {
+                    "inventory_complete": True,
+                    "monitored_hosts": 2,
+                    "returned_hosts": 2,
+                },
+            },
+        },
+    )
+
+    assert "2/2 ✓" in output
+    assert "worker4-hpc" in output and "worker10-hpc" in output
+    assert "12,5%" in output and "5,58%" in output
+    assert "GPU" in output and " 0" in output
+
+
+def test_host_logs_renderer_reports_source_error_truthfully() -> None:
+    output = _render(
+        "host_logs_v1",
+        {
+            "language": "ru",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "worker4-hpc",
+                        "sections": {
+                            "logs": {"result": {"error": "linux_inventory_unavailable"}}
+                        },
+                    }
+                ]
+            },
+        },
+    )
+
+    assert "worker4-hpc" in output
+    assert "linux_inventory_unavailable" in output
+    assert "не смог однозначно найти" not in output
+
+
+def test_host_logs_renderer_lists_today_events_without_llm() -> None:
+    output = _render(
+        "host_logs_v1",
+        {
+            "language": "ru",
+            "data": {
+                "time_window": {
+                    "kind": "today",
+                    "minutes": 321,
+                    "timezone": "Asia/Jerusalem",
+                },
+                "records": [
+                    {
+                        "canonical_host": "worker4-hpc",
+                        "sections": {
+                            "logs": {
+                                "result": {
+                                    "data": {
+                                        "events": [
+                                            {
+                                                "timestamp": "2026-09-07T10:00:00+0300",
+                                                "severity": "info",
+                                                "message": "systemd: Started worker",
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    assert "today · 321 min · Asia/Jerusalem" in output
+    assert "systemd: Started worker" in output
+
+
 def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
     output = _render(
         "host_status_v1",
@@ -694,10 +822,7 @@ def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
         },
     )
 
-    assert (
-        "**Services:** **OK 1** | **WARN 1** | **CRIT 1** | **UNKNOWN 1**"
-        in output
-    )
+    assert "**Services:** **OK 1** | **WARN 1** | **CRIT 1** | **UNKNOWN 1**" in output
     assert "**Related assets:** 2" in output
 
 

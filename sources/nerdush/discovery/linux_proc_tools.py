@@ -9,13 +9,13 @@ import shlex
 import time
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import regex as timeout_regex
-
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import (
     LinuxTarget,
@@ -57,9 +57,7 @@ _LOG_SELECTOR_MAX_QUERY = 160
 _LOG_SELECTOR_MAX_REGEX = 2048
 _LOG_REGEX_LINE_TIMEOUT_SECONDS = 0.01
 _LOG_REGEX_TOTAL_TIMEOUT_SECONDS = 0.25
-_LOG_TIMESTAMP_RE = re.compile(
-    r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+)\s+"
-)
+_LOG_TIMESTAMP_RE = re.compile(r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+)\s+")
 _LOG_PATTERNS = (
     (
         "kernel_crash",
@@ -310,6 +308,7 @@ class LinuxProcService:
         *,
         selector: str = "",
         force_refresh: bool = False,
+        aliases: Iterable[str] = (),
     ) -> dict[str, Any]:
         selected_operation = str(operation).strip().lower()
         probe = build_linux_probe(
@@ -323,6 +322,7 @@ class LinuxProcService:
                 self.settings.runtime_inventory_path,
                 host,
                 settings=self.settings,
+                aliases=tuple(aliases),
             )
         except OSError as exc:
             return {
@@ -590,9 +590,18 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
         ),
     }
     if operation in constants:
-        return prefix + " ".join(
+        script = prefix + " ".join(
             f"emit {shlex.quote(path)};" for path in constants[operation]
         )
+        if operation == "hardware":
+            script += (
+                " if command -v lspci >/dev/null 2>&1; then "
+                "run pci_devices lspci -D -nn; fi; "
+                "if command -v nvidia-smi >/dev/null 2>&1; then "
+                "run nvidia_gpus nvidia-smi --query-gpu=index,name,uuid,memory.total,"
+                "memory.used,utilization.gpu,temperature.gpu --format=csv,noheader,nounits; fi;"
+            )
+        return script
     if operation == "network":
         root = (
             shlex.quote(f"/sys/class/net/{selector}")
@@ -636,8 +645,8 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
             "printf '@@NERDUSH_COMMAND:fallback_logfiles@@\\n'; "
             "for p in /var/log/syslog /var/log/messages /var/adm/messages "
             "/var/log/kern.log /var/log/auth.log /var/log/daemon.log; do "
-            "[ -r \"$p\" ] || continue; printf '==> %s <==\\n' \"$p\"; "
-            "tail -n 1000 \"$p\"; done 2>&1 | tail -n 4000 "
+            '[ -r "$p" ] || continue; printf \'==> %s <==\\n\' "$p"; '
+            'tail -n 1000 "$p"; done 2>&1 | tail -n 4000 '
             f"| head -c {limit}; printf '\\n'; "
             "printf '@@NERDUSH_COMMAND:fallback_dmesg@@\\n'; "
             f"dmesg 2>&1 | tail -n 2000 | head -c {limit}; printf '\\n'; fi;"
@@ -796,6 +805,29 @@ def normalise_probe_data(
         }
     elif operation == "hardware":
         cpuinfo = available.get("/proc/cpuinfo", "") or ""
+        gpus: list[dict[str, Any]] = []
+        for line in str(available.get("command:nvidia_gpus") or "").splitlines()[:64]:
+            values = [item.strip() for item in line.split(",")]
+            if len(values) != 7:
+                continue
+            gpus.append(
+                {
+                    "index": _integer(values[0]),
+                    "name": values[1],
+                    "uuid": values[2],
+                    "memory_total_mib": _integer(values[3]),
+                    "memory_used_mib": _integer(values[4]),
+                    "utilization_percent": _number(values[5]),
+                    "temperature_celsius": _number(values[6]),
+                    "source": "nvidia-smi",
+                }
+            )
+        if not gpus:
+            for line in str(available.get("command:pci_devices") or "").splitlines()[
+                :256
+            ]:
+                if re.search(r"(?:VGA|3D|Display) controller", line, re.IGNORECASE):
+                    gpus.append({"description": line[:500], "source": "lspci"})
         data = {
             "dmi": {
                 Path(path).name: value
@@ -806,6 +838,8 @@ def normalise_probe_data(
                 1 for line in cpuinfo.splitlines() if line.startswith("processor")
             ),
             "cpu_model": _first_field(cpuinfo, ("model name", "Hardware", "Model")),
+            "gpus": gpus,
+            "gpu_count": len(gpus),
         }
     elif operation == "cpu":
         cpuinfo = available.get("/proc/cpuinfo", "") or ""
@@ -920,10 +954,11 @@ def _parse_log_selector(selector: str) -> dict[str, Any]:
     max_events = options.get("max_events", 50)
     query = str(options.get("query", "")).strip()
     custom_regex = str(options.get("regex", "")).strip()
+    include_all = bool(options.get("include_all", False))
     if isinstance(since_minutes, bool) or not isinstance(since_minutes, int):
         raise TypeError("since_minutes must be an integer")
-    if not 5 <= since_minutes <= 10_080:
-        raise ValueError("since_minutes must be between 5 and 10080")
+    if not 1 <= since_minutes <= 10_080:
+        raise ValueError("since_minutes must be between 1 and 10080")
     if isinstance(max_events, bool) or not isinstance(max_events, int):
         raise TypeError("max_events must be an integer")
     if not 1 <= max_events <= 100:
@@ -941,6 +976,7 @@ def _parse_log_selector(selector: str) -> dict[str, Any]:
         "query": query,
         "regex": custom_regex,
         "max_events": max_events,
+        "include_all": include_all,
     }
 
 
@@ -1017,15 +1053,15 @@ def _normalise_log_anomalies(
             if matched is None:
                 if custom_matched:
                     matched = ("llm_regex_match", "warning", "custom")
+                elif options["include_all"]:
+                    matched = ("log_event", "info", "system")
                 elif source != "journal_priority":
                     continue
                 else:
                     matched = ("journal_priority", "warning", "system")
             signal, severity, category = matched
             timestamp_match = _LOG_TIMESTAMP_RE.match(line)
-            timestamp = (
-                timestamp_match.group("timestamp") if timestamp_match else None
-            )
+            timestamp = timestamp_match.group("timestamp") if timestamp_match else None
             deduplication_key = line.casefold()
             if deduplication_key in seen:
                 continue
@@ -1040,9 +1076,13 @@ def _normalise_log_anomalies(
                 "source": source,
                 "message": line[:1000],
             }
-            if query and query not in " ".join(
-                str(value) for value in event.values() if value is not None
-            ).casefold():
+            if (
+                query
+                and query
+                not in " ".join(
+                    str(value) for value in event.values() if value is not None
+                ).casefold()
+            ):
                 continue
             events.append(event)
 
@@ -1051,13 +1091,12 @@ def _normalise_log_anomalies(
     category_counts = Counter(str(item["category"]) for item in events)
     signal_counts = Counter(str(item["signal"]) for item in events)
     returned = events[:max_events]
-    journal_used = any(
-        key.startswith("command:journal_") for key in available
-    )
+    journal_used = any(key.startswith("command:journal_") for key in available)
     return {
         "source_mode": "journalctl" if journal_used else "log_files_and_dmesg",
         "journalctl_preferred": True,
         "requested_window_minutes": options["since_minutes"],
+        "include_all": options["include_all"],
         "time_filter_exact": journal_used,
         "query": options["query"] or None,
         "regex_used": custom_regex_text or None,

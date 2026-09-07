@@ -488,6 +488,8 @@ llm:
 agent:
   max_tool_iterations: 12
   max_model_calls: 13
+  max_model_tool_calls: 6
+  max_identical_model_tool_calls: 1
   max_model_output_tokens: 2400
   response_language:
     enabled: true

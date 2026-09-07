@@ -19,9 +19,9 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
-
 from nerdush.config import AgentSettings, ResilienceSettings
 from nerdush.context_budget import calculate_input_budget
 from nerdush.memory import (
@@ -312,7 +312,8 @@ class AgentService:
             self._observed_node("detect_language", self._detect_language_node),
         )
         builder.add_node(
-            "route_request", self._observed_node("route_request", self._route_request_node)
+            "route_request",
+            self._observed_node("route_request", self._route_request_node),
         )
         builder.add_node(
             "clarify_request",
@@ -323,7 +324,8 @@ class AgentService:
             self._observed_node("execute_action", self._execute_action_node),
         )
         builder.add_node(
-            "resolve_target", self._observed_node("resolve_target", self._resolve_target_node)
+            "resolve_target",
+            self._observed_node("resolve_target", self._resolve_target_node),
         )
         builder.add_node(
             "collect_evidence",
@@ -350,9 +352,7 @@ class AgentService:
             "prepare_prompt",
             self._observed_node("prepare_prompt", self._prepare_prompt_node),
         )
-        builder.add_node(
-            "respond", self._observed_node("respond", self._respond_node)
-        )
+        builder.add_node("respond", self._observed_node("respond", self._respond_node))
         builder.add_node(
             "validate_result",
             self._observed_node("validate_result", self._validate_result_node),
@@ -538,9 +538,7 @@ class AgentService:
                 lock,
                 operation_name="thread_lock_wait",
                 timeout_seconds=(
-                    deadlines.thread_lock_timeout_seconds
-                    if deadlines.enabled
-                    else None
+                    deadlines.thread_lock_timeout_seconds if deadlines.enabled else None
                 ),
             ):
                 yield
@@ -663,9 +661,8 @@ class AgentService:
         destination = str(decision.get("destination", ""))
         if not self._routing_is_active():
             return "legacy"
-        if (
-            decision.get("decision_status") != "selected"
-            and not path_id.startswith("fallback_")
+        if decision.get("decision_status") != "selected" and not path_id.startswith(
+            "fallback_"
         ):
             return "conversation"
         routes = {
@@ -828,10 +825,10 @@ class AgentService:
             return "failure"
         decision = state.get("route_decision", {})
         policy = decision.get("policy", {})
-        if (
-            str(decision.get("destination", "")) in {"explicit_escalation", "delegation"}
-            or str(policy.get("delegation_level", ""))
-        ):
+        if str(decision.get("destination", "")) in {
+            "explicit_escalation",
+            "delegation",
+        } or str(policy.get("delegation_level", "")):
             return "delegate"
         return "tool_agent"
 
@@ -842,7 +839,10 @@ class AgentService:
             return "validate"
         if validation.get("ok"):
             return "persist"
-        if validation.get("repairable") and state.get("validation_repair_attempts", 0) < 1:
+        if (
+            validation.get("repairable")
+            and state.get("validation_repair_attempts", 0) < 1
+        ):
             return "repair"
         return "failure"
 
@@ -962,7 +962,9 @@ class AgentService:
                     model_call_index=model_call_index,
                     candidate_index=candidate_index,
                 )
-                logger.warning("Final-answer repair failed candidate=%s", candidate.label)
+                logger.warning(
+                    "Final-answer repair failed candidate=%s", candidate.label
+                )
         return {
             "validation": {
                 "ok": False,
@@ -1181,9 +1183,9 @@ class AgentService:
 
         level = str(
             state.get("requested_delegation_level")
-            or state.get("route_decision", {}).get("policy", {}).get(
-                "delegation_level", ""
-            )
+            or state.get("route_decision", {})
+            .get("policy", {})
+            .get("delegation_level", "")
         )
         outcome = await self._mandatory_consultation(
             level=level,
@@ -1709,7 +1711,9 @@ class AgentService:
         result = {
             "ok": not missing_after,
             "host": host,
-            "error": "" if not missing_after else "insufficient_evidence_for_delegation",
+            "error": ""
+            if not missing_after
+            else "insufficient_evidence_for_delegation",
             "reason": "" if not missing_after else "baseline_incomplete",
             "required_tools": list(baseline),
             "runtime_tools": runnable,
@@ -2397,7 +2401,7 @@ class AgentService:
     def _fireworks_session_affinity(thread_id: str) -> str:
         """Return a stable opaque routing key without exposing Telegram identity."""
 
-        return hashlib.sha256(f"nerdushbridge:{thread_id}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"nerdushbridge:{thread_id}".encode()).hexdigest()
 
     def _static_system_message(self, candidate: ResolvedChatCandidate) -> SystemMessage:
         connection = self.models.connection(candidate.connection_name)
@@ -2457,14 +2461,12 @@ class AgentService:
                 lambda: model.ainvoke(prompt_messages),
                 operation_name=f"provider.{candidate.label}",
                 component="provider",
-                max_attempts=(
-                    retries.provider_max_attempts if retries.enabled else 1
-                ),
+                max_attempts=(retries.provider_max_attempts if retries.enabled else 1),
                 initial_delay_seconds=retries.initial_delay_seconds,
                 max_delay_seconds=retries.max_delay_seconds,
-                retry_predicate=lambda exc: classify_failure(
-                    exc, component="provider"
-                ).retryable,
+                retry_predicate=lambda exc: (
+                    classify_failure(exc, component="provider").retryable
+                ),
                 jitter=retries.jitter,
             )
         if mode == "tool_agent":
@@ -2614,7 +2616,9 @@ class AgentService:
         success = False
         failure_type = ""
         deadlines = self.resilience.deadlines
-        request_timeout = deadlines.request_timeout_seconds if deadlines.enabled else None
+        request_timeout = (
+            deadlines.request_timeout_seconds if deadlines.enabled else None
+        )
         with (
             llm_request_context(request_id),
             orchestration_trace_context(request_id),
@@ -2683,6 +2687,36 @@ class AgentService:
                     exc.operation,
                 )
                 return answer
+            except GraphRecursionError:
+                failure_type = "tool_iteration_limit"
+                await self._discard_active_observation(request_id)
+                answer = operational_failure_answer(
+                    user_text,
+                    "tool_iteration_limit; partial evidence was retained",
+                )
+                record_final_response(
+                    model="runtime",
+                    connection="",
+                    response_chars=len(answer),
+                    delegated_final=False,
+                    delegation_level="",
+                    delegation_profile="",
+                    delegation_error=failure_type,
+                )
+                self._publish_progress(
+                    progress_callback,
+                    ProgressEvent.create(
+                        request_id=request_id,
+                        phase="completed",
+                        status="failed",
+                        detail=failure_type,
+                    ),
+                )
+                logger.warning(
+                    "MODEL_TOOL_ITERATION_LIMIT request_id=%s",
+                    request_id,
+                )
+                return answer
             except Exception as exc:
                 failure_type = type(exc).__name__
                 self._publish_progress(
@@ -2723,6 +2757,10 @@ class AgentService:
                 getattr(self.settings, "tool_cache", None),
                 "live_freshness_seconds",
                 120.0,
+            ),
+            max_model_tool_calls=self.settings.max_model_tool_calls,
+            max_identical_model_tool_calls=(
+                self.settings.max_identical_model_tool_calls
             ),
         ):
             semaphore_started = time.perf_counter()

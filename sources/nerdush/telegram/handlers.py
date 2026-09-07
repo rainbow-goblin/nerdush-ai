@@ -492,7 +492,8 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     thread_id = await _current_thread_id(update, container)
     if thread_id is None:
         await update.effective_message.reply_text(
-            "No active conversation. Send a message or use /chat_new."
+            "No active conversation. Send a message or use /chat_new.",
+            do_quote=False,
         )
         return
     metadata = await container.sessions.metadata(thread_id)
