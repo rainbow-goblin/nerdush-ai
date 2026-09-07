@@ -35,6 +35,83 @@ def test_agent_registers_capability_facade_and_runtime_adapters() -> None:
     assert {"get_host_context", "get_problem_services"} <= INTERNAL_RUNTIME_TOOL_NAMES
 
 
+def test_evidence_projection_reuses_full_request_local_collector_payload() -> None:
+    topology = SimpleNamespace(
+        host_context=AsyncMock(
+            return_value={
+                "found": True,
+                "host": {"name": "worker4-hpc", "state_name": "UP"},
+                "services": [
+                    {
+                        "host_name": "worker4-hpc",
+                        "description": "Memory",
+                        "state_name": "OK",
+                        "plugin_output": "memory is healthy",
+                        "perf_data": (
+                            "mem_used_percent=5.58;;;; swap_total=0;;;;"
+                        ),
+                    }
+                ],
+                "children": [],
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=topology,
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+    )
+    collector = next(item for item in tools if item.name == "get_host_context")
+    broker = next(item for item in tools if item.name == "query_infrastructure")
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+
+    with tool_request_scope("evidence-reuse"):
+        asyncio.run(collector.ainvoke({"host": "worker4-hpc"}))
+        payload = asyncio.run(
+            broker.ainvoke(
+                {
+                    "operation": "evidence",
+                    "targets": "worker4-hpc",
+                    "fields": path,
+                }
+            )
+        )
+
+    result = json.loads(payload)
+    leaf = result["records"]["worker4-hpc"][path]
+    assert leaf["status"] == "present"
+    assert leaf["value"] == 5.58
+    assert leaf["unit"] == "percent"
+    assert leaf["provenance"][0]["evidence_id"] == "E1"
+    topology.host_context.assert_awaited_once_with(host="worker4-hpc")
+
+
+def test_evidence_projection_rejects_unknown_paths_before_collection() -> None:
+    topology = SimpleNamespace(host_context=AsyncMock())
+    tools = build_agent_tools(
+        topology=topology,
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+    )
+    broker = next(item for item in tools if item.name == "query_infrastructure")
+
+    payload = asyncio.run(
+        broker.ainvoke(
+            {
+                "operation": "evidence",
+                "targets": "worker4-hpc",
+                "fields": "checkmk.unknown.value",
+            }
+        )
+    )
+
+    result = json.loads(payload)
+    assert result["error"] == "invalid_evidence_request"
+    topology.host_context.assert_not_awaited()
+
+
 def test_agent_exposes_network_discovery_when_configured() -> None:
     tools = build_agent_tools(
         topology=object(),
