@@ -129,6 +129,14 @@ class EvidenceResolver:
         )
         status = extraction.status
         reason = extraction.reason
+        if (
+            status == Status.NOT_APPLICABLE
+            and reason == "service_not_monitored"
+            and isinstance(source.payload, dict)
+            and source.payload.get("services_truncated") is True
+        ):
+            status = Status.TRUNCATED
+            reason = "service_not_found_in_truncated_source"
         if status == Status.PRESENT and source.provenance:
             observed = _epoch(source.provenance[0].observed_at)
             if observed is not None and self.now() - observed > item.spec.freshness_seconds:

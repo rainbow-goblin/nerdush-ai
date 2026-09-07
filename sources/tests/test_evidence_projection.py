@@ -119,6 +119,24 @@ def test_missing_service_is_explicit_and_symmetric() -> None:
     assert result["coverage"]["symmetric"] is True
 
 
+def test_missing_service_in_truncated_source_is_not_reported_as_absent() -> None:
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        value = _source(target)
+        value.payload["services"]["rows"] = []
+        value.payload["services_truncated"] = True
+        return value
+
+    resolver = EvidenceResolver(fetch)
+    path = "checkmk.services[Memory].metrics[mem_used_percent].value"
+    leaf = asyncio.run(resolver.resolve([path], ["worker4-hpc"])).as_dict()[
+        "records"
+    ]["worker4-hpc"][path]
+
+    assert leaf["status"] == "truncated"
+    assert leaf["reason"] == "service_not_found_in_truncated_source"
+    assert leaf["remedy"]["tool"] == "get_host_context"
+
+
 def test_stale_value_is_retained_with_provenance() -> None:
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return _source(target, observed_at="2026-09-07T03:33:45Z")
