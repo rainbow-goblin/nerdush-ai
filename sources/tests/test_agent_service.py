@@ -59,6 +59,24 @@ def _service(driver: str) -> AgentService:
     )
 
 
+def test_model_tool_surface_excludes_collectors_but_runtime_keeps_them() -> None:
+    facade = SimpleNamespace(name="query_infrastructure")
+    collector = SimpleNamespace(name="get_host_context")
+    service = AgentService(
+        settings=SimpleNamespace(
+            max_tool_iterations=12,
+            max_concurrent_requests=2,
+            max_model_output_tokens=None,
+        ),
+        models=FakeModels("openai"),
+        sessions=SimpleNamespace(),
+        tools=[facade, collector],
+    )
+
+    assert [item.name for item in service.tools] == ["query_infrastructure"]
+    assert service._tools_by_name["get_host_context"] is collector
+
+
 def test_openai_static_prompt_has_explicit_cache_breakpoint() -> None:
     message = _service("openai")._static_system_message(
         ResolvedChatCandidate("primary", "openai_primary")

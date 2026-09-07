@@ -2380,12 +2380,16 @@ def build_agent_tools(
                     payload_hash=str(evidence.get("payload_hash") or ""),
                 ),
             )
+        payload = outcome.get("result")
+        source_error = str(outcome.get("error") or "")
+        if not source_error and isinstance(payload, dict) and payload.get("error"):
+            source_error = str(payload["error"])
         return SourceResult(
             source=source,
             section=section,
-            payload=outcome.get("result"),
+            payload=payload,
             provenance=provenance,
-            error=str(outcome.get("error") or ""),
+            error=source_error,
         )
 
     evidence_resolver = EvidenceResolver(
