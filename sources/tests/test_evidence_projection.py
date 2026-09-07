@@ -80,6 +80,36 @@ def test_multiple_paths_share_one_source_section_fetch_per_target() -> None:
         assert result["records"][target]["checkmk.services[Memory].metrics[swap_total].value"]["value"] == 0.0
 
 
+def test_perf_data_is_normalized_once_for_multiple_metric_paths(monkeypatch) -> None:
+    from nerdush.evidence import registry as registry_module
+
+    calls = 0
+    parser = registry_module.parse_perf_data
+
+    def tracked(value: str):
+        nonlocal calls
+        calls += 1
+        return parser(value)
+
+    monkeypatch.setattr(registry_module, "parse_perf_data", tracked)
+
+    async def fetch(source: str, section: str, target: str) -> SourceResult:
+        return _source(target)
+
+    resolver = EvidenceResolver(fetch)
+    asyncio.run(
+        resolver.resolve(
+            [
+                "checkmk.services[Memory].metrics[mem_used_percent].value",
+                "checkmk.services[Memory].metrics[swap_total].value",
+            ],
+            ["worker4-hpc"],
+        )
+    )
+
+    assert calls == 1
+
+
 def test_comparison_keeps_each_targets_value_and_provenance() -> None:
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return _source(target)

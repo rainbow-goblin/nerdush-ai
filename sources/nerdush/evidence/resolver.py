@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 
 from .records import Leaf, Projection, Remedy, SourceResult, Status
-from .registry import HANDLERS, BoundPath, PathRegistry
+from .registry import HANDLERS, NORMALIZERS, BoundPath, PathRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -73,11 +73,49 @@ class EvidenceResolver:
         }
 
         projection = Projection(targets=requested_targets, paths=requested_paths)
+        normalized: dict[tuple[str, str, str, str], SourceResult] = {}
         for target in requested_targets:
             projection.records[target] = {}
             projection.unmapped[target] = []
             for item in bound:
-                source = fetched[(target, item.spec.source, item.spec.section)]
+                normalization_key = (
+                    target,
+                    item.spec.source,
+                    item.spec.section,
+                    item.spec.normalizer,
+                )
+                source = normalized.get(normalization_key)
+                if source is None:
+                    raw_source = fetched[
+                        (target, item.spec.source, item.spec.section)
+                    ]
+                    matching_paths = tuple(
+                        candidate
+                        for candidate in bound
+                        if candidate.spec.source == item.spec.source
+                        and candidate.spec.section == item.spec.section
+                        and candidate.spec.normalizer == item.spec.normalizer
+                    )
+                    payload, quarantined = NORMALIZERS[item.spec.normalizer](
+                        raw_source.payload,
+                        matching_paths,
+                    )
+                    source = SourceResult(
+                        source=raw_source.source,
+                        section=raw_source.section,
+                        payload=payload,
+                        provenance=raw_source.provenance,
+                        error=raw_source.error,
+                    )
+                    normalized[normalization_key] = source
+                    projection.unmapped[target].extend(
+                        {
+                            "normalizer": item.spec.normalizer,
+                            "source": item.spec.source,
+                            **entry,
+                        }
+                        for entry in quarantined
+                    )
                 leaf = self._leaf(target, item, source)
                 projection.records[target][item.path] = leaf
                 if leaf.status == Status.UNMAPPED:

@@ -47,6 +47,12 @@ class BoundPath:
     instances: tuple[str, ...]
 
 
+Normalizer = Callable[
+    [Any, tuple[BoundPath, ...]],
+    tuple[Any, tuple[dict[str, Any], ...]],
+]
+
+
 def _rows(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [dict(item) for item in value if isinstance(item, Mapping)]
@@ -60,6 +66,43 @@ def _rows(value: Any) -> list[dict[str, Any]]:
                 result.append(dict(zip(columns, row)))
         return result
     return []
+
+
+def normalize_identity(
+    payload: Any,
+    paths: tuple[BoundPath, ...],
+) -> tuple[Any, tuple[dict[str, Any], ...]]:
+    return payload, ()
+
+
+def normalize_checkmk_perf_data(
+    payload: Any,
+    paths: tuple[BoundPath, ...],
+) -> tuple[Any, tuple[dict[str, Any], ...]]:
+    if not isinstance(payload, Mapping):
+        return payload, ()
+    requested_services = {
+        item.instances[0].casefold()
+        for item in paths
+        if item.instances
+    }
+    services: list[dict[str, Any]] = []
+    unmapped: list[dict[str, Any]] = []
+    for row in _rows(payload.get("services")):
+        item = dict(row)
+        service = str(item.get("description") or "")
+        if service.casefold() in requested_services:
+            perf_data = item.get("perf_data")
+            if isinstance(perf_data, str) and perf_data.strip():
+                try:
+                    item["_parsed_perf_data"] = parse_perf_data(perf_data)
+                except ValueError as exc:
+                    item["_perf_data_error"] = str(exc)
+                    unmapped.append({"service": service, "detail": str(exc)})
+        services.append(item)
+    normalized = dict(payload)
+    normalized["services"] = services
+    return normalized, tuple(unmapped)
 
 
 def _service(payload: Any, name: str) -> dict[str, Any] | None:
@@ -140,14 +183,16 @@ def extract_service_metric(payload: Any, instances: tuple[str, ...], field: str)
     perf_data = row.get("perf_data")
     if not isinstance(perf_data, str) or not perf_data.strip():
         return Extraction(Status.NOT_APPLICABLE, reason="service_has_no_perf_data")
-    try:
-        metrics = parse_perf_data(perf_data)
-    except ValueError as exc:
+    parse_error = row.get("_perf_data_error")
+    if parse_error:
         return Extraction(
             Status.UNMAPPED,
             reason="perf_data_parse_failed",
-            unmapped=({"service": service_name, "detail": str(exc)},),
+            unmapped=({"service": service_name, "detail": str(parse_error)},),
         )
+    metrics = row.get("_parsed_perf_data")
+    if not isinstance(metrics, dict):
+        return Extraction(Status.UNMAPPED, reason="perf_data_not_normalized")
     metric = metrics.get(metric_name)
     if metric is None:
         return Extraction(Status.NOT_APPLICABLE, reason="metric_not_reported")
@@ -184,6 +229,12 @@ HANDLERS: dict[str, Extractor] = {
     "extract_host_state": extract_host_state,
     "extract_service_field": extract_service_field,
     "extract_service_metric": extract_service_metric,
+}
+
+NORMALIZERS: dict[str, Normalizer] = {
+    "identity": normalize_identity,
+    "checkmk_host_context": normalize_identity,
+    "parse_perf_data": normalize_checkmk_perf_data,
 }
 
 PATHS: tuple[PathSpec, ...] = (
@@ -260,6 +311,18 @@ class PathRegistry:
         )
         if unknown:
             raise ValueError(f"unknown evidence extractors: {', '.join(unknown)}")
+        unknown_normalizers = sorted(
+            {
+                spec.normalizer
+                for spec in self._paths
+                if spec.normalizer not in NORMALIZERS
+            }
+        )
+        if unknown_normalizers:
+            raise ValueError(
+                "unknown evidence normalizers: "
+                + ", ".join(unknown_normalizers)
+            )
 
     def bind(self, path: str) -> BoundPath:
         for spec, pattern in self._compiled:
