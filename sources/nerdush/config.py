@@ -36,7 +36,9 @@ class TelegramActivitySettings(BaseModel):
     # Animated media is no longer used in groups as of v0.7.7.
     animation_enabled: bool = True
     group_ephemeral_enabled: bool = True
-    group_ephemeral_text: str = Field(default="Processing request…", min_length=1, max_length=32)
+    group_ephemeral_text: str = Field(
+        default="Processing request…", min_length=1, max_length=32
+    )
     typing_enabled: bool = True
     spinner_enabled: bool = True
     progress_enabled: bool = True
@@ -197,13 +199,9 @@ class NetworkDiscoverySettings(BaseModel):
     process_timeout_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
     nmap_enabled: bool = True
     nmap_binary: str = "nmap"
-    nmap_fast_cache_ttl_seconds: int = Field(
-        default=1_209_600, ge=1, le=31_536_000
-    )
+    nmap_fast_cache_ttl_seconds: int = Field(default=1_209_600, ge=1, le=31_536_000)
     nmap_fast_top_ports: int = Field(default=1000, ge=1, le=65_535)
-    nmap_cache_ttl_seconds: int = Field(
-        default=1_209_600, ge=1, le=31_536_000
-    )
+    nmap_cache_ttl_seconds: int = Field(default=1_209_600, ge=1, le=31_536_000)
     nmap_process_timeout_seconds: float = Field(default=1800.0, ge=1.0, le=7200.0)
     nmap_scan_batch_size: int = Field(default=32, ge=1, le=256)
     nmap_reverse_dns: bool = True
@@ -349,13 +347,11 @@ class TopologySettings(BaseModel):
             raise ValueError("topology.redis_prefix cannot be empty")
         if self.runtime_inventory_path != "/opt/nerdush/ansible-hosts":
             raise ValueError(
-                "topology.runtime_inventory_path must be "
-                "/opt/nerdush/ansible-hosts"
+                "topology.runtime_inventory_path must be /opt/nerdush/ansible-hosts"
             )
         if self.inventory_lock_path != "/opt/nerdush/.ansible-hosts.lock":
             raise ValueError(
-                "topology.inventory_lock_path must be "
-                "/opt/nerdush/.ansible-hosts.lock"
+                "topology.inventory_lock_path must be /opt/nerdush/.ansible-hosts.lock"
             )
         if bool(self.ansible_vault_vars_path) != bool(self.ansible_vault_password_file):
             raise ValueError(
@@ -425,12 +421,11 @@ class TopologySettings(BaseModel):
                 "topology.pfsense_config_lock_ttl_seconds must exceed "
                 "pfsense_config_timeout_seconds"
             )
-        if self.pfsense_config_enabled and not Path(
-            self.pfsense_known_hosts_path
-        ).is_absolute():
-            raise ValueError(
-                "topology.pfsense_known_hosts_path must be absolute"
-            )
+        if (
+            self.pfsense_config_enabled
+            and not Path(self.pfsense_known_hosts_path).is_absolute()
+        ):
+            raise ValueError("topology.pfsense_known_hosts_path must be absolute")
         invalid_ports = [
             port for port in self.network_probe_allowed_ports if not 1 <= port <= 65_535
         ]
@@ -813,9 +808,7 @@ class NlpRoutingSettings(BaseModel):
         if not self.stanza_model_dir.strip():
             raise ValueError("agent.nlp_routing.stanza_model_dir cannot be empty")
         if not re.fullmatch(r"\d+\.\d+\.\d+", self.stanza_resources_version):
-            raise ValueError(
-                "agent.nlp_routing.stanza_resources_version must be X.Y.Z"
-            )
+            raise ValueError("agent.nlp_routing.stanza_resources_version must be X.Y.Z")
         required_processors = {"tokenize", "pos", "lemma", "depparse"}
         for language in sorted(self.supported_languages):
             processors = {
@@ -1218,15 +1211,15 @@ class ResponseLanguageSettings(BaseModel):
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
+    max_model_tool_calls: int = Field(default=6, ge=1, le=50)
+    max_identical_model_tool_calls: int = Field(default=1, ge=1, le=10)
     max_model_output_tokens: int | None = Field(default=2400, ge=256, le=16_384)
     enable_model_consultation: bool = True
     delegation: DelegationSettings = Field(default_factory=DelegationSettings)
     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
     tool_result_encoding: ToolResultEncoding = "compact"
     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
-    shadow_routing: ShadowRoutingSettings = Field(
-        default_factory=ShadowRoutingSettings
-    )
+    shadow_routing: ShadowRoutingSettings = Field(default_factory=ShadowRoutingSettings)
     nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
     response_language: ResponseLanguageSettings = Field(
         default_factory=ResponseLanguageSettings
@@ -1498,7 +1491,6 @@ def _read_prompt_file(path_value: str, *, relative_to: Path, description: str) -
         raise RuntimeError(f"Invalid {description.lower()} in {path}: {exc}") from exc
 
 
-
 def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
     """Load only the deterministic NLP routing section without LLM credentials."""
 
@@ -1514,6 +1506,7 @@ def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
     if not isinstance(nlp_routing, dict):
         raise TypeError("agent.nlp_routing configuration must be a mapping")
     return NlpRoutingSettings.model_validate(nlp_routing)
+
 
 def load_settings(path: str | Path | None = None) -> Settings:
     config_path = Path(

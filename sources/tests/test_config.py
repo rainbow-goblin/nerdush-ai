@@ -29,7 +29,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
         "openai_gpt56_luna",
-        "fireworks_deepseek_v4_flash_0731"
+        "fireworks_deepseek_v4_flash_0731",
     ]
     assert settings.llm.defaults.consultation_models == [
         "openai_gpt56_luna_high",
@@ -142,10 +142,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.topology.checkmk_agent_probe_enabled is True
     assert settings.topology.checkmk_agent_port == 6556
     assert settings.topology.runtime_inventory_path == "/opt/nerdush/ansible-hosts"
-    assert (
-        settings.topology.inventory_lock_path
-        == "/opt/nerdush/.ansible-hosts.lock"
-    )
+    assert settings.topology.inventory_lock_path == "/opt/nerdush/.ansible-hosts.lock"
     assert settings.topology.pfsense_known_hosts_path == (
         "/opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts"
     )
@@ -178,7 +175,10 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     assert "gemini_31_pro" in settings.llm.models
     assert "ollama_qwen3_14b" not in settings.llm.models
     assert settings.llm.connections["fireworks_primary"].driver == "fireworks"
-    assert settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability == "chat"
+    assert (
+        settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability
+        == "chat"
+    )
     assert settings.llm.models["fireworks_deepseek_v4_flash_0731"].capability == "chat"
     assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
 
@@ -194,7 +194,9 @@ def test_prefetch_legacy_min_similarity_alias_is_accepted() -> None:
     assert "min_similarity" not in settings.model_dump()
 
 
-def test_active_llm_config_uses_fireworks_key_environment_reference(monkeypatch) -> None:
+def test_active_llm_config_uses_fireworks_key_environment_reference(
+    monkeypatch,
+) -> None:
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     settings = load_settings(_config_path())
@@ -223,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 def test_runtime_version_marker_matches_release_metadata() -> None:
     from nerdush import __version__
 
-    assert __version__ == "0.9.24"
+    assert __version__ == "0.9.25"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
@@ -238,7 +240,10 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.matcher_mode == "grammar_v5"
     assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
     assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
-    assert settings.agent.nlp_routing.tool_catalog_file == "routing/nlp/tool-catalog.v1.yml"
+    assert (
+        settings.agent.nlp_routing.tool_catalog_file
+        == "routing/nlp/tool-catalog.v1.yml"
+    )
     assert settings.agent.nlp_routing.selected_compiled_rules_file == (
         "/opt/nerdush/nlp/compiled/actions.v5.yml"
     )
@@ -248,7 +253,13 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.selected_compilation_manifest_file == (
         "/opt/nerdush/nlp/compiled/compilation-manifest.v5.json"
     )
-    assert settings.agent.nlp_routing.supported_languages == {"ru", "en", "he", "es", "pt"}
+    assert settings.agent.nlp_routing.supported_languages == {
+        "ru",
+        "en",
+        "he",
+        "es",
+        "pt",
+    }
     assert settings.agent.nlp_routing.stanza_model_packages == {
         "en": "default",
         "es": "default",
@@ -294,9 +305,7 @@ def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
     from nerdush.config import NlpRoutingSettings
 
     with pytest.raises(ValueError, match="canonical selectors"):
-        NlpRoutingSettings(
-            asset_selector_allowlist={"Linux", "monitoring.host_state"}
-        )
+        NlpRoutingSettings(asset_selector_allowlist={"Linux", "monitoring.host_state"})
 
 
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:
@@ -311,9 +320,18 @@ def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> N
     assert settings.discovery_schedule_minute == 0
 
 
+def test_agent_model_tool_budget_defaults_are_bounded() -> None:
+    from nerdush.config import AgentSettings
+
+    settings = AgentSettings()
+    assert settings.max_model_tool_calls == 6
+    assert settings.max_identical_model_tool_calls == 1
+
+
 def test_container_build_uses_authoritative_application_requirements() -> None:
     dockerfile = Path(__file__).parents[2] / "Dockerfile"
 
-    assert "COPY sources/requirements.txt /config/requirements.txt" in dockerfile.read_text(
-        encoding="utf-8"
+    assert (
+        "COPY sources/requirements.txt /config/requirements.txt"
+        in dockerfile.read_text(encoding="utf-8")
     )

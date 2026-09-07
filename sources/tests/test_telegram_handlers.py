@@ -177,7 +177,8 @@ def test_status_does_not_create_context_when_none_is_active() -> None:
     asyncio.run(status_command(update, context))
 
     message.reply_text.assert_awaited_once_with(
-        "No active conversation. Send a message or use /chat_new."
+        "No active conversation. Send a message or use /chat_new.",
+        do_quote=False,
     )
 
 

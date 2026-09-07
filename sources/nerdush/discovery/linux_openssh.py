@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -81,13 +82,23 @@ def resolve_inventory_ssh_target(
     settings: TopologySettings,
     group_names: set[str] | frozenset[str],
     default_user: str,
+    aliases: Iterable[str] = (),
 ) -> LinuxTarget | None:
-    """Resolve one exact host from explicitly allow-listed inventory groups."""
-    needle = str(host).strip().lower()
+    """Resolve verified aliases against explicitly allow-listed inventory groups."""
+    needles = {
+        str(value).strip().rstrip(".").casefold()
+        for value in (host, *aliases)
+        if str(value).strip()
+    }
     matches = [
         target
         for target in inventory_ssh_targets(path, group_names)
-        if needle in {target.name.lower(), target.host.lower()}
+        if needles.intersection(
+            {
+                target.name.strip().rstrip(".").casefold(),
+                target.host.strip().rstrip(".").casefold(),
+            }
+        )
     ]
     if len(matches) != 1:
         return None
@@ -133,6 +144,7 @@ def resolve_linux_target(
     host: str,
     *,
     settings: TopologySettings,
+    aliases: Iterable[str] = (),
 ) -> LinuxTarget | None:
     """Resolve one exact Linux host and its existing Ansible connection policy."""
     return resolve_inventory_ssh_target(
@@ -141,6 +153,7 @@ def resolve_linux_target(
         settings=settings,
         group_names={"linux"},
         default_user=settings.linux_ssh_default_user,
+        aliases=aliases,
     )
 
 

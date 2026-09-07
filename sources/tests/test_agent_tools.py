@@ -47,9 +47,7 @@ def test_evidence_projection_reuses_full_request_local_collector_payload() -> No
                         "description": "Memory",
                         "state_name": "OK",
                         "plugin_output": "memory is healthy",
-                        "perf_data": (
-                            "mem_used_percent=5.58;;;; swap_total=0;;;;"
-                        ),
+                        "perf_data": ("mem_used_percent=5.58;;;; swap_total=0;;;;"),
                     }
                 ],
                 "children": [],
@@ -155,9 +153,10 @@ def test_compare_routes_registered_checkmk_paths_through_symmetric_projection() 
     assert result["coverage"]["symmetric"] is True
     assert result["records"]["worker4-hpc"][path]["value"] == 5.58
     assert result["records"]["worker10-hpc"][path]["value"] == 6.215185
-    assert result["records"]["worker4-hpc"][path]["provenance"][0][
-        "evidence_id"
-    ] != result["records"]["worker10-hpc"][path]["provenance"][0]["evidence_id"]
+    assert (
+        result["records"]["worker4-hpc"][path]["provenance"][0]["evidence_id"]
+        != result["records"]["worker10-hpc"][path]["provenance"][0]["evidence_id"]
+    )
     assert topology.host_context.await_count == 2
 
 
@@ -297,7 +296,9 @@ def test_agent_exposes_cached_read_only_junos_tools() -> None:
 
 
 def test_junos_operational_failure_does_not_abort_agent_tool_loop() -> None:
-    netconf = SimpleNamespace(query=AsyncMock(side_effect=RuntimeError("device failed")))
+    netconf = SimpleNamespace(
+        query=AsyncMock(side_effect=RuntimeError("device failed"))
+    )
     tools = build_agent_tools(
         topology=object(),
         incidents=object(),
@@ -367,6 +368,192 @@ def test_agent_exposes_cached_read_only_linux_tools() -> None:
     linux_proc.query.assert_awaited_once_with("node1", "pressure", force_refresh=False)
 
 
+def test_linux_tool_joins_verified_topology_aliases_to_inventory() -> None:
+    linux_proc = SimpleNamespace(query=AsyncMock(return_value={"data": {}}))
+    repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "worker4-hpc",
+                "locators": {
+                    "inventory_host": "worker4-hpc",
+                    "address": "192.168.72.4",
+                },
+                "identity": {
+                    "aliases": ["worker4", "worker4.hpc.ocp4.internal"],
+                    "ipv4": ["192.168.21.4", "192.168.72.4"],
+                },
+            }
+        )
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+        linux_proc=linux_proc,
+    )
+    logs = next(item for item in tools if item.name == "search_linux_log_anomalies")
+
+    asyncio.run(logs.ainvoke({"host": "worker4-hpc", "since_minutes": 60}))
+
+    call = linux_proc.query.await_args
+    assert call.args[:2] == ("worker4-hpc", "log_anomalies")
+    assert "worker4" in call.kwargs["aliases"]
+    assert "192.168.21.4" in call.kwargs["aliases"]
+
+
+def test_identical_model_broker_call_is_stopped_before_reexecution() -> None:
+    topology = SimpleNamespace(monitoring_summary=AsyncMock(return_value={"hosts": {}}))
+    tools = build_agent_tools(
+        topology=topology,
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+    )
+    broker = next(item for item in tools if item.name == "query_infrastructure")
+    with tool_request_scope(
+        "budget",
+        max_model_tool_calls=6,
+        max_identical_model_tool_calls=1,
+    ):
+        asyncio.run(broker.ainvoke({"operation": "monitoring_overview"}))
+        second = json.loads(
+            asyncio.run(broker.ainvoke({"operation": "monitoring_overview"}))
+        )
+
+    assert second["error"] == "identical_model_tool_call_limit"
+    assert second["stop_tool_calls"] is True
+
+
+def test_fleet_evidence_aggregates_every_monitored_host_once() -> None:
+    hosts = {
+        "worker4-hpc": 5.58,
+        "worker10-hpc": 6.21,
+    }
+    topology = SimpleNamespace(
+        host_context=AsyncMock(
+            side_effect=lambda host: {
+                "found": True,
+                "host": {"name": host, "state_name": "UP"},
+                "services": [
+                    {
+                        "description": "Memory",
+                        "perf_data": f"mem_used_percent={hosts[host]}%;80;90;0;100",
+                    }
+                ],
+            }
+        )
+    )
+    repository = SimpleNamespace(
+        get_network_inventory=AsyncMock(
+            return_value={
+                "available_hosts": 3,
+                "hosts": [
+                    {"canonical_host": "worker4-hpc", "monitoring": "checkmk"},
+                    {"canonical_host": "worker10-hpc", "monitoring": "checkmk"},
+                    {"canonical_host": "unmanaged", "monitoring": "not_monitored"},
+                ],
+                "coverage": {"complete": True},
+            }
+        ),
+        resolve_host_identity=AsyncMock(
+            side_effect=lambda host: {
+                "status": "verified",
+                "canonical_name": host,
+                "locators": {"checkmk_host": host},
+            }
+        ),
+    )
+    tools = build_agent_tools(
+        topology=topology,
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+    )
+    broker = next(item for item in tools if item.name == "query_infrastructure")
+
+    with tool_request_scope("fleet"):
+        result = json.loads(
+            asyncio.run(
+                broker.ainvoke(
+                    {
+                        "operation": "fleet_evidence",
+                        "fields": "checkmk.host.state,checkmk.resources.summary",
+                    }
+                )
+            )
+        )
+
+    assert "targets" in result, result
+    assert result["targets"] == ["worker10-hpc", "worker4-hpc"]
+    assert result["fleet_coverage"] == {
+        "inventory_complete": True,
+        "inventory_hosts": 3,
+        "monitored_hosts": 2,
+        "returned_hosts": 2,
+        "offset": 0,
+        "limit": 500,
+    }
+    assert topology.host_context.await_count == 2
+
+
+def test_today_log_window_uses_configured_local_midnight_and_all_events() -> None:
+    linux_proc = SimpleNamespace(
+        settings=SimpleNamespace(discovery_schedule_timezone="Asia/Jerusalem"),
+        query=AsyncMock(return_value={"data": {"events": []}}),
+    )
+    repository = SimpleNamespace(
+        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "worker4-hpc",
+                "locators": {
+                    "inventory_host": "worker4",
+                    "address": "192.168.21.4",
+                },
+                "identity": {
+                    "aliases": ["worker4"],
+                    "ipv4": ["192.168.21.4"],
+                },
+            }
+        ),
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+        linux_proc=linux_proc,
+    )
+    inspect = next(item for item in tools if item.name == "inspect_infrastructure")
+
+    with tool_call_origin("action-dsl"), tool_request_scope("today-logs"):
+        result = json.loads(
+            asyncio.run(
+                inspect.ainvoke(
+                    {
+                        "targets": "worker4-hpc",
+                        "sections": "logs",
+                        "time_window": "today",
+                        "log_mode": "all",
+                    }
+                )
+            )
+        )
+
+    assert result["time_window"]["kind"] == "today"
+    assert result["time_window"]["timezone"] == "Asia/Jerusalem"
+    assert 1 <= result["time_window"]["minutes"] <= 1440
+    selector = json.loads(linux_proc.query.await_args.kwargs["selector"])
+    assert selector["since_minutes"] == result["time_window"]["minutes"]
+    assert selector["include_all"] is True
+
+
 def test_agent_exposes_normalized_pfsense_config_tool() -> None:
     pfsense = SimpleNamespace(
         query=AsyncMock(
@@ -417,9 +604,7 @@ def test_pfsense_tool_returns_inventory_locator_error_without_awaiting_dict() ->
     )
     config = next(item for item in tools if item.name == "get_pfsense_config")
 
-    payload = asyncio.run(
-        config.ainvoke({"host": "pf01", "section": "summary"})
-    )
+    payload = asyncio.run(config.ainvoke({"host": "pf01", "section": "summary"}))
 
     assert json.loads(payload) == {
         "error": "inventory_locator_unavailable",

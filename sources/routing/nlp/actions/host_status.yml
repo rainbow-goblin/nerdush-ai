@@ -26,13 +26,13 @@ steps:
       depth: 1
       detail: summary
       force_refresh: false
-  - id: project_memory
+  - id: project_resources
     type: tool
     tool: query_infrastructure
     arguments:
       operation: evidence
       targets: $steps.resolve_host.canonical_name
-      fields: checkmk.services[Memory].metrics[mem_used_percent].value
+      fields: checkmk.host.state,checkmk.resources.summary
       view: summary
       include_dependencies: false
       limit: 1
@@ -42,7 +42,7 @@ steps:
     renderer: host_status_v1
     arguments:
       data: $steps.inspect
-      evidence: $steps.project_memory
+      evidence: $steps.project_resources
       identity: $steps.resolve_host
       language: $context.language
 result:

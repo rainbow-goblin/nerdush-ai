@@ -1,0 +1,9 @@
+schema: nerdush-intent-dataset/v2
+action_id: fleet_resources
+language: es
+source: manual
+priority: 0
+phrases:
+  - Muestra CPU memoria almacenamiento y GPU en todos los servidores
+  - Crea un informe completo de recursos de toda la infraestructura
+  - Muestra la carga de todos los servidores
