@@ -16,6 +16,7 @@ from nerdush.topology import TopologyRepository, build_canonical_graph
 from nerdush.topology.hardware import (
     build_hardware_documents,
     matched_hardware_collectors,
+    sanitize_hardware_facts,
 )
 
 from .inventory import (
@@ -459,7 +460,7 @@ class DiscoveryOrchestrator:
                     await self.repository.save_observation(
                         selected_run_id,
                         "ansible_facts",
-                        {"hosts": _safe_fact_observation(facts)},
+                        {"hosts": sanitize_hardware_facts(facts)},
                     )
                     record["steps"]["ansible_facts"] = fact_status
                     await self._checkpoint(selected_run_id, record)
@@ -521,8 +522,7 @@ class DiscoveryOrchestrator:
                 "facts_received": len(facts),
                 "hosts": len(hardware_documents),
                 "unmapped": sorted(
-                    set(facts)
-                    - matched_hardware_collectors(hardware_documents)
+                    set(facts) - matched_hardware_collectors(hardware_documents)
                 ),
                 "full_facts": True,
                 "secrets_redacted": True,
@@ -786,41 +786,3 @@ def _error(step: str, exc: Exception) -> dict[str, str]:
         "type": type(exc).__name__,
         "message": str(exc)[:2000],
     }
-
-
-def _safe_fact_observation(
-    facts: dict[str, dict[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    allowed = {
-        "ansible_hostname",
-        "ansible_fqdn",
-        "ansible_distribution",
-        "ansible_distribution_version",
-        "ansible_kernel",
-        "ansible_architecture",
-        "ansible_virtualization_role",
-        "ansible_virtualization_type",
-        "ansible_processor_vcpus",
-        "ansible_memtotal_mb",
-        "ansible_default_ipv4",
-        "ansible_interfaces",
-        "ansible_net_hostname",
-        "ansible_net_model",
-        "ansible_net_serialnum",
-        "ansible_net_system",
-        "ansible_net_version",
-        "ansible_net_image",
-        "ansible_net_chassis_inventory",
-        "ansible_net_neighbors",
-        "ansible_net_uptime",
-        "ansible_net_discovery_warnings",
-    }
-    result: dict[str, dict[str, Any]] = {}
-    for host, values in facts.items():
-        selected = {key: value for key, value in values.items() if key in allowed}
-        for interface in values.get("ansible_interfaces", []):
-            key = f"ansible_{str(interface).replace('-', '_')}"
-            if key in values:
-                selected[key] = values[key]
-        result[host] = selected
-    return result
