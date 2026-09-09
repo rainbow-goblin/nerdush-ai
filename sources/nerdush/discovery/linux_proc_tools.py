@@ -66,8 +66,8 @@ _LOG_PATTERNS = (
         "critical",
         "kernel",
         re.compile(
-            r"\b(?:kernel panic|panic - not syncing|oops:|kernel bug|BUG: |"
-            r"unable to handle kernel|general protection fault|invalid opcode)\b",
+            r"(?:\bkernel panic|\bpanic - not syncing|\boops:|\bkernel bug|\bBUG:\s|"
+            r"\bunable to handle kernel|\bgeneral protection fault|\binvalid opcode)",
             re.IGNORECASE,
         ),
     ),
@@ -107,10 +107,10 @@ _LOG_PATTERNS = (
         "critical",
         "filesystem",
         re.compile(
-            r"\b(?:EXT[234]-fs error|XFS.*(?:corrupt|shutdown)|"
-            r"BTRFS.*(?:error|corrupt)|filesystem.*(?:corrupt|read-only)|"
-            r"remounting filesystem read-only|journal has aborted|"
-            r"metadata corruption)\b",
+            r"(?:\bEXT[234]-fs error|\bXFS.*(?:corrupt|shutdown|forced shutdown)|"
+            r"\bBTRFS.*(?:error|corrupt)|\bfilesystem.*(?:corrupt|read-only)|"
+            r"\bremounting filesystem read-only|\bjournal has aborted|"
+            r"\bmetadata corruption|\bstructure needs cleaning)",
             re.IGNORECASE,
         ),
     ),
@@ -119,10 +119,10 @@ _LOG_PATTERNS = (
         "critical",
         "storage",
         re.compile(
-            r"\b(?:fail event detected on md device|md.*degraded|"
-            r"raid.*(?:degraded|failed)|no active raid devices|"
-            r"zfs.*(?:faulted|unrecoverable|uncorrectable|suspended)|"
-            r"pool.*(?:degraded|faulted))\b",
+            r"(?:\bfail event detected on md device|\bmd.*degraded|"
+            r"\braid.*(?:degraded|fail)|\bdisk failure on|\bno active raid devices|"
+            r"\bzfs.*(?:faulted|unrecoverable|uncorrectable|suspended)|"
+            r"\bpool.*(?:degraded|faulted))",
             re.IGNORECASE,
         ),
     ),
@@ -131,9 +131,11 @@ _LOG_PATTERNS = (
         "critical",
         "hardware",
         re.compile(
-            r"\b(?:machine check exception|mce:.*(?:fatal|uncorrected)|"
-            r"hardware error|edac.*uncorrected|uncorrectable ecc|"
-            r"aer:.*(?:fatal|uncorrected)|pcie bus error.*severity=fatal)\b",
+            r"(?:\bmachine check exception|\bmce:.*(?:fatal|uncorrect)|"
+            r"\[hardware error\]|\bhardware error|\bprocessor context corrupt|"
+            r"\bedac.*uncorrect|\buncorrectable ecc|"
+            r"\baer:.*(?:fatal|uncorrect)|\bcan't recover|"
+            r"\bpcie bus error.*severity=fatal)",
             re.IGNORECASE,
         ),
     ),
@@ -166,6 +168,47 @@ _LOG_PATTERNS = (
         re.compile(
             r"\b(?:quorum lost|lost quorum|split.brain|fencing failed|"
             r"all paths down|no active slave|cluster.*(?:fatal|failed))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "link_instability",
+        "critical",
+        "network",
+        re.compile(
+            r"(?:\bflip flop|\blink status flip|\bcarrier lost.*bond|"
+            r"\bbond.*no active slave)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "packet_filter_drop",
+        "warning",
+        "network",
+        re.compile(
+            r"(?:kernel:\s*(?:INPUT|OUTPUT|FORWARD)[: ]|\bnetfilter.*drop)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "disk_health_warning",
+        "warning",
+        "storage",
+        re.compile(
+            r"(?:\bsmartd\b|\bcurrently unreadable \(pending\) sectors|"
+            r"\boffline uncorrectable sectors|\bself-test.*(?:failed|error)|"
+            r"\bfailing_now)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "hardware_topology_change",
+        "info",
+        "change",
+        re.compile(
+            r"(?:\battached scsi (?:disk|removable disk)|"
+            r"\bchanged ethernet address|\bnew (?:usb|high-speed usb) device|"
+            r"\bdetected capacity change)",
             re.IGNORECASE,
         ),
     ),
@@ -950,6 +993,28 @@ def normalise_probe_data(
     return data
 
 
+_LOG_VOLATILE_RE = re.compile(
+    r"(?:[0-9a-f]{8}(?:[-_][0-9a-f]{4}){3}[-_][0-9a-f]{12}"  # uuids, any separator
+    r"|[0-9a-f]{12,}"  # container and image digests
+    r"|\d{1,3}(?:\.\d{1,3}){3}"  # addresses
+    r"|\[\d+\]"  # pids in brackets
+    r"|\d+)",  # any remaining number
+    re.IGNORECASE,
+)
+
+
+def _log_dedup_key(line: str) -> str:
+    """Collapse one log line to what stays constant across repetitions.
+
+    A busy host repeats the same defect with a fresh timestamp, pid and
+    container id every time. Keying on the raw line therefore never folds them,
+    and a hundred copies of one message crowd out everything else.
+    """
+    body = _LOG_TIMESTAMP_RE.sub("", line, count=1) if _LOG_TIMESTAMP_RE else line
+    body = _LOG_VOLATILE_RE.sub("#", body)
+    return " ".join(body.split()).casefold()
+
+
 def _parse_log_selector(selector: str) -> dict[str, Any]:
     options: Any = {}
     if str(selector).strip():
@@ -999,6 +1064,8 @@ def _normalise_log_anomalies(
     events: list[dict[str, Any]] = []
     collection_warnings: list[str] = []
     seen: set[str] = set()
+    repeats: Counter[str] = Counter()
+    by_key: dict[str, dict[str, Any]] = {}
     scanned_lines = 0
     regex_matched_lines = 0
     regex_error: str | None = None
@@ -1071,8 +1138,9 @@ def _normalise_log_anomalies(
             signal, severity, category = matched
             timestamp_match = _LOG_TIMESTAMP_RE.match(line)
             timestamp = timestamp_match.group("timestamp") if timestamp_match else None
-            deduplication_key = line.casefold()
+            deduplication_key = _log_dedup_key(line)
             if deduplication_key in seen:
+                repeats[deduplication_key] += 1
                 continue
             seen.add(deduplication_key)
             if custom_matched:
@@ -1094,6 +1162,11 @@ def _normalise_log_anomalies(
             ):
                 continue
             events.append(event)
+            by_key[deduplication_key] = event
+
+    for key, extra in repeats.items():
+        if event := by_key.get(key):
+            event["occurrences"] = extra + 1
 
     events.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
     severity_counts = Counter(str(item["severity"]) for item in events)
