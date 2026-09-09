@@ -131,3 +131,18 @@ def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
     assert scan.cache_ttl_seconds <= 3600
     assert scan.cache_ttl_seconds < scan.nmap_fast_cache_ttl_seconds
     assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds
+
+
+def test_method_group_carries_its_own_connection_target() -> None:
+    """A consumer reading one group must not depend on another for the address."""
+    graph = {
+        "generation": "test",
+        "nodes": [
+            _node("nodns", "192.0.2.20", checkmk_labels={"cmk/os_family": "linux"})
+        ],
+    }
+    content = render_inventory(graph, {}, set())
+    sections = _sections(content)
+    assert sections["linux"] == ["nodns"]
+    linux_block = content.split("[linux]\n", 1)[1].splitlines()[0]
+    assert "ansible_host=192.0.2.20" in linux_block

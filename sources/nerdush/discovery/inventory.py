@@ -453,7 +453,11 @@ def render_inventory(
         membership.pop(group, None)
     for group in sorted(membership):
         lines.append(f"[{group}]")
-        lines.extend(sorted(membership[group]))
+        # Each section must be self-sufficient: a consumer reading one group
+        # cannot see ansible_host declared under another, and a bare name only
+        # connects when it happens to resolve in DNS.
+        for name in sorted(membership[group]):
+            lines.append(rendered_line(name, hosts[name]))
         lines.append("")
 
     lines.append("[juniper_netconf]")

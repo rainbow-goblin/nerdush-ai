@@ -1,0 +1,73 @@
+diff --git a/sources/docs/releases/0.9.31.md b/sources/docs/releases/0.9.31.md
+new file mode 100644
+index 0000000..22f63d6
+--- /dev/null
++++ b/sources/docs/releases/0.9.31.md
+@@ -0,0 +1,5 @@
++## Self-sufficient access method groups
++
++- Publishes the connection variables inside each access method group, not only
++  under the permission group, so a consumer reading one group resolves the host
++  by address instead of relying on the name happening to resolve in DNS.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 82d7bb2..a896013 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.30"
++__version__ = "0.9.31"
+diff --git a/sources/nerdush/discovery/inventory.py b/sources/nerdush/discovery/inventory.py
+index 1cf5f22..1679ea0 100644
+--- a/sources/nerdush/discovery/inventory.py
++++ b/sources/nerdush/discovery/inventory.py
+@@ -453,7 +453,11 @@ def render_inventory(
+         membership.pop(group, None)
+     for group in sorted(membership):
+         lines.append(f"[{group}]")
+-        lines.extend(sorted(membership[group]))
++        # Each section must be self-sufficient: a consumer reading one group
++        # cannot see ansible_host declared under another, and a bare name only
++        # connects when it happens to resolve in DNS.
++        for name in sorted(membership[group]):
++            lines.append(rendered_line(name, hosts[name]))
+         lines.append("")
+ 
+     lines.append("[juniper_netconf]")
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index 860b82d..7e2bb6c 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.30"
++    assert __version__ == "0.9.31"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+diff --git a/sources/tests/test_inventory_axes.py b/sources/tests/test_inventory_axes.py
+index 6581391..f1a2df0 100644
+--- a/sources/tests/test_inventory_axes.py
++++ b/sources/tests/test_inventory_axes.py
+@@ -131,3 +131,18 @@ def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
+     assert scan.cache_ttl_seconds <= 3600
+     assert scan.cache_ttl_seconds < scan.nmap_fast_cache_ttl_seconds
+     assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds
++
++
++def test_method_group_carries_its_own_connection_target() -> None:
++    """A consumer reading one group must not depend on another for the address."""
++    graph = {
++        "generation": "test",
++        "nodes": [
++            _node("nodns", "192.0.2.20", checkmk_labels={"cmk/os_family": "linux"})
++        ],
++    }
++    content = render_inventory(graph, {}, set())
++    sections = _sections(content)
++    assert sections["linux"] == ["nodns"]
++    linux_block = content.split("[linux]\n", 1)[1].splitlines()[0]
++    assert "ansible_host=192.0.2.20" in linux_block
