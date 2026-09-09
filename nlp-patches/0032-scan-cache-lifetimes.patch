@@ -1,0 +1,82 @@
+diff --git a/sources/config.yml b/sources/config.yml
+index 72ef51c..36916df 100644
+--- a/sources/config.yml
++++ b/sources/config.yml
+@@ -49,13 +49,18 @@ network_discovery:
+   enabled: true
+   fping_binary: fping
+   timeout_ms: 2000
+-  cache_ttl_seconds: 1209600
++  # Reachability is the most perishable fact a scan produces: a powered-off
++  # machine must leave the topology within the hour, not within a fortnight.
++  cache_ttl_seconds: 3600
+   process_timeout_seconds: 300
+   nmap_enabled: true
+   nmap_binary: nmap
+-  nmap_fast_cache_ttl_seconds: 1209600
++  # Open ports change with a service restart; keep them fresh but not per-run.
++  nmap_fast_cache_ttl_seconds: 7200
+   nmap_fast_top_ports: 1000
+-  nmap_cache_ttl_seconds: 1209600
++  # The deep stage carries fingerprints and host keys: expensive to collect and
++  # slow to change, so it is cached far longer than reachability.
++  nmap_cache_ttl_seconds: 172800
+   nmap_process_timeout_seconds: 1800
+   nmap_scan_batch_size: 32
+   nmap_reverse_dns: true
+diff --git a/sources/docs/releases/0.9.29.md b/sources/docs/releases/0.9.29.md
+new file mode 100644
+index 0000000..49a0dc4
+--- /dev/null
++++ b/sources/docs/releases/0.9.29.md
+@@ -0,0 +1,7 @@
++## Scan cache lifetimes matched to how fast each fact decays
++
++- Expires scan reachability within the hour so a powered-off machine leaves the
++  topology instead of lingering for a fortnight, while still caching expensive
++  Nmap fingerprints and host keys for days.
++- Guards the ordering with a test: reachability must expire before open ports,
++  and open ports before the deep fingerprint stage.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 06a0947..979376d 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.28"
++__version__ = "0.9.29"
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index 94c85b0..89f5ae4 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.28"
++    assert __version__ == "0.9.29"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+diff --git a/sources/tests/test_inventory_axes.py b/sources/tests/test_inventory_axes.py
+index 9d698c8..6581391 100644
+--- a/sources/tests/test_inventory_axes.py
++++ b/sources/tests/test_inventory_axes.py
+@@ -118,3 +118,16 @@ def test_hex_encoded_snmp_description_is_decoded():
+     assert decode_snmp_text(encoded) == "HPE Comware"
+     assert decode_snmp_text("Juniper Networks") == "Juniper Networks"
+     assert decode_snmp_text(None) == ""
++
++
++def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
++    """Reachability must expire long before an expensive fingerprint does."""
++    import os
++
++    os.environ.setdefault("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
++    from nerdush.config import load_settings
++
++    scan = load_settings("config.yml").network_discovery
++    assert scan.cache_ttl_seconds <= 3600
++    assert scan.cache_ttl_seconds < scan.nmap_fast_cache_ttl_seconds
++    assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds

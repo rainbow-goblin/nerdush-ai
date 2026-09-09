@@ -118,3 +118,16 @@ def test_hex_encoded_snmp_description_is_decoded():
     assert decode_snmp_text(encoded) == "HPE Comware"
     assert decode_snmp_text("Juniper Networks") == "Juniper Networks"
     assert decode_snmp_text(None) == ""
+
+
+def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
+    """Reachability must expire long before an expensive fingerprint does."""
+    import os
+
+    os.environ.setdefault("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    from nerdush.config import load_settings
+
+    scan = load_settings("config.yml").network_discovery
+    assert scan.cache_ttl_seconds <= 3600
+    assert scan.cache_ttl_seconds < scan.nmap_fast_cache_ttl_seconds
+    assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds

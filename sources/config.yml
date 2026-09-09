@@ -49,13 +49,18 @@ network_discovery:
   enabled: true
   fping_binary: fping
   timeout_ms: 2000
-  cache_ttl_seconds: 1209600
+  # Reachability is the most perishable fact a scan produces: a powered-off
+  # machine must leave the topology within the hour, not within a fortnight.
+  cache_ttl_seconds: 3600
   process_timeout_seconds: 300
   nmap_enabled: true
   nmap_binary: nmap
-  nmap_fast_cache_ttl_seconds: 1209600
+  # Open ports change with a service restart; keep them fresh but not per-run.
+  nmap_fast_cache_ttl_seconds: 7200
   nmap_fast_top_ports: 1000
-  nmap_cache_ttl_seconds: 1209600
+  # The deep stage carries fingerprints and host keys: expensive to collect and
+  # slow to change, so it is cached far longer than reachability.
+  nmap_cache_ttl_seconds: 172800
   nmap_process_timeout_seconds: 1800
   nmap_scan_batch_size: 32
   nmap_reverse_dns: true
