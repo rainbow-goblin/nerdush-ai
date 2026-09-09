@@ -7,3 +7,5 @@ redis_store/__pycache__/
 sysexec/__pycache__/
 utils/__pycache__/
 /sources.zip
+*.rej
+*.orig
