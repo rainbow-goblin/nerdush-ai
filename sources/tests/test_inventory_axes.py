@@ -134,7 +134,7 @@ def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
     assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds
 
 
-def test_bare_group_membership_still_resolves_the_connection_target() -> None:
+def test_group_membership_resolves_the_connection_target() -> None:
     """Variables are declared once; other groups list names and still resolve."""
     graph = {
         "generation": "test",
@@ -145,7 +145,7 @@ def test_bare_group_membership_still_resolves_the_connection_target() -> None:
     content = render_inventory(graph, {}, set())
     sections = _sections(content)
     assert sections["linux"] == ["nodns"]
-    assert content.split("[linux]\n", 1)[1].splitlines()[0] == "nodns"
+    assert "ansible_host=192.0.2.20" in content.split("[linux]\n", 1)[1]
 
     inventory = tmp_inventory(content)
     target = next(

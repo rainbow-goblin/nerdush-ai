@@ -443,9 +443,10 @@ def render_inventory(
         membership.pop(group, None)
     for group in sorted(membership):
         lines.append(f"[{group}]")
-        # Hosts are declared once with their variables under [managed]; every
-        # other group lists bare names, which is what keeps the file readable.
-        lines.extend(sorted(membership[group]))
+        # Each group repeats the connection variables so the file can be read
+        # and used one section at a time, without cross-referencing [managed].
+        for name in sorted(membership[group]):
+            lines.append(rendered_line(name, hosts[name]))
         lines.append("")
 
     lines.append("[juniper_netconf]")
