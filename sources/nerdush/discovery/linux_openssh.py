@@ -357,10 +357,21 @@ def _ansible_config_defaults(path: str | None) -> dict[str, str]:
         return {}
     if not parser.has_section("defaults"):
         return {}
-    return {
+    defaults = {
         key: parser.get("defaults", key, fallback="").strip()
         for key in ("remote_user", "private_key_file")
     }
+    # Ansible resolves a relative private_key_file against the directory holding
+    # ansible.cfg. Reading it literally turns a working Ansible configuration
+    # into a missing-key failure.
+    key_file = defaults.get("private_key_file", "")
+    if key_file:
+        defaults["private_key_file"] = str(
+            (Path(path).parent / Path(key_file).expanduser()).resolve()
+            if not Path(key_file).expanduser().is_absolute()
+            else Path(key_file).expanduser()
+        )
+    return defaults
 
 
 def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str]:
@@ -457,14 +468,38 @@ def _port(value: Any) -> int:
     return port if 1 <= port <= 65_535 else 22
 
 
+class LinuxConnectionConfigError(RuntimeError):
+    """One machine cannot be reached because its connection setup is wrong.
+
+    Carries a machine-readable code so the failure reaches the person naming
+    the actual cause, instead of collapsing into a generic tool failure.
+    """
+
+    def __init__(self, code: str, detail: str, *, host: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+        self.host = host
+
+
 def _validate_target(target: LinuxTarget) -> None:
     if not _USER_RE.fullmatch(target.user):
-        raise ValueError(f"invalid SSH user for Linux host {target.name}")
+        raise LinuxConnectionConfigError(
+            "linux_invalid_ssh_user",
+            f"invalid SSH user {target.user!r}",
+            host=target.name,
+        )
     if not _HOST_RE.fullmatch(target.host) or target.host.startswith("-"):
-        raise ValueError(f"invalid SSH address for Linux host {target.name}")
+        raise LinuxConnectionConfigError(
+            "linux_invalid_ssh_address",
+            f"invalid SSH address {target.host!r}",
+            host=target.name,
+        )
     if target.private_key_file and not Path(target.private_key_file).is_file():
-        raise RuntimeError(
-            f"configured private key does not exist: {target.private_key_file}"
+        raise LinuxConnectionConfigError(
+            "linux_private_key_missing",
+            f"configured private key does not exist: {target.private_key_file}",
+            host=target.name,
         )
 
 

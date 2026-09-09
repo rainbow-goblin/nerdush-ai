@@ -1,9 +1,13 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import (
+    LinuxConnectionConfigError,
     LinuxTarget,
+    _ansible_config_defaults,
+    _validate_target,
     execute_ssh_command,
     inventory_ssh_targets,
     resolve_linux_target,
@@ -116,3 +120,41 @@ def test_cyclic_child_declaration_terminates(tmp_path):
         encoding="utf-8",
     )
     assert [item.name for item in inventory_ssh_targets(inventory, {"a"})] == ["node1"]
+
+
+def test_relative_private_key_resolves_against_the_ansible_config(tmp_path):
+    """Ansible resolves a relative key against ansible.cfg; so must Nerdush."""
+    keys = tmp_path / "ssh_keys"
+    keys.mkdir()
+    key = keys / "id_rsa"
+    key.write_text("private", encoding="utf-8")
+    config = tmp_path / "ansible.cfg"
+    config.write_text(
+        "[defaults]\nremote_user = root\nprivate_key_file = ssh_keys/id_rsa\n",
+        encoding="utf-8",
+    )
+    defaults = _ansible_config_defaults(str(config))
+    assert defaults["private_key_file"] == str(key)
+    assert defaults["remote_user"] == "root"
+
+
+def test_absolute_private_key_is_left_untouched(tmp_path):
+    key = tmp_path / "id_rsa"
+    key.write_text("private", encoding="utf-8")
+    config = tmp_path / "ansible.cfg"
+    config.write_text(f"[defaults]\nprivate_key_file = {key}\n", encoding="utf-8")
+    assert _ansible_config_defaults(str(config))["private_key_file"] == str(key)
+
+
+def test_missing_private_key_names_the_actual_cause(tmp_path):
+    target = LinuxTarget(
+        "worker1-hpc",
+        "192.168.72.1",
+        user="root",
+        private_key_file=str(tmp_path / "absent"),
+    )
+    with pytest.raises(LinuxConnectionConfigError) as caught:
+        _validate_target(target)
+    assert caught.value.code == "linux_private_key_missing"
+    assert caught.value.host == "worker1-hpc"
+    assert "absent" in caught.value.detail

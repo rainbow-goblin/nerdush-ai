@@ -19,6 +19,7 @@ import regex as timeout_regex
 
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import (
+    LinuxConnectionConfigError,
     LinuxTarget,
     execute_ssh_command,
     inventory_linux_targets,
@@ -325,6 +326,13 @@ class LinuxProcService:
                 settings=self.settings,
                 aliases=tuple(aliases),
             )
+        except LinuxConnectionConfigError as exc:
+            return {
+                "error": exc.code,
+                "host": host,
+                "canonical_host": exc.host,
+                "detail": exc.detail[:300],
+            }
         except OSError as exc:
             return {
                 "error": "linux_inventory_unavailable",
