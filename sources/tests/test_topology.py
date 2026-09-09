@@ -418,13 +418,14 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     baseline, disabled = parse_inventory_baseline(baseline_path)
     graph = build_canonical_graph(checkmk=_checkmk(), inventory_hosts=baseline)
     content = render_inventory(graph, baseline, disabled)
-    assert "[production]" in content
-    assert "[unmonitored]" in content
+    assert "[managed]" in content
+    assert "nerdush_criticality=" in content
     assert "node3 ansible_host=192.0.2.3" in content
     assert "ansible_python_interpreter=/opt/python3" in content
     assert "old-switch" not in content
-    assert "nerdush_criticality" not in content
-    assert "nerdush_unaccounted" not in content
+    # Criticality is now published as a host variable instead of a group.
+    assert "nerdush_criticality=production" in content
+    assert "nerdush_unaccounted=false" in content
 
 
 def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
@@ -446,7 +447,7 @@ def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
     assert host["attributes"]["ansible_inventory_name"] == "pf01"
     assert "[pfsense]\npf01 ansible_host=192.0.2.10" in content
     assert "ansible_private_key_file=/keys/pf01" in content
-    assert "[all:children]\nlinux\njuniper_netconf\npfsense" in content
+    assert "[all:children]\nmanaged\njuniper_netconf\npfsense" in content
 
 
 def test_inventory_excludes_logical_hosts_without_connectable_addresses():
@@ -571,8 +572,14 @@ def test_inventory_contains_only_explicit_linux_hosts():
     }
     content = render_inventory(graph, {}, set())
     assert "linux-node ansible_host=192.0.2.10" in content
-    assert "windows-node" not in content
-    assert "junos-node" not in content
+    # Every permitted machine is listed; the access method decides the group,
+    # so an unsupported platform is visible instead of silently missing.
+    assert "nerdush_access_method=linux" in content
+    assert "nerdush_access_method=windows" in content
+    assert "nerdush_access_method=junos" in content
+    for group in ("[linux]", "[windows]", "[junos]"):
+        assert group in content
+    # Seen only by the scanner: observation is not permission.
     assert "freebsd-node" not in content
 
 
@@ -877,7 +884,10 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     assert "--ssh-common-args" in captured["cmdline"]
     assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
     assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
-    assert captured["playbook_content"][0]["hosts"] == "linux"
+    assert (
+        captured["playbook_content"][0]["hosts"]
+        == "linux:freebsd:&managed:!pfsense"
+    )
     assert len(captured["playbook_content"]) == 1
     assert "module" not in captured
     assert captured["playbook"] == "nerdush_facts.yml"

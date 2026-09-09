@@ -678,7 +678,10 @@ def _collect_ansible_facts(
         playbook: list[dict[str, Any]] = [
             {
                 "name": "Collect Nerdush topology facts",
-                "hosts": "linux",
+                # Permission and access method are separate axes: the playbook
+                # targets their intersection so an operating system label can
+                # never grant the right to connect.
+                "hosts": "linux:freebsd:&managed:!pfsense",
                 "gather_facts": False,
                 "check_mode": True,
                 "tasks": [
