@@ -657,6 +657,7 @@ def build_agent_tools(
         if linux_proc is None:
             return {"error": "linux_proc_unavailable"}
         verified_aliases: tuple[str, ...] = ()
+        identity: dict[str, Any] = {}
         if topology_repository is None:
             canonical, execution = host, host
         else:
@@ -701,6 +702,8 @@ def build_agent_tools(
             query_arguments["selector"] = selector
         if verified_aliases:
             query_arguments["aliases"] = verified_aliases
+        if expected_uuid := str(identity.get("product_uuid") or "").strip():
+            query_arguments["expected_uuid"] = expected_uuid
         result = await linux_proc.query(execution, operation, **query_arguments)
         if isinstance(result, dict):
             result["canonical_host"] = canonical

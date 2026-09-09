@@ -34,6 +34,15 @@ class _HostIdentitySnapshot:
     authoritative_host_count: int
 
 
+def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
+    """Return the hardware uuid recorded for one host node, if any."""
+    facts = ((node or {}).get("attributes") or {}).get("facts") or {}
+    hardware = facts.get("hardware") if isinstance(facts, Mapping) else None
+    if not isinstance(hardware, Mapping):
+        return ""
+    return str(hardware.get("product_uuid") or "").strip()
+
+
 class TopologyRepository:
     """Versioned Redis topology with bounded graph queries.
 
@@ -1121,6 +1130,8 @@ class TopologyRepository:
                 ),
                 "ipv4": sorted(identities[node_id]["ips"]),
                 "macs": sorted(identities[node_id]["macs"]),
+                # Published so a connection can confirm which machine answered.
+                "product_uuid": _node_product_uuid(nodes.get(node_id)),
             },
         }
 

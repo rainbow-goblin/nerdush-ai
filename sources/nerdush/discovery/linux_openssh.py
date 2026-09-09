@@ -374,6 +374,21 @@ def _ansible_config_defaults(path: str | None) -> dict[str, str]:
     return defaults
 
 
+_KEX_ALGORITHMS = (
+    "diffie-hellman-group1-sha1,"
+    "curve25519-sha256,"
+    "curve25519-sha256@libssh.org,"
+    "ecdh-sha2-nistp256,"
+    "ecdh-sha2-nistp384,"
+    "ecdh-sha2-nistp521,"
+    "diffie-hellman-group-exchange-sha256,"
+    "diffie-hellman-group16-sha512,"
+    "diffie-hellman-group18-sha512,"
+    "diffie-hellman-group14-sha256,"
+    "diffie-hellman-group14-sha1"
+)
+
+
 def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str]:
     command = [
         settings.linux_ssh_binary,
@@ -386,6 +401,19 @@ def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str
         "ServerAliveCountMax=1",
         "-o",
         "NumberOfPasswordPrompts=1",
+        # A changed key must not stall a scheduled connection waiting for an
+        # answer nobody is there to give. Machine identity is confirmed after
+        # the connection instead, from the hardware uuid.
+        "-o",
+        "StrictHostKeyChecking=no",
+        # Older switches and appliances in this estate still offer legacy
+        # algorithms; refusing them turns a reachable device into a timeout.
+        "-o",
+        "HostKeyAlgorithms=+ssh-dss",
+        "-o",
+        "PubkeyAcceptedKeyTypes=+ssh-rsa",
+        "-o",
+        f"KexAlgorithms={_KEX_ALGORITHMS}",
     ]
     if target.password:
         command.extend(

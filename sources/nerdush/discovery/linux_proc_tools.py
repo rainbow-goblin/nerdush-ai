@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import re
 import shlex
@@ -54,6 +55,9 @@ _INTERFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
 _DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _FILE_MARKER_RE = re.compile(r"^@@NERDUSH_FILE:(/.+)@@$")
 _COMMAND_MARKER_RE = re.compile(r"^@@NERDUSH_COMMAND:([a-z0-9_-]+)@@$")
+logger = logging.getLogger(__name__)
+
+_IDENTITY_MARKER = "@@NERDUSH_IDENTITY@@"
 _UNAVAILABLE = "@@NERDUSH_UNAVAILABLE@@"
 _LOG_SELECTOR_MAX_QUERY = 160
 _LOG_SELECTOR_MAX_REGEX = 2048
@@ -337,6 +341,34 @@ class LinuxProbe:
     command: str
 
 
+def _observed_identity(output: Any) -> str:
+    """Read the hardware uuid the answering machine reported, if any."""
+    text = getattr(output, "stdout", None) or str(output or "")
+    marker = text.find(_IDENTITY_MARKER)
+    if marker < 0:
+        return ""
+    tail = text[marker + len(_IDENTITY_MARKER) :].lstrip("\r\n")
+    value = tail.splitlines()[0].strip() if tail else ""
+    return "" if value.startswith("@@") else value
+
+
+def identity_warning(expected: str, observed: str) -> str:
+    """Describe an identity mismatch in words a person can act on.
+
+    The connection is not blocked: the address was reached and the reply is
+    real. What is uncertain is whose reply it is, and that must be said rather
+    than hidden.
+    """
+    wanted = str(expected or "").strip().lower()
+    seen = str(observed or "").strip().lower()
+    if not wanted or not seen or wanted == seen:
+        return ""
+    return (
+        "machine identity does not match the topology: expected hardware uuid "
+        f"{wanted}, the host that answered reported {seen}"
+    )
+
+
 class LinuxProcService:
     """Cached and rate-limited fixed Linux diagnostics over direct OpenSSH."""
 
@@ -354,6 +386,7 @@ class LinuxProcService:
         selector: str = "",
         force_refresh: bool = False,
         aliases: Iterable[str] = (),
+        expected_uuid: str = "",
     ) -> dict[str, Any]:
         selected_operation = str(operation).strip().lower()
         probe = build_linux_probe(
@@ -462,6 +495,7 @@ class LinuxProcService:
                     settings=self.settings,
                 )
             files = parse_probe_output(command_result)
+            observed_uuid = _observed_identity(command_result)
             data = normalise_probe_data(
                 selected_operation,
                 files,
@@ -489,6 +523,15 @@ class LinuxProcService:
                 "cache_hit": False,
                 "data": data,
             }
+            if warning := identity_warning(expected_uuid, observed_uuid):
+                result["identity_warning"] = warning
+                logger.warning(
+                    "LINUX_IDENTITY_MISMATCH host=%s address=%s expected=%s observed=%s",
+                    target.name,
+                    target.host,
+                    expected_uuid,
+                    observed_uuid,
+                )
             ttl = (
                 self.settings.linux_proc_tool_stable_cache_ttl_seconds
                 if selected_operation in STABLE_OPERATIONS
@@ -590,6 +633,12 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
         f"else printf '{_UNAVAILABLE}\\n'; fi; }}; "
         'run(){ n="$1"; shift; printf \'@@NERDUSH_COMMAND:%s@@\\n\' "$n"; '
         f"\"$@\" 2>&1 | head -c {limit}; printf '\\n'; }}; "
+        # One cheap file read that says which machine actually answered. Reading
+        # it costs nothing and is the only value in the reply tied to the
+        # hardware rather than to the address that was dialled.
+        f"printf '{_IDENTITY_MARKER}\\n'; "
+        "cat /sys/class/dmi/id/product_uuid 2>/dev/null "
+        "|| printf '@@NERDUSH_UNAVAILABLE@@'; printf '\\n'; "
     )
     constants: dict[str, tuple[str, ...]] = {
         "system": (

@@ -123,3 +123,35 @@ def test_distinct_defects_do_not_fold() -> None:
         "sshd[777]: Failed password for root from 10.0.0.5 port 22",
     ]
     assert len({_log_dedup_key(line) for line in lines}) == len(lines)
+
+
+def test_identity_mismatch_warns_without_blocking() -> None:
+    """The reply is real; what is uncertain is whose reply it is."""
+    from nerdush.discovery.linux_proc_tools import identity_warning
+
+    warning = identity_warning("f9b63c24-2ac8", "32e42ce6-3b9d")
+    assert "f9b63c24-2ac8" in warning
+    assert "32e42ce6-3b9d" in warning
+    assert identity_warning("f9b63c24-2ac8", "F9B63C24-2AC8") == ""
+    assert identity_warning("", "32e42ce6-3b9d") == ""
+    assert identity_warning("f9b63c24-2ac8", "") == ""
+
+
+def test_every_probe_reports_which_machine_answered() -> None:
+    from nerdush.discovery.linux_proc_tools import LINUX_OPERATIONS, build_linux_probe
+
+    for operation in LINUX_OPERATIONS:
+        selector = ""
+        if operation in {"link"}:
+            selector = "eth0"
+        command = build_linux_probe(operation, selector=selector).command
+        assert "/sys/class/dmi/id/product_uuid" in command, operation
+
+
+def test_identity_is_parsed_from_the_probe_reply() -> None:
+    from nerdush.discovery.linux_proc_tools import _observed_identity
+
+    reply = "@@NERDUSH_IDENTITY@@\nf9b63c24-2ac8-a38b-42b5-50ebf651edc6\nrest"
+    assert _observed_identity(reply) == "f9b63c24-2ac8-a38b-42b5-50ebf651edc6"
+    assert _observed_identity("@@NERDUSH_IDENTITY@@\n@@NERDUSH_UNAVAILABLE@@") == ""
+    assert _observed_identity("no marker here") == ""
