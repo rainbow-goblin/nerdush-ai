@@ -1,0 +1,297 @@
+diff --git a/sources/docs/releases/0.9.33.md b/sources/docs/releases/0.9.33.md
+new file mode 100644
+index 0000000..021a60d
+--- /dev/null
++++ b/sources/docs/releases/0.9.33.md
+@@ -0,0 +1,7 @@
++## One declaration per host, readable inventory
++
++- Declares each host once with its connection variables and lists bare names in
++  every other group, halving the generated inventory and making it readable.
++- Teaches the inventory reader to collect host variables from the whole file and
++  to expand `[name:children]` parent groups, so reading one group no longer
++  misses an address declared in another and no longer returns nothing at all.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index ecf0419..45f10b5 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.32"
++__version__ = "0.9.33"
+diff --git a/sources/nerdush/discovery/inventory.py b/sources/nerdush/discovery/inventory.py
+index 7761bf8..7f13c30 100644
+--- a/sources/nerdush/discovery/inventory.py
++++ b/sources/nerdush/discovery/inventory.py
+@@ -443,11 +443,9 @@ def render_inventory(
+         membership.pop(group, None)
+     for group in sorted(membership):
+         lines.append(f"[{group}]")
+-        # Each section must be self-sufficient: a consumer reading one group
+-        # cannot see ansible_host declared under another, and a bare name only
+-        # connects when it happens to resolve in DNS.
+-        for name in sorted(membership[group]):
+-            lines.append(rendered_line(name, hosts[name]))
++        # Hosts are declared once with their variables under [managed]; every
++        # other group lists bare names, which is what keeps the file readable.
++        lines.extend(sorted(membership[group]))
+         lines.append("")
+ 
+     lines.append("[juniper_netconf]")
+diff --git a/sources/nerdush/discovery/linux_openssh.py b/sources/nerdush/discovery/linux_openssh.py
+index 40a1d70..847053a 100644
+--- a/sources/nerdush/discovery/linux_openssh.py
++++ b/sources/nerdush/discovery/linux_openssh.py
+@@ -7,7 +7,7 @@ import re
+ import shlex
+ import subprocess
+ import tempfile
+-from collections.abc import Iterable
++from collections.abc import Iterable, Mapping
+ from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Any
+@@ -42,36 +42,97 @@ def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
+     return inventory_ssh_targets(path, {"linux"})
+ 
+ 
+-def inventory_ssh_targets(
+-    path: str | Path, group_names: set[str] | frozenset[str]
+-) -> list[LinuxTarget]:
+-    """Read exact connection candidates from allow-listed inventory groups."""
+-    targets: list[LinuxTarget] = []
+-    in_group = False
+-    selected_groups = {str(item).strip() for item in group_names}
++def _read_inventory(
++    path: str | Path,
++) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, str]]]:
++    """Split one inventory file into groups, child groups and host variables.
++
++    Ansible lets a host be declared once with its variables and then listed by
++    bare name in every other group it belongs to. Reading a single section in
++    isolation therefore misses the connection variables.
++    """
++    groups: dict[str, list[str]] = {}
++    children: dict[str, list[str]] = {}
++    variables: dict[str, dict[str, str]] = {}
++    section = ""
++    kind = "hosts"
+     for raw in Path(path).read_text(encoding="utf-8").splitlines():
+         line = raw.strip()
+         if not line or line.startswith(("#", ";")):
+             continue
+         if line.startswith("[") and line.endswith("]"):
+-            in_group = line[1:-1].strip() in selected_groups
++            header = line[1:-1].strip()
++            name, _, suffix = header.partition(":")
++            section = name.strip()
++            kind = suffix.strip().lower() or "hosts"
++            if not section:
++                continue
++            if kind == "hosts":
++                groups.setdefault(section, [])
++            elif kind == "children":
++                children.setdefault(section, [])
++            continue
++        if not section:
+             continue
+-        if not in_group:
++        if kind == "children":
++            child = line.split()[0].strip()
++            if child:
++                children.setdefault(section, []).append(child)
++            continue
++        if kind != "hosts":
+             continue
+         tokens = shlex.split(line, comments=True)
+         if not tokens:
+             continue
+-        variables = _tokens_to_variables(tokens[1:])
+-        targets.append(
+-            LinuxTarget(
+-                name=tokens[0],
+-                host=variables.get("ansible_host", tokens[0]).strip(),
+-                user=variables.get("ansible_user", "").strip(),
+-                port=_port(variables.get("ansible_port", "22")),
+-                private_key_file=variables.get("ansible_private_key_file", "").strip(),
+-                ssh_common_args=variables.get("ansible_ssh_common_args", "").strip(),
++        groups.setdefault(section, []).append(tokens[0])
++        declared = _tokens_to_variables(tokens[1:])
++        if declared:
++            variables.setdefault(tokens[0], {}).update(declared)
++    return groups, children, variables
++
++
++def _expand_groups(
++    group_names: Iterable[str], children: Mapping[str, list[str]]
++) -> list[str]:
++    """Resolve requested groups into leaf groups, tolerating cyclic parents."""
++    resolved: list[str] = []
++    seen: set[str] = set()
++    queue = [str(name).strip() for name in group_names]
++    while queue:
++        name = queue.pop(0)
++        if not name or name in seen:
++            continue
++        seen.add(name)
++        resolved.append(name)
++        queue.extend(children.get(name, []))
++    return resolved
++
++
++def inventory_ssh_targets(
++    path: str | Path, group_names: set[str] | frozenset[str]
++) -> list[LinuxTarget]:
++    """Read exact connection candidates from allow-listed inventory groups."""
++    groups, children, variables = _read_inventory(path)
++    targets: list[LinuxTarget] = []
++    seen: set[str] = set()
++    for group in _expand_groups(group_names, children):
++        for name in groups.get(group, []):
++            if name in seen:
++                continue
++            seen.add(name)
++            declared = variables.get(name, {})
++            targets.append(
++                LinuxTarget(
++                    name=name,
++                    host=declared.get("ansible_host", name).strip(),
++                    user=declared.get("ansible_user", "").strip(),
++                    port=_port(declared.get("ansible_port", "22")),
++                    private_key_file=declared.get(
++                        "ansible_private_key_file", ""
++                    ).strip(),
++                    ssh_common_args=declared.get("ansible_ssh_common_args", "").strip(),
++                )
+             )
+-        )
+     return targets
+ 
+ 
+diff --git a/sources/nerdush/discovery/linux_proc_tools.py b/sources/nerdush/discovery/linux_proc_tools.py
+index 7edcf07..3048f1a 100644
+--- a/sources/nerdush/discovery/linux_proc_tools.py
++++ b/sources/nerdush/discovery/linux_proc_tools.py
+@@ -16,6 +16,7 @@ from pathlib import Path
+ from typing import Any
+ 
+ import regex as timeout_regex
++
+ from nerdush.config import TopologySettings
+ from nerdush.discovery.linux_openssh import (
+     LinuxTarget,
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index f673f6e..ce3c3d2 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.32"
++    assert __version__ == "0.9.33"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+diff --git a/sources/tests/test_inventory_axes.py b/sources/tests/test_inventory_axes.py
+index f1a2df0..2b3aeed 100644
+--- a/sources/tests/test_inventory_axes.py
++++ b/sources/tests/test_inventory_axes.py
+@@ -4,6 +4,7 @@ from nerdush.discovery.inventory import (
+     render_inventory,
+     unclassified_hosts_from_graph,
+ )
++from nerdush.discovery.linux_openssh import inventory_linux_targets
+ from nerdush.topology.access import decode_snmp_text, derive_access_method
+ 
+ 
+@@ -133,8 +134,8 @@ def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
+     assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds
+ 
+ 
+-def test_method_group_carries_its_own_connection_target() -> None:
+-    """A consumer reading one group must not depend on another for the address."""
++def test_bare_group_membership_still_resolves_the_connection_target() -> None:
++    """Variables are declared once; other groups list names and still resolve."""
+     graph = {
+         "generation": "test",
+         "nodes": [
+@@ -144,5 +145,21 @@ def test_method_group_carries_its_own_connection_target() -> None:
+     content = render_inventory(graph, {}, set())
+     sections = _sections(content)
+     assert sections["linux"] == ["nodns"]
+-    linux_block = content.split("[linux]\n", 1)[1].splitlines()[0]
+-    assert "ansible_host=192.0.2.20" in linux_block
++    assert content.split("[linux]\n", 1)[1].splitlines()[0] == "nodns"
++
++    inventory = tmp_inventory(content)
++    target = next(
++        item for item in inventory_linux_targets(inventory) if item.name == "nodns"
++    )
++    assert target.host == "192.0.2.20"
++
++
++def tmp_inventory(content: str) -> str:
++    import tempfile
++
++    handle = tempfile.NamedTemporaryFile(
++        "w", suffix="-hosts", delete=False, encoding="utf-8"
++    )
++    handle.write(content)
++    handle.close()
++    return handle.name
+diff --git a/sources/tests/test_linux_openssh.py b/sources/tests/test_linux_openssh.py
+index 923fbcc..887ae73 100644
+--- a/sources/tests/test_linux_openssh.py
++++ b/sources/tests/test_linux_openssh.py
+@@ -5,6 +5,7 @@ from nerdush.config import TopologySettings
+ from nerdush.discovery.linux_openssh import (
+     LinuxTarget,
+     execute_ssh_command,
++    inventory_ssh_targets,
+     resolve_linux_target,
+ )
+ 
+@@ -77,3 +78,41 @@ def test_verified_aliases_fail_closed_when_linux_inventory_is_ambiguous(
+         )
+         is None
+     )
++
++
++def test_child_group_declaration_resolves_to_member_hosts(tmp_path):
++    """A parent group must expose the same hosts as a literal section."""
++    inventory = tmp_path / "ansible-hosts"
++    inventory.write_text(
++        "[managed]\n"
++        "worker1-hpc ansible_host=192.168.72.1\n"
++        "spare1 ansible_host=192.168.72.9\n"
++        "\n"
++        "[production]\n"
++        "worker1-hpc\n"
++        "\n"
++        "[unmonitored]\n"
++        "spare1\n"
++        "\n"
++        "[linux:vars]\n"
++        "ansible_user=ignored\n"
++        "\n"
++        "[linux:children]\n"
++        "production\n"
++        "unmonitored\n",
++        encoding="utf-8",
++    )
++    targets = inventory_ssh_targets(inventory, {"linux"})
++    assert [(item.name, item.host) for item in targets] == [
++        ("worker1-hpc", "192.168.72.1"),
++        ("spare1", "192.168.72.9"),
++    ]
++
++
++def test_cyclic_child_declaration_terminates(tmp_path):
++    inventory = tmp_path / "ansible-hosts"
++    inventory.write_text(
++        "[a]\nnode1 ansible_host=10.0.0.1\n\n[a:children]\nb\n\n[b:children]\na\n",
++        encoding="utf-8",
++    )
++    assert [item.name for item in inventory_ssh_targets(inventory, {"a"})] == ["node1"]

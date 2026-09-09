@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import regex as timeout_regex
+
 from nerdush.config import TopologySettings
 from nerdush.discovery.linux_openssh import (
     LinuxTarget,

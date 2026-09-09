@@ -4,6 +4,7 @@ from nerdush.discovery.inventory import (
     render_inventory,
     unclassified_hosts_from_graph,
 )
+from nerdush.discovery.linux_openssh import inventory_linux_targets
 from nerdush.topology.access import decode_snmp_text, derive_access_method
 
 
@@ -133,8 +134,8 @@ def test_scan_cache_lifetimes_follow_how_fast_each_fact_decays() -> None:
     assert scan.nmap_fast_cache_ttl_seconds < scan.nmap_cache_ttl_seconds
 
 
-def test_method_group_carries_its_own_connection_target() -> None:
-    """A consumer reading one group must not depend on another for the address."""
+def test_bare_group_membership_still_resolves_the_connection_target() -> None:
+    """Variables are declared once; other groups list names and still resolve."""
     graph = {
         "generation": "test",
         "nodes": [
@@ -144,5 +145,21 @@ def test_method_group_carries_its_own_connection_target() -> None:
     content = render_inventory(graph, {}, set())
     sections = _sections(content)
     assert sections["linux"] == ["nodns"]
-    linux_block = content.split("[linux]\n", 1)[1].splitlines()[0]
-    assert "ansible_host=192.0.2.20" in linux_block
+    assert content.split("[linux]\n", 1)[1].splitlines()[0] == "nodns"
+
+    inventory = tmp_inventory(content)
+    target = next(
+        item for item in inventory_linux_targets(inventory) if item.name == "nodns"
+    )
+    assert target.host == "192.0.2.20"
+
+
+def tmp_inventory(content: str) -> str:
+    import tempfile
+
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix="-hosts", delete=False, encoding="utf-8"
+    )
+    handle.write(content)
+    handle.close()
+    return handle.name

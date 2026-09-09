@@ -7,7 +7,7 @@ import re
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,36 +42,97 @@ def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
     return inventory_ssh_targets(path, {"linux"})
 
 
-def inventory_ssh_targets(
-    path: str | Path, group_names: set[str] | frozenset[str]
-) -> list[LinuxTarget]:
-    """Read exact connection candidates from allow-listed inventory groups."""
-    targets: list[LinuxTarget] = []
-    in_group = False
-    selected_groups = {str(item).strip() for item in group_names}
+def _read_inventory(
+    path: str | Path,
+) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, str]]]:
+    """Split one inventory file into groups, child groups and host variables.
+
+    Ansible lets a host be declared once with its variables and then listed by
+    bare name in every other group it belongs to. Reading a single section in
+    isolation therefore misses the connection variables.
+    """
+    groups: dict[str, list[str]] = {}
+    children: dict[str, list[str]] = {}
+    variables: dict[str, dict[str, str]] = {}
+    section = ""
+    kind = "hosts"
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith(("#", ";")):
             continue
         if line.startswith("[") and line.endswith("]"):
-            in_group = line[1:-1].strip() in selected_groups
+            header = line[1:-1].strip()
+            name, _, suffix = header.partition(":")
+            section = name.strip()
+            kind = suffix.strip().lower() or "hosts"
+            if not section:
+                continue
+            if kind == "hosts":
+                groups.setdefault(section, [])
+            elif kind == "children":
+                children.setdefault(section, [])
             continue
-        if not in_group:
+        if not section:
+            continue
+        if kind == "children":
+            child = line.split()[0].strip()
+            if child:
+                children.setdefault(section, []).append(child)
+            continue
+        if kind != "hosts":
             continue
         tokens = shlex.split(line, comments=True)
         if not tokens:
             continue
-        variables = _tokens_to_variables(tokens[1:])
-        targets.append(
-            LinuxTarget(
-                name=tokens[0],
-                host=variables.get("ansible_host", tokens[0]).strip(),
-                user=variables.get("ansible_user", "").strip(),
-                port=_port(variables.get("ansible_port", "22")),
-                private_key_file=variables.get("ansible_private_key_file", "").strip(),
-                ssh_common_args=variables.get("ansible_ssh_common_args", "").strip(),
+        groups.setdefault(section, []).append(tokens[0])
+        declared = _tokens_to_variables(tokens[1:])
+        if declared:
+            variables.setdefault(tokens[0], {}).update(declared)
+    return groups, children, variables
+
+
+def _expand_groups(
+    group_names: Iterable[str], children: Mapping[str, list[str]]
+) -> list[str]:
+    """Resolve requested groups into leaf groups, tolerating cyclic parents."""
+    resolved: list[str] = []
+    seen: set[str] = set()
+    queue = [str(name).strip() for name in group_names]
+    while queue:
+        name = queue.pop(0)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        resolved.append(name)
+        queue.extend(children.get(name, []))
+    return resolved
+
+
+def inventory_ssh_targets(
+    path: str | Path, group_names: set[str] | frozenset[str]
+) -> list[LinuxTarget]:
+    """Read exact connection candidates from allow-listed inventory groups."""
+    groups, children, variables = _read_inventory(path)
+    targets: list[LinuxTarget] = []
+    seen: set[str] = set()
+    for group in _expand_groups(group_names, children):
+        for name in groups.get(group, []):
+            if name in seen:
+                continue
+            seen.add(name)
+            declared = variables.get(name, {})
+            targets.append(
+                LinuxTarget(
+                    name=name,
+                    host=declared.get("ansible_host", name).strip(),
+                    user=declared.get("ansible_user", "").strip(),
+                    port=_port(declared.get("ansible_port", "22")),
+                    private_key_file=declared.get(
+                        "ansible_private_key_file", ""
+                    ).strip(),
+                    ssh_common_args=declared.get("ansible_ssh_common_args", "").strip(),
+                )
             )
-        )
     return targets
 
 
