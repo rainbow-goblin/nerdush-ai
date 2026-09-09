@@ -4,11 +4,14 @@ import datetime as dt
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .hardware import hardware_summary
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 CAUSAL_RELATIONS = {"depends_on", "hosted_on", "mounts_from", "runs_on"}
@@ -233,6 +236,21 @@ def _nmap_rows(
                 yield network_id, str(row["ip"]), row
 
 
+def _name_forms(value: Any) -> list[str]:
+    """Return every lookup form one host name may be written in.
+
+    The index is queried both with bare names and with fully qualified ones, so
+    a key stored in a single form silently misses the other.
+    """
+    text = str(value or "").strip().rstrip(".").lower()
+    if not text:
+        return []
+    forms = [text]
+    if _ip(text) is None and "." in text:
+        forms.append(text.split(".", 1)[0])
+    return forms
+
+
 def _identity_index(
     nodes: Mapping[str, Mapping[str, Any]],
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
@@ -243,17 +261,142 @@ def _identity_index(
         if node.get("type") != "host":
             continue
         for value in [node.get("name"), *node.get("aliases", [])]:
-            normalized = str(value or "").lower().split(".", 1)[0]
-            if normalized:
+            for normalized in _name_forms(value):
                 names.setdefault(normalized, node_id)
         attrs = node.get("attributes", {})
         for value in [attrs.get("address"), attrs.get("ansible_host")]:
+            if ip := _ip(value):
+                ips.setdefault(ip, node_id)
+        for value in attrs.get("addresses", []):
             if ip := _ip(value):
                 ips.setdefault(ip, node_id)
         for value in attrs.get("macs", []):
             if mac := _mac(value):
                 macs.setdefault(mac, node_id)
     return names, ips, macs
+
+
+_UNROUTABLE_ADDRESSES = frozenset({"", "0.0.0.0", "::", "0:0:0:0:0:0:0:0"})
+
+
+def _is_logical_object(row: Mapping[str, Any]) -> bool:
+    """Check_MK objects without a routable address are not machines.
+
+    Passive backup alert holders and HTTP check attachments are configured with
+    ``0.0.0.0``; treating them as hosts puts unreachable entries in the
+    inventory and in every fleet answer.
+    """
+    return str(row.get("address") or "").strip() in _UNROUTABLE_ADDRESSES
+
+
+_DEGENERATE_UUID = "00000000-0000-0000-0000-000000000000"
+_PLACEHOLDER_SERIALS = frozenset(
+    {
+        "",
+        "na",
+        "none",
+        "not specified",
+        "unknown",
+        "default string",
+        "to be filled by o.e.m.",
+    }
+)
+
+
+def _clean_serial(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return None if text.lower() in _PLACEHOLDER_SERIALS else text
+
+
+def _host_identity(
+    facts: Mapping[str, Any], interfaces: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Collect identity anchors and the weaker signals kept for diagnosis.
+
+    ``product_uuid`` is the primary anchor; physical interface MACs are the
+    fallback and the cross-check. ``machine_id`` and SSH host keys are kept as
+    signals only: cloned images share them across distinct machines.
+    """
+    uuid = str(facts.get("ansible_product_uuid") or "").strip()
+    host_keys = sorted(
+        str(value)
+        for key, value in facts.items()
+        if key.startswith("ansible_ssh_host_key_") and key.endswith("_public") and value
+    )
+    return {
+        "uuid": uuid if uuid and uuid.lower() != _DEGENERATE_UUID else None,
+        "macs": [
+            iface["mac"]
+            for iface in interfaces
+            if iface.get("physical") and iface.get("mac")
+        ],
+        "serial": _clean_serial(facts.get("ansible_product_serial")),
+        "board_serial": _clean_serial(facts.get("ansible_board_serial")),
+        "chassis_serial": _clean_serial(facts.get("ansible_chassis_serial")),
+        "net_serial": _clean_serial(facts.get("ansible_net_serialnum")),
+        "machine_id": facts.get("ansible_machine_id") or None,
+        "host_keys": host_keys,
+    }
+
+
+def _host_addresses(
+    facts: Mapping[str, Any], interfaces: list[dict[str, Any]]
+) -> list[str]:
+    """Every IPv4 address the machine reports, from any fact shape."""
+    found: list[str] = []
+    default = facts.get("ansible_default_ipv4")
+    if isinstance(default, Mapping) and (ip := _ip(default.get("address"))):
+        found.append(ip)
+    for value in facts.get("ansible_all_ipv4_addresses", []) or []:
+        if ip := _ip(value):
+            found.append(ip)
+    reachable = facts.get("ansible_locally_reachable_ips")
+    if isinstance(reachable, Mapping):
+        for value in reachable.get("ipv4", []) or []:
+            if ip := _ip(value):
+                found.append(ip)
+    for iface in interfaces:
+        found.extend(iface.get("ipv4_addresses", []) or [])
+    return list(dict.fromkeys(found))
+
+
+def _interface_addresses(data: Mapping[str, Any]) -> list[str]:
+    """Collect every IPv4 address carried by one interface.
+
+    Linux facts express additional addresses as ``ipv4_secondaries``; NETCONF
+    facts use ``addresses``. Reading only one form silently drops the other.
+    """
+    found: list[str] = []
+    ipv4 = data.get("ipv4")
+    if isinstance(ipv4, Mapping) and (ip := _ip(ipv4.get("address"))):
+        found.append(ip)
+    for secondary in data.get("ipv4_secondaries", []) or []:
+        value = (
+            secondary.get("address") if isinstance(secondary, Mapping) else secondary
+        )
+        if ip := _ip(value):
+            found.append(ip)
+    for value in data.get("addresses", []) or []:
+        raw = value.get("address") if isinstance(value, Mapping) else value
+        if ip := _ip(raw):
+            found.append(ip)
+    return list(dict.fromkeys(found))
+
+
+def _lookup_identity(
+    names: Mapping[str, str],
+    ips: Mapping[str, str],
+    *,
+    name: Any = None,
+    address: Any = None,
+) -> str | None:
+    """Resolve one observation to a host node by name form or by address."""
+    for form in _name_forms(name):
+        if hit := names.get(form):
+            return hit
+    if ip := _ip(address):
+        return ips.get(ip)
+    return None
 
 
 def _is_checkmk_host(node: Mapping[str, Any]) -> bool:
@@ -265,6 +408,14 @@ def _is_checkmk_host(node: Mapping[str, Any]) -> bool:
     )
 
 
+def _routable_ip(value: Any) -> str | None:
+    """An address usable for matching: loopback identifies nothing."""
+    address = _ip(value)
+    if address is None or address.startswith("127.") or address == "::1":
+        return None
+    return address
+
+
 def _host_interface_identities(builder: GraphBuilder) -> dict[str, dict[str, set[str]]]:
     """Collect host and interface identifiers after inventory enrichment."""
 
@@ -273,16 +424,27 @@ def _host_interface_identities(builder: GraphBuilder) -> dict[str, dict[str, set
         if node.get("type") != "host":
             continue
         attributes = node.get("attributes", {})
+        identity = attributes.get("identity") or {}
         identities[node_id] = {
             "ips": {
                 address
-                for value in (attributes.get("address"), attributes.get("ansible_host"))
-                if (address := _ip(value))
+                for value in (
+                    attributes.get("address"),
+                    attributes.get("ansible_host"),
+                    *attributes.get("addresses", []),
+                )
+                if (address := _routable_ip(value))
             },
             "macs": {
                 mac
-                for value in attributes.get("macs", [])
+                for value in (*attributes.get("macs", []), *identity.get("macs", []))
                 if (mac := _mac(value))
+            },
+            "uuids": {
+                str(identity["uuid"]).lower() for _ in (0,) if identity.get("uuid")
+            },
+            "serials": {
+                str(value).lower() for value in (identity.get("net_serial"),) if value
             },
         }
     owners = {
@@ -295,15 +457,21 @@ def _host_interface_identities(builder: GraphBuilder) -> dict[str, dict[str, set
         if interface.get("type") != "interface" or host_id_value not in identities:
             continue
         attributes = interface.get("attributes", {})
-        if mac := _mac(attributes.get("mac")):
+        if attributes.get("physical") and (mac := _mac(attributes.get("mac"))):
             identities[host_id_value]["macs"].add(mac)
-        for value in (attributes.get("ipv4"), attributes.get("addresses")):
+        for value in (
+            attributes.get("ipv4"),
+            attributes.get("addresses"),
+            attributes.get("ipv4_addresses"),
+        ):
             if isinstance(value, list):
                 for item in value:
-                    candidate = item.get("address") if isinstance(item, Mapping) else item
-                    if address := _ip(candidate):
+                    candidate = (
+                        item.get("address") if isinstance(item, Mapping) else item
+                    )
+                    if address := _routable_ip(candidate):
                         identities[host_id_value]["ips"].add(address)
-            elif address := _ip(value):
+            elif address := _routable_ip(value):
                 identities[host_id_value]["ips"].add(address)
     return identities
 
@@ -333,6 +501,26 @@ def _rewire_host_edges(builder: GraphBuilder, old_id: str, new_id: str) -> None:
             )
 
 
+_IDENTITY_FIELDS = ("uuids", "serials", "macs", "ips")
+
+
+def _same_machine(left: Mapping[str, set[str]], right: Mapping[str, set[str]]) -> bool:
+    """Decide identity by the strongest anchor both sides actually carry.
+
+    Hardware UUID and NETCONF serial are decisive. Physical MACs come next and
+    also cross-check the UUID: a placeholder UUID shared by unrelated machines
+    would otherwise merge them. Addresses are the weakest and only used when no
+    stronger anchor exists on either side.
+    """
+    for field in _IDENTITY_FIELDS:
+        mine = left.get(field) or set()
+        theirs = right.get(field) or set()
+        if not mine or not theirs:
+            continue
+        return bool(mine & theirs)
+    return False
+
+
 def _reconcile_unaccounted_observations(builder: GraphBuilder) -> None:
     """Attach Nmap observations to a unique Check_MK host after facts arrive."""
 
@@ -341,21 +529,30 @@ def _reconcile_unaccounted_observations(builder: GraphBuilder) -> None:
         attributes = node.get("attributes", {})
         if node.get("type") != "host" or not bool(attributes.get("unaccounted")):
             continue
-        observed = identities.get(node_id, {"ips": set(), "macs": set()})
+        observed = identities.get(node_id) or {}
         candidates = [
             candidate_id
             for candidate_id, candidate in builder.nodes.items()
             if _is_checkmk_host(candidate)
-            and (
-                observed["ips"].intersection(identities.get(candidate_id, {}).get("ips", set()))
-                or observed["macs"].intersection(identities.get(candidate_id, {}).get("macs", set()))
-            )
+            and _same_machine(observed, identities.get(candidate_id) or {})
         ]
         if len(candidates) != 1:
+            if candidates:
+                logger.info(
+                    "TOPOLOGY_RECONCILE_AMBIGUOUS node=%s candidates=%d",
+                    node_id,
+                    len(candidates),
+                )
             continue
         canonical_id = candidates[0]
         retained = dict(attributes)
-        for key in ("address", "criticality", "unaccounted", "discovery_network", "macs"):
+        for key in (
+            "address",
+            "criticality",
+            "unaccounted",
+            "discovery_network",
+            "macs",
+        ):
             retained.pop(key, None)
         builder.node(
             canonical_id,
@@ -452,7 +649,7 @@ def build_canonical_graph(
         hid = host_id(name)
         builder.node(
             hid,
-            "host",
+            "logical_object" if _is_logical_object(row) else "host",
             name,
             attributes={
                 "canonical_name": name,
@@ -486,10 +683,16 @@ def build_canonical_graph(
 
     names, ips, macs = _identity_index(builder.nodes)
     for network_id, ip, row in _nmap_rows(nmap):
-        hid = ips.get(ip)
         hostnames = _list(row.get("hostnames"))
         if row.get("hostname") and str(row.get("hostname")) not in hostnames:
             hostnames.insert(0, str(row.get("hostname")))
+        hid = ips.get(ip)
+        if not hid:
+            for hostname in hostnames:
+                if hid := _lookup_identity(names, ips, name=hostname):
+                    break
+        if not hid and (mac := _mac(row.get("mac"))):
+            hid = macs.get(mac)
         if not hid:
             candidate = hostnames[0] if hostnames else ip
             hid = f"host:unaccounted:{ip}"
@@ -552,9 +755,7 @@ def build_canonical_graph(
     names, ips, macs = _identity_index(builder.nodes)
     for probe_name, probe in (service_probes or {}).items():
         address = _ip(probe.get("address"))
-        hid = names.get(str(probe_name).lower()) or (
-            ips.get(address) if address else None
-        )
+        hid = _lookup_identity(names, ips, name=probe_name, address=address)
         if not hid:
             continue
         builder.node(
@@ -592,7 +793,7 @@ def build_canonical_graph(
     names, ips, macs = _identity_index(builder.nodes)
     for inventory_name, variables in (inventory_hosts or {}).items():
         ip = _ip(variables.get("ansible_host"))
-        hid = names.get(str(inventory_name).lower()) or (ips.get(ip) if ip else None)
+        hid = _lookup_identity(names, ips, name=inventory_name, address=ip)
         if not hid:
             hid = f"host:unaccounted:{ip or inventory_name}"
             builder.node(
@@ -624,9 +825,7 @@ def build_canonical_graph(
             if isinstance(default_ipv4, Mapping)
             else None
         )
-        hid = names.get(str(fact_name).lower()) or (
-            ips.get(fact_ip) if fact_ip else None
-        )
+        hid = _lookup_identity(names, ips, name=fact_name, address=fact_ip)
         if not hid:
             continue
         fact_source = (
@@ -650,6 +849,9 @@ def build_canonical_graph(
                     else None
                 ),
                 "addresses": data.get("addresses", []),
+                "ipv4_addresses": _interface_addresses(data),
+                "physical": bool(data.get("pciid")),
+                "driver": data.get("module"),
                 "active": data.get("active"),
                 "admin_status": data.get("admin_status"),
                 "oper_status": data.get("oper_status"),
@@ -702,15 +904,20 @@ def build_canonical_graph(
                         "ansible_net_discovery_warnings", []
                     ),
                 },
+                "identity": _host_identity(facts, interfaces),
+                "addresses": _host_addresses(facts, interfaces),
+                "macs": [
+                    iface["mac"]
+                    for iface in interfaces
+                    if iface.get("physical") and iface.get("mac")
+                ],
                 "inventory_counts": {
                     "interfaces": len(interfaces),
                     "lldp_neighbors": len(facts.get("ansible_net_neighbors", [])),
                     "chassis_components": len(
                         facts.get("ansible_net_chassis_inventory", [])
                     ),
-                    "storage_devices": collected_hardware.get(
-                        "storage_devices", 0
-                    ),
+                    "storage_devices": collected_hardware.get("storage_devices", 0),
                 },
             },
             aliases=[facts.get("ansible_hostname"), facts.get("ansible_fqdn")],
@@ -777,7 +984,9 @@ def build_canonical_graph(
     for config_name, config in (pfsense_configs or {}).items():
         system = config.get("system", {})
         configured_name = str(system.get("hostname") or config_name)
-        hid = names.get(str(config_name).lower()) or names.get(configured_name.lower())
+        hid = _lookup_identity(names, ips, name=config_name) or _lookup_identity(
+            names, ips, name=configured_name
+        )
         if not hid:
             hid = host_id(configured_name)
             builder.node(
