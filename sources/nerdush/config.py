@@ -32,9 +32,6 @@ ToolResultEncoding = Literal["json", "compact"]
 class TelegramActivitySettings(BaseModel):
     enabled: bool = True
     native_draft_enabled: bool = True
-    # Kept for compatibility with v0.7.5/v0.7.6 runtime config.yml.
-    # Animated media is no longer used in groups as of v0.7.7.
-    animation_enabled: bool = True
     group_ephemeral_enabled: bool = True
     group_ephemeral_text: str = Field(
         default="Processing request…", min_length=1, max_length=32
@@ -44,24 +41,6 @@ class TelegramActivitySettings(BaseModel):
     progress_enabled: bool = True
     progress_min_interval_seconds: float = Field(default=1.5, ge=0.1, le=30.0)
 
-    # Legacy activity fields remain accepted so existing runtime config.yml
-    # files do not need modification. They are intentionally no longer used to
-    # drive periodic API calls.
-    typing_interval_seconds: float = Field(default=4.0, ge=1.0, le=30.0)
-    spinner_interval_seconds: float = Field(default=1.5, ge=0.5, le=30.0)
-    spinner_prefix: str = "Processing request"
-    spinner_frames: tuple[str, ...] = ("/", "-", "\\", "|")
-
-    @model_validator(mode="after")
-    def activity_is_valid(self) -> TelegramActivitySettings:
-        if self.spinner_enabled and not self.spinner_frames:
-            raise ValueError("telegram.activity.spinner_frames cannot be empty")
-        if any(not str(frame) for frame in self.spinner_frames):
-            raise ValueError(
-                "telegram.activity.spinner_frames cannot contain empty values"
-            )
-        return self
-
 
 class TelegramSettings(BaseModel):
     bot_token: SecretStr | None = None
@@ -70,7 +49,6 @@ class TelegramSettings(BaseModel):
     allowed_chat_ids: set[int] = Field(default_factory=set)
     reply_chunk_size: int = Field(default=4000, ge=500, le=4096)
     reply_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
-    reply_soft_limit_chars: int = Field(default=1400, ge=300, le=20_000)
     reply_file_threshold_chars: int = Field(default=4096, ge=500, le=1_000_000)
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)
