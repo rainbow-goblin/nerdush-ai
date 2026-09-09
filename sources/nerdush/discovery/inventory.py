@@ -36,13 +36,6 @@ SAFE_VARIABLES = {
     "ansible_become_method",
     "ansible_become_user",
     "nerdush_platform",
-    # Criticality, purpose and access method are attributes of the machine, not
-    # groups: nothing targets them in a playbook, and expressing them as groups
-    # invites mixing them with the permission axis.
-    "nerdush_criticality",
-    "nerdush_unaccounted",
-    "nerdush_access_method",
-    "nerdush_checkmk_groups",
 }
 
 OPENSHIFT_PROD_RE = re.compile(r"^worker[0-9]+-prod$", re.IGNORECASE)
@@ -235,7 +228,23 @@ def inventory_hosts_from_graph(
     baseline: Mapping[str, Mapping[str, str]],
     disabled: set[str],
 ) -> dict[str, dict[str, str]]:
+    """Return connection variables for every machine Nerdush may reach."""
+    return classify_inventory_hosts(graph, baseline, disabled)[0]
+
+
+def classify_inventory_hosts(
+    graph: Mapping[str, Any],
+    baseline: Mapping[str, Mapping[str, str]],
+    disabled: set[str],
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
+    """Return connection variables and, separately, how each host is classified.
+
+    Criticality and access method describe the machine, not the connection, so
+    they are expressed as inventory groups. Keeping them out of the host line
+    leaves the file readable at a glance.
+    """
     result: dict[str, dict[str, str]] = {}
+    classified: dict[str, dict[str, Any]] = {}
     baseline_by_ip = {
         str(values.get("ansible_host")): (name, dict(values))
         for name, values in baseline.items()
@@ -265,23 +274,16 @@ def inventory_hosts_from_graph(
         if "ansible_host" not in variables:
             variables["ansible_host"] = connection_target
         _apply_connection_overrides(output_name, variables)
-        variables["nerdush_criticality"] = str(
-            attrs.get("criticality") or "unmonitored"
-        )
-        variables["nerdush_unaccounted"] = (
-            "true" if attrs.get("unaccounted") else "false"
-        )
-        access = attrs.get("access") or derive_access_method(node)
-        variables["nerdush_access_method"] = str(access.get("method") or UNCLASSIFIED)
-        groups = attrs.get("checkmk_groups") or []
-        if groups:
-            variables["nerdush_checkmk_groups"] = ",".join(
-                sorted(str(item) for item in groups)
-            )
         if not _is_permitted(node, sources, output_name, baseline):
             continue
+        access = attrs.get("access") or derive_access_method(node)
+        classified[output_name] = {
+            "method": str(access.get("method") or UNCLASSIFIED),
+            "criticality": str(attrs.get("criticality") or "unmonitored"),
+            "considered": list(access.get("considered") or ()),
+        }
         result[output_name] = variables
-    return result
+    return result, classified
 
 
 def _is_permitted(
@@ -307,31 +309,16 @@ def unclassified_hosts_from_graph(
     disabled: set[str],
 ) -> list[dict[str, Any]]:
     """List permitted machines whose access method could not be derived."""
-    report: list[dict[str, Any]] = []
-    for name, variables in inventory_hosts_from_graph(
-        graph, baseline, disabled
-    ).items():
-        if variables.get("nerdush_access_method") != UNCLASSIFIED:
-            continue
-        node = next(
-            (
-                item
-                for item in graph.get("nodes", [])
-                if item.get("type") == "host" and item.get("name") == name
-            ),
-            {},
-        )
-        access = (node.get("attributes") or {}).get("access") or (
-            derive_access_method(node) if node else {}
-        )
-        report.append(
-            {
-                "host": name,
-                "address": variables.get("ansible_host", ""),
-                "considered": access.get("considered", []),
-            }
-        )
-    return report
+    hosts, classified = classify_inventory_hosts(graph, baseline, disabled)
+    return [
+        {
+            "host": name,
+            "address": hosts[name].get("ansible_host", ""),
+            "considered": classified[name].get("considered", []),
+        }
+        for name in sorted(hosts)
+        if classified.get(name, {}).get("method") == UNCLASSIFIED
+    ]
 
 
 def juniper_netconf_hosts_from_graph(
@@ -397,7 +384,7 @@ def render_inventory(
     juniper_netconf_port: int = 830,
     juniper_netconf_private_key_file: str = "",
 ) -> str:
-    hosts = inventory_hosts_from_graph(graph, baseline, disabled)
+    hosts, classified = classify_inventory_hosts(graph, baseline, disabled)
     juniper_hosts = (
         juniper_netconf_hosts_from_graph(
             graph,
@@ -431,9 +418,9 @@ def render_inventory(
         f"# topology_generation={graph.get('generation', 'unknown')}",
         "# Source of truth for connection overrides: Git inventory baseline.",
         "#",
-        "# Axis 1 - permission: [managed] holds every machine Nerdush may reach.",
-        "# Axis 2 - access method: the remaining groups say how to reach it.",
-        "# Criticality and purpose are host variables, never groups.",
+        "# Permission: [managed] holds every machine Nerdush may reach.",
+        "# Access method: [linux], [freebsd], [windows], [junos], [snmp].",
+        "# Criticality: [production], [unmonitored].",
         "# No group may be declared a child of [managed].",
         "",
         "[managed]",
@@ -443,10 +430,13 @@ def render_inventory(
     lines.append("")
 
     membership: dict[str, list[str]] = {}
-    for name, variables in hosts.items():
-        method = str(variables.get("nerdush_access_method") or UNCLASSIFIED)
-        for group in method_groups(method):
+    for name in hosts:
+        facts = classified.get(name) or {}
+        for group in method_groups(str(facts.get("method") or UNCLASSIFIED)):
             membership.setdefault(group, []).append(name)
+        membership.setdefault(
+            str(facts.get("criticality") or "unmonitored"), []
+        ).append(name)
     # Dedicated sections below carry their own connection variables; emitting a
     # membership group under the same name would declare the host twice.
     for group in _DEDICATED_SECTIONS:

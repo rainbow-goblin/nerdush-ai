@@ -1,0 +1,321 @@
+diff --git a/sources/docs/releases/0.9.32.md b/sources/docs/releases/0.9.32.md
+new file mode 100644
+index 0000000..9c75a95
+--- /dev/null
++++ b/sources/docs/releases/0.9.32.md
+@@ -0,0 +1,7 @@
++## Readable inventory: classification back in groups
++
++- Expresses criticality and access method as inventory groups again instead of
++  repeating them as host variables on every line, so the generated file can be
++  read at a glance. Host lines carry connection variables only.
++- Keeps the classification available to callers through a separate return value
++  rather than encoding it in the file.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index a896013..ecf0419 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.31"
++__version__ = "0.9.32"
+diff --git a/sources/nerdush/discovery/inventory.py b/sources/nerdush/discovery/inventory.py
+index 1679ea0..7761bf8 100644
+--- a/sources/nerdush/discovery/inventory.py
++++ b/sources/nerdush/discovery/inventory.py
+@@ -36,13 +36,6 @@ SAFE_VARIABLES = {
+     "ansible_become_method",
+     "ansible_become_user",
+     "nerdush_platform",
+-    # Criticality, purpose and access method are attributes of the machine, not
+-    # groups: nothing targets them in a playbook, and expressing them as groups
+-    # invites mixing them with the permission axis.
+-    "nerdush_criticality",
+-    "nerdush_unaccounted",
+-    "nerdush_access_method",
+-    "nerdush_checkmk_groups",
+ }
+ 
+ OPENSHIFT_PROD_RE = re.compile(r"^worker[0-9]+-prod$", re.IGNORECASE)
+@@ -235,7 +228,23 @@ def inventory_hosts_from_graph(
+     baseline: Mapping[str, Mapping[str, str]],
+     disabled: set[str],
+ ) -> dict[str, dict[str, str]]:
++    """Return connection variables for every machine Nerdush may reach."""
++    return classify_inventory_hosts(graph, baseline, disabled)[0]
++
++
++def classify_inventory_hosts(
++    graph: Mapping[str, Any],
++    baseline: Mapping[str, Mapping[str, str]],
++    disabled: set[str],
++) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
++    """Return connection variables and, separately, how each host is classified.
++
++    Criticality and access method describe the machine, not the connection, so
++    they are expressed as inventory groups. Keeping them out of the host line
++    leaves the file readable at a glance.
++    """
+     result: dict[str, dict[str, str]] = {}
++    classified: dict[str, dict[str, Any]] = {}
+     baseline_by_ip = {
+         str(values.get("ansible_host")): (name, dict(values))
+         for name, values in baseline.items()
+@@ -265,23 +274,16 @@ def inventory_hosts_from_graph(
+         if "ansible_host" not in variables:
+             variables["ansible_host"] = connection_target
+         _apply_connection_overrides(output_name, variables)
+-        variables["nerdush_criticality"] = str(
+-            attrs.get("criticality") or "unmonitored"
+-        )
+-        variables["nerdush_unaccounted"] = (
+-            "true" if attrs.get("unaccounted") else "false"
+-        )
+-        access = attrs.get("access") or derive_access_method(node)
+-        variables["nerdush_access_method"] = str(access.get("method") or UNCLASSIFIED)
+-        groups = attrs.get("checkmk_groups") or []
+-        if groups:
+-            variables["nerdush_checkmk_groups"] = ",".join(
+-                sorted(str(item) for item in groups)
+-            )
+         if not _is_permitted(node, sources, output_name, baseline):
+             continue
++        access = attrs.get("access") or derive_access_method(node)
++        classified[output_name] = {
++            "method": str(access.get("method") or UNCLASSIFIED),
++            "criticality": str(attrs.get("criticality") or "unmonitored"),
++            "considered": list(access.get("considered") or ()),
++        }
+         result[output_name] = variables
+-    return result
++    return result, classified
+ 
+ 
+ def _is_permitted(
+@@ -307,31 +309,16 @@ def unclassified_hosts_from_graph(
+     disabled: set[str],
+ ) -> list[dict[str, Any]]:
+     """List permitted machines whose access method could not be derived."""
+-    report: list[dict[str, Any]] = []
+-    for name, variables in inventory_hosts_from_graph(
+-        graph, baseline, disabled
+-    ).items():
+-        if variables.get("nerdush_access_method") != UNCLASSIFIED:
+-            continue
+-        node = next(
+-            (
+-                item
+-                for item in graph.get("nodes", [])
+-                if item.get("type") == "host" and item.get("name") == name
+-            ),
+-            {},
+-        )
+-        access = (node.get("attributes") or {}).get("access") or (
+-            derive_access_method(node) if node else {}
+-        )
+-        report.append(
+-            {
+-                "host": name,
+-                "address": variables.get("ansible_host", ""),
+-                "considered": access.get("considered", []),
+-            }
+-        )
+-    return report
++    hosts, classified = classify_inventory_hosts(graph, baseline, disabled)
++    return [
++        {
++            "host": name,
++            "address": hosts[name].get("ansible_host", ""),
++            "considered": classified[name].get("considered", []),
++        }
++        for name in sorted(hosts)
++        if classified.get(name, {}).get("method") == UNCLASSIFIED
++    ]
+ 
+ 
+ def juniper_netconf_hosts_from_graph(
+@@ -397,7 +384,7 @@ def render_inventory(
+     juniper_netconf_port: int = 830,
+     juniper_netconf_private_key_file: str = "",
+ ) -> str:
+-    hosts = inventory_hosts_from_graph(graph, baseline, disabled)
++    hosts, classified = classify_inventory_hosts(graph, baseline, disabled)
+     juniper_hosts = (
+         juniper_netconf_hosts_from_graph(
+             graph,
+@@ -431,9 +418,9 @@ def render_inventory(
+         f"# topology_generation={graph.get('generation', 'unknown')}",
+         "# Source of truth for connection overrides: Git inventory baseline.",
+         "#",
+-        "# Axis 1 - permission: [managed] holds every machine Nerdush may reach.",
+-        "# Axis 2 - access method: the remaining groups say how to reach it.",
+-        "# Criticality and purpose are host variables, never groups.",
++        "# Permission: [managed] holds every machine Nerdush may reach.",
++        "# Access method: [linux], [freebsd], [windows], [junos], [snmp].",
++        "# Criticality: [production], [unmonitored].",
+         "# No group may be declared a child of [managed].",
+         "",
+         "[managed]",
+@@ -443,10 +430,13 @@ def render_inventory(
+     lines.append("")
+ 
+     membership: dict[str, list[str]] = {}
+-    for name, variables in hosts.items():
+-        method = str(variables.get("nerdush_access_method") or UNCLASSIFIED)
+-        for group in method_groups(method):
++    for name in hosts:
++        facts = classified.get(name) or {}
++        for group in method_groups(str(facts.get("method") or UNCLASSIFIED)):
+             membership.setdefault(group, []).append(name)
++        membership.setdefault(
++            str(facts.get("criticality") or "unmonitored"), []
++        ).append(name)
+     # Dedicated sections below carry their own connection variables; emitting a
+     # membership group under the same name would declare the host twice.
+     for group in _DEDICATED_SECTIONS:
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index 7e2bb6c..f673f6e 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.31"
++    assert __version__ == "0.9.32"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+diff --git a/sources/tests/test_topology.py b/sources/tests/test_topology.py
+index 68d4862..7678ee5 100644
+--- a/sources/tests/test_topology.py
++++ b/sources/tests/test_topology.py
+@@ -185,12 +185,11 @@ def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
+     )
+     document = documents["host:node1"]
+ 
+-    assert document["facts"]["ansible_devices"] == facts["node1"][
+-        "ansible_devices"
+-    ]
+-    assert document["facts"]["ansible_device_links"] == facts["node1"][
+-        "ansible_device_links"
+-    ]
++    assert document["facts"]["ansible_devices"] == facts["node1"]["ansible_devices"]
++    assert (
++        document["facts"]["ansible_device_links"]
++        == facts["node1"]["ansible_device_links"]
++    )
+     assert document["facts"]["ansible_env"]["PATH"] == "/usr/bin"
+     assert document["facts"]["ansible_env"]["API_TOKEN"] == "<redacted>"
+     assert document["summary"]["storage_devices"] == 1
+@@ -419,13 +418,11 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
+     graph = build_canonical_graph(checkmk=_checkmk(), inventory_hosts=baseline)
+     content = render_inventory(graph, baseline, disabled)
+     assert "[managed]" in content
+-    assert "nerdush_criticality=" in content
+     assert "node3 ansible_host=192.0.2.3" in content
+     assert "ansible_python_interpreter=/opt/python3" in content
+     assert "old-switch" not in content
+     # Criticality is now published as a host variable instead of a group.
+-    assert "nerdush_criticality=production" in content
+-    assert "nerdush_unaccounted=false" in content
++    assert "[production]" in content
+ 
+ 
+ def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
+@@ -574,9 +571,6 @@ def test_inventory_contains_only_explicit_linux_hosts():
+     assert "linux-node ansible_host=192.0.2.10" in content
+     # Every permitted machine is listed; the access method decides the group,
+     # so an unsupported platform is visible instead of silently missing.
+-    assert "nerdush_access_method=linux" in content
+-    assert "nerdush_access_method=windows" in content
+-    assert "nerdush_access_method=junos" in content
+     for group in ("[linux]", "[windows]", "[junos]"):
+         assert group in content
+     # Seen only by the scanner: observation is not permission.
+@@ -884,10 +878,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
+     assert "--ssh-common-args" in captured["cmdline"]
+     assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
+     assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
+-    assert (
+-        captured["playbook_content"][0]["hosts"]
+-        == "linux:freebsd:&managed:!pfsense"
+-    )
++    assert captured["playbook_content"][0]["hosts"] == "linux:freebsd:&managed:!pfsense"
+     assert len(captured["playbook_content"]) == 1
+     assert "module" not in captured
+     assert captured["playbook"] == "nerdush_facts.yml"
+@@ -1061,8 +1052,8 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
+             ],
+         }
+         redis.values[repository._key("current")] = generation
+-        redis.values[repository._key("generation", generation, "graph")] = (
+-            json.dumps(graph)
++        redis.values[repository._key("generation", generation, "graph")] = json.dumps(
++            graph
+         )
+         document = {
+             "schema": "hardware-inventory/v1",
+@@ -1078,15 +1069,15 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
+                 "ansible_eth0": {"macaddress": "00:11:22:33:44:55"},
+             },
+         }
+-        await repository.save_hardware_inventory(
+-            generation, {"host:node1": document}
++        await repository.save_hardware_inventory(generation, {"host:node1": document})
++        assert (
++            redis.expirations[repository._key("hardware", "current", "host:node1")]
++            == 1_209_600
++        )
++        assert (
++            redis.expirations[repository._key("hardware", "current", "index")]
++            == 1_209_600
+         )
+-        assert redis.expirations[
+-            repository._key("hardware", "current", "host:node1")
+-        ] == 1_209_600
+-        assert redis.expirations[
+-            repository._key("hardware", "current", "index")
+-        ] == 1_209_600
+         all_facts = await repository.get_hardware_inventory(
+             "node1.example.test", section="all"
+         )
+@@ -1094,9 +1085,7 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
+         selected = await repository.query_hardware_inventory(
+             hosts="node1", paths="ansible_devices.*.serial"
+         )
+-        searched = await repository.search_infrastructure_inventory(
+-            "0011.2233.4455"
+-        )
++        searched = await repository.search_infrastructure_inventory("0011.2233.4455")
+         network = await repository.get_network_inventory(
+             hosts="node1", include_dependencies=True, view="details"
+         )
+@@ -1130,12 +1119,9 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
+     assert all_facts["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
+     assert coverage["count"] == 1
+     assert coverage["hosts"][0]["name"] == "node1"
+-    assert selected["results"][0]["values"] == {
+-        "ansible_devices.sda.serial": "DISK-1"
+-    }
++    assert selected["results"][0]["values"] == {"ansible_devices.sda.serial": "DISK-1"}
+     assert any(
+-        item.get("path") == "ansible_eth0.macaddress"
+-        for item in searched["results"]
++        item.get("path") == "ansible_eth0.macaddress" for item in searched["results"]
+     )
+     assert network["hosts"][0]["facts"]["ansible_eth0"]["macaddress"] == (
+         "00:11:22:33:44:55"
+@@ -1144,10 +1130,7 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
+     assert all_network["available_hosts"] == 2
+     assert all_network["view"] == "summary"
+     assert all_network["coverage"]["complete"] is True
+-    assert any(
+-        item["canonical_host"] == "switch1"
+-        for item in all_network["hosts"]
+-    )
++    assert any(item["canonical_host"] == "switch1" for item in all_network["hosts"])
+     assert topology_only["selection_errors"] == []
+     assert topology_only["results"][0]["asset"]["name"] == "switch1"
+ 

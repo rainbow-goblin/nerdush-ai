@@ -185,12 +185,11 @@ def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
     )
     document = documents["host:node1"]
 
-    assert document["facts"]["ansible_devices"] == facts["node1"][
-        "ansible_devices"
-    ]
-    assert document["facts"]["ansible_device_links"] == facts["node1"][
-        "ansible_device_links"
-    ]
+    assert document["facts"]["ansible_devices"] == facts["node1"]["ansible_devices"]
+    assert (
+        document["facts"]["ansible_device_links"]
+        == facts["node1"]["ansible_device_links"]
+    )
     assert document["facts"]["ansible_env"]["PATH"] == "/usr/bin"
     assert document["facts"]["ansible_env"]["API_TOKEN"] == "<redacted>"
     assert document["summary"]["storage_devices"] == 1
@@ -419,13 +418,11 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     graph = build_canonical_graph(checkmk=_checkmk(), inventory_hosts=baseline)
     content = render_inventory(graph, baseline, disabled)
     assert "[managed]" in content
-    assert "nerdush_criticality=" in content
     assert "node3 ansible_host=192.0.2.3" in content
     assert "ansible_python_interpreter=/opt/python3" in content
     assert "old-switch" not in content
     # Criticality is now published as a host variable instead of a group.
-    assert "nerdush_criticality=production" in content
-    assert "nerdush_unaccounted=false" in content
+    assert "[production]" in content
 
 
 def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
@@ -574,9 +571,6 @@ def test_inventory_contains_only_explicit_linux_hosts():
     assert "linux-node ansible_host=192.0.2.10" in content
     # Every permitted machine is listed; the access method decides the group,
     # so an unsupported platform is visible instead of silently missing.
-    assert "nerdush_access_method=linux" in content
-    assert "nerdush_access_method=windows" in content
-    assert "nerdush_access_method=junos" in content
     for group in ("[linux]", "[windows]", "[junos]"):
         assert group in content
     # Seen only by the scanner: observation is not permission.
@@ -884,10 +878,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     assert "--ssh-common-args" in captured["cmdline"]
     assert "PubkeyAcceptedAlgorithms=+ssh-rsa" in captured["cmdline"]
     assert captured["playbook_content"][0]["vars_files"] == [str(vault_vars)]
-    assert (
-        captured["playbook_content"][0]["hosts"]
-        == "linux:freebsd:&managed:!pfsense"
-    )
+    assert captured["playbook_content"][0]["hosts"] == "linux:freebsd:&managed:!pfsense"
     assert len(captured["playbook_content"]) == 1
     assert "module" not in captured
     assert captured["playbook"] == "nerdush_facts.yml"
@@ -1061,8 +1052,8 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
             ],
         }
         redis.values[repository._key("current")] = generation
-        redis.values[repository._key("generation", generation, "graph")] = (
-            json.dumps(graph)
+        redis.values[repository._key("generation", generation, "graph")] = json.dumps(
+            graph
         )
         document = {
             "schema": "hardware-inventory/v1",
@@ -1078,15 +1069,15 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
                 "ansible_eth0": {"macaddress": "00:11:22:33:44:55"},
             },
         }
-        await repository.save_hardware_inventory(
-            generation, {"host:node1": document}
+        await repository.save_hardware_inventory(generation, {"host:node1": document})
+        assert (
+            redis.expirations[repository._key("hardware", "current", "host:node1")]
+            == 1_209_600
         )
-        assert redis.expirations[
-            repository._key("hardware", "current", "host:node1")
-        ] == 1_209_600
-        assert redis.expirations[
-            repository._key("hardware", "current", "index")
-        ] == 1_209_600
+        assert (
+            redis.expirations[repository._key("hardware", "current", "index")]
+            == 1_209_600
+        )
         all_facts = await repository.get_hardware_inventory(
             "node1.example.test", section="all"
         )
@@ -1094,9 +1085,7 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
         selected = await repository.query_hardware_inventory(
             hosts="node1", paths="ansible_devices.*.serial"
         )
-        searched = await repository.search_infrastructure_inventory(
-            "0011.2233.4455"
-        )
+        searched = await repository.search_infrastructure_inventory("0011.2233.4455")
         network = await repository.get_network_inventory(
             hosts="node1", include_dependencies=True, view="details"
         )
@@ -1130,12 +1119,9 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
     assert all_facts["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
     assert coverage["count"] == 1
     assert coverage["hosts"][0]["name"] == "node1"
-    assert selected["results"][0]["values"] == {
-        "ansible_devices.sda.serial": "DISK-1"
-    }
+    assert selected["results"][0]["values"] == {"ansible_devices.sda.serial": "DISK-1"}
     assert any(
-        item.get("path") == "ansible_eth0.macaddress"
-        for item in searched["results"]
+        item.get("path") == "ansible_eth0.macaddress" for item in searched["results"]
     )
     assert network["hosts"][0]["facts"]["ansible_eth0"]["macaddress"] == (
         "00:11:22:33:44:55"
@@ -1144,10 +1130,7 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
     assert all_network["available_hosts"] == 2
     assert all_network["view"] == "summary"
     assert all_network["coverage"]["complete"] is True
-    assert any(
-        item["canonical_host"] == "switch1"
-        for item in all_network["hosts"]
-    )
+    assert any(item["canonical_host"] == "switch1" for item in all_network["hosts"])
     assert topology_only["selection_errors"] == []
     assert topology_only["results"][0]["asset"]["name"] == "switch1"
 
