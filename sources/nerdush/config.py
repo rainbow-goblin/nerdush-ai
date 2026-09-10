@@ -206,6 +206,14 @@ class TopologySettings(BaseModel):
 
     enabled: bool = True
     redis_prefix: str = "nerdush:topology:v1"
+    # Facts that describe the machine rather than one snapshot outlive any
+    # single generation: a host silent for three weeks must keep its
+    # description, marked with when it was last confirmed.
+    # DNS zones left over from cancelled projects: their names still resolve and
+    # still enter the graph, so an alias from one must be marked invalid rather
+    # than presented as a fact about the machine.
+    retired_dns_zones: list[str] = Field(default_factory=list)
+    durable_ttl_seconds: int = Field(default=15_552_000, ge=86_400)
     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     observation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     retained_generations: int = Field(default=3, ge=1, le=20)

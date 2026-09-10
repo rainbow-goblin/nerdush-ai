@@ -1070,8 +1070,17 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
             },
         }
         await repository.save_hardware_inventory(generation, {"host:node1": document})
+        # The current pointer describes the machine, not one snapshot, so it
+        # must outlive the generation: a host silent for weeks keeps its
+        # description instead of vanishing from every card.
         assert (
             redis.expirations[repository._key("hardware", "current", "host:node1")]
+            == 15_552_000
+        )
+        assert (
+            redis.expirations[
+                repository._key("generation", generation, "hardware", "host:node1")
+            ]
             == 1_209_600
         )
         assert (

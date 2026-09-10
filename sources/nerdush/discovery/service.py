@@ -6,6 +6,7 @@ import logging
 import shlex
 import tempfile
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -516,6 +517,11 @@ class DiscoveryOrchestrator:
                 str(graph["generation"]),
                 hardware_documents,
             )
+            host_services = _services_by_host(checkmk)
+            await self.repository.save_host_services(
+                str(graph["generation"]),
+                host_services,
+            )
             record["steps"]["hardware_inventory"] = {
                 "state": "completed",
                 "generation": graph["generation"],
@@ -775,6 +781,20 @@ def _collect_ansible_facts(
         "runner_status": result.status,
         "runner_rc": result.rc,
     }
+
+
+def _services_by_host(
+    checkmk: Mapping[str, Any] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Group the Check_MK service catalogue by the host that owns each service."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for service in (checkmk or {}).get("services", []) or []:
+        if not isinstance(service, Mapping):
+            continue
+        host = str(service.get("host_name") or "").strip()
+        if host:
+            grouped.setdefault(host, []).append(dict(service))
+    return grouped
 
 
 def _utc_now() -> str:

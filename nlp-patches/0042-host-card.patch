@@ -1,0 +1,940 @@
+diff --git a/sources/config.yml b/sources/config.yml
+index 579a309..bbc1347 100644
+--- a/sources/config.yml
++++ b/sources/config.yml
+@@ -87,6 +87,8 @@ network_discovery:
+ topology:
+   enabled: true
+   redis_prefix: nerdush:topology:v1
++  retired_dns_zones:
++  - ocp4.internal
+   generation_ttl_seconds: 1209600
+   observation_ttl_seconds: 1209600
+   retained_generations: 3
+diff --git a/sources/docs/releases/0.9.39.md b/sources/docs/releases/0.9.39.md
+new file mode 100644
+index 0000000..a6910aa
+--- /dev/null
++++ b/sources/docs/releases/0.9.39.md
+@@ -0,0 +1,13 @@
++## The host card: a value, a way to fetch it, or a stated gap
++
++- Adds the complete broker-facing host card. Every branch carries one of four
++  states: a stored value with its source and confirmation time, a volatile value
++  with the tools that can answer it and how fresh each answer is, a statement
++  that the branch is meaningless on this platform, or a statement that we have no
++  collector for it. An empty value is not allowed.
++- Carries large branches whole instead of replacing them with counters, because
++  the card is read by the broker rather than sent to a model.
++- Marks aliases from retired DNS zones as invalid, so names left over from a
++  cancelled project stop reading as facts about the machine.
++- Counts branches by state and names the ones nothing collects yet, turning
++  completeness into a number instead of an impression.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 7faa9dc..c6dfb22 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.38"
++__version__ = "0.9.39"
+diff --git a/sources/nerdush/config.py b/sources/nerdush/config.py
+index d7d7bd1..44ebbe8 100644
+--- a/sources/nerdush/config.py
++++ b/sources/nerdush/config.py
+@@ -209,6 +209,10 @@ class TopologySettings(BaseModel):
+     # Facts that describe the machine rather than one snapshot outlive any
+     # single generation: a host silent for three weeks must keep its
+     # description, marked with when it was last confirmed.
++    # DNS zones left over from cancelled projects: their names still resolve and
++    # still enter the graph, so an alias from one must be marked invalid rather
++    # than presented as a fact about the machine.
++    retired_dns_zones: list[str] = Field(default_factory=list)
+     durable_ttl_seconds: int = Field(default=15_552_000, ge=86_400)
+     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
+     observation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
+diff --git a/sources/nerdush/topology/__init__.py b/sources/nerdush/topology/__init__.py
+index 8b5fe4e..6e483b1 100644
+--- a/sources/nerdush/topology/__init__.py
++++ b/sources/nerdush/topology/__init__.py
+@@ -1,14 +1,18 @@
+ """Canonical infrastructure topology storage and exports."""
+ 
++from .card import CARD_SCHEMA, build_host_card, completeness
+ from .graph import build_canonical_graph
+ from .projection import compact_diff, compact_graph, compact_host_node, compact_node
+ from .repository import TopologyRepository
+ 
+ __all__ = [
++    "CARD_SCHEMA",
+     "TopologyRepository",
+     "build_canonical_graph",
++    "build_host_card",
+     "compact_diff",
+     "compact_graph",
+     "compact_host_node",
+     "compact_node",
++    "completeness",
+ ]
+diff --git a/sources/nerdush/topology/card.py b/sources/nerdush/topology/card.py
+new file mode 100644
+index 0000000..2e52975
+--- /dev/null
++++ b/sources/nerdush/topology/card.py
+@@ -0,0 +1,583 @@
++"""Build one complete host card: a value, a way to fetch it, or a stated gap.
++
++The card is the broker's view of a machine, not the model's. Nothing is
++summarised away, because a branch that quietly disappears cannot be told apart
++from a branch that has no data, and that distinction is the whole point.
++
++Every branch carries a state:
++
++``value``            the fact is stored, with the source and when it was confirmed
++``fetch``            the value is volatile; the branch names who can answer
++``not_applicable``   the branch is meaningless on this platform, with the reason
++``not_implemented``  the branch is meaningful and the data exists, but we have
++                     no collector for it
++
++An empty value is not allowed. Whatever is missing says why it is missing, so
++completeness becomes a number instead of an impression.
++"""
++
++from __future__ import annotations
++
++from collections.abc import Iterable, Mapping
++from typing import Any
++
++CARD_SCHEMA = "host-card/v1"
++
++#: The collector prefix is dropped: provenance lives in each branch's `source`.
++_FACT_PREFIX = "ansible_"
++
++#: Properties of the account that ran the collection, and Ansible's own
++#: bookkeeping. They describe the collection, not the machine.
++_ACCOUNT_FACTS = frozenset(
++    {
++        "ansible_effective_group_id",
++        "ansible_effective_user_id",
++        "ansible_real_group_id",
++        "ansible_real_user_id",
++        "ansible_user_dir",
++        "ansible_user_gecos",
++        "ansible_user_gid",
++        "ansible_user_id",
++        "ansible_user_shell",
++        "ansible_user_uid",
++        "ansible_distribution_file_parsed",
++        "ansible_distribution_file_path",
++        "ansible_distribution_file_search_string",
++        "ansible_distribution_file_variety",
++        "module_setup",
++    }
++)
++
++#: Facts that describe how the collection reached the machine.
++_COLLECTION_FACTS = frozenset(
++    {
++        "ansible_env",
++        "ansible_date_time",
++        "gather_subset",
++        "discovered_interpreter_python",
++    }
++)
++
++#: Identity anchors and the weaker signals kept beside them for diagnosis.
++_IDENTITY_FACTS = (
++    "ansible_product_uuid",
++    "ansible_product_serial",
++    "ansible_board_serial",
++    "ansible_chassis_serial",
++    "ansible_machine_id",
++    "ansible_ssh_host_key_rsa_public",
++    "ansible_ssh_host_key_ecdsa_public",
++    "ansible_ssh_host_key_ed25519_public",
++    "ansible_fqdn",
++    "ansible_hostname",
++    "ansible_nodename",
++)
++
++#: Platforms that are not reached by ansible_setup at all.
++_NON_ANSIBLE_PLATFORMS = frozenset({"junos", "snmp", "windows", "pfsense"})
++
++#: Platforms reached over an interactive shell, where the linux probes apply.
++_SHELL_PLATFORMS = frozenset({"linux"})
++
++#: Volatile branch -> the Check_MK service description that answers it.
++_VOLATILE_BY_SERVICE: tuple[tuple[str, str], ...] = (
++    ("cpu_utilization", "CPU utilization"),
++    ("cpu_load", "CPU load"),
++    ("memory_usage", "Memory"),
++    ("filesystem_usage", "Filesystem"),
++    ("disk_io", "Disk IO"),
++    ("interface_traffic", "Interface"),
++    ("zfs_pools", "zpool status"),
++    ("zfs_arc", "ZFS arc cache"),
++    ("proxmox_storage", "Proxmox VE Storage"),
++    ("raid", "RAID"),
++    ("temperature", "Temperature"),
++    ("ipmi", "IPMI"),
++    ("uptime", "Uptime"),
++    ("ntp", "NTP Time"),
++    ("nfs_mounts", "NFS mount"),
++)
++
++#: Volatile branch -> the linux diagnostic that answers it live.
++_VOLATILE_BY_DIAGNOSTIC: Mapping[str, str] = {
++    "cpu_utilization": "cpu",
++    "cpu_load": "cpu",
++    "memory_usage": "memory",
++}
++
++_LINUX_DIAGNOSTICS = (
++    "cpu",
++    "memory",
++    "pressure",
++    "cgroups",
++    "network_stack",
++    "sockets",
++    "firewall",
++    "conntrack",
++    "services",
++    "timers",
++    "virtualization",
++    "lldp",
++    "checkmk_agent",
++)
++
++
++def fact_name(key: str) -> str:
++    """Drop the collector prefix from one fact key."""
++    text = str(key)
++    return text.removeprefix(_FACT_PREFIX)
++
++
++def value_branch(
++    item: Any, *, source: str, observed_at: str, note: str = ""
++) -> dict[str, Any]:
++    branch: dict[str, Any] = {
++        "state": "value",
++        "value": item,
++        "type": _type_name(item),
++        "source": source,
++        "confirmed_at": observed_at,
++    }
++    if note:
++        branch["note"] = note
++    return branch
++
++
++def fetch_branch(
++    candidates: list[dict[str, Any]], *, reason: str = ""
++) -> dict[str, Any]:
++    branch: dict[str, Any] = {"state": "fetch", "candidates": candidates}
++    if reason:
++        branch["reason"] = reason
++    return branch
++
++
++def not_applicable_branch(reason: str) -> dict[str, Any]:
++    return {"state": "not_applicable", "reason": reason}
++
++
++def not_implemented_branch(reason: str) -> dict[str, Any]:
++    return {"state": "not_implemented", "reason": reason}
++
++
++def _type_name(item: Any) -> str:
++    if isinstance(item, bool):
++        return "bool"
++    if isinstance(item, Mapping):
++        return "dict"
++    if isinstance(item, list):
++        return "list"
++    if item is None:
++        return "null"
++    return type(item).__name__
++
++
++def _mapping(value: Any) -> dict[str, Any]:
++    return dict(value) if isinstance(value, Mapping) else {}
++
++
++def build_host_card(
++    node: Mapping[str, Any],
++    *,
++    facts: Mapping[str, Any] | None = None,
++    services: Mapping[str, Any] | None = None,
++    retired_zones: Iterable[str] = (),
++) -> dict[str, Any]:
++    """Assemble the complete card for one host node.
++
++    ``facts`` is the stored hardware document's fact set, ``services`` the
++    stored Check_MK service document. Both are optional: their absence becomes a
++    stated gap rather than a silently thinner card.
++    """
++    attributes = _mapping(node.get("attributes"))
++    observed_at = str(
++        _mapping(attributes.get("collection")).get("observed_at")
++        or attributes.get("observed_at")
++        or ""
++    )
++    family = _platform_family(attributes, facts or {})
++    host = str(node.get("name") or "")
++
++    card: dict[str, Any] = {
++        "schema": CARD_SCHEMA,
++        "host": host,
++        "id": node.get("id"),
++        "platform_family": family,
++        "identity": _identity(
++            node, attributes, facts or {}, family, observed_at, retired_zones
++        ),
++        "facts": _facts(facts, family, observed_at),
++        "services": _services(services, family),
++        "volatile": _volatile(host, services, family),
++        "capabilities": _capabilities(attributes, family, observed_at),
++        "management": _management(attributes, observed_at),
++        "collection": _collection(attributes, facts or {}, observed_at),
++    }
++    card["completeness"] = completeness(card)
++    return card
++
++
++def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
++    labels = _mapping(attributes.get("checkmk_labels"))
++    for key in ("cmk/os_family", "cmk/os_type", "cmk/os_platform", "cmk/os_name"):
++        if family := str(labels.get(key) or "").strip().lower():
++            return family
++    if platform := str(
++        _mapping(attributes.get("nerdush")).get("platform") or ""
++    ).strip():
++        return platform.lower()
++    for key in ("ansible_system", "ansible_os_family"):
++        if system := str(facts.get(key) or "").strip().lower():
++            return system
++    summary = _mapping(attributes.get("facts"))
++    if summary.get("net_serial") or summary.get("chassis_inventory"):
++        return "junos"
++    if str(labels.get("cmk/device_type") or "").strip().lower() == "switch":
++        return "snmp"
++    return "unclassified"
++
++
++def _identity(
++    node: Mapping[str, Any],
++    attributes: Mapping[str, Any],
++    facts: Mapping[str, Any],
++    family: str,
++    observed_at: str,
++    retired_zones: Iterable[str],
++) -> dict[str, Any]:
++    identity: dict[str, Any] = {
++        "canonical_name": value_branch(
++            attributes.get("canonical_name") or attributes.get("display_name"),
++            source="checkmk",
++            observed_at=observed_at,
++        )
++    }
++    for key in _IDENTITY_FACTS:
++        name = fact_name(key)
++        if key in facts:
++            identity[name] = value_branch(
++                facts[key], source="ansible_setup", observed_at=observed_at
++            )
++        elif family in _NON_ANSIBLE_PLATFORMS:
++            identity[name] = not_applicable_branch(
++                f"{name} comes from ansible_setup; {family} is not reached that way"
++            )
++        else:
++            identity[name] = not_implemented_branch(
++                f"{name} is collectable on {family} but was absent from the stored facts"
++            )
++
++    net_serial = facts.get("ansible_net_serialnum")
++    identity["net_serialnum"] = (
++        value_branch(net_serial, source="openssh_netconf", observed_at=observed_at)
++        if net_serial
++        else not_applicable_branch(
++            "netconf device serial; this host is not a netconf device"
++        )
++    )
++    identity["aliases"] = _aliases(node, attributes, observed_at, retired_zones)
++    return identity
++
++
++def _aliases(
++    node: Mapping[str, Any],
++    attributes: Mapping[str, Any],
++    observed_at: str,
++    retired_zones: Iterable[str],
++) -> dict[str, Any]:
++    zones = tuple(
++        str(zone).strip().lower() for zone in retired_zones if str(zone).strip()
++    )
++    entries: list[dict[str, Any]] = []
++    for alias in node.get("aliases") or attributes.get("aliases") or []:
++        text = str(alias)
++        retired = next((zone for zone in zones if text.lower().endswith(zone)), "")
++        entry: dict[str, Any] = {"name": text, "valid": not retired}
++        if retired:
++            entry["reason"] = f"belongs to the retired zone {retired}"
++        entries.append(entry)
++    return {
++        "state": "value",
++        "value": entries,
++        "type": "list",
++        "source": "graph",
++        "confirmed_at": observed_at,
++    }
++
++
++def _facts(
++    facts: Mapping[str, Any] | None, family: str, observed_at: str
++) -> dict[str, Any]:
++    if facts is None:
++        reason = (
++            f"ansible_setup does not reach {family}"
++            if family in _NON_ANSIBLE_PLATFORMS
++            else "no stored hardware document for this host"
++        )
++        return {
++            "state": (
++                "not_applicable"
++                if family in _NON_ANSIBLE_PLATFORMS
++                else "not_implemented"
++            ),
++            "reason": reason,
++        }
++    branches: dict[str, Any] = {}
++    for key in sorted(facts):
++        if key in _ACCOUNT_FACTS or key in _COLLECTION_FACTS:
++            continue
++        branches[fact_name(key)] = value_branch(
++            facts[key], source="ansible_setup", observed_at=observed_at
++        )
++    return branches
++
++
++def _services(services: Mapping[str, Any] | None, family: str) -> dict[str, Any]:
++    if not services:
++        return not_implemented_branch(
++            "no stored Check_MK service document for this host; run discovery to collect it"
++        )
++    entries: list[dict[str, Any]] = []
++    for service in services.get("services") or []:
++        if not isinstance(service, Mapping):
++            continue
++        entry: dict[str, Any] = {
++            "description": service.get("description"),
++            "state": service.get("state"),
++            "hard_state": service.get("hard_state"),
++            "check_command": service.get("check_command"),
++            "groups": list(service.get("groups") or []),
++            "labels": _mapping(service.get("labels")),
++        }
++        text = service.get("plugin_output")
++        entry["plugin_output"] = (
++            {"state": "value", "value": text, "type": "str", "source": "checkmk"}
++            if text
++            else not_implemented_branch(
++                "the stored snapshot predates the plugin_output column; rerun discovery"
++            )
++        )
++        changed = service.get("last_state_change")
++        entry["last_state_change"] = (
++            {"state": "value", "value": changed, "type": "int", "source": "checkmk"}
++            if changed
++            else not_implemented_branch(
++                "last_state_change absent from the stored snapshot"
++            )
++        )
++        entries.append(entry)
++    entries.sort(key=lambda item: str(item.get("description")))
++    return {
++        "state": "value",
++        "value": entries,
++        "type": "list",
++        "source": "checkmk_livestatus",
++        "confirmed_at": services.get("observed_at"),
++        "count": len(entries),
++        "by_state": dict(services.get("by_state") or {}),
++    }
++
++
++def _volatile(
++    host: str, services: Mapping[str, Any] | None, family: str
++) -> dict[str, Any]:
++    present = {
++        str(item.get("description"))
++        for item in (services or {}).get("services") or []
++        if isinstance(item, Mapping)
++    }
++    shell = family in _SHELL_PLATFORMS
++    branches: dict[str, Any] = {}
++
++    for name, prefix in _VOLATILE_BY_SERVICE:
++        candidates: list[dict[str, Any]] = []
++        matched = sorted(item for item in present if item.startswith(prefix))
++        if matched:
++            candidates.append(
++                {
++                    "source": "checkmk",
++                    "services": matched,
++                    "tool": "get_host_context",
++                    "arguments": {"host": host},
++                    "freshness_seconds": 60,
++                }
++            )
++        if shell and name in _VOLATILE_BY_DIAGNOSTIC:
++            candidates.append(
++                {
++                    "source": "linux_ssh",
++                    "tool": "get_linux_diagnostics",
++                    "arguments": {
++                        "host": host,
++                        "diagnostic": _VOLATILE_BY_DIAGNOSTIC[name],
++                    },
++                    "freshness_seconds": 0,
++                }
++            )
++        branches[name] = (
++            fetch_branch(candidates)
++            if candidates
++            else not_applicable_branch(
++                f"no {prefix} service on this host and no collector for {family}"
++            )
++        )
++
++    branches["logs"] = (
++        fetch_branch(
++            [
++                {
++                    "source": "linux_ssh",
++                    "tool": "search_linux_log_anomalies",
++                    "arguments": {"host": host, "since_minutes": 360},
++                    "modes": ["anomalies", "all"],
++                    "freshness_seconds": 0,
++                }
++            ]
++        )
++        if shell
++        else not_implemented_branch(
++            f"journals exist on {family} but search_linux_log_anomalies is linux only"
++        )
++    )
++    branches["diagnostics"] = (
++        fetch_branch(
++            [
++                {
++                    "source": "linux_ssh",
++                    "tool": "get_linux_diagnostics",
++                    "arguments": {"host": host, "diagnostic": "pressure"},
++                    "allowed": list(_LINUX_DIAGNOSTICS),
++                    "freshness_seconds": 0,
++                }
++            ]
++        )
++        if shell
++        else not_implemented_branch(f"no diagnostic collector for {family}")
++    )
++    branches["zfs_datasets"] = not_implemented_branch(
++        "no source lists zfs datasets: absent from ansible facts, and Check_MK "
++        "reports pools rather than datasets"
++    )
++    branches["topology"] = fetch_branch(
++        [
++            {
++                "source": "graph",
++                "tool": "get_topology_subgraph",
++                "arguments": {"asset": host, "depth": 1},
++                "freshness_seconds": 0,
++            }
++        ]
++    )
++    branches["path_probe"] = fetch_branch(
++        [
++            {
++                "source": "network_probe",
++                "tool": "run_network_probe",
++                "arguments": {"source": "monitoring", "target": host, "probe": "ping"},
++                "freshness_seconds": 0,
++            }
++        ]
++    )
++    return branches
++
++
++def _capabilities(
++    attributes: Mapping[str, Any], family: str, observed_at: str
++) -> dict[str, Any]:
++    probes = _mapping(attributes.get("probes"))
++    capabilities: dict[str, Any] = {}
++    for name in ("snmp", "checkmk_agent", "netconf"):
++        probe = probes.get(name)
++        capabilities[name] = (
++            value_branch(dict(probe), source="service_probes", observed_at=observed_at)
++            if isinstance(probe, Mapping)
++            else not_implemented_branch(f"{name} was not probed for this host")
++        )
++    capabilities["ssh"] = not_implemented_branch(
++        "ssh reachability is not probed, although it is the primary access method "
++        "for linux and freebsd"
++    )
++    return capabilities
++
++
++def _management(attributes: Mapping[str, Any], observed_at: str) -> dict[str, Any]:
++    sources = [str(item) for item in attributes.get("sources") or []]
++    return {
++        "criticality": value_branch(
++            attributes.get("criticality") or "unmonitored",
++            source="checkmk",
++            observed_at=observed_at,
++        ),
++        "monitored": value_branch(
++            "checkmk_livestatus" in sources, source="graph", observed_at=observed_at
++        ),
++        "unaccounted": value_branch(
++            bool(attributes.get("unaccounted")), source="graph", observed_at=observed_at
++        ),
++        "checkmk_groups": value_branch(
++            list(attributes.get("checkmk_groups") or []),
++            source="checkmk",
++            observed_at=observed_at,
++        ),
++    }
++
++
++def _collection(
++    attributes: Mapping[str, Any], facts: Mapping[str, Any], observed_at: str
++) -> dict[str, Any]:
++    collection = _mapping(attributes.get("collection"))
++    branches: dict[str, Any] = {}
++    for key in sorted(_COLLECTION_FACTS):
++        if key in facts:
++            branches[fact_name(key)] = value_branch(
++                facts[key], source="ansible_setup", observed_at=observed_at
++            )
++    return {
++        "sources": list(collection.get("sources") or attributes.get("sources") or []),
++        "confirmed_at": observed_at,
++        "collector_warnings": collection.get("collector_warnings", 0),
++        "about_the_collection": branches,
++        "excluded": {
++            fact_name(key): not_applicable_branch(
++                "property of the collecting account or an Ansible bookkeeping field"
++            )
++            for key in sorted(_ACCOUNT_FACTS)
++            if key in facts
++        },
++    }
++
++
++def completeness(card: Mapping[str, Any]) -> dict[str, Any]:
++    """Count branches by state, and name the ones nothing collects yet."""
++    counts = {"value": 0, "fetch": 0, "not_applicable": 0, "not_implemented": 0}
++    missing: list[str] = []
++
++    def walk(node: Any, path: str) -> None:
++        if isinstance(node, Mapping):
++            state = node.get("state")
++            if state in counts:
++                counts[state] += 1
++                if state == "not_implemented":
++                    missing.append(path)
++                inner = node.get("value")
++                if isinstance(inner, list):
++                    for index, item in enumerate(inner):
++                        walk(item, f"{path}[{index}]")
++                return
++            for key, item in node.items():
++                walk(item, f"{path}.{key}" if path else str(key))
++        elif isinstance(node, list):
++            for index, item in enumerate(node):
++                walk(item, f"{path}[{index}]")
++
++    for section in (
++        "identity",
++        "facts",
++        "services",
++        "volatile",
++        "capabilities",
++        "management",
++        "collection",
++    ):
++        walk(card.get(section), section)
++    return {**counts, "unimplemented_branches": sorted(set(missing))}
+diff --git a/sources/nerdush/topology/repository.py b/sources/nerdush/topology/repository.py
+index 8cd9ffd..a833d03 100644
+--- a/sources/nerdush/topology/repository.py
++++ b/sources/nerdush/topology/repository.py
+@@ -11,6 +11,7 @@ from typing import Any
+ 
+ from nerdush.config import TopologySettings
+ 
++from .card import build_host_card
+ from .hardware import (
+     search_inventory_value,
+     select_fact_paths,
+@@ -1235,6 +1236,34 @@ class TopologyRepository:
+             return ambiguous[0]
+         return {"status": "not_found", "error": "target_not_identified"}
+ 
++    async def host_card(
++        self, query: str, generation: str = "current"
++    ) -> dict[str, Any] | None:
++        """Assemble the complete broker-facing card for one host.
++
++        Reads the graph node, the stored hardware document and the stored
++        Check_MK service states. A missing part becomes a stated gap in the
++        card rather than a thinner card, so completeness stays countable.
++        """
++        node = await self.resolve_asset(query, generation)
++        if node is None or node.get("type") != "host":
++            return None
++        host = str(node.get("name") or "")
++        document = await self.get_hardware_inventory(
++            host, section="all", generation=generation
++        )
++        facts = None
++        if isinstance(document, Mapping):
++            stored = document.get("facts")
++            if isinstance(stored, Mapping):
++                facts = dict(stored)
++        return build_host_card(
++            node,
++            facts=facts,
++            services=await self.get_host_services(host),
++            retired_zones=self.settings.retired_dns_zones,
++        )
++
+     async def resolve_asset(
+         self, query: str, generation: str = "current"
+     ) -> dict[str, Any] | None:
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index 5faea16..549b591 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.38"
++    assert __version__ == "0.9.39"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+diff --git a/sources/tests/test_host_card.py b/sources/tests/test_host_card.py
+new file mode 100644
+index 0000000..d2525e7
+--- /dev/null
++++ b/sources/tests/test_host_card.py
+@@ -0,0 +1,206 @@
++"""Every card branch is a value, a way to fetch it, or a stated gap."""
++
++from nerdush.topology.card import CARD_SCHEMA, build_host_card, completeness, fact_name
++
++
++def _node(name="node1", family="linux", **attributes):
++    labels = {"cmk/os_family": family} if family else {}
++    return {
++        "id": f"host:{name}",
++        "type": "host",
++        "name": name,
++        "aliases": [name, f"{name}.evogrid.internal", f"{name}.hpc.ocp4.internal"],
++        "sources": ["checkmk_livestatus", "ansible_facts"],
++        "attributes": {
++            "canonical_name": name,
++            "address": "192.0.2.10",
++            "criticality": "production",
++            "checkmk_labels": labels,
++            "checkmk_groups": ["Storages"],
++            "probes": {
++                "snmp": {"available": True, "port": 161},
++                "checkmk_agent": {"available": True, "port": 6556},
++                "netconf": {"available": False, "port": 830},
++            },
++            "collection": {
++                "observed_at": "2026-09-09T18:22:44Z",
++                "sources": ["checkmk_livestatus"],
++            },
++            **attributes,
++        },
++    }
++
++
++def _facts():
++    return {
++        "ansible_product_uuid": "db938000-fd74-11e7-8000-d85ed344ae8c",
++        "ansible_memtotal_mb": 385607,
++        "ansible_processor_count": 2,
++        "ansible_devices": {"sda": {"serial": "DISK-1"}},
++        "ansible_user_id": "root",
++        "ansible_env": {"HOME": "/root"},
++    }
++
++
++def _services():
++    return {
++        "observed_at": "2026-09-09T18:22:44Z",
++        "count": 2,
++        "by_state": {"0": 1, "1": 1},
++        "services": [
++            {
++                "description": "zpool status",
++                "state": 1,
++                "hard_state": 1,
++                "plugin_output": "dpool16: unrecoverable error on one device",
++                "last_state_change": 1788979050,
++            },
++            {"description": "Filesystem /", "state": 0, "hard_state": 0},
++        ],
++    }
++
++
++def test_the_collector_prefix_is_dropped_from_branch_names() -> None:
++    assert fact_name("ansible_memtotal_mb") == "memtotal_mb"
++    assert fact_name("gather_subset") == "gather_subset"
++
++
++def test_stored_facts_become_value_branches_with_their_provenance() -> None:
++    card = build_host_card(_node(), facts=_facts())
++    memory = card["facts"]["memtotal_mb"]
++    assert memory["state"] == "value"
++    assert memory["value"] == 385607
++    assert memory["type"] == "int"
++    assert memory["source"] == "ansible_setup"
++    assert memory["confirmed_at"] == "2026-09-09T18:22:44Z"
++
++
++def test_nothing_is_summarised_away() -> None:
++    """A large branch is carried whole, not replaced by a counter."""
++    card = build_host_card(_node(), facts=_facts())
++    assert card["facts"]["devices"]["value"] == {"sda": {"serial": "DISK-1"}}
++
++
++def test_facts_about_the_collecting_account_are_kept_out_of_the_machine() -> None:
++    card = build_host_card(_node(), facts=_facts())
++    assert "user_id" not in card["facts"]
++    assert card["collection"]["excluded"]["user_id"]["state"] == "not_applicable"
++    assert card["collection"]["about_the_collection"]["env"]["state"] == "value"
++
++
++def test_volatile_values_name_who_can_answer_and_how_fresh() -> None:
++    card = build_host_card(_node(), facts=_facts(), services=_services())
++    pools = card["volatile"]["zfs_pools"]
++    assert pools["state"] == "fetch"
++    assert pools["candidates"][0]["services"] == ["zpool status"]
++    assert pools["candidates"][0]["tool"] == "get_host_context"
++
++    cpu = card["volatile"]["cpu_utilization"]
++    sources = [item["source"] for item in cpu["candidates"]]
++    assert "linux_ssh" in sources, (
++        "a shell host can be read live, not only via Check_MK"
++    )
++
++
++def test_a_branch_meaningless_here_says_so() -> None:
++    card = build_host_card(_node(family="junos"), facts={})
++    assert card["identity"]["product_uuid"]["state"] == "not_applicable"
++    assert "junos" in card["identity"]["product_uuid"]["reason"]
++
++
++def test_a_branch_we_have_no_collector_for_says_so() -> None:
++    """FreeBSD has journals; our log collector is linux only."""
++    card = build_host_card(_node(family="freebsd"), facts={})
++    logs = card["volatile"]["logs"]
++    assert logs["state"] == "not_implemented"
++    assert "freebsd" in logs["reason"]
++    assert card["volatile"]["zfs_datasets"]["state"] == "not_implemented"
++
++
++def test_missing_service_document_is_a_gap_not_a_thinner_card() -> None:
++    card = build_host_card(_node(), facts=_facts(), services=None)
++    assert card["services"]["state"] == "not_implemented"
++    assert "run discovery" in card["services"]["reason"]
++
++
++def test_service_states_carry_the_check_text_when_it_was_collected() -> None:
++    card = build_host_card(_node(), facts=_facts(), services=_services())
++    services = card["services"]
++    assert services["state"] == "value"
++    assert services["count"] == 2
++    warning = next(
++        item for item in services["value"] if item["description"] == "zpool status"
++    )
++    assert warning["plugin_output"]["state"] == "value"
++    assert "dpool16" in warning["plugin_output"]["value"]
++
++    quiet = next(
++        item for item in services["value"] if item["description"] == "Filesystem /"
++    )
++    assert quiet["plugin_output"]["state"] == "not_implemented"
++
++
++def test_an_alias_from_a_retired_zone_is_marked_invalid() -> None:
++    """Names of a cancelled project still resolve; they are not facts."""
++    card = build_host_card(_node(), facts=_facts(), retired_zones=["ocp4.internal"])
++    aliases = {item["name"]: item for item in card["identity"]["aliases"]["value"]}
++    assert aliases["node1.hpc.ocp4.internal"]["valid"] is False
++    assert "retired zone" in aliases["node1.hpc.ocp4.internal"]["reason"]
++    assert aliases["node1.evogrid.internal"]["valid"] is True
++
++
++def test_ssh_reachability_is_named_as_unprobed() -> None:
++    card = build_host_card(_node(), facts=_facts())
++    assert card["capabilities"]["ssh"]["state"] == "not_implemented"
++    assert card["capabilities"]["snmp"]["state"] == "value"
++
++
++def test_completeness_counts_every_branch_and_names_the_gaps() -> None:
++    card = build_host_card(_node(), facts=_facts(), services=_services())
++    counted = card["completeness"]
++    assert counted["value"] > 0
++    assert counted["fetch"] > 0
++    assert counted["not_implemented"] > 0
++    assert counted == completeness(card)
++    assert all(
++        branch.startswith(
++            (
++                "identity",
++                "facts",
++                "services",
++                "volatile",
++                "capabilities",
++                "management",
++                "collection",
++            )
++        )
++        for branch in counted["unimplemented_branches"]
++    )
++
++
++def test_no_branch_carries_an_empty_value_without_a_state() -> None:
++    card = build_host_card(_node(), facts=_facts(), services=_services())
++
++    def check(node, path=""):
++        if isinstance(node, dict):
++            if "state" in node:
++                assert node["state"] in {
++                    "value",
++                    "fetch",
++                    "not_applicable",
++                    "not_implemented",
++                }, path
++                if node["state"] != "value":
++                    assert node.get("reason") or node.get("candidates"), path
++                return
++            for key, item in node.items():
++                check(item, f"{path}.{key}")
++
++    for section in ("identity", "facts", "services", "volatile", "capabilities"):
++        check(card[section], section)
++
++
++def test_the_schema_is_named() -> None:
++    card = build_host_card(_node(), facts=_facts())
++    assert card["schema"] == CARD_SCHEMA == "host-card/v1"
++    assert card["platform_family"] == "linux"

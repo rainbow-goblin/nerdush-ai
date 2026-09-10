@@ -83,6 +83,11 @@ class TopologyService:
             "state",
             "hard_state",
             "check_command",
+            # Without the check text a service state says that something is
+            # wrong but never what: "zpool status WARN" instead of the device
+            # that failed and the command that clears it.
+            "plugin_output",
+            "last_state_change",
         ]
         hosts, services = await asyncio.gather(
             self.client.query("hosts", host_columns),
@@ -245,9 +250,7 @@ class TopologyService:
             "selector": selected,
             "queried_at": int(time.time()),
             "group_count": len(groups),
-            "host_count": len(
-                {host for group in groups for host in group["hosts"]}
-            ),
+            "host_count": len({host for group in groups for host in group["hosts"]}),
             "object_count": len(host_rows) + len(service_rows),
             "groups": groups,
             "coverage": {"complete": True, "source": "checkmk_livestatus"},
@@ -530,9 +533,7 @@ class TopologyService:
         )
         return {
             "found": bool(rows),
-            "service": (
-                self._decorate(rows, kind="service")[0] if rows else None
-            ),
+            "service": (self._decorate(rows, kind="service")[0] if rows else None),
         }
 
     @staticmethod

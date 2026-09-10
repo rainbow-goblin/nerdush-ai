@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import socket
 from collections import defaultdict, deque
@@ -10,6 +11,7 @@ from typing import Any
 
 from nerdush.config import TopologySettings
 
+from .card import build_host_card
 from .hardware import (
     search_inventory_value,
     select_fact_paths,
@@ -41,6 +43,18 @@ def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
     if not isinstance(hardware, Mapping):
         return ""
     return str(hardware.get("product_uuid") or "").strip()
+
+
+def _utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def _service_state_counts(entries: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for entry in entries:
+        key = str(entry.get("state"))
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 class TopologyRepository:
@@ -205,6 +219,65 @@ class TopologyRepository:
         raw = await self.redis.get(self._key("generation", selected, "graph"))
         return json.loads(raw) if raw else None
 
+    async def save_host_services(
+        self,
+        generation: str,
+        services: Mapping[str, list[Mapping[str, Any]]],
+    ) -> None:
+        """Persist Check_MK service states per host, by generation and as current.
+
+        Service states are the most actionable evidence the estate produces and
+        they were kept nowhere: the graph carries scanned network endpoints, not
+        monitored services, so a warning was lost as soon as the run finished.
+        """
+        selected = str(generation).strip()
+        if not selected:
+            raise ValueError("service snapshot has no generation")
+        index: list[dict[str, Any]] = []
+        for host, entries in services.items():
+            document = {
+                "host": host,
+                "generation": selected,
+                "observed_at": _utc_now(),
+                "count": len(entries),
+                "by_state": _service_state_counts(entries),
+                "services": [dict(entry) for entry in entries],
+            }
+            payload = json.dumps(document, ensure_ascii=False, default=str)
+            await self.redis.set(
+                self._key("generation", selected, "services", host),
+                payload,
+                ex=self.settings.generation_ttl_seconds,
+            )
+            await self.redis.set(
+                self._key("services", "current", host),
+                payload,
+                ex=self.settings.durable_ttl_seconds,
+            )
+            index.append(
+                {
+                    "host": host,
+                    "count": document["count"],
+                    "by_state": document["by_state"],
+                }
+            )
+        await self.redis.set(
+            self._key("services", "current", "index"),
+            json.dumps(sorted(index, key=lambda item: str(item["host"]))),
+            ex=self.settings.durable_ttl_seconds,
+        )
+
+    async def get_host_services(self, host: str) -> dict[str, Any] | None:
+        """Return the last known Check_MK service states for one host."""
+        raw = await self.redis.get(self._key("services", "current", str(host)))
+        if not raw:
+            return None
+        try:
+            document = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return document if isinstance(document, dict) else None
+
     async def save_hardware_inventory(
         self,
         generation: str,
@@ -258,7 +331,7 @@ class TopologyRepository:
             await self.redis.set(
                 self._key("hardware", "current", str(node_id)),
                 json.dumps(value, ensure_ascii=False, default=str),
-                ex=ttl,
+                ex=self.settings.durable_ttl_seconds,
             )
         await self.redis.set(
             self._key("generation", selected, "hardware", "index"),
@@ -1131,6 +1204,7 @@ class TopologyRepository:
                 "ipv4": sorted(identities[node_id]["ips"]),
                 "macs": sorted(identities[node_id]["macs"]),
                 # Published so a connection can confirm which machine answered.
+                # Published so a connection can confirm which machine answered.
                 "product_uuid": _node_product_uuid(nodes.get(node_id)),
             },
         }
@@ -1161,6 +1235,34 @@ class TopologyRepository:
         if ambiguous:
             return ambiguous[0]
         return {"status": "not_found", "error": "target_not_identified"}
+
+    async def host_card(
+        self, query: str, generation: str = "current"
+    ) -> dict[str, Any] | None:
+        """Assemble the complete broker-facing card for one host.
+
+        Reads the graph node, the stored hardware document and the stored
+        Check_MK service states. A missing part becomes a stated gap in the
+        card rather than a thinner card, so completeness stays countable.
+        """
+        node = await self.resolve_asset(query, generation)
+        if node is None or node.get("type") != "host":
+            return None
+        host = str(node.get("name") or "")
+        document = await self.get_hardware_inventory(
+            host, section="all", generation=generation
+        )
+        facts = None
+        if isinstance(document, Mapping):
+            stored = document.get("facts")
+            if isinstance(stored, Mapping):
+                facts = dict(stored)
+        return build_host_card(
+            node,
+            facts=facts,
+            services=await self.get_host_services(host),
+            retired_zones=self.settings.retired_dns_zones,
+        )
 
     async def resolve_asset(
         self, query: str, generation: str = "current"
