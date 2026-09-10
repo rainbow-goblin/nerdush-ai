@@ -22,7 +22,12 @@ from langchain_core.messages import (
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
-from nerdush.config import AgentSettings, ContextBrokerSettings, ResilienceSettings
+from nerdush.config import (
+    AgentSettings,
+    ContextBrokerSettings,
+    ConversationSegmentSettings,
+    ResilienceSettings,
+)
 from nerdush.context_budget import (
     calculate_input_budget,
     estimate_tokens,
@@ -311,13 +316,12 @@ class AgentService:
         self.context_broker = getattr(
             settings, "context_broker", ContextBrokerSettings()
         )
+        self.conversation_segments = getattr(
+            settings, "conversation_segments", ConversationSegmentSettings()
+        )
         self.collector_registry = CollectorRegistry()
         self.context_packer = ContextPacker(
-            chars_per_token=getattr(
-                getattr(settings, "conversation_segments", None),
-                "chars_per_token",
-                3.0,
-            ),
+            chars_per_token=self.conversation_segments.chars_per_token,
             part_tokens=self.context_broker.evidence_part_tokens,
         )
         self.action_executor: ActionExecutor | None = None
@@ -774,7 +778,12 @@ class AgentService:
             "context_profile": understanding.complexity,
             "investigation": understanding.is_investigation,
             "requires_live_evidence": understanding.request_type
-            != "conversation",
+            in {
+                "infrastructure_query",
+                "network_diagnostics",
+                "incident_investigation",
+                "root_cause_analysis",
+            },
         }
         decision = {
             "decision_status": "selected",
@@ -2292,9 +2301,9 @@ class AgentService:
                     configured_output or profile_max_output,
                 )
         budget = calculate_input_budget(
-            self.settings.conversation_segments,
+            self.conversation_segments,
             system_prompt=self.system_prompt,
-            tools=self.tools,
+            tools=[tool for tool in self.tools if hasattr(tool, "args_schema")],
             model_context_length=configured_context,
             max_output_tokens=configured_output,
         )
@@ -2315,7 +2324,7 @@ class AgentService:
             catalog_context = prepared.catalog_context
             retrieval_context = prepared.retrieval_context
 
-        settings = self.settings.conversation_segments
+        settings = self.conversation_segments
         fixed_tokens = messages_tokens(
             prepared_messages,
             chars_per_token=settings.chars_per_token,
@@ -2337,8 +2346,11 @@ class AgentService:
             already_loaded=state.get("loaded_context_refs", []),
         )
         if package.manifest.items:
+            evidence_context = package.text
+            if state.get("resolved_target", {}).get("status") == "verified":
+                evidence_context = "VERIFIED LIVE EVIDENCE\n" + evidence_context
             dynamic_context = "\n\n".join(
-                block for block in (dynamic_context, package.text) if block
+                block for block in (dynamic_context, evidence_context) if block
             )
 
         notice = ""
