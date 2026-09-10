@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from nerdush.checkmk import TopologyService
+from nerdush.agent.context_broker import split_evidence_payload
 from nerdush.config import (
     DelegationSettings,
     ToolCacheSettings,
@@ -2966,12 +2967,111 @@ def build_agent_tools(
             tool_result_encoding,
         )
 
+    @tool
+    async def read_evidence_parts(
+        evidence_refs: str,
+        max_parts: int = 4,
+    ) -> str:
+        """Load named parts from the current request's evidence manifest.
+
+        Use this when CONTEXT COVERAGE lists pending references. Pass comma-separated
+        references exactly as shown, for example request-id:E7:part:2. A bare E7 or
+        request-id:E7 selects its next parts. Only evidence already approved as model
+        visible can be read; this tool cannot expose runtime-only collector output.
+        """
+
+        bounded_parts = max(1, min(int(max_parts), 16))
+        arguments = {
+            "evidence_refs": evidence_refs,
+            "max_parts": bounded_parts,
+        }
+
+        async def operation_impl() -> object:
+            state = current_tool_state()
+            if state is None:
+                return {"error": "evidence_registry_unavailable"}
+            requested = [
+                item.strip()
+                for item in re.split(r"[,\n]+", str(evidence_refs))
+                if item.strip()
+            ]
+            if not requested:
+                return {"error": "evidence_refs_required"}
+            entries = [
+                entry
+                for entry in state.entries.values()
+                if entry.visible_to_model
+                and entry.status == "ok"
+                and entry.name not in {"consult_model", "read_evidence_parts"}
+            ]
+            by_id = {entry.evidence_id.upper(): entry for entry in entries}
+            by_ref = {entry.evidence_ref: entry for entry in entries}
+            loaded: list[dict[str, object]] = []
+            pending: list[str] = []
+            unknown: list[str] = []
+            for requested_ref in requested:
+                match = re.fullmatch(r"(.+?):part:(\d+)", requested_ref)
+                base_ref = match.group(1) if match else requested_ref
+                requested_part = int(match.group(2)) if match else None
+                entry = by_ref.get(base_ref) or by_id.get(base_ref.upper())
+                if entry is None:
+                    unknown.append(requested_ref)
+                    continue
+                parts = split_evidence_payload(entry.payload, 4_096, 3.0)
+                indexes = (
+                    [requested_part]
+                    if requested_part is not None
+                    else list(range(1, len(parts) + 1))
+                )
+                for index in indexes:
+                    ref = f"{entry.evidence_ref}:part:{index}"
+                    if not 1 <= index <= len(parts):
+                        unknown.append(ref)
+                    elif len(loaded) < bounded_parts:
+                        loaded.append(
+                            {
+                                "evidence_id": entry.evidence_id,
+                                "evidence_ref": ref,
+                                "part": index,
+                                "part_count": len(parts),
+                                "source": entry.source,
+                                "tool": entry.name,
+                                "target": entry.target,
+                                "observed_at": entry.fetched_at,
+                                "payload_hash": entry.payload_hash,
+                                "result": parts[index - 1],
+                            }
+                        )
+                    else:
+                        pending.append(ref)
+            return {
+                "loaded": loaded,
+                "pending": pending,
+                "unknown": unknown,
+                "coverage": {
+                    "requested": len(requested),
+                    "loaded_parts": len(loaded),
+                    "pending_parts": len(pending),
+                    "complete": not pending and not unknown,
+                },
+            }
+
+        return await _execute_tool(
+            "read_evidence_parts",
+            arguments,
+            operation_impl,
+            tool_logging,
+            tool_result_encoding,
+            cache_enabled=False,
+        )
+
     result.extend(
         [
             inspect_infrastructure,
             query_infrastructure,
             explore_topology,
             run_network_diagnostics,
+            read_evidence_parts,
             search_operational_knowledge,
             search_web,
         ]

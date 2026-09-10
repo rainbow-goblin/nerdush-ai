@@ -23,13 +23,18 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from nerdush.config import AgentSettings, ResilienceSettings
-from nerdush.context_budget import calculate_input_budget
+from nerdush.context_budget import (
+    calculate_input_budget,
+    estimate_tokens,
+    messages_tokens,
+)
 from nerdush.memory import (
     ConversationSegmentManager,
     OutboxJob,
     PersistenceOutbox,
     SessionRepository,
     ToolExperienceMemory,
+    InvestigationWorkspaceRepository,
 )
 from nerdush.memory.segment_manager import session_identity
 from nerdush.models import ModelRegistry, ResolvedChatCandidate
@@ -65,6 +70,15 @@ from nerdush.tool_runtime import (
 )
 
 from .context import ConversationContext
+from .context_broker import (
+    CollectorRegistry,
+    ContextPacker,
+    RequestUnderstanding,
+    context_window_notice,
+    parse_understanding,
+    understanding_destination,
+    understanding_prompt,
+)
 from .delegation import (
     contains_hidden_reasoning,
     delegation_baseline_arguments,
@@ -275,6 +289,8 @@ class AgentService:
         segment_manager: ConversationSegmentManager | None = None,
         persistence_outbox: PersistenceOutbox | None = None,
         nlp_router: NlpRouter | None = None,
+        investigation_workspaces: InvestigationWorkspaceRepository | None = None,
+        topology_repository=None,
         shadow_router: NlpRouter | None = None,  # backward-compatible injection alias
         checkpointer=None,
     ) -> None:
@@ -290,6 +306,13 @@ class AgentService:
         self.segment_manager = segment_manager
         self.persistence_outbox = persistence_outbox
         self.nlp_router = nlp_router or shadow_router
+        self.investigation_workspaces = investigation_workspaces
+        self.topology_repository = topology_repository
+        self.collector_registry = CollectorRegistry()
+        self.context_packer = ContextPacker(
+            chars_per_token=settings.conversation_segments.chars_per_token,
+            part_tokens=settings.context_broker.evidence_part_tokens,
+        )
         self.action_executor: ActionExecutor | None = None
         self.checkpointer = checkpointer
         self._active_tool_observations: dict[str, str] = {}
@@ -316,6 +339,10 @@ class AgentService:
             self._observed_node("route_request", self._route_request_node),
         )
         builder.add_node(
+            "understand_request",
+            self._observed_node("understand_request", self._understand_request_node),
+        )
+        builder.add_node(
             "clarify_request",
             self._observed_node("clarify_request", self._clarify_request_node),
         )
@@ -330,6 +357,10 @@ class AgentService:
         builder.add_node(
             "collect_evidence",
             self._observed_node("collect_evidence", self._collect_evidence_node),
+        )
+        builder.add_node(
+            "plan_context",
+            self._observed_node("plan_context", self._plan_context_node),
         )
         builder.add_node(
             "delegate", self._observed_node("delegate", self._delegate_node)
@@ -375,7 +406,18 @@ class AgentService:
                 "provenance": "report_provenance",
                 "clarification": "clarify_request",
                 "action": "execute_action",
+                "understand": "understand_request",
                 "legacy": "prefetch",
+            },
+        )
+        builder.add_conditional_edges(
+            "understand_request",
+            self._route_after_understanding,
+            {
+                "conversation": "plan_response",
+                "tools": "plan_context",
+                "infra": "resolve_target",
+                "clarification": "clarify_request",
             },
         )
         builder.add_conditional_edges(
@@ -397,6 +439,7 @@ class AgentService:
                 "failure": "fail_closed",
             },
         )
+        builder.add_edge("plan_context", "plan_response")
         builder.add_edge("prefetch", "plan_response")
         builder.add_edge("plan_response", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
@@ -585,7 +628,7 @@ class AgentService:
         }
 
     async def _route_request_node(self, state: AgentState) -> dict:
-        """Route solely through the compiled NLP catalog after language detection."""
+        """Use the compiled catalog as a deterministic fast path."""
 
         routing_text = self._verified_routing_text(state)
         language = str(state.get("detected_language", "")).strip().lower() or None
@@ -640,6 +683,243 @@ class AgentService:
             ),
         }
 
+    async def _understand_request_node(self, state: AgentState) -> dict:
+        """Use a tool-free LLM call for free-form requests the catalog did not settle."""
+
+        broker = self.settings.context_broker
+        route_hint = dict(state.get("route_decision", {}))
+        if not broker.enabled or not broker.classifier_enabled:
+            understanding = RequestUnderstanding(
+                request_type="conversation",
+                objective=state["user_text"],
+                explanation="context broker classifier disabled",
+            )
+        else:
+            tail = [
+                _content_text(message.content)
+                for message in state.get("messages", [])[-broker.classifier_history_messages :]
+                if isinstance(message, (HumanMessage, AIMessage))
+            ]
+            prompt = understanding_prompt(
+                state["user_text"],
+                language=str(state.get("detected_language", "xx")),
+                route_hint=route_hint,
+                conversation_tail=tail,
+            )
+            candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+            understanding = None
+            model_call_index = begin_model_call()
+            for index, candidate in enumerate(candidates):
+                try:
+                    result = await self._invoke(
+                        candidate,
+                        [HumanMessage(content=prompt)],
+                        dynamic_context="",
+                        prefetch_context="",
+                        catalog_context="",
+                        retrieval_context="",
+                        mode="plain_chat",
+                        options={
+                            "max_tokens": broker.classifier_max_output_tokens,
+                            "temperature": broker.classifier_temperature,
+                        },
+                        log_profile=f"request-understanding:{candidate.label}",
+                        thread_id=state["thread_id"],
+                        pipeline_candidates=[candidate],
+                    )
+                    understanding = parse_understanding(_content_text(result.content))
+                    record_model_attempt(
+                        label=f"request-understanding:{candidate.label}",
+                        model=candidate.model_name,
+                        connection=candidate.connection_name,
+                        outcome="success",
+                        model_call_index=model_call_index,
+                        candidate_index=index,
+                    )
+                    break
+                except Exception as exc:  # noqa: BLE001 - try the configured fallback
+                    record_model_attempt(
+                        label=f"request-understanding:{candidate.label}",
+                        model=candidate.model_name,
+                        connection=candidate.connection_name,
+                        outcome="failed",
+                        error_type=type(exc).__name__,
+                        model_call_index=model_call_index,
+                        candidate_index=index,
+                    )
+                    logger.warning(
+                        "REQUEST_UNDERSTANDING_FAILED request_id=%s candidate=%s "
+                        "error_type=%s",
+                        state["request_id"],
+                        candidate.label,
+                        type(exc).__name__,
+                    )
+            if understanding is None:
+                understanding = RequestUnderstanding(
+                    request_type="unknown",
+                    objective=state["user_text"],
+                    explanation="all request-understanding candidates failed",
+                )
+
+        destination = understanding_destination(understanding)
+        policy = {
+            "understanding_source": "llm",
+            "context_profile": understanding.complexity,
+            "investigation": understanding.is_investigation,
+            "requires_live_evidence": understanding.request_type
+            != "conversation",
+        }
+        decision = {
+            "decision_status": "selected",
+            "path_id": f"llm_{understanding.request_type}",
+            "destination": destination,
+            "reason": understanding.explanation or understanding.objective,
+            "language": str(state.get("detected_language", "xx")),
+            "language_confidence": state.get("language_confidence"),
+            "matched_record_ids": list(route_hint.get("matched_record_ids", [])),
+            "route_plan": [],
+            "policy": policy,
+        }
+        workspace_payload: dict[str, Any] = {}
+        context = ConversationContext.from_dict(state["context"])
+        if understanding.is_investigation and self.investigation_workspaces is not None:
+            workspace = await self.investigation_workspaces.start_or_continue(
+                state["thread_id"],
+                request_type=understanding.request_type,
+                objective=understanding.objective,
+                original_request=state["user_text"],
+                entities=understanding.seed_entities,
+                symptoms=understanding.symptoms,
+                assumptions=understanding.assumptions,
+            )
+            workspace_payload = workspace.model_dump(mode="json")
+            context.active_investigation = {
+                "investigation_id": workspace.investigation_id,
+                "status": workspace.status,
+                "request_type": workspace.request_type,
+                "objective": workspace.objective,
+            }
+
+        runtime_state = current_tool_state()
+        if runtime_state is not None and understanding.is_investigation:
+            runtime_state.max_model_tool_calls = max(
+                runtime_state.max_model_tool_calls,
+                (
+                    broker.deep_model_tool_calls
+                    if understanding.complexity == "deep"
+                    else broker.investigation_model_tool_calls
+                ),
+            )
+
+        logger.info(
+            "REQUEST_UNDERSTANDING request_id=%s understanding=%s",
+            state["request_id"],
+            understanding.model_dump_json(),
+        )
+        record_route_decision(decision)
+        return {
+            "request_understanding": understanding.model_dump(mode="json"),
+            "route_decision": decision,
+            "route_plan": [],
+            "context": context.as_dict(),
+            "investigation_workspace": workspace_payload,
+        }
+
+    @staticmethod
+    def _route_after_understanding(state: AgentState) -> str:
+        destination = str(state.get("route_decision", {}).get("destination", ""))
+        return {
+            "conversation": "conversation",
+            "fallback_conversation": "conversation",
+            "tool_agent": "tools",
+            "tools": "tools",
+            "infra_evidence": "infra",
+            "clarification": "clarification",
+        }.get(destination, "conversation")
+
+    async def _plan_context_node(self, state: AgentState) -> dict:
+        """Map the LLM's information needs to installed collectors and run wave zero."""
+
+        try:
+            understanding = RequestUnderstanding.model_validate(
+                state.get("request_understanding", {})
+            )
+        except (TypeError, ValueError):
+            return {"context_plan": {"status": "unavailable", "calls": []}}
+
+        cards: dict[str, dict[str, Any]] = {}
+        if self.topology_repository is not None:
+            async def load_card(entity: str) -> None:
+                try:
+                    card = await self.topology_repository.host_card(entity)
+                    if card:
+                        cards[entity] = card
+                except Exception as exc:  # noqa: BLE001 - card is an optimization
+                    logger.warning(
+                        "CONTEXT_HOST_CARD_UNAVAILABLE request_id=%s entity=%s "
+                        "error_type=%s",
+                        state["request_id"],
+                        entity,
+                        type(exc).__name__,
+                    )
+
+            await asyncio.gather(
+                *(load_card(entity) for entity in understanding.seed_entities)
+            )
+
+        planned = self.collector_registry.plan(understanding, host_cards=cards)
+        runnable = [item for item in planned if item.name in self._tools_by_name]
+        unavailable = [item.name for item in planned if item.name not in self._tools_by_name]
+
+        async def invoke_one(item):
+            try:
+                await self._invoke_retryable_tool(
+                    item.name,
+                    item.arguments,
+                    cache_arguments=item.arguments,
+                    origin="runtime-evidence",
+                )
+                mark_visible(item.name, item.arguments)
+                entry = lookup_entry(item.name, item.arguments)
+                return {
+                    "tool": item.name,
+                    "arguments": item.arguments,
+                    "information_kind": item.information_kind,
+                    "reason": item.reason,
+                    "status": "ok" if entry is not None and entry.status == "ok" else "error",
+                    "evidence_id": entry.evidence_id if entry is not None else "",
+                }
+            except Exception as exc:  # noqa: BLE001 - gaps remain visible to the LLM
+                return {
+                    "tool": item.name,
+                    "arguments": item.arguments,
+                    "information_kind": item.information_kind,
+                    "reason": item.reason,
+                    "status": "error",
+                    "error": type(exc).__name__,
+                }
+
+        outcomes = await asyncio.gather(*(invoke_one(item) for item in runnable))
+        records = [
+            record for record in evidence_manifest() if record["tool"] != "consult_model"
+        ]
+        record_evidence_manifest(records)
+        return {
+            "context_plan": {
+                "status": "completed",
+                "complexity": understanding.complexity,
+                "requested": [
+                    item.model_dump(mode="json")
+                    for item in understanding.information_needed
+                ],
+                "calls": outcomes,
+                "unavailable_tools": unavailable,
+                "host_cards_used": sorted(cards),
+            },
+            "evidence_records": records,
+            "tool_envelopes_closed": True,
+        }
+
     @staticmethod
     def _verified_routing_text(state: AgentState) -> str:
         """Fail closed if request-local graph channels were mixed or replaced."""
@@ -660,11 +940,11 @@ class AgentService:
         path_id = str(decision.get("path_id", ""))
         destination = str(decision.get("destination", ""))
         if not self._routing_is_active():
-            return "legacy"
+            return "understand" if self.settings.context_broker.enabled else "legacy"
         if decision.get("decision_status") != "selected" and not path_id.startswith(
             "fallback_"
         ):
-            return "conversation"
+            return "understand"
         routes = {
             "conversation": "conversation",
             "tool_agent": "tools",
@@ -675,8 +955,8 @@ class AgentService:
             "clarification": "clarification",
             "execution_provenance": "provenance",
             "provenance": "provenance",
-            "fallback_conversation": "conversation",
-            "fallback_investigation": "tools",
+            "fallback_conversation": "understand",
+            "fallback_investigation": "understand",
             "fallback_clarification": "clarification",
             "deterministic_action": "action",
         }
@@ -1111,9 +1391,41 @@ class AgentService:
         )
 
     async def _collect_evidence_node(self, state: AgentState) -> dict:
-        """Collect the mandatory fresh Check_MK baseline for one verified host."""
+        """Collect a typed initial context wave, or the mandatory delegation baseline."""
 
         target = str(state["resolved_target"].get("target", ""))
+        decision = state.get("route_decision", {})
+        policy = decision.get("policy", {})
+        explicit_delegation = str(decision.get("destination", "")) in {
+            "explicit_escalation",
+            "delegation",
+        } or bool(policy.get("delegation_level"))
+        if state.get("request_understanding") and not explicit_delegation:
+            understanding = dict(state["request_understanding"])
+            understanding["seed_entities"] = [target]
+            if not understanding.get("information_needed"):
+                understanding["information_needed"] = [
+                    {
+                        "subject": target,
+                        "target": target,
+                        "information_kind": "current_state",
+                        "reason": "Establish the current state of the resolved target",
+                        "priority": 100,
+                    }
+                ]
+            context_update = await self._plan_context_node(
+                {**state, "request_understanding": understanding}
+            )
+            return {
+                **context_update,
+                "request_understanding": understanding,
+                "evidence_bundle": {
+                    "ok": True,
+                    "host": target,
+                    "profile": "adaptive_context",
+                },
+            }
+
         baseline = await self._ensure_delegation_baseline(
             state["user_text"],
             host=target,
@@ -1379,6 +1691,13 @@ class AgentService:
             "delegation_evidence_required": False,
             "route_decision": {},
             "route_plan": [],
+            "request_understanding": {},
+            "context_plan": {},
+            "context_manifest": {},
+            "loaded_context_refs": [],
+            "pending_context_refs": [],
+            "context_window_notice": "",
+            "investigation_workspace": {},
             "action_execution": {},
             "resolved_target": {},
             "evidence_bundle": {},
@@ -1587,46 +1906,22 @@ class AgentService:
             "collection fails, do not invent current state."
         )
 
-    @staticmethod
-    def _evidence_context_for_target(target: str) -> str:
-        """Build a bounded live-evidence prompt suffix without graph raw state."""
+    def _evidence_context_for_target(self, target: str) -> str:
+        """Compatibility adapter backed by the token-aware context packer."""
 
         state = current_tool_state()
         if state is None or not target:
             return ""
-        blocks: list[str] = []
-        remaining = 16_000
-        for entry in state.entries.values():
-            if (
-                entry.name == "consult_model"
-                or not entry.visible_to_model
-                or entry.status != "ok"
-                or entry.target != target
-            ):
-                continue
-            block = "\n".join(
-                (
-                    f"[{entry.evidence_id}] tool={entry.name}",
-                    "result=",
-                    entry.payload,
-                )
-            )
-            separator = "\n\n" if blocks else ""
-            available = remaining - len(separator)
-            if available <= 0:
-                break
-            blocks.append(separator + block[:available])
-            remaining -= len(separator) + min(len(block), available)
-            if len(block) > available:
-                break
-        if not blocks:
-            return ""
-        return (
-            "VERIFIED LIVE EVIDENCE\n"
-            "Use only these current read-only observations for infrastructure facts. "
-            "State evidence gaps explicitly; do not infer missing telemetry.\n\n"
-            + "".join(blocks)
+        entries = [
+            entry
+            for entry in state.entries.values()
+            if entry.target == target
+        ]
+        package = self.context_packer.pack(
+            entries,
+            budget_tokens=self.settings.conversation_segments.context_length,
         )
+        return package.text if package.manifest.items else ""
 
     @staticmethod
     def _host_from_visible_evidence() -> str | None:
@@ -1809,6 +2104,39 @@ class AgentService:
         """Resolve request policy and model order without invoking a model or tool."""
 
         candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        understanding = state.get("request_understanding", {})
+        complexity = str(understanding.get("complexity", "simple"))
+        broker = self.settings.context_broker
+        required_context_tokens = (
+            broker.deep_min_context_tokens
+            if complexity == "deep"
+            else (
+                broker.investigation_min_context_tokens
+                if complexity == "investigation"
+                else 0
+            )
+        )
+        if broker.enabled and broker.auto_select_larger_context and required_context_tokens:
+            indexed = list(enumerate(candidates))
+
+            def context_length(item: tuple[int, ResolvedChatCandidate]) -> int:
+                profile = self.models.model(item[1].model_name)
+                configured = profile.context_length
+                if configured is None:
+                    value = profile.options.get("num_ctx")
+                    configured = value if isinstance(value, int) else 0
+                return int(configured or self.settings.conversation_segments.context_length)
+
+            if any(context_length(item) >= required_context_tokens for item in indexed):
+                indexed.sort(
+                    key=lambda item: (
+                        context_length(item) < required_context_tokens,
+                        item[0],
+                    )
+                )
+            else:
+                indexed.sort(key=lambda item: (-context_length(item), item[0]))
+            candidates = [candidate for _, candidate in indexed]
         requested_level = str(state.get("requested_delegation_level", ""))
         evidence_required = bool(state.get("delegation_evidence_required", False))
         delegation_settings = getattr(self.settings, "delegation", None)
@@ -1838,6 +2166,8 @@ class AgentService:
                 "delegation_evidence_required": evidence_required,
                 "request_max_output_tokens": request_max_output_tokens,
                 "base_options": base_options,
+                "context_profile": complexity,
+                "required_context_tokens": required_context_tokens,
             }
         }
 
@@ -1884,18 +2214,43 @@ class AgentService:
         catalog_context = ""
         retrieval_context = ""
         prepared_messages = [*messages, HumanMessage(content=state["user_text"])]
-        dynamic_context = context.prompt_context()
-        if state.get("evidence_bundle", {}).get("ok"):
-            dynamic_context = "\n\n".join(
-                block
-                for block in (
-                    dynamic_context,
-                    self._evidence_context_for_target(
-                        str(state.get("resolved_target", {}).get("target", ""))
-                    ),
-                )
-                if block
+        dynamic_blocks = [context.prompt_context()]
+        understanding = state.get("request_understanding", {})
+        context_plan = state.get("context_plan", {})
+        if understanding:
+            dynamic_blocks.append(
+                "REQUEST UNDERSTANDING\n"
+                + json.dumps(understanding, ensure_ascii=False, default=str)
             )
+        if context_plan:
+            dynamic_blocks.append(
+                "BROKER CONTEXT PLAN\n"
+                + json.dumps(context_plan, ensure_ascii=False, default=str)
+            )
+        workspace = state.get("investigation_workspace", {})
+        if workspace:
+            workspace_projection = {
+                key: workspace.get(key)
+                for key in (
+                    "investigation_id",
+                    "status",
+                    "request_type",
+                    "objective",
+                    "entities",
+                    "symptoms",
+                    "assumptions",
+                    "findings",
+                    "hypotheses",
+                    "assessments",
+                    "context_passes",
+                )
+                if key in workspace
+            }
+            dynamic_blocks.append(
+                "INVESTIGATION WORKSPACE\n"
+                + json.dumps(workspace_projection, ensure_ascii=False, default=str)
+            )
+        dynamic_context = "\n\n".join(block for block in dynamic_blocks if block)
         if evidence_required:
             dynamic_context = "\n\n".join(
                 block
@@ -1913,39 +2268,106 @@ class AgentService:
             dynamic_context = "\n\n".join(
                 block for block in (dynamic_context, language_block) if block
             )
+
+        configured_context = None
+        configured_output = request_max_output_tokens
+        if candidates:
+            profile = self.models.model(candidates[0].model_name)
+            configured_context = profile.context_length
+            if configured_context is None:
+                value = profile.options.get("num_ctx")
+                if isinstance(value, int) and value > 0:
+                    configured_context = value
+            if profile.max_output_tokens is not None:
+                configured_output = min(
+                    profile.max_output_tokens,
+                    configured_output or profile.max_output_tokens,
+                )
+        budget = calculate_input_budget(
+            self.settings.conversation_segments,
+            system_prompt=self.system_prompt,
+            tools=self.tools,
+            model_context_length=configured_context,
+            max_output_tokens=configured_output,
+        )
+
+        # Prefetch results are registered evidence. Feeding the rendered prefetch
+        # block as well would duplicate the same payload and consume the window twice.
+        prefetch_context = ""
         if self.segment_manager is not None:
-            configured_context = None
-            configured_output = request_max_output_tokens
-            if candidates:
-                profile = self.models.model(candidates[0].model_name)
-                configured_context = profile.context_length
-                if configured_context is None:
-                    value = profile.options.get("num_ctx")
-                    if isinstance(value, int) and value > 0:
-                        configured_context = value
-                if profile.max_output_tokens is not None:
-                    configured_output = min(
-                        profile.max_output_tokens,
-                        configured_output or profile.max_output_tokens,
-                    )
-            budget = calculate_input_budget(
-                self.settings.conversation_segments,
-                system_prompt=self.system_prompt,
-                tools=self.tools,
-                model_context_length=configured_context,
-                max_output_tokens=configured_output,
-            )
             prepared = await self.segment_manager.prepare(
                 state["thread_id"],
                 state["user_text"],
                 current_messages=messages,
                 dynamic_context=dynamic_context,
-                prefetch_context=state.get("prefetch_context", ""),
+                prefetch_context="",
                 budget=budget,
             )
             prepared_messages = prepared.messages
             catalog_context = prepared.catalog_context
             retrieval_context = prepared.retrieval_context
+
+        settings = self.settings.conversation_segments
+        fixed_tokens = messages_tokens(
+            prepared_messages,
+            chars_per_token=settings.chars_per_token,
+            per_message_overhead_tokens=settings.per_message_overhead_tokens,
+        ) + sum(
+            estimate_tokens(block, chars_per_token=settings.chars_per_token)
+            for block in (dynamic_context, catalog_context, retrieval_context)
+            if block
+        )
+        evidence_budget = max(1, budget.effective_input_budget - fixed_tokens)
+        if self.settings.context_broker.notify_on_partial_context:
+            # Reserve room for an explicit capacity warning. Evidence is never
+            # allowed to crowd out the statement that more evidence is pending.
+            evidence_budget = max(1, evidence_budget - 256)
+        runtime_state = current_tool_state()
+        package = self.context_packer.pack(
+            runtime_state.entries.values() if runtime_state is not None else [],
+            budget_tokens=evidence_budget,
+            already_loaded=state.get("loaded_context_refs", []),
+        )
+        if package.manifest.items:
+            dynamic_context = "\n\n".join(
+                block for block in (dynamic_context, package.text) if block
+            )
+
+        notice = ""
+        if package.pending_refs and self.settings.context_broker.notify_on_partial_context:
+            notice = context_window_notice(
+                package,
+                model_context_length=budget.model_context_length,
+            )
+            dynamic_context = "\n\n".join(
+                (
+                    dynamic_context,
+                    "CONTEXT CAPACITY NOTICE\n"
+                    + notice
+                    + " Use read_evidence_parts for subsequent context passes. "
+                    "You must state this limitation briefly in the answer and must "
+                    "not imply that pending evidence was reviewed.",
+                )
+            )
+
+        workspace_payload = workspace
+        if (
+            workspace
+            and self.investigation_workspaces is not None
+            and package.manifest.items
+        ):
+            updated_workspace = await self.investigation_workspaces.record_context_pass(
+                state["thread_id"],
+                evidence_manifest=[
+                    item.model_dump(mode="json") for item in package.manifest.items
+                ],
+                loaded_refs=list(package.loaded_refs),
+                pending_refs=list(package.pending_refs),
+                evidence_tokens=package.manifest.total_payload_tokens,
+                window_tokens=budget.model_context_length,
+            )
+            if updated_workspace is not None:
+                workspace_payload = updated_workspace.model_dump(mode="json")
 
         return {
             "prepared_messages": prepared_messages,
@@ -1953,8 +2375,14 @@ class AgentService:
                 prepared.rolled_over if self.segment_manager is not None else False
             ),
             "dynamic_context": dynamic_context,
+            "prefetch_context": prefetch_context,
             "catalog_context": catalog_context,
             "retrieval_context": retrieval_context,
+            "context_manifest": package.manifest.model_dump(mode="json"),
+            "loaded_context_refs": list(package.loaded_refs),
+            "pending_context_refs": list(package.pending_refs),
+            "context_window_notice": notice,
+            "investigation_workspace": workspace_payload,
         }
 
     async def _respond_node(self, state: AgentState) -> dict:
@@ -2246,6 +2674,31 @@ class AgentService:
                     )
                 if evidence_records:
                     answer_metadata["evidence_refs"] = evidence_records
+                if (
+                    state.get("investigation_workspace")
+                    and self.investigation_workspaces is not None
+                ):
+                    updated_workspace = (
+                        await self.investigation_workspaces.record_assessment(
+                            state["thread_id"],
+                            answer=answer,
+                            evidence_refs=[
+                                str(record.get("evidence_ref", ""))
+                                for record in evidence_records
+                                if record.get("evidence_ref")
+                            ],
+                            pending_refs=list(
+                                state.get("pending_context_refs", [])
+                            ),
+                        )
+                    )
+                    if updated_workspace is not None:
+                        context.active_investigation = {
+                            "investigation_id": updated_workspace.investigation_id,
+                            "status": updated_workspace.status,
+                            "request_type": updated_workspace.request_type,
+                            "objective": updated_workspace.objective,
+                        }
                 return {
                     "answer": answer,
                     "context": context.as_dict(),
@@ -2366,6 +2819,13 @@ class AgentService:
             "context": persisted_context,
             "route_decision": {},
             "route_plan": [],
+            "request_understanding": {},
+            "context_plan": {},
+            "context_manifest": {},
+            "loaded_context_refs": [],
+            "pending_context_refs": [],
+            "context_window_notice": "",
+            "investigation_workspace": {},
             "action_execution": {},
             "detected_language": "",
             "language_confidence": None,
@@ -2477,9 +2937,18 @@ class AgentService:
             )
             metadata = await self.sessions.metadata(thread_id)
             identity = session_identity(thread_id, metadata)
+            runtime_state = current_tool_state()
+            iteration_budget = max(
+                self.settings.max_tool_iterations,
+                (
+                    runtime_state.max_model_tool_calls
+                    if runtime_state is not None
+                    else 0
+                ),
+            )
             return await agent.ainvoke(
                 {"messages": prompt_messages},
-                config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
+                config={"recursion_limit": iteration_budget * 2 + 2},
                 context=AgentRuntimeContext(
                     tenant_id=identity.tenant_id,
                     user_id=identity.user_id,
@@ -2868,6 +3337,11 @@ class AgentService:
 
     async def clear_thread(self, thread_id: str) -> None:
         await self.sessions.clear(thread_id)
+        if self.investigation_workspaces is not None:
+            workspace = await self.investigation_workspaces.load(thread_id)
+            if workspace is not None:
+                workspace.status = "complete"
+                await self.investigation_workspaces.save(thread_id, workspace)
 
     @staticmethod
     def _last_answer(messages: list) -> str:
