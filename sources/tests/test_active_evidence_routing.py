@@ -250,7 +250,8 @@ def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:
     )
 
     assert answer == "Я — EvoOpsPilot, инфраструктурный ассистент."
-    assert service._invoke.await_count == 1
+    # One tool-free understanding call, then the ordinary answer call.
+    assert service._invoke.await_count == 2
 
 
 def test_selected_nlp_live_evidence_route_uses_target_resolution() -> None:

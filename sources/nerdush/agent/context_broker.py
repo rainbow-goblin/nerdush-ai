@@ -267,7 +267,9 @@ class CollectorRegistry:
             if not isinstance(candidate, Mapping) or not candidate.get("tool"):
                 continue
             arguments = dict(candidate.get("arguments") or {})
-            if target and not any(key in arguments for key in ("host", "asset", "target")):
+            if target and not any(
+                key in arguments for key in ("host", "asset", "target", "device")
+            ):
                 arguments["host"] = target
             result.append(
                 CollectorCall(

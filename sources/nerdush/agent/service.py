@@ -22,7 +22,7 @@ from langchain_core.messages import (
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
-from nerdush.config import AgentSettings, ResilienceSettings
+from nerdush.config import AgentSettings, ContextBrokerSettings, ResilienceSettings
 from nerdush.context_budget import (
     calculate_input_budget,
     estimate_tokens,
@@ -308,10 +308,17 @@ class AgentService:
         self.nlp_router = nlp_router or shadow_router
         self.investigation_workspaces = investigation_workspaces
         self.topology_repository = topology_repository
+        self.context_broker = getattr(
+            settings, "context_broker", ContextBrokerSettings()
+        )
         self.collector_registry = CollectorRegistry()
         self.context_packer = ContextPacker(
-            chars_per_token=settings.conversation_segments.chars_per_token,
-            part_tokens=settings.context_broker.evidence_part_tokens,
+            chars_per_token=getattr(
+                getattr(settings, "conversation_segments", None),
+                "chars_per_token",
+                3.0,
+            ),
+            part_tokens=self.context_broker.evidence_part_tokens,
         )
         self.action_executor: ActionExecutor | None = None
         self.checkpointer = checkpointer
@@ -686,7 +693,7 @@ class AgentService:
     async def _understand_request_node(self, state: AgentState) -> dict:
         """Use a tool-free LLM call for free-form requests the catalog did not settle."""
 
-        broker = self.settings.context_broker
+        broker = self.context_broker
         route_hint = dict(state.get("route_decision", {}))
         if not broker.enabled or not broker.classifier_enabled:
             understanding = RequestUnderstanding(
@@ -940,7 +947,7 @@ class AgentService:
         path_id = str(decision.get("path_id", ""))
         destination = str(decision.get("destination", ""))
         if not self._routing_is_active():
-            return "understand" if self.settings.context_broker.enabled else "legacy"
+            return "legacy"
         if decision.get("decision_status") != "selected" and not path_id.startswith(
             "fallback_"
         ):
@@ -2106,7 +2113,7 @@ class AgentService:
         candidates = self.models.resolve_chat_candidates([], append_defaults=True)
         understanding = state.get("request_understanding", {})
         complexity = str(understanding.get("complexity", "simple"))
-        broker = self.settings.context_broker
+        broker = self.context_broker
         required_context_tokens = (
             broker.deep_min_context_tokens
             if complexity == "deep"
@@ -2121,9 +2128,9 @@ class AgentService:
 
             def context_length(item: tuple[int, ResolvedChatCandidate]) -> int:
                 profile = self.models.model(item[1].model_name)
-                configured = profile.context_length
+                configured = getattr(profile, "context_length", None)
                 if configured is None:
-                    value = profile.options.get("num_ctx")
+                    value = getattr(profile, "options", {}).get("num_ctx")
                     configured = value if isinstance(value, int) else 0
                 return int(configured or self.settings.conversation_segments.context_length)
 
@@ -2273,15 +2280,16 @@ class AgentService:
         configured_output = request_max_output_tokens
         if candidates:
             profile = self.models.model(candidates[0].model_name)
-            configured_context = profile.context_length
+            configured_context = getattr(profile, "context_length", None)
             if configured_context is None:
-                value = profile.options.get("num_ctx")
+                value = getattr(profile, "options", {}).get("num_ctx")
                 if isinstance(value, int) and value > 0:
                     configured_context = value
-            if profile.max_output_tokens is not None:
+            profile_max_output = getattr(profile, "max_output_tokens", None)
+            if profile_max_output is not None:
                 configured_output = min(
-                    profile.max_output_tokens,
-                    configured_output or profile.max_output_tokens,
+                    profile_max_output,
+                    configured_output or profile_max_output,
                 )
         budget = calculate_input_budget(
             self.settings.conversation_segments,
@@ -2318,7 +2326,7 @@ class AgentService:
             if block
         )
         evidence_budget = max(1, budget.effective_input_budget - fixed_tokens)
-        if self.settings.context_broker.notify_on_partial_context:
+        if self.context_broker.notify_on_partial_context:
             # Reserve room for an explicit capacity warning. Evidence is never
             # allowed to crowd out the statement that more evidence is pending.
             evidence_budget = max(1, evidence_budget - 256)
@@ -2334,7 +2342,7 @@ class AgentService:
             )
 
         notice = ""
-        if package.pending_refs and self.settings.context_broker.notify_on_partial_context:
+        if package.pending_refs and self.context_broker.notify_on_partial_context:
             notice = context_window_notice(
                 package,
                 model_context_length=budget.model_context_length,
