@@ -68,6 +68,8 @@ class ToolRequestState:
     model_tool_keys: dict[str, int] = field(default_factory=dict)
     max_model_tool_calls: int = 6
     max_identical_model_tool_calls: int = 1
+    reserved_evidence_part_tool_calls: int = 0
+    loaded_evidence_part_refs: set[str] = field(default_factory=set)
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -130,6 +132,7 @@ def tool_request_scope(
     evidence_ttl_seconds: float = 120.0,
     max_model_tool_calls: int = 6,
     max_identical_model_tool_calls: int = 1,
+    reserved_evidence_part_tool_calls: int = 0,
 ) -> Iterator[ToolRequestState]:
     state = ToolRequestState(
         request_id=request_id,
@@ -137,6 +140,9 @@ def tool_request_scope(
         evidence_ttl_seconds=max(0.0, float(evidence_ttl_seconds)),
         max_model_tool_calls=max(1, int(max_model_tool_calls)),
         max_identical_model_tool_calls=max(1, int(max_identical_model_tool_calls)),
+        reserved_evidence_part_tool_calls=max(
+            0, int(reserved_evidence_part_tool_calls)
+        ),
     )
     token = _current_state.set(state)
     try:
@@ -224,6 +230,24 @@ def current_tool_state() -> ToolRequestState | None:
     return _current_state.get()
 
 
+def loaded_evidence_part_refs() -> tuple[str, ...]:
+    """Return evidence-part references successfully read in this request."""
+
+    state = current_tool_state()
+    return tuple(sorted(state.loaded_evidence_part_refs)) if state is not None else ()
+
+
+def mark_evidence_parts_loaded(refs: Iterator[str]) -> None:
+    """Record successfully returned evidence parts for the final completeness gate."""
+
+    state = current_tool_state()
+    if state is None:
+        return
+    state.loaded_evidence_part_refs.update(
+        str(ref).strip() for ref in refs if str(ref).strip()
+    )
+
+
 def reserve_model_tool_call(
     name: str,
     arguments: dict[str, Any],
@@ -251,7 +275,14 @@ def reserve_model_tool_call(
     )
     if identical >= max(1, int(identical_limit)):
         return False, "identical_model_tool_call_limit"
-    if state.model_tool_calls >= max(1, int(call_limit)):
+    effective_limit = max(1, int(call_limit))
+    if name != "read_evidence_parts":
+        normal_call_limit = max(
+            0, effective_limit - state.reserved_evidence_part_tool_calls
+        )
+        if state.model_tool_calls >= normal_call_limit:
+            return False, "model_tool_call_reserved_for_evidence_parts"
+    if state.model_tool_calls >= effective_limit:
         return False, "model_tool_call_limit"
     state.model_tool_calls += 1
     state.model_tool_keys[key] = identical + 1
@@ -513,6 +544,9 @@ def request_snapshot() -> dict[str, Any]:
         return {"request_id": "", "calls": [], "entries": []}
     return {
         "request_id": state.request_id,
+        "model_tool_calls": state.model_tool_calls,
+        "reserved_evidence_part_tool_calls": state.reserved_evidence_part_tool_calls,
+        "loaded_evidence_part_refs": list(loaded_evidence_part_refs()),
         "calls": [
             {
                 "name": call.name,
