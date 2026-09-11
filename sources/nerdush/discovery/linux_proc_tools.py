@@ -525,6 +525,9 @@ class LinuxProcService:
                 selected_operation,
                 files,
                 selector=probe.selector,
+                zfs_max_dataset_records=self.settings.zfs_tool_max_dataset_records,
+                zfs_max_snapshot_records=self.settings.zfs_tool_max_snapshot_records,
+                zfs_max_property_datasets=self.settings.zfs_tool_max_property_datasets,
             )
             data = _bound_data(
                 data,
@@ -964,6 +967,9 @@ def normalise_probe_data(
     files: dict[str, str | None],
     *,
     selector: str = "",
+    zfs_max_dataset_records: int = 100,
+    zfs_max_snapshot_records: int = 200,
+    zfs_max_property_datasets: int = 50,
 ) -> dict[str, Any]:
     available = {key: value for key, value in files.items() if value is not None}
     missing = sorted(key for key, value in files.items() if value is None)
@@ -1108,7 +1114,13 @@ def normalise_probe_data(
     elif operation == "log_anomalies":
         data = _normalise_log_anomalies(available, selector)
     elif operation == "zfs":
-        data = _normalise_zfs(available, selector)
+        data = _normalise_zfs(
+            available,
+            selector,
+            max_dataset_records=zfs_max_dataset_records,
+            max_snapshot_records=zfs_max_snapshot_records,
+            max_property_datasets=zfs_max_property_datasets,
+        )
     else:
         data = {
             "sections": {
@@ -1403,6 +1415,7 @@ def _zfs_probe_script(
     view = str(options["view"])
     pool = str(options["pool"])
     pool_arg = f" {shlex.quote(pool)}" if pool else ""
+    recursive_arg = f" -r{pool_arg}" if pool else ""
     offset = int(options["offset"])
     limit = int(options["limit"])
     page = (
@@ -1426,7 +1439,7 @@ def _zfs_probe_script(
         body = (
             "printf '@@NERDUSH_COMMAND:datasets@@\\n'; "
             "zfs list -H -p -o name,type,used,avail,refer,logicalused,usedbysnapshots,mountpoint"
-            f" -r{pool_arg} 2>&1 | {page}; printf '\\n'; "
+            f"{recursive_arg} 2>&1 | {page}; printf '\\n'; "
         )
     elif view == "properties":
         body = (
@@ -1438,7 +1451,7 @@ def _zfs_probe_script(
         body = (
             "printf '@@NERDUSH_COMMAND:snapshots@@\\n'; "
             "zfs list -H -p -t snapshot -o name,used,refer,creation"
-            f" -r{pool_arg} 2>&1 | {page}; printf '\\n'; "
+            f"{recursive_arg} 2>&1 | {page}; printf '\\n'; "
         )
     else:
         body = (
@@ -1458,8 +1471,20 @@ def _zfs_rows(value: str | None, columns: tuple[str, ...]) -> list[dict[str, Any
     return rows
 
 
-def _normalise_zfs(available: dict[str, str], selector: str) -> dict[str, Any]:
-    options = _parse_zfs_selector(selector)
+def _normalise_zfs(
+    available: dict[str, str],
+    selector: str,
+    *,
+    max_dataset_records: int = 100,
+    max_snapshot_records: int = 200,
+    max_property_datasets: int = 50,
+) -> dict[str, Any]:
+    options = _parse_zfs_selector(
+        selector,
+        max_dataset_records=max_dataset_records,
+        max_snapshot_records=max_snapshot_records,
+        max_property_datasets=max_property_datasets,
+    )
     view = str(options["view"])
     result: dict[str, Any] = {
         "installed": "command:zfs_unavailable" not in available,
