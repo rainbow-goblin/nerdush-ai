@@ -9,7 +9,7 @@ from nerdush.config import (
     NetworkDiscoverySettings,
     TopologySettings,
 )
-from nerdush.discovery.linux_openssh import SSHCommandResult
+from nerdush.discovery.linux_openssh import LinuxTarget, SSHCommandResult
 from nerdush.discovery.network_probe_tools import (
     NetworkProbeService,
     build_network_probe_command,
@@ -96,3 +96,24 @@ def test_probe_result_is_cached_and_rate_limited() -> None:
 
     asyncio.run(run())
 
+
+
+def test_probe_normalises_inventory_alias_to_declared_internal_address() -> None:
+    async def run():
+        service = NetworkProbeService(FakeRedis(), TopologySettings(), discovery_settings())
+        target = LinuxTarget(name="ex4550-01", host="192.0.2.44")
+        with (
+            patch(
+                "nerdush.discovery.network_probe_tools.resolve_inventory_targets",
+                return_value=[target],
+            ),
+            patch(
+                "nerdush.discovery.network_probe_tools.execute_local_command",
+                return_value=SSHCommandResult(0, "pong", ""),
+            ) as execute,
+        ):
+            result = await service.query("ex4550-01", "ping")
+        assert result["target"] == "192.0.2.44"
+        assert "192.0.2.44" in execute.call_args.args[0]
+
+    asyncio.run(run())
