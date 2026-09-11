@@ -297,7 +297,7 @@ llm:
       - openai_primary
       priority: 10
       mode: tool_agent
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 180
@@ -315,7 +315,7 @@ llm:
       - openai_primary
       priority: 51
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 300
@@ -408,7 +408,7 @@ llm:
       - openai_primary
       priority: 60
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 300
@@ -426,7 +426,7 @@ llm:
       - openai_primary
       priority: 70
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 600
@@ -444,7 +444,7 @@ llm:
       - gemini_primary
       priority: 75
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 420
@@ -458,7 +458,7 @@ llm:
       - gemini_primary
       priority: 80
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 420
@@ -515,11 +515,11 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
-  max_tool_iterations: 12
-  max_model_calls: 13
-  max_model_tool_calls: 6
+  max_tool_iterations: 24
+  max_model_calls: 24
+  max_model_tool_calls: 24
   max_identical_model_tool_calls: 1
-  max_model_output_tokens: 2400
+  max_model_output_tokens: 4096
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:
     enabled: true
@@ -651,10 +651,10 @@ agent:
         - openai_gpt56_luna_high
         - fireworks_minimax_m3
         - fireworks_qwen3p7_plus
-        max_output_tokens: 1800
-        max_task_chars: 4000
-        max_evidence_chars: 12000
-        timeout_seconds: 180
+        max_output_tokens: 3000
+        max_task_chars: 6000
+        max_evidence_chars: 24000
+        timeout_seconds: 240
         min_evidence_calls: 0
       E3:
         models:
@@ -663,20 +663,20 @@ agent:
         - fireworks_qwen38_max
         - fireworks_deepseek_v4_pro_0813
         - fireworks_kimi_k3
-        max_output_tokens: 3000
-        max_task_chars: 6000
-        max_evidence_chars: 24000
-        timeout_seconds: 360
+        max_output_tokens: 6000
+        max_task_chars: 8000
+        max_evidence_chars: 48000
+        timeout_seconds: 420
         min_evidence_calls: 1
       E4:
         models:
         - openai_gpt56_sol
         - fireworks_qwen38_max
         - fireworks_kimi_k3
-        max_output_tokens: 4000
-        max_task_chars: 8000
-        max_evidence_chars: 32000
-        timeout_seconds: 480
+        max_output_tokens: 8000
+        max_task_chars: 12000
+        max_evidence_chars: 48000
+        timeout_seconds: 600
         min_evidence_calls: 2
   max_concurrent_requests: 2
   tool_result_encoding: compact
