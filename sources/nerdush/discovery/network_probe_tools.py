@@ -19,6 +19,7 @@ from nerdush.discovery.linux_openssh import (
     execute_local_command,
     execute_ssh_command,
     resolve_linux_target,
+    inventory_all_targets,
 )
 
 NETWORK_PROBES = frozenset({"ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"})
@@ -192,6 +193,20 @@ class NetworkProbeService:
         if not _HOST_RE.fullmatch(selected) or selected.startswith("-"):
             raise ValueError("invalid network probe target")
         networks = [ipaddress.ip_network(item.cidr) for item in self.discovery.networks]
+        inventory_targets = resolve_inventory_targets(self.settings.runtime_inventory_path)
+        inventory_match = next(
+            (
+                item
+                for item in inventory_targets
+                if selected
+                in {item.name.strip().lower().rstrip("."), item.host.strip().lower().rstrip(".")}
+            ),
+            None,
+        )
+        # An inventory alias such as ex4550-01 is not necessarily resolvable in
+        # the bot container. Prefer its declared internal address before DNS.
+        if inventory_match is not None:
+            selected = inventory_match.host.strip().lower().rstrip(".")
         try:
             address = ipaddress.ip_address(selected)
         except ValueError:
@@ -199,13 +214,7 @@ class NetworkProbeService:
                 selected == suffix or selected.endswith(f".{suffix}")
                 for suffix in self.settings.network_probe_allowed_dns_suffixes
             )
-            inventory_allowed = any(
-                selected in {item.name.lower(), item.host.lower()}
-                for item in resolve_inventory_targets(
-                    self.settings.runtime_inventory_path
-                )
-            )
-            if not suffix_allowed and not inventory_allowed:
+            if not suffix_allowed and inventory_match is None:
                 raise ValueError("target hostname is outside the configured allow-list")
             try:
                 addresses = {
@@ -277,10 +286,8 @@ class NetworkProbeService:
 
 
 def resolve_inventory_targets(path: str):
-    from nerdush.discovery.linux_openssh import inventory_linux_targets
-
     try:
-        return inventory_linux_targets(path)
+        return inventory_all_targets(path)
     except OSError:
         return []
 
