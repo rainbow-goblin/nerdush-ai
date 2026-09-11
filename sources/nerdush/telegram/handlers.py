@@ -96,6 +96,48 @@ def _conversation_id(update: Update) -> str:
     )
 
 
+def _telegram_update_key(update: Update) -> str | None:
+    """Return a durable idempotency key for one inbound Telegram message."""
+
+    message = update.effective_message
+    chat = update.effective_chat
+    message_id = getattr(message, "message_id", None)
+    chat_id = getattr(chat, "id", None)
+    if message_id is None or chat_id is None:
+        return None
+    return f"nerdush:telegram:update:v1:{int(chat_id)}:{int(message_id)}"
+
+
+async def _claim_telegram_update(update: Update, container: Container) -> bool:
+    """Atomically claim a Telegram message before any irreversible work starts."""
+
+    key = _telegram_update_key(update)
+    if key is None:
+        return True
+    redis = getattr(getattr(container, "redis", None), "runtime", None)
+    if redis is None:
+        logger.warning("TELEGRAM_UPDATE_DEDUP_UNAVAILABLE reason=runtime_redis_missing key=%s", key)
+        return True
+    ttl = int(getattr(container.settings.telegram, "update_dedup_ttl_seconds", 86_400))
+    try:
+        claimed = bool(await redis.set(key, "1", ex=ttl, nx=True))
+    except Exception:
+        logger.exception("TELEGRAM_UPDATE_DEDUP_UNAVAILABLE reason=redis_error key=%s", key)
+        return True
+    event = {
+        "update_id": getattr(update, "update_id", None),
+        "chat_id": getattr(update.effective_chat, "id", None),
+        "message_id": getattr(update.effective_message, "message_id", None),
+        "key": key,
+        "ttl_seconds": ttl,
+    }
+    if not claimed:
+        logger.warning("TELEGRAM_DUPLICATE_UPDATE %s", json.dumps(event, sort_keys=True))
+        return False
+    logger.info("TELEGRAM_UPDATE_CLAIMED %s", json.dumps(event, sort_keys=True))
+    return True
+
+
 async def _thread_id(update: Update, container: Container) -> str:
     manager = getattr(container, "segment_manager", None)
     if manager is not None:
@@ -1333,6 +1375,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if update.effective_message is None or update.effective_user is None:
         return
     container = _container(context)
+    if not await _claim_telegram_update(update, container):
+        return
     conversation_id = _conversation_id(update)
     runtime = _runtime(context)
 
