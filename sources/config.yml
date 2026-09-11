@@ -496,6 +496,21 @@ agent:
   max_model_tool_calls: 6
   max_identical_model_tool_calls: 1
   max_model_output_tokens: 2400
+  # Explicit broker policy: do not rely on Pydantic defaults.
+  context_broker:
+    enabled: true
+    classifier_enabled: true
+    classifier_history_messages: 4
+    classifier_max_output_tokens: 2048
+    classifier_temperature: 0.0
+    evidence_part_tokens: 4096
+    investigation_model_tool_calls: 24
+    deep_model_tool_calls: 40
+    workspace_ttl_seconds: 604800
+    auto_select_larger_context: true
+    notify_on_partial_context: true
+    investigation_min_context_tokens: 65536
+    deep_min_context_tokens: 131072
   response_language:
     enabled: true
     min_confidence: 0.60
