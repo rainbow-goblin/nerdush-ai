@@ -406,7 +406,7 @@ def test_zfs_output_is_normalised_without_exposing_key_locations():
         {
             "command:zfs_version": "zfs-2.1.11-1\nzfs-kmod-2.1.11-1",
             "command:zpool_version": "zfs-2.1.11-1\nzfs-kmod-2.1.11-1",
-            "command:pools": "dpool16\t928867423232\t608795254784\t320072168448\t65%\tONLINE\t12%\ton\t1.00x",
+            "command:pools": "dpool16\t928867423232\t608795254784\t320072168448\t65%\tONLINE\t12%\t1.00x",
             "command:pool_status": "  pool: dpool16\n state: ONLINE\n  scan: scrub repaired 0B in 08:12:05 with 0 errors",
         },
     )
