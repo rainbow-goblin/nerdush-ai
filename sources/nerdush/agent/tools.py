@@ -2456,33 +2456,65 @@ def build_agent_tools(
                 }
                 for section, inventory_section in inventory_sections.items():
                     if section in requested_sections:
+                        output_section = (
+                            f"{section}_inventory"
+                            if (
+                                platform == "linux"
+                                and section in {"interfaces", "storage", "os", "virtualization"}
+                            )
+                            or (
+                                platform == "junos"
+                                and section in {"interfaces", "storage", "os"}
+                            )
+                            else section
+                        )
                         calls.append(
                             (
-                                section,
+                                output_section,
                                 "get_hardware_inventory",
                                 {"host": canonical, "section": inventory_section},
                             )
                         )
-                if "zfs" in requested_sections:
-                    if platform == "linux":
-                        calls.append(
-                            (
-                                "zfs",
-                                "get_linux_zfs",
-                                {
-                                    "host": canonical,
-                                    "view": _zfs_view_from_selector(selector),
-                                },
-                            )
+                live_sections: dict[str, tuple[str, dict[str, Any]]] = {}
+                if platform == "linux":
+                    live_sections = {
+                        "os": ("get_linux_system", {"host": canonical}),
+                        "interfaces": ("get_linux_interfaces", {"host": canonical}),
+                        "storage": ("get_linux_storage", {"host": canonical}),
+                        "virtualization": (
+                            "get_linux_diagnostics",
+                            {"host": canonical, "diagnostic": "virtualization"},
+                        ),
+                        "zfs": (
+                            "get_linux_zfs",
+                            {
+                                "host": canonical,
+                                "view": _zfs_view_from_selector(selector),
+                            },
+                        ),
+                    }
+                elif platform == "junos":
+                    live_sections = {
+                        "os": ("get_junos_system", {"host": canonical}),
+                        "interfaces": ("get_junos_interfaces", {"host": canonical}),
+                        "storage": (
+                            "get_junos_diagnostics",
+                            {"host": canonical, "diagnostic": "storage", "selector": ""},
+                        ),
+                    }
+                for section in requested_sections:
+                    source = live_sections.get(section)
+                    if source is not None:
+                        source_name, source_arguments = source
+                        calls.append((section, source_name, source_arguments))
+                if "zfs" in requested_sections and platform != "linux":
+                    calls.append(
+                        (
+                            "zfs",
+                            "get_host_details",
+                            {"host": canonical, "section": "zfs"},
                         )
-                    else:
-                        calls.append(
-                            (
-                                "zfs",
-                                "get_host_details",
-                                {"host": canonical, "section": "zfs"},
-                            )
-                        )
+                    )
                 if "diagnostics" in requested_sections:
                     if platform == "junos":
                         calls.append(
@@ -2554,9 +2586,30 @@ def build_agent_tools(
                         for _, source_name, source_arguments in calls
                     )
                 )
+                live_failures: list[dict[str, str]] = []
+                for (section, source_name, _), outcome in zip(calls, outcomes):
+                    live_source = live_sections.get(section)
+                    if live_source is None or source_name != live_source[0]:
+                        continue
+                    result = outcome.get("result")
+                    error = str(outcome.get("error") or "")
+                    if not error and isinstance(result, dict):
+                        error = str(result.get("error") or "")
+                    if error:
+                        live_failures.append(
+                            {
+                                "section": section,
+                                "source_tool": source_name,
+                                "error": error,
+                            }
+                        )
                 if selector:
                     outcomes = [
-                        _apply_selector_to_outcome(section, outcome, selector)
+                        (
+                            outcome
+                            if section == "zfs"
+                            else _apply_selector_to_outcome(section, outcome, selector)
+                        )
                         for (section, _, _), outcome in zip(calls, outcomes)
                     ]
                 return {
@@ -2569,6 +2622,11 @@ def build_agent_tools(
                     },
                     "available_sections": requested_sections,
                     "topology_identity": topology,
+                    "coverage": {
+                        "complete": not live_failures,
+                        "live_sections": sorted(live_sections),
+                        "live_unavailable": live_failures,
+                    },
                 }
 
             inspected = await asyncio.gather(
@@ -2579,9 +2637,17 @@ def build_agent_tools(
                 "requested_sections": requested_sections,
                 "records": inspected,
                 "coverage": {
-                    "complete": True,
+                    "complete": all(
+                        bool(item.get("coverage", {}).get("complete", True))
+                        for item in inspected
+                    ),
                     "requested_targets": len(raw_targets),
                     "returned_targets": len(inspected),
+                    "live_unavailable": [
+                        failure
+                        for item in inspected
+                        for failure in item.get("coverage", {}).get("live_unavailable", [])
+                    ],
                 },
                 "time_window": {
                     "kind": time_window,
