@@ -7,6 +7,7 @@ from nerdush.tool_runtime import (
     record_call,
     remember_entry,
     request_snapshot,
+    reserve_model_tool_call,
     tool_call_origin,
     tool_request_scope,
 )
@@ -122,3 +123,31 @@ def test_request_cache_freshness_and_refresh_replacement() -> None:
         assert refreshed.evidence_id == "E2"
         assert refreshed.payload == "NEW"
         assert lookup_entry("get_problem_services", args) is refreshed
+
+
+def test_evidence_part_reservation_preserves_slots_for_reader() -> None:
+    with tool_request_scope(
+        "reserved-reader",
+        max_model_tool_calls=6,
+        reserved_evidence_part_tool_calls=2,
+    ):
+        for index in range(4):
+            allowed, reason = reserve_model_tool_call(
+                "get_host_context", {"host": f"node{index}"}
+            )
+            assert allowed is True
+            assert reason == ""
+
+        allowed, reason = reserve_model_tool_call(
+            "get_recent_state_changes", {"host": "node4"}
+        )
+        assert allowed is False
+        assert reason == "model_tool_call_reserved_for_evidence_parts"
+
+        for index in range(2):
+            allowed, reason = reserve_model_tool_call(
+                "read_evidence_parts",
+                {"evidence_refs": f"r:E{index}:part:1", "max_parts": 16},
+            )
+            assert allowed is True
+            assert reason == ""
