@@ -317,7 +317,7 @@ def test_failed_node_is_identified_without_error_content(caplog) -> None:
     assert "No configured chat model" not in json.dumps(payload)
 
 
-def test_explicit_escalation_text_requires_a_compiled_nlp_policy(caplog) -> None:
+def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None:
     router = SimpleNamespace(
         detect_language=Mock(return_value=("ru", 1.0)),
         route=AsyncMock(
@@ -345,8 +345,12 @@ def test_explicit_escalation_text_requires_a_compiled_nlp_policy(caplog) -> None
         )
 
     payload = _baseline_record(caplog)
-    assert answer == "Обычный ответ."
+    assert "обязательную консультацию уровня E3" in answer
     assert payload["routing"]["path_id"] == "fallback_conversation"
+    assert payload["routing"]["policy"]["delegation_level"] == "E3"
+    assert payload["routing"]["policy"]["delegation_source"] == "explicit_request"
+    assert payload["final"]["delegation_enforced"] is True
+    assert payload["final"]["delegation_error"] == "consult_model_not_available"
     assert payload["models"]["attempt_count"] == 1
     router.route.assert_awaited_once()
     assert router.route.await_args.kwargs["language"] == "ru"
