@@ -746,5 +746,5 @@ logging:
     max_content_chars: 4000
   tools:
     enabled: true
-    content: true
+    content: false
     max_content_chars: 20000
