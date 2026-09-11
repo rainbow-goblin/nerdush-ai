@@ -460,24 +460,45 @@ class LinuxProcService:
         host_lock = f"{self.prefix}:host-lock:{target.host}"
         cooldown_key = f"{self.prefix}:cooldown:{target.host}"
         host_lock_acquired = False
+        waited_for_host_lock = False
         session_attempted = False
         try:
-            host_lock_acquired = bool(
-                await self.redis.set(
-                    host_lock,
-                    token,
-                    nx=True,
-                    ex=self.settings.linux_proc_tool_lock_ttl_seconds,
-                )
+            host_wait_deadline = (
+                time.monotonic()
+                + self.settings.linux_proc_tool_host_lock_wait_seconds
             )
-            if not host_lock_acquired:
-                return {
-                    "error": "linux_host_busy",
-                    "host": target.name,
-                    "operation": selected_operation,
-                }
+            while not host_lock_acquired:
+                host_lock_acquired = bool(
+                    await self.redis.set(
+                        host_lock,
+                        token,
+                        nx=True,
+                        ex=self.settings.linux_proc_tool_lock_ttl_seconds,
+                    )
+                )
+                if host_lock_acquired:
+                    break
+                remaining = host_wait_deadline - time.monotonic()
+                if remaining <= 0:
+                    lock_ms = await self.redis.pttl(host_lock)
+                    return {
+                        "error": "linux_host_busy",
+                        "host": target.name,
+                        "operation": selected_operation,
+                        "retry_after_seconds": (
+                            round(int(lock_ms) / 1000, 3)
+                            if lock_ms is not None and int(lock_ms) > 0
+                            else None
+                        ),
+                    }
+                waited_for_host_lock = True
+                await asyncio.sleep(min(0.1, remaining))
             cooldown_ms = await self.redis.pttl(cooldown_key)
-            if cooldown_ms is not None and int(cooldown_ms) > 0:
+            if (
+                not waited_for_host_lock
+                and cooldown_ms is not None
+                and int(cooldown_ms) > 0
+            ):
                 return {
                     "error": "linux_rate_limited",
                     "host": target.name,
