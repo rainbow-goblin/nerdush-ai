@@ -46,7 +46,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert primary.model == "gpt-5.6-luna"
     assert primary.mode == "tool_agent"
     assert primary.priority == 10
-    assert primary.context_length == 131_072
+    assert primary.context_length == 1_000_000
     assert primary.max_output_tokens == 16_384
     assert primary.options == {
         "timeout": 180,
