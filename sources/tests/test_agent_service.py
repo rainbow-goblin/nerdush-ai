@@ -818,3 +818,36 @@ def test_persist_registers_tool_experience_in_durable_outbox() -> None:
         "prefetched_tools": [],
     }
     assert "request-persist" not in service._active_tool_observations
+
+
+def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:
+    service = _service("openai")
+    decision = SimpleNamespace(
+        as_dict=lambda: {
+            "path_map_version": "v1",
+            "language": "ru",
+            "decision_status": "matched",
+            "path_id": "generic",
+            "destination": "answer",
+            "matched_record_ids": [],
+            "route_plan": [],
+            "policy": {"delegation_level": "E3"},
+        }
+    )
+    service.nlp_router = SimpleNamespace(route=AsyncMock(return_value=decision))
+
+    result = asyncio.run(
+        service._route_request_node(
+            {
+                "request_id": "request-explicit-e4",
+                "routing_text": "Проведи E4-анализ node3.",
+                "messages": [],
+                "detected_language": "ru",
+                "language_confidence": 0.99,
+            }
+        )
+    )
+
+    assert result["requested_delegation_level"] == "E4"
+    assert result["route_decision"]["policy"]["delegation_level"] == "E4"
+    assert result["route_decision"]["policy"]["delegation_source"] == "explicit_request"
