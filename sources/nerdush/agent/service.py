@@ -65,6 +65,7 @@ from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
     entry_is_fresh,
+    loaded_evidence_part_refs,
     evidence_manifest,
     lookup_entry,
     mandatory_delegation_call,
@@ -120,7 +121,7 @@ from .resilience import (
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
 from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
-from .validation import validate_final_answer
+from .validation import requires_complete_evidence, validate_final_answer
 
 logger = logging.getLogger(__name__)
 
@@ -1155,6 +1156,9 @@ class AgentService:
             evidence_records=list(state.get("evidence_records", [])),
             final_metadata=final_metadata,
             tool_envelopes_closed=state.get("tool_envelopes_closed", True),
+            complete_evidence_required=state.get("complete_evidence_required", False),
+            pending_evidence_refs=state.get("pending_context_refs", []),
+            loaded_evidence_refs=loaded_evidence_part_refs(),
         )
         record_validation_result(
             ok=result.ok,
@@ -1167,11 +1171,15 @@ class AgentService:
                 "ok": result.ok,
                 "error": result.error,
                 "repairable": result.repairable,
+                "unread_evidence_refs": list(result.unread_evidence_refs),
             },
             "evidence_bundle": (
                 state.get("evidence_bundle", {})
                 if result.ok
-                else {"error": result.error}
+                else {
+                    "error": result.error,
+                    "unread_evidence_refs": list(result.unread_evidence_refs),
+                }
             ),
         }
 
@@ -1571,11 +1579,33 @@ class AgentService:
             state.get("requested_delegation_level")
             or policy.get("delegation_level", "")
         )
-        answer = (
-            delegation_failure_answer(state["user_text"], level, failure)
-            if destination in {"explicit_escalation", "delegation"} and level
-            else operational_failure_answer(state["user_text"], failure)
-        )
+        unread_refs = [
+            str(ref)
+            for ref in state.get("evidence_bundle", {}).get(
+                "unread_evidence_refs", []
+            )
+            if str(ref).strip()
+        ]
+        if failure.startswith("mandatory_evidence_parts_unread:"):
+            refs = ", ".join(unread_refs) or failure.partition(":")[2]
+            if str(state.get("detected_language", "")).lower() == "ru":
+                answer = (
+                    "RCA не завершён: пользователь потребовал дочитать все "
+                    "доступные части evidence, но часть осталась непрочитанной. "
+                    f"Непрочитанные evidence refs: {refs}. "
+                    "Причина деградации не подтверждена."
+                )
+            else:
+                answer = (
+                    "RCA was not completed because mandatory evidence parts remain "
+                    f"unread: {refs}. No root cause is confirmed."
+                )
+        else:
+            answer = (
+                delegation_failure_answer(state["user_text"], level, failure)
+                if destination in {"explicit_escalation", "delegation"} and level
+                else operational_failure_answer(state["user_text"], failure)
+            )
         record_final_response(
             model="runtime",
             connection="",
@@ -1712,6 +1742,7 @@ class AgentService:
             "context_manifest": {},
             "loaded_context_refs": [],
             "pending_context_refs": [],
+            "complete_evidence_required": False,
             "context_window_notice": "",
             "investigation_workspace": {},
             "action_execution": {},
@@ -2225,6 +2256,7 @@ class AgentService:
         context = ConversationContext.from_dict(state["context"])
         requested_level = str(plan.get("requested_delegation_level", ""))
         evidence_required = bool(plan.get("delegation_evidence_required", False))
+        complete_evidence_required = requires_complete_evidence(state["user_text"])
         request_max_output_tokens = plan.get("request_max_output_tokens")
 
         catalog_context = ""
@@ -2370,6 +2402,18 @@ class AgentService:
                 )
             )
 
+        if package.pending_refs and complete_evidence_required:
+            dynamic_context = "\n\n".join(
+                (
+                    dynamic_context,
+                    "MANDATORY EVIDENCE COMPLETENESS\n"
+                    "The user explicitly requires every pending evidence part. "
+                    "Call read_evidence_parts repeatedly with max_parts=16 until all "
+                    "pending references are read. Do not produce an RCA or a final "
+                    "conclusion while any pending reference remains unread.",
+                )
+            )
+
         workspace_payload = workspace
         if (
             workspace
@@ -2401,6 +2445,7 @@ class AgentService:
             "context_manifest": package.manifest.model_dump(mode="json"),
             "loaded_context_refs": list(package.loaded_refs),
             "pending_context_refs": list(package.pending_refs),
+            "complete_evidence_required": complete_evidence_required,
             "context_window_notice": notice,
             "investigation_workspace": workspace_payload,
         }
@@ -3250,6 +3295,11 @@ class AgentService:
             max_model_tool_calls=self.settings.max_model_tool_calls,
             max_identical_model_tool_calls=(
                 self.settings.max_identical_model_tool_calls
+            ),
+            reserved_evidence_part_tool_calls=(
+                self.context_broker.reserved_evidence_part_tool_calls
+                if requires_complete_evidence(user_text)
+                else 0
             ),
         ):
             semaphore_started = time.perf_counter()
