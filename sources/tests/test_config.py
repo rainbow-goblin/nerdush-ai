@@ -114,8 +114,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.session_lifecycle.retention_cleanup_enabled is False
     assert settings.redis.vector_db == 0
     assert settings.redis.checkpoint_db == 0
-    assert settings.agent.max_model_output_tokens == 2400
-    assert settings.agent.max_model_calls == 13
+    assert settings.agent.max_model_output_tokens == 4096
+    assert settings.agent.max_model_calls == 24
     assert settings.agent.tool_prefetch.enabled is True
     assert settings.agent.tool_prefetch.embedding_route == "knowledge"
     assert settings.agent.tool_prefetch.similarity_threshold == 0.80
