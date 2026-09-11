@@ -53,6 +53,7 @@ class RequestLocalState(TypedDict):
     context_manifest: Annotated[dict, UntrackedValue(dict)]
     loaded_context_refs: Annotated[list[str], UntrackedValue(list)]
     pending_context_refs: Annotated[list[str], UntrackedValue(list)]
+    complete_evidence_required: Annotated[bool, UntrackedValue(bool)]
     context_window_notice: Annotated[str, UntrackedValue(str)]
     investigation_workspace: Annotated[dict, UntrackedValue(dict)]
     action_execution: Annotated[dict, UntrackedValue(dict)]
