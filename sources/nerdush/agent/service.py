@@ -90,6 +90,7 @@ from .delegation import (
     delegation_baseline_arguments,
     delegation_failure_answer,
     extract_host_candidate,
+    explicit_delegation_level,
     operational_failure_answer,
 )
 from .model_pipeline import (
@@ -663,7 +664,16 @@ class AgentService:
             )
         observation = decision.as_dict()
         policy = dict(observation.get("policy", {}))
-        requested_level = str(policy.get("delegation_level", "")).upper()
+        configured_level = str(policy.get("delegation_level", "")).upper()
+        explicit_level = explicit_delegation_level(routing_text)
+        requested_level = explicit_level or configured_level
+        if explicit_level:
+            # A user-level E2/E3/E4 directive is a contract, not an NLP hint.
+            # Preserve the router plan but make the mandatory consultation level
+            # deterministic before any model call can select a lower profile.
+            policy["delegation_level"] = explicit_level
+            policy["delegation_source"] = "explicit_request"
+            observation["policy"] = policy
         record_route_decision(observation)
         logger.info(
             "ROUTE_DECISION request_id=%s decision=%s",
