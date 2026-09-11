@@ -444,3 +444,19 @@ def test_zfs_output_is_normalised_without_exposing_key_locations():
         "source": "local",
     }
     assert "keylocation" not in properties["property_names"]
+
+    pool_properties = normalise_probe_data(
+        "zfs",
+        {
+            "command:pool_properties": (
+                "dpool16\tautoexpand\toff\tlocal\n"
+                "dpool16\tashift\t12\tlocal"
+            )
+        },
+        selector=json.dumps({"view": "pool_properties", "pool": "dpool16", "limit": 50}),
+    )
+    assert pool_properties["pools"]["dpool16"]["autoexpand"] == {
+        "value": "off",
+        "source": "local",
+    }
+    assert "ashift" in pool_properties["property_names"]

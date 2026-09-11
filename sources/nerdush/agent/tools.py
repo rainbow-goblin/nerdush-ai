@@ -110,6 +110,7 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
         "get_linux_hardware",
         "get_linux_interfaces",
         "get_linux_storage",
+        "get_linux_zfs",
         "get_linux_diagnostics",
         "search_linux_log_anomalies",
         "get_pfsense_config",
@@ -120,6 +121,75 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
 
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
+
+
+def _zfs_view_from_selector(selector: str) -> str:
+    """Map an inspection selector to a fixed ZFS view without exposing commands."""
+
+    raw = str(selector or "").strip()
+    if raw.startswith("{"):
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            value = None
+        if isinstance(value, dict):
+            selected = str(value.get("view") or "").strip().lower()
+            if selected in {"summary", "datasets", "properties", "pool_properties", "snapshots", "performance"}:
+                return selected
+    text = raw.casefold()
+    if any(word in text for word in ("snapshot", "снимк")):
+        return "snapshots"
+    if any(word in text for word in ("performance", "iostat", "arc", "производител")):
+        return "performance"
+    if any(word in text for word in ("zpool", "pool option", "pool setting", "параметр пула", "настройк пула")):
+        return "pool_properties"
+    if any(word in text for word in ("property", "option", "setting", "compression", "recordsize", "свойств", "компрес")):
+        return "properties"
+    if any(word in text for word in ("dataset", "filesystem", "datasets", "датасет", "файлов")):
+        return "datasets"
+    return "summary"
+
+
+# These are data requirements, not tool hints for the model.  They ensure that
+# a high-level inspection cannot answer "not available" from a static card
+# without first attempting the relevant bounded live provider.
+_MANDATORY_INSPECTION_HINTS: dict[str, tuple[str, ...]] = {
+    "zfs": (
+        "zfs", "zpool", "dataset", "datasets", "snapshot", "snapshots",
+        "arc", "l2arc", "compression", "recordsize", "dedup", "датасет", "снимк",
+    ),
+    "logs": ("syslog", "journal", "journalctl", "dmesg", "log line", "лог", "журнал"),
+    "interfaces": (
+        "interface", "interfaces", "packet loss", "link", "nic", "ethernet",
+        "network interface", "интерфейс", "потер", "линк",
+    ),
+    "storage": (
+        "disk", "disks", "diskspace", "filesystem", "mount", "raid", "lvm", "smart",
+        "storage", "диск", "место", "файлов", "раздел",
+    ),
+    "os": ("uptime", "kernel", "operating system", "версия ядра", "аптайм"),
+    "virtualization": ("virtualization", "hypervisor", "kvm", "vmware", "виртуализац"),
+}
+
+
+def _required_inspection_sections(
+    requested_sections: list[str],
+    *,
+    selector: str,
+) -> list[str]:
+    """Add mandatory evidence sections inferred from the original request.
+
+    This is intentionally deterministic and runs inside the high-level tool,
+    after the model has chosen the target but before any result is returned.
+    """
+
+    state = current_tool_state()
+    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).casefold()
+    expanded = list(requested_sections)
+    for section, hints in _MANDATORY_INSPECTION_HINTS.items():
+        if section not in expanded and any(hint in text for hint in hints):
+            expanded.append(section)
+    return expanded
 
 
 def _origin_exposes_evidence(origin: str) -> bool:
@@ -1573,6 +1643,51 @@ def build_agent_tools(
             )
 
         @tool
+        async def get_linux_zfs(
+            host: str,
+            view: Literal[
+                "summary",
+                "datasets",
+                "properties",
+                "pool_properties",
+                "snapshots",
+                "performance",
+            ] = "summary",
+            pool: str = "",
+            offset: int = 0,
+            limit: int = 0,
+            force_refresh: bool = False,
+        ) -> str:
+            """Get one bounded live OpenZFS view through direct read-only OpenSSH. Summary includes ZFS/Zpool versions, pool capacity and health; datasets includes usage and mountpoints; properties returns a curated secret-free dataset-property allow-list; pool_properties returns zpool settings; snapshots and performance are separate bounded views. No arbitrary ZFS command, key location or key material is exposed."""
+            selector = json.dumps(
+                {"view": view, "pool": pool, "offset": offset, "limit": limit},
+                sort_keys=True,
+            )
+            arguments = {
+                "host": host,
+                "operation": "zfs",
+                "view": view,
+                "pool": pool,
+                "offset": offset,
+                "limit": limit,
+            }
+            return await _execute_tool(
+                "get_linux_zfs",
+                arguments,
+                lambda: _linux_query(
+                    host,
+                    "zfs",
+                    selector=selector,
+                    force_refresh=force_refresh,
+                ),
+                tool_logging,
+                tool_result_encoding,
+                cache_enabled=tool_cache.enabled,
+                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+                force_refresh=force_refresh,
+            )
+
+        @tool
         async def get_linux_diagnostics(
             host: str,
             diagnostic: Literal[
@@ -1801,6 +1916,7 @@ def build_agent_tools(
                 get_linux_hardware,
                 get_linux_interfaces,
                 get_linux_storage,
+                get_linux_zfs,
                 get_linux_diagnostics,
                 search_linux_log_anomalies,
             ]
@@ -2123,6 +2239,7 @@ def build_agent_tools(
             "get_linux_hardware",
             "get_linux_interfaces",
             "get_linux_storage",
+            "get_linux_zfs",
             "get_linux_diagnostics",
             "search_linux_log_anomalies",
             "get_pfsense_config",
@@ -2193,6 +2310,7 @@ def build_agent_tools(
             "hardware",
             "interfaces",
             "storage",
+            "zfs",
             "os",
             "virtualization",
             "diagnostics",
@@ -2221,7 +2339,7 @@ def build_agent_tools(
         Targets accepts canonical names, aliases, DNS names, non-loopback IPs or
         MAC addresses. Every target is resolved to its canonical identity before
         source access. Sections is a comma-separated allow-list: status, problems,
-        changes, downtime, hardware, interfaces, storage, os, virtualization,
+        changes, downtime, hardware, interfaces, storage, zfs, os, virtualization,
         diagnostics, logs, topology, configuration; summary is the default
         monitoring-and-topology baseline. The tool selects the suitable read-only
         source internally (Check_MK, topology, stored discovery, Linux, Junos or
@@ -2235,10 +2353,17 @@ def build_agent_tools(
         unavailable, only that it is not currently a problem. For diagnostics it
         selects the Linux/Junos diagnostic name; for logs it is a free-text log
         query; for configuration it is a Junos hierarchy or pfSense config
-        section. It has no effect on changes, downtime, hardware, interfaces,
-        storage, os, virtualization or topology.
+        section. For zfs it selects summary, datasets, properties, pool_properties,
+        snapshots or performance; ordinary words such as datasets, snapshots,
+        compression and zpool options map to the corresponding fixed read-only view.
+        It has no effect on changes, downtime, hardware, interfaces, storage, os,
+        virtualization or topology.
         """
         requested_sections, unknown_sections = _selected_sections(sections)
+        requested_sections = _required_inspection_sections(
+            requested_sections,
+            selector=selector,
+        )
         bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
         timezone_name = ""
         if time_window == "today":
@@ -2377,13 +2502,65 @@ def build_agent_tools(
                 }
                 for section, inventory_section in inventory_sections.items():
                     if section in requested_sections:
+                        output_section = (
+                            f"{section}_inventory"
+                            if (
+                                platform == "linux"
+                                and section in {"interfaces", "storage", "os", "virtualization"}
+                            )
+                            or (
+                                platform == "junos"
+                                and section in {"interfaces", "storage", "os"}
+                            )
+                            else section
+                        )
                         calls.append(
                             (
-                                section,
+                                output_section,
                                 "get_hardware_inventory",
                                 {"host": canonical, "section": inventory_section},
                             )
                         )
+                live_sections: dict[str, tuple[str, dict[str, Any]]] = {}
+                if platform == "linux":
+                    live_sections = {
+                        "os": ("get_linux_system", {"host": canonical}),
+                        "interfaces": ("get_linux_interfaces", {"host": canonical}),
+                        "storage": ("get_linux_storage", {"host": canonical}),
+                        "virtualization": (
+                            "get_linux_diagnostics",
+                            {"host": canonical, "diagnostic": "virtualization"},
+                        ),
+                        "zfs": (
+                            "get_linux_zfs",
+                            {
+                                "host": canonical,
+                                "view": _zfs_view_from_selector(selector),
+                            },
+                        ),
+                    }
+                elif platform == "junos":
+                    live_sections = {
+                        "os": ("get_junos_system", {"host": canonical}),
+                        "interfaces": ("get_junos_interfaces", {"host": canonical}),
+                        "storage": (
+                            "get_junos_diagnostics",
+                            {"host": canonical, "diagnostic": "storage", "selector": ""},
+                        ),
+                    }
+                for section in requested_sections:
+                    source = live_sections.get(section)
+                    if source is not None:
+                        source_name, source_arguments = source
+                        calls.append((section, source_name, source_arguments))
+                if "zfs" in requested_sections and platform != "linux":
+                    calls.append(
+                        (
+                            "zfs",
+                            "get_host_details",
+                            {"host": canonical, "section": "zfs"},
+                        )
+                    )
                 if "diagnostics" in requested_sections:
                     if platform == "junos":
                         calls.append(
@@ -2455,9 +2632,30 @@ def build_agent_tools(
                         for _, source_name, source_arguments in calls
                     )
                 )
+                live_failures: list[dict[str, str]] = []
+                for (section, source_name, _), outcome in zip(calls, outcomes):
+                    live_source = live_sections.get(section)
+                    if live_source is None or source_name != live_source[0]:
+                        continue
+                    result = outcome.get("result")
+                    error = str(outcome.get("error") or "")
+                    if not error and isinstance(result, dict):
+                        error = str(result.get("error") or "")
+                    if error:
+                        live_failures.append(
+                            {
+                                "section": section,
+                                "source_tool": source_name,
+                                "error": error,
+                            }
+                        )
                 if selector:
                     outcomes = [
-                        _apply_selector_to_outcome(section, outcome, selector)
+                        (
+                            outcome
+                            if section == "zfs"
+                            else _apply_selector_to_outcome(section, outcome, selector)
+                        )
                         for (section, _, _), outcome in zip(calls, outcomes)
                     ]
                 return {
@@ -2470,6 +2668,11 @@ def build_agent_tools(
                     },
                     "available_sections": requested_sections,
                     "topology_identity": topology,
+                    "coverage": {
+                        "complete": not live_failures,
+                        "live_sections": sorted(live_sections),
+                        "live_unavailable": live_failures,
+                    },
                 }
 
             inspected = await asyncio.gather(
@@ -2480,9 +2683,17 @@ def build_agent_tools(
                 "requested_sections": requested_sections,
                 "records": inspected,
                 "coverage": {
-                    "complete": True,
+                    "complete": all(
+                        bool(item.get("coverage", {}).get("complete", True))
+                        for item in inspected
+                    ),
                     "requested_targets": len(raw_targets),
                     "returned_targets": len(inspected),
+                    "live_unavailable": [
+                        failure
+                        for item in inspected
+                        for failure in item.get("coverage", {}).get("live_unavailable", [])
+                    ],
                 },
                 "time_window": {
                     "kind": time_window,
