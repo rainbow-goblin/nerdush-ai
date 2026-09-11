@@ -11,6 +11,8 @@ telegram:
   reply_timeout_seconds: 30
   reply_file_threshold_chars: 4096
   concurrent_updates: 8
+  # Durable idempotency window for repeated Telegram webhook/poll updates.
+  update_dedup_ttl_seconds: 86400
   activity:
     enabled: true
     native_draft_enabled: true
