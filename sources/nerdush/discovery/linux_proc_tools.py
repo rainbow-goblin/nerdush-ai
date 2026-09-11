@@ -1423,6 +1423,12 @@ def _zfs_probe_script(
         if limit
         else "cat"
     )
+    property_page = (
+        "awk -F '\\t' '($1 != last) { last=$1; groups++ } "
+        + f"groups > {offset} && groups <= {offset + limit}'"
+        if limit
+        else "cat"
+    )
     unavailable = (
         "if ! command -v zfs >/dev/null 2>&1 || ! command -v zpool >/dev/null 2>&1; "
         "then printf '@@NERDUSH_COMMAND:zfs_unavailable@@\\n'; "
@@ -1445,7 +1451,7 @@ def _zfs_probe_script(
         body = (
             "printf '@@NERDUSH_COMMAND:properties@@\\n'; "
             "zfs get -H -p -o name,property,value,source -r -t filesystem,volume "
-            f"{_ZFS_PROPERTY_NAMES}{pool_arg} 2>&1 | {page}; printf '\\n'; "
+            f"{_ZFS_PROPERTY_NAMES}{pool_arg} 2>&1 | {property_page}; printf '\\n'; "
         )
     elif view == "snapshots":
         body = (
