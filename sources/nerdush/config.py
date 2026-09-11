@@ -1207,6 +1207,7 @@ class ContextBrokerSettings(BaseModel):
     evidence_part_tokens: int = Field(default=4_096, ge=128, le=65_536)
     investigation_model_tool_calls: int = Field(default=24, ge=1, le=100)
     deep_model_tool_calls: int = Field(default=40, ge=1, le=200)
+    reserved_evidence_part_tool_calls: int = Field(default=6, ge=0, le=50)
     workspace_ttl_seconds: int = Field(default=604_800, ge=3_600, le=31_536_000)
     auto_select_larger_context: bool = True
     notify_on_partial_context: bool = True
