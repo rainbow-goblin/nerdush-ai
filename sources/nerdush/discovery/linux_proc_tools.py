@@ -1347,11 +1347,17 @@ def _normalise_log_anomalies(
 
 
 _ZFS_POOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-_ZFS_VIEWS = frozenset({"summary", "datasets", "properties", "snapshots", "performance"})
+_ZFS_VIEWS = frozenset(
+    {"summary", "datasets", "properties", "pool_properties", "snapshots", "performance"}
+)
 _ZFS_PROPERTY_NAMES = (
     "compression,recordsize,atime,relatime,checksum,sync,dedup,copies,"
     "primarycache,secondarycache,quota,refquota,reservation,refreservation,"
     "readonly,canmount,mountpoint,snapdir,encryption,keystatus"
+)
+_ZFS_POOL_PROPERTY_NAMES = (
+    "autoexpand,autoreplace,ashift,autotrim,bootfs,cachefile,comment,"
+    "compatibility,delegation,failmode,listsnapshots,multihost,readonly"
 )
 
 
@@ -1373,7 +1379,9 @@ def _parse_zfs_selector(
         raise TypeError("zfs selector must be a JSON object")
     view = str(options.get("view", "summary")).strip().lower()
     if view not in _ZFS_VIEWS:
-        raise ValueError("zfs selector view must be summary, datasets, properties, snapshots or performance")
+        raise ValueError(
+            "zfs selector view must be summary, datasets, properties, pool_properties, snapshots or performance"
+        )
     pool = str(options.get("pool", "")).strip()
     if pool and not _ZFS_POOL_RE.fullmatch(pool):
         raise ValueError("zfs selector pool must be one exact pool name")
@@ -1385,6 +1393,7 @@ def _parse_zfs_selector(
         "datasets": max_dataset_records,
         "snapshots": max_snapshot_records,
         "properties": max_property_datasets,
+        "pool_properties": max_property_datasets,
     }.get(view, 0)
     if limit in (None, 0):
         limit = maximum
@@ -1453,6 +1462,12 @@ def _zfs_probe_script(
             "printf '@@NERDUSH_COMMAND:properties@@\\n'; "
             "zfs get -H -p -o name,property,value,source"
             f"{properties_recursive_arg} -t filesystem,volume {_ZFS_PROPERTY_NAMES}{pool_arg} 2>&1 | {property_page}; printf '\\n'; "
+        )
+    elif view == "pool_properties":
+        body = (
+            "printf '@@NERDUSH_COMMAND:pool_properties@@\\n'; "
+            "zpool get -H -p -o name,property,value,source "
+            f"{_ZFS_POOL_PROPERTY_NAMES}{pool_arg} 2>&1 | {property_page}; printf '\\n'; "
         )
     elif view == "snapshots":
         body = (
@@ -1542,6 +1557,22 @@ def _normalise_zfs(
                 "datasets": properties,
                 "returned_datasets": len(properties),
                 "property_names": _ZFS_PROPERTY_NAMES.split(","),
+            }
+        )
+    elif view == "pool_properties":
+        properties: dict[str, dict[str, dict[str, Any]]] = {}
+        for row in _zfs_rows(
+            available.get("command:pool_properties"),
+            ("pool", "property", "value", "source"),
+        ):
+            pool = str(row.pop("pool"))
+            name = str(row.pop("property"))
+            properties.setdefault(pool, {})[name] = row
+        result.update(
+            {
+                "pools": properties,
+                "returned_pools": len(properties),
+                "property_names": _ZFS_POOL_PROPERTY_NAMES.split(","),
             }
         )
     elif view == "snapshots":
