@@ -17,6 +17,7 @@ from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
     IncidentMemory,
+    InvestigationWorkspaceRepository,
     L2ProfileStore,
     PersistenceOutbox,
     PersistenceWorker,
@@ -41,6 +42,7 @@ class Container:
     redis: RedisClients
     sessions: SessionRepository
     incidents: IncidentMemory
+    investigation_workspaces: InvestigationWorkspaceRepository
     tool_experience: ToolExperienceMemory
     persistence_outbox: PersistenceOutbox
     persistence_worker: PersistenceWorker
@@ -91,6 +93,10 @@ def build_container(settings: Settings) -> Container:
         lifecycle=settings.session_lifecycle,
     )
     incidents = IncidentMemory(redis.memory, redis.vectors, embeddings)
+    investigation_workspaces = InvestigationWorkspaceRepository(
+        redis.memory,
+        ttl_seconds=settings.agent.context_broker.workspace_ttl_seconds,
+    )
     tool_experience = ToolExperienceMemory(
         redis.vectors,
         embeddings,
@@ -218,6 +224,8 @@ def build_container(settings: Settings) -> Container:
             persistence_outbox if settings.agent.persistence.enabled else None
         ),
         nlp_router=nlp_router,
+        investigation_workspaces=investigation_workspaces,
+        topology_repository=topology_repository,
         checkpointer=checkpointer,
     )
     return Container(
@@ -225,6 +233,7 @@ def build_container(settings: Settings) -> Container:
         redis=redis,
         sessions=sessions,
         incidents=incidents,
+        investigation_workspaces=investigation_workspaces,
         tool_experience=tool_experience,
         persistence_outbox=persistence_outbox,
         persistence_worker=persistence_worker,

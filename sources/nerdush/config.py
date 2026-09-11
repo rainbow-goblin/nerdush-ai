@@ -1074,8 +1074,10 @@ class DeadlineSettings(BaseModel):
         default_factory=lambda: {
             "load_context": 60.0,
             "route_request": 30.0,
+            "understand_request": 180.0,
             "resolve_target": 30.0,
             "collect_evidence": 120.0,
+            "plan_context": 30.0,
             "prefetch": 120.0,
             "plan_response": 30.0,
             "prepare_prompt": 120.0,
@@ -1194,6 +1196,42 @@ class ResponseLanguageSettings(BaseModel):
     )
 
 
+class ContextBrokerSettings(BaseModel):
+    """LLM-led request understanding and capacity-aware evidence delivery."""
+
+    enabled: bool = True
+    classifier_enabled: bool = True
+    classifier_history_messages: int = Field(default=4, ge=0, le=20)
+    classifier_max_output_tokens: int = Field(default=2_048, ge=256, le=16_384)
+    classifier_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    evidence_part_tokens: int = Field(default=4_096, ge=128, le=65_536)
+    investigation_model_tool_calls: int = Field(default=24, ge=1, le=100)
+    deep_model_tool_calls: int = Field(default=40, ge=1, le=200)
+    workspace_ttl_seconds: int = Field(default=604_800, ge=3_600, le=31_536_000)
+    auto_select_larger_context: bool = True
+    notify_on_partial_context: bool = True
+    investigation_min_context_tokens: int = Field(
+        default=65_536, ge=2_048, le=1_000_000
+    )
+    deep_min_context_tokens: int = Field(
+        default=131_072, ge=2_048, le=1_000_000
+    )
+
+    @model_validator(mode="after")
+    def context_profiles_are_valid(self) -> ContextBrokerSettings:
+        if self.deep_min_context_tokens < self.investigation_min_context_tokens:
+            raise ValueError(
+                "agent.context_broker.deep_min_context_tokens cannot be smaller "
+                "than investigation_min_context_tokens"
+            )
+        if self.deep_model_tool_calls < self.investigation_model_tool_calls:
+            raise ValueError(
+                "agent.context_broker.deep_model_tool_calls cannot be smaller than "
+                "investigation_model_tool_calls"
+            )
+        return self
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -1210,6 +1248,7 @@ class AgentSettings(BaseModel):
     response_language: ResponseLanguageSettings = Field(
         default_factory=ResponseLanguageSettings
     )
+    context_broker: ContextBrokerSettings = Field(default_factory=ContextBrokerSettings)
     conversation_segments: ConversationSegmentSettings = Field(
         default_factory=ConversationSegmentSettings
     )
