@@ -335,3 +335,8 @@ def test_container_build_uses_authoritative_application_requirements() -> None:
         "COPY sources/requirements.txt /config/requirements.txt"
         in dockerfile.read_text(encoding="utf-8")
     )
+
+
+def test_telegram_update_dedup_ttl_is_explicit_in_config() -> None:
+    settings = load_settings()
+    assert settings.telegram.update_dedup_ttl_seconds == 86_400
