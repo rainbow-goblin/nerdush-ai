@@ -150,6 +150,48 @@ def _zfs_view_from_selector(selector: str) -> str:
     return "summary"
 
 
+# These are data requirements, not tool hints for the model.  They ensure that
+# a high-level inspection cannot answer "not available" from a static card
+# without first attempting the relevant bounded live provider.
+_MANDATORY_INSPECTION_HINTS: dict[str, tuple[str, ...]] = {
+    "zfs": (
+        "zfs", "zpool", "dataset", "datasets", "snapshot", "snapshots",
+        "arc", "l2arc", "compression", "recordsize", "dedup", "датасет", "снимк",
+    ),
+    "logs": ("syslog", "journal", "journalctl", "dmesg", "log line", "лог", "журнал"),
+    "interfaces": (
+        "interface", "interfaces", "packet loss", "link", "nic", "ethernet",
+        "network interface", "интерфейс", "потер", "линк",
+    ),
+    "storage": (
+        "disk", "disks", "diskspace", "filesystem", "mount", "raid", "lvm", "smart",
+        "storage", "диск", "место", "файлов", "раздел",
+    ),
+    "os": ("uptime", "kernel", "operating system", "версия ядра", "аптайм"),
+    "virtualization": ("virtualization", "hypervisor", "kvm", "vmware", "виртуализац"),
+}
+
+
+def _required_inspection_sections(
+    requested_sections: list[str],
+    *,
+    selector: str,
+) -> list[str]:
+    """Add mandatory evidence sections inferred from the original request.
+
+    This is intentionally deterministic and runs inside the high-level tool,
+    after the model has chosen the target but before any result is returned.
+    """
+
+    state = current_tool_state()
+    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).casefold()
+    expanded = list(requested_sections)
+    for section, hints in _MANDATORY_INSPECTION_HINTS.items():
+        if section not in expanded and any(hint in text for hint in hints):
+            expanded.append(section)
+    return expanded
+
+
 def _origin_exposes_evidence(origin: str) -> bool:
     return origin in {"agent", "runtime-evidence"}
 
@@ -2318,6 +2360,10 @@ def build_agent_tools(
         virtualization or topology.
         """
         requested_sections, unknown_sections = _selected_sections(sections)
+        requested_sections = _required_inspection_sections(
+            requested_sections,
+            selector=selector,
+        )
         bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
         timezone_name = ""
         if time_window == "today":
