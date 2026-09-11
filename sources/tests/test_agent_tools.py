@@ -1035,3 +1035,56 @@ def test_inspection_maps_zpool_options_to_pool_properties() -> None:
 
     selector = json.loads(linux_proc.query.await_args.kwargs["selector"])
     assert selector["view"] == "pool_properties"
+
+
+
+def test_inspection_collects_live_evidence_for_volatile_linux_sections() -> None:
+    linux_proc = SimpleNamespace(
+        query=AsyncMock(return_value={"host": "node2", "cache_hit": False, "data": {}})
+    )
+    repository = SimpleNamespace(
+        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "node2",
+                "locators": {"inventory_host": "node2", "address": "192.0.2.11"},
+                "identity": {"aliases": [], "ipv4": ["192.0.2.11"]},
+            }
+        ),
+        get_hardware_inventory=AsyncMock(return_value={"facts": {}}),
+    )
+    tools = build_agent_tools(
+        topology=object(),
+        incidents=object(),
+        models=object(),
+        enable_model_consultation=False,
+        topology_repository=repository,
+        linux_proc=linux_proc,
+    )
+    inspect = next(item for item in tools if item.name == "inspect_infrastructure")
+
+    with tool_request_scope("live-sections"):
+        payload = asyncio.run(
+            inspect.ainvoke(
+                {"targets": "node2", "sections": "os,interfaces,storage,zfs"}
+            )
+        )
+
+    result = json.loads(payload)
+    record = result["records"][0]
+    assert result["coverage"]["complete"] is True
+    assert set(record["coverage"]["live_sections"]) >= {
+        "os",
+        "interfaces",
+        "storage",
+        "zfs",
+    }
+    assert {call.args[1] for call in linux_proc.query.await_args_list} == {
+        "system",
+        "network",
+        "storage",
+        "zfs",
+    }
+    assert "os_inventory" in record["sections"]
+    assert "storage_inventory" in record["sections"]
