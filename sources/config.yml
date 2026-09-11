@@ -139,6 +139,7 @@ topology:
   linux_proc_tool_timeout_seconds: 20
   linux_proc_tool_lock_ttl_seconds: 30
   linux_proc_tool_singleflight_wait_seconds: 5
+  linux_proc_tool_host_lock_wait_seconds: 5
   linux_proc_tool_max_file_bytes: 32768
   linux_proc_tool_max_result_chars: 20000
   linux_ssh_binary: ssh

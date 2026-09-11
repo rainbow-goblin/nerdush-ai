@@ -335,3 +335,44 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
+
+
+def test_different_linux_operations_wait_for_the_same_host_and_run_once_each():
+    async def run():
+        settings = TopologySettings(
+            linux_proc_tool_host_lock_wait_seconds=1,
+            linux_proc_tool_min_interval_seconds=10,
+        )
+        service = LinuxProcService(FakeRedis(), settings)
+        target = LinuxTarget("node1", "192.0.2.10")
+        started = threading.Event()
+        release = threading.Event()
+
+        def execute(*_args, **_kwargs):
+            if not started.is_set():
+                started.set()
+                assert release.wait(1)
+            return "@@NERDUSH_FILE:/proc/uptime@@\n123.5 10.0\n"
+
+        with (
+            patch(
+                "nerdush.discovery.linux_proc_tools.resolve_linux_target",
+                return_value=target,
+            ),
+            patch(
+                "nerdush.discovery.linux_proc_tools.execute_linux_probe",
+                side_effect=execute,
+            ) as execute_mock,
+        ):
+            first_task = asyncio.create_task(service.query("node1", "system"))
+            assert await asyncio.to_thread(started.wait, 1)
+            second_task = asyncio.create_task(service.query("node1", "network_stack"))
+            await asyncio.sleep(0.05)
+            release.set()
+            first, second = await asyncio.gather(first_task, second_task)
+
+        assert "error" not in first
+        assert "error" not in second
+        assert execute_mock.call_count == 2
+
+    asyncio.run(run())

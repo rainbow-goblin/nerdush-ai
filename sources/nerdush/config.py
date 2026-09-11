@@ -269,6 +269,9 @@ class TopologySettings(BaseModel):
     linux_proc_tool_singleflight_wait_seconds: float = Field(
         default=5.0, ge=0.2, le=30.0
     )
+    linux_proc_tool_host_lock_wait_seconds: float = Field(
+        default=5.0, ge=0.2, le=30.0
+    )
     linux_proc_tool_max_file_bytes: int = Field(default=32_768, ge=1024, le=262_144)
     linux_proc_tool_max_result_chars: int = Field(default=20_000, ge=1000, le=200_000)
     linux_ssh_binary: str = "ssh"
