@@ -42,6 +42,17 @@ def inventory_linux_targets(path: str | Path) -> list[LinuxTarget]:
     return inventory_ssh_targets(path, {"linux"})
 
 
+def inventory_all_targets(path: str | Path) -> list[LinuxTarget]:
+    """Read declared inventory targets for identity-to-address normalization.
+
+    Callers still validate the resolved address against configured internal
+    networks; this helper does not grant SSH access or execute a command.
+    """
+
+    groups, _children, _variables = _read_inventory(path)
+    return inventory_ssh_targets(path, frozenset(groups))
+
+
 def _read_inventory(
     path: str | Path,
 ) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, str]]]:
