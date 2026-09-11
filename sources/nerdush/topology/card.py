@@ -21,7 +21,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-CARD_SCHEMA = "host-card/v1"
+# The persisted wire format keeps its historical name during migration.
+# "Host passport" is the product term: it is the complete broker-side record.
+HOST_PASSPORT_SCHEMA = "host-card/v1"
+CARD_SCHEMA = HOST_PASSPORT_SCHEMA
 
 #: The collector prefix is dropped: provenance lives in each branch's `source`.
 _FACT_PREFIX = "ansible_"
@@ -144,9 +147,21 @@ def value_branch(
 
 
 def fetch_branch(
-    candidates: list[dict[str, Any]], *, reason: str = ""
+    candidates: list[dict[str, Any]],
+    *,
+    reason: str = "",
+    data_path: str = "",
 ) -> dict[str, Any]:
+    """Declare how the runtime must obtain one volatile passport branch.
+
+    A fetch branch is a collection contract, not a suggestion for the model.
+    When its data path is requested, the runtime must invoke one of the named
+    read-only candidates or return the collector's terminal failure.
+    """
     branch: dict[str, Any] = {"state": "fetch", "candidates": candidates}
+    if data_path:
+        branch["data_path"] = data_path
+        branch["collection_policy"] = "mandatory_when_requested"
     if reason:
         branch["reason"] = reason
     return branch
@@ -176,7 +191,7 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def build_host_card(
+def build_host_passport(
     node: Mapping[str, Any],
     *,
     facts: Mapping[str, Any] | None = None,
@@ -199,7 +214,7 @@ def build_host_card(
     host = str(node.get("name") or "")
 
     card: dict[str, Any] = {
-        "schema": CARD_SCHEMA,
+        "schema": HOST_PASSPORT_SCHEMA,
         "host": host,
         "id": node.get("id"),
         "platform_family": family,
@@ -215,6 +230,22 @@ def build_host_card(
     }
     card["completeness"] = completeness(card)
     return card
+
+
+def build_host_card(
+    node: Mapping[str, Any],
+    *,
+    facts: Mapping[str, Any] | None = None,
+    services: Mapping[str, Any] | None = None,
+    retired_zones: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Backward-compatible alias for :func:\`build_host_passport\`."""
+    return build_host_passport(
+        node,
+        facts=facts,
+        services=services,
+        retired_zones=retired_zones,
+    )
 
 
 def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
@@ -415,7 +446,7 @@ def _volatile(
                 }
             )
         branches[name] = (
-            fetch_branch(candidates)
+            fetch_branch(candidates, data_path=f"host.volatile.{name}")
             if candidates
             else not_applicable_branch(
                 f"no {prefix} service on this host and no collector for {family}"
@@ -432,7 +463,8 @@ def _volatile(
                     "modes": ["anomalies", "all"],
                     "freshness_seconds": 0,
                 }
-            ]
+            ],
+            data_path="linux.logs.system",
         )
         if shell
         else not_implemented_branch(
@@ -449,14 +481,28 @@ def _volatile(
                     "allowed": list(_LINUX_DIAGNOSTICS),
                     "freshness_seconds": 0,
                 }
-            ]
+            ],
+            data_path="linux.diagnostics.pressure",
         )
         if shell
         else not_implemented_branch(f"no diagnostic collector for {family}")
     )
-    branches["zfs_datasets"] = not_implemented_branch(
-        "no source lists zfs datasets: absent from ansible facts, and Check_MK "
-        "reports pools rather than datasets"
+    branches["zfs_datasets"] = (
+        fetch_branch(
+            [
+                {
+                    "source": "linux_ssh",
+                    "tool": "get_linux_zfs",
+                    "arguments": {"host": host, "view": "datasets"},
+                    "freshness_seconds": 0,
+                }
+            ],
+            data_path="linux.zfs.datasets",
+        )
+        if shell
+        else not_applicable_branch(
+            f"OpenZFS datasets are collected only through the Linux collector; {family} is not Linux"
+        )
     )
     branches["topology"] = fetch_branch(
         [
@@ -466,7 +512,8 @@ def _volatile(
                 "arguments": {"asset": host, "depth": 1},
                 "freshness_seconds": 0,
             }
-        ]
+        ],
+        data_path="topology.subgraph",
     )
     branches["path_probe"] = fetch_branch(
         [
@@ -476,7 +523,8 @@ def _volatile(
                 "arguments": {"source": "monitoring", "target": host, "probe": "ping"},
                 "freshness_seconds": 0,
             }
-        ]
+        ],
+        data_path="network.path_probe",
     )
     return branches
 
