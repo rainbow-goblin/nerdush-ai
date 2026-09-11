@@ -500,8 +500,14 @@ def _volatile(
             data_path="linux.zfs.datasets",
         )
         if shell
-        else not_applicable_branch(
-            f"OpenZFS datasets are collected only through the Linux collector; {family} is not Linux"
+        else (
+            not_applicable_branch(
+                f"OpenZFS datasets cannot apply to {family}"
+            )
+            if family in _NON_ANSIBLE_PLATFORMS
+            else not_implemented_branch(
+                f"no OpenZFS dataset collector is implemented for {family}"
+            )
         )
     )
     branches["topology"] = fetch_branch(
