@@ -142,6 +142,12 @@ topology:
   linux_proc_tool_host_lock_wait_seconds: 5
   linux_proc_tool_max_file_bytes: 32768
   linux_proc_tool_max_result_chars: 20000
+  # OpenZFS inventory through the fixed read-only SSH collector.
+  zfs_tool_dynamic_cache_ttl_seconds: 300
+  zfs_tool_stable_cache_ttl_seconds: 21600
+  zfs_tool_max_dataset_records: 100
+  zfs_tool_max_snapshot_records: 200
+  zfs_tool_max_property_datasets: 50
   linux_ssh_binary: ssh
   linux_ssh_default_user: root
   linux_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"

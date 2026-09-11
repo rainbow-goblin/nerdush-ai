@@ -335,3 +335,15 @@ def test_container_build_uses_authoritative_application_requirements() -> None:
         "COPY sources/requirements.txt /config/requirements.txt"
         in dockerfile.read_text(encoding="utf-8")
     )
+
+
+
+def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    settings = load_settings(_config_path())
+    assert settings.topology.zfs_tool_dynamic_cache_ttl_seconds == 300
+    assert settings.topology.zfs_tool_stable_cache_ttl_seconds == 21_600
+    assert settings.topology.zfs_tool_max_dataset_records == 100
+    assert settings.topology.zfs_tool_max_snapshot_records == 200
+    assert settings.topology.zfs_tool_max_property_datasets == 50
