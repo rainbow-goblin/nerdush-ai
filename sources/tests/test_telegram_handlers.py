@@ -10,6 +10,7 @@ from telegram.error import BadRequest, RetryAfter, TimedOut
 from nerdush.config import TelegramActivitySettings
 from nerdush.hitl import ActionProposal
 from nerdush.telegram.handlers import (
+    _claim_telegram_update,
     _conversation_id,
     _format_nmap_networks,
     _large_result_caption,
@@ -715,3 +716,21 @@ def test_conversation_id_preserves_real_forum_topic() -> None:
     update = _update(message)
 
     assert _conversation_id(update) == "telegram:123:1457:456"
+
+
+def test_telegram_update_claim_deduplicates_by_chat_and_message_id() -> None:
+    redis = SimpleNamespace(set=AsyncMock(side_effect=[True, False]))
+    container = SimpleNamespace(
+        redis=SimpleNamespace(runtime=redis),
+        settings=SimpleNamespace(telegram=SimpleNamespace(update_dedup_ttl_seconds=3600)),
+    )
+    message = SimpleNamespace(message_id=1819)
+    update = _update(message)
+    update.update_id = 123456
+
+    assert asyncio.run(_claim_telegram_update(update, container)) is True
+    assert asyncio.run(_claim_telegram_update(update, container)) is False
+
+    key = "nerdush:telegram:update:v1:123:1819"
+    assert redis.set.await_args_list[0].args == (key, "1")
+    assert redis.set.await_args_list[0].kwargs == {"ex": 3600, "nx": True}
