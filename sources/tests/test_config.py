@@ -46,7 +46,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert primary.model == "gpt-5.6-luna"
     assert primary.mode == "tool_agent"
     assert primary.priority == 10
-    assert primary.context_length == 131_072
+    assert primary.context_length == 1_000_000
     assert primary.max_output_tokens == 16_384
     assert primary.options == {
         "timeout": 180,
@@ -114,8 +114,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.session_lifecycle.retention_cleanup_enabled is False
     assert settings.redis.vector_db == 0
     assert settings.redis.checkpoint_db == 0
-    assert settings.agent.max_model_output_tokens == 2400
-    assert settings.agent.max_model_calls == 13
+    assert settings.agent.max_model_output_tokens == 4096
+    assert settings.agent.max_model_calls == 24
     assert settings.agent.tool_prefetch.enabled is True
     assert settings.agent.tool_prefetch.embedding_route == "knowledge"
     assert settings.agent.tool_prefetch.similarity_threshold == 0.80

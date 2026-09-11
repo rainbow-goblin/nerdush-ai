@@ -43,6 +43,7 @@ from nerdush.tool_runtime import (
     is_internal_tool_call,
     loggable_arguments,
     lookup_entry,
+    mark_evidence_parts_loaded,
     mark_visible,
     record_call,
     remember_entry,
@@ -3044,6 +3045,9 @@ def build_agent_tools(
                         )
                     else:
                         pending.append(ref)
+            mark_evidence_parts_loaded(
+                str(item["evidence_ref"]) for item in loaded
+            )
             return {
                 "loaded": loaded,
                 "pending": pending,

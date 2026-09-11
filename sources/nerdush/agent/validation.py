@@ -15,6 +15,7 @@ class ValidationResult:
     ok: bool
     error: str = ""
     repairable: bool = False
+    unread_evidence_refs: tuple[str, ...] = ()
 
 
 _MANDATORY_MONITORING_TOOLS = {
@@ -28,6 +29,12 @@ _MUTATION_REQUEST_RE = re.compile(
     r"(?i)\b(reboot|restart|delete|remove|shutdown|перезагруз|перезапуст|удал|выключ|"
     r"reiniciar|apagar|desligar)\w*\b|(?:אתחל|מחק|כבה)"
 )
+_COMPLETE_EVIDENCE_RE = re.compile(
+    r"(?is)(?:read_evidence_parts.{0,500}(?:all|every|each|вс[её]|всех|кажд)"
+    r"|(?:не\s+делай\s+вывод|do\s+not\s+(?:draw|make)\s+(?:a\s+)?conclusion)"
+    r".{0,500}(?:неполным|incomplete).{0,500}(?:evidence|данн|reference|ref))"
+)
+
 _UNBACKED_CONFIRMATION_RE = re.compile(
     r"(?i)(reply|respond|type|say)\s+.{0,30}\bconfirm\b|"
     r"\bconfirm(?:ation)?\b.{0,50}\b(reboot|restart|delete|shutdown)\b|"
@@ -36,6 +43,12 @@ _UNBACKED_CONFIRMATION_RE = re.compile(
     r"(?:confirme|confirmar).{0,60}(reinici|apag)|"
     r"(?:אשר|לאשר).{0,60}(אתחול|מחיקה|כיבוי)"
 )
+
+
+def requires_complete_evidence(user_text: str) -> bool:
+    """Return whether the user explicitly forbids a conclusion before all parts."""
+
+    return bool(_COMPLETE_EVIDENCE_RE.search(str(user_text)))
 
 
 def _evidence_is_expired(record: dict[str, Any], current_time: float) -> bool:
@@ -53,6 +66,9 @@ def validate_final_answer(
     evidence_records: list[dict[str, Any]] | None = None,
     final_metadata: dict[str, Any] | None = None,
     tool_envelopes_closed: bool = True,
+    complete_evidence_required: bool | None = None,
+    pending_evidence_refs: list[str] | None = None,
+    loaded_evidence_refs: list[str] | tuple[str, ...] | None = None,
     now: float | None = None,
 ) -> ValidationResult:
     """Check final text only; this function never calls a model or a tool."""
@@ -64,6 +80,25 @@ def validate_final_answer(
         return ValidationResult(False, "hidden_reasoning_exposed", repairable=True)
     if not tool_envelopes_closed:
         return ValidationResult(False, "unclosed_tool_call_envelope")
+
+    completion_required = (
+        requires_complete_evidence(user_text)
+        if complete_evidence_required is None
+        else bool(complete_evidence_required)
+    )
+    if completion_required:
+        loaded = {str(ref).strip() for ref in (loaded_evidence_refs or []) if str(ref).strip()}
+        unread = tuple(
+            ref
+            for ref in dict.fromkeys(str(ref).strip() for ref in (pending_evidence_refs or []))
+            if ref and ref not in loaded
+        )
+        if unread:
+            return ValidationResult(
+                False,
+                "mandatory_evidence_parts_unread:" + ",".join(unread),
+                unread_evidence_refs=unread,
+            )
 
     metadata = final_metadata or {}
     if (
