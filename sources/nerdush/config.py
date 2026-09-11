@@ -274,6 +274,13 @@ class TopologySettings(BaseModel):
     )
     linux_proc_tool_max_file_bytes: int = Field(default=32_768, ge=1024, le=262_144)
     linux_proc_tool_max_result_chars: int = Field(default=20_000, ge=1000, le=200_000)
+    # OpenZFS is available only through the fixed read-only Linux SSH collector.
+    # Dynamic health/capacity and stable dataset policy are cached separately.
+    zfs_tool_dynamic_cache_ttl_seconds: int = Field(default=300, ge=15, le=3600)
+    zfs_tool_stable_cache_ttl_seconds: int = Field(default=21_600, ge=60, le=86_400)
+    zfs_tool_max_dataset_records: int = Field(default=100, ge=1, le=1000)
+    zfs_tool_max_snapshot_records: int = Field(default=200, ge=1, le=2000)
+    zfs_tool_max_property_datasets: int = Field(default=50, ge=1, le=500)
     linux_ssh_binary: str = "ssh"
     linux_ssh_default_user: str = "root"
     linux_ssh_common_args: str = "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
@@ -387,6 +394,14 @@ class TopologySettings(BaseModel):
             raise ValueError(
                 "topology.linux_proc_tool_cache_ttl_seconds cannot exceed "
                 "stable cache TTL"
+            )
+        if (
+            self.zfs_tool_dynamic_cache_ttl_seconds
+            > self.zfs_tool_stable_cache_ttl_seconds
+        ):
+            raise ValueError(
+                "topology.zfs_tool_dynamic_cache_ttl_seconds cannot exceed "
+                "zfs_tool_stable_cache_ttl_seconds"
             )
         if (
             self.linux_proc_tools_enabled
