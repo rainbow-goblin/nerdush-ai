@@ -1416,6 +1416,7 @@ def _zfs_probe_script(
     pool = str(options["pool"])
     pool_arg = f" {shlex.quote(pool)}" if pool else ""
     recursive_arg = f" -r{pool_arg}" if pool else ""
+    properties_recursive_arg = recursive_arg
     offset = int(options["offset"])
     limit = int(options["limit"])
     page = (
@@ -1438,7 +1439,7 @@ def _zfs_probe_script(
         body = (
             "run zfs_version zfs version; "
             "run zpool_version zpool version; "
-            "run pools zpool list -H -p -o name,size,alloc,free,cap,health,fragmentation,autotrim,dedupratio; "
+            "run pools zpool list -H -p -o name,size,alloc,free,cap,health,fragmentation,dedupratio; "
             f"run pool_status zpool status -P{pool_arg}; "
         )
     elif view == "datasets":
@@ -1450,8 +1451,8 @@ def _zfs_probe_script(
     elif view == "properties":
         body = (
             "printf '@@NERDUSH_COMMAND:properties@@\\n'; "
-            "zfs get -H -p -o name,property,value,source -r -t filesystem,volume "
-            f"{_ZFS_PROPERTY_NAMES}{pool_arg} 2>&1 | {property_page}; printf '\\n'; "
+            "zfs get -H -p -o name,property,value,source"
+            f"{properties_recursive_arg} -t filesystem,volume {_ZFS_PROPERTY_NAMES}{pool_arg} 2>&1 | {property_page}; printf '\\n'; "
         )
     elif view == "snapshots":
         body = (
@@ -1512,7 +1513,7 @@ def _normalise_zfs(
                     available.get("command:pools"),
                     (
                         "name", "size_bytes", "allocated_bytes", "free_bytes", "capacity",
-                        "health", "fragmentation", "autotrim", "dedup_ratio",
+                        "health", "fragmentation", "dedup_ratio",
                     ),
                 ),
                 "pool_status": _lines(available.get("command:pool_status"), 512),
