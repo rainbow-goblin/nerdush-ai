@@ -139,7 +139,7 @@ def test_a_branch_we_have_no_collector_for_says_so() -> None:
     logs = card["volatile"]["logs"]
     assert logs["state"] == "not_implemented"
     assert "freebsd" in logs["reason"]
-    assert card["volatile"]["zfs_datasets"]["state"] == "not_applicable"
+    assert card["volatile"]["zfs_datasets"]["state"] == "not_implemented"
 
 
 def test_missing_service_document_is_a_gap_not_a_thinner_card() -> None:
