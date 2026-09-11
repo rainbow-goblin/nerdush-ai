@@ -43,6 +43,13 @@ checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 5
   max_concurrent_queries: 4
+web_search:
+  enabled: true
+  base_url: https://api.tavily.com
+  timeout_seconds: 10.0
+  default_max_results: 5
+  default_search_depth: basic
+  cache_freshness_seconds: 300.0
 network_discovery:
   enabled: true
   fping_binary: fping
@@ -89,6 +96,7 @@ topology:
   redis_prefix: nerdush:topology:v1
   retired_dns_zones:
   - ocp4.internal
+  durable_ttl_seconds: 15552000
   generation_ttl_seconds: 1209600
   observation_ttl_seconds: 1209600
   retained_generations: 3
@@ -490,6 +498,13 @@ llm:
     interval_seconds: 300
     first_run_seconds: 15
     text: warmup
+  chat_warmup:
+    enabled: false
+    model: ""
+    interval_seconds: 300
+    first_run_seconds: 10
+    keep_alive: -1
+    context_length: 24576
 agent:
   max_tool_iterations: 12
   max_model_calls: 13
@@ -665,6 +680,8 @@ agent:
     safety_margin_tokens: 2048
     catalog_budget_ratio: 0.10
     overlap_turns: 2
+    chars_per_token: 3.0
+    per_message_overhead_tokens: 8
     automatic_retrieval_k: 3
     retrieval_candidate_k: 20
     cross_session_retrieval_enabled: true
@@ -672,6 +689,7 @@ agent:
     hnsw_ef_construction: 200
     hnsw_ef_runtime: 50
     checkpoint_ttl_minutes: 43200
+    transcript_max_chars: 250000
     rollover_utilization_ratio: 0.80
     index_namespace: conversation-segments
     key_namespace: conversation-segment
@@ -683,11 +701,16 @@ agent:
     literal_extraction:
       max_items: 20
     segment_summary:
+      prompt: "Create a factual conversation-segment passport from the raw transcript. Do not infer resolution, root cause, solution, or confirmed facts. Preserve important exact literals. Return JSON with title, summary, topics, entities, exact_literals, open_questions."
+      transcript_header: RAW TRANSCRIPT
       log_profile: conversation-segment-summary
       temperature: 0.0
       models: []
       summary_max_tokens: 8192
       summary_retry_max_tokens: 16384
+      fallback_title: Conversation segment
+      fallback_title_max_chars: 120
+      fallback_summary: "Summary backend unavailable. Use the referenced raw transcript for authoritative conversation context."
       summary_schema:
         title_max_chars: 160
         summary_max_chars: 1800
@@ -705,6 +728,8 @@ agent:
       temperature: 0.0
       summary_max_tokens: 16384
       summary_retry_max_tokens: 32768
+      prompt: "Create a factual session passport from the complete raw transcript of one closed conversation. This is the single full-session pass: if an earlier hypothesis in the transcript was later corrected, superseded, or confirmed, reflect the final, corrected understanding rather than the earliest guess. Do not invent a resolution, root cause, or confirmed fact that the transcript does not support. Preserve important exact literals (host names, service names, error strings, file paths, identifiers). Return JSON with title, summary, topics, entities, exact_literals, open_questions."
+      transcript_header: RAW TRANSCRIPT
       log_profile: session-passport-summary
       index_namespace: session-passports
       key_namespace: session-passport
@@ -714,6 +739,10 @@ agent:
         vector: 0.70
         text: 0.20
         recency: 0.10
+      fallback_title: Conversation session
+      fallback_title_max_chars: 120
+      fallback_summary: "Summary backend unavailable. Use the referenced raw transcript for authoritative session context."
+      truncated_summary: "Session too large for a single full-transcript pass; this is a minimal deterministic placeholder. Use the referenced raw transcript for authoritative session context."
       summary_schema:
         title_max_chars: 160
         summary_max_chars: 2400
@@ -753,6 +782,72 @@ agent:
   tool_cache:
     enabled: true
     live_freshness_seconds: 120.0
+  resilience:
+    deadlines:
+      enabled: true
+      request_timeout_seconds: 900.0
+      thread_lock_timeout_seconds: 300.0
+      request_slot_timeout_seconds: 120.0
+      default_node_timeout_seconds: 300.0
+      node_timeout_seconds:
+        load_context: 60.0
+        route_request: 30.0
+        understand_request: 180.0
+        resolve_target: 30.0
+        collect_evidence: 120.0
+        plan_context: 30.0
+        prefetch: 120.0
+        plan_response: 30.0
+        prepare_prompt: 120.0
+        respond: 600.0
+        delegate: 600.0
+        validate_result: 30.0
+        repair_final: 300.0
+        report_provenance: 30.0
+        fail_closed: 30.0
+      persistence_warning_seconds: 30.0
+    retries:
+      enabled: true
+      node_max_attempts: 2
+      provider_max_attempts: 2
+      tool_max_attempts: 2
+      initial_delay_seconds: 0.25
+      max_delay_seconds: 2.0
+      jitter: true
+      retryable_nodes:
+      - load_context
+      - route_request
+      - resolve_target
+      - collect_evidence
+      retryable_tools:
+      - find_monitored_objects
+      - get_critical_services
+      - get_downtime_problems
+      - get_group_problems
+      - get_host_context
+      - get_monitoring_summary
+      - get_problem_hosts
+      - get_problem_services
+      - get_recent_state_changes
+      - get_service_context
+      - get_junos_system
+      - get_junos_chassis
+      - get_junos_interfaces
+      - get_junos_diagnostics
+      - get_junos_committed_config
+      - get_linux_system
+      - get_linux_hardware
+      - get_linux_interfaces
+      - get_linux_storage
+      - get_linux_diagnostics
+      - search_linux_log_anomalies
+      - get_pfsense_config
+  hitl:
+    enabled: true
+    allowed_user_ids: []
+    approval_ttl_seconds: 900
+    audit_ttl_seconds: 31536000
+    max_description_chars: 2000
 logging:
   level: INFO
   llm:
