@@ -17,6 +17,8 @@ telegram:
     group_ephemeral_enabled: true
     group_ephemeral_text: "Processing request…"
     spinner_enabled: true
+    progress_enabled: true
+    progress_min_interval_seconds: 1.5
     typing_enabled: true
 redis:
   url: redis://redis-stack:6379
@@ -76,18 +78,21 @@ network_discovery:
     - id: NET52
       name: NET52
       cidr: 192.168.52.0/22
+      role_hint: null
       dns_servers:
         - 192.168.55.230
 
     - id: NET22
       name: NET22
       cidr: 192.168.20.0/22
+      role_hint: null
       dns_servers:
         - 192.168.22.250
 
     - id: NET72
       name: NET72
       cidr: 192.168.72.0/22
+      role_hint: null
       dns_servers:
         - 192.168.75.230
 
@@ -211,12 +216,14 @@ llm:
       priority: 20
       api_key: null
       api_key_env: OPENAI_API_KEY
+      base_url: null
 
     gemini_primary:
       driver: google
       priority: 30
       api_key: null
       api_key_env: GEMINI_API_KEY
+      base_url: null
 
   models:
     fireworks_nemotron_lightning_3p5_30b_a3b:
@@ -490,8 +497,10 @@ llm:
   embeddings:
     incidents:
       primary: embedding_qwen_fireworks
+      query_fallbacks: []
     knowledge:
       primary: embedding_qwen_fireworks
+      query_fallbacks: []
   embedding_warmup:
     enabled: false
     route: knowledge
@@ -699,6 +708,7 @@ agent:
       text: 0.20
       recency: 0.10
     literal_extraction:
+      pattern: '(?:/[A-Za-z0-9_.:/-]+|\b[A-Z][A-Z0-9_-]{2,}\b)'
       max_items: 20
     segment_summary:
       prompt: "Create a factual conversation-segment passport from the raw transcript. Do not infer resolution, root cause, solution, or confirmed facts. Preserve important exact literals. Return JSON with title, summary, topics, entities, exact_literals, open_questions."
