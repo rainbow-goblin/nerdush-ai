@@ -1,6 +1,13 @@
 """Every card branch is a value, a way to fetch it, or a stated gap."""
 
-from nerdush.topology.card import CARD_SCHEMA, build_host_card, completeness, fact_name
+from nerdush.topology.card import (
+    CARD_SCHEMA,
+    HOST_PASSPORT_SCHEMA,
+    build_host_card,
+    build_host_passport,
+    completeness,
+    fact_name,
+)
 
 
 def _node(name="node1", family="linux", **attributes):
@@ -94,12 +101,30 @@ def test_volatile_values_name_who_can_answer_and_how_fresh() -> None:
     assert pools["state"] == "fetch"
     assert pools["candidates"][0]["services"] == ["zpool status"]
     assert pools["candidates"][0]["tool"] == "get_host_context"
+    assert pools["collection_policy"] == "mandatory_when_requested"
+    assert pools["data_path"] == "host.volatile.zfs_pools"
 
     cpu = card["volatile"]["cpu_utilization"]
     sources = [item["source"] for item in cpu["candidates"]]
     assert "linux_ssh" in sources, (
         "a shell host can be read live, not only via Check_MK"
     )
+
+
+def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
+    passport = build_host_passport(_node(), facts=_facts())
+    datasets = passport["volatile"]["zfs_datasets"]
+    assert datasets["state"] == "fetch"
+    assert datasets["data_path"] == "linux.zfs.datasets"
+    assert datasets["collection_policy"] == "mandatory_when_requested"
+    assert datasets["candidates"] == [
+        {
+            "source": "linux_ssh",
+            "tool": "get_linux_zfs",
+            "arguments": {"host": "node1", "view": "datasets"},
+            "freshness_seconds": 0,
+        }
+    ]
 
 
 def test_a_branch_meaningless_here_says_so() -> None:
@@ -114,7 +139,7 @@ def test_a_branch_we_have_no_collector_for_says_so() -> None:
     logs = card["volatile"]["logs"]
     assert logs["state"] == "not_implemented"
     assert "freebsd" in logs["reason"]
-    assert card["volatile"]["zfs_datasets"]["state"] == "not_implemented"
+    assert card["volatile"]["zfs_datasets"]["state"] == "not_applicable"
 
 
 def test_missing_service_document_is_a_gap_not_a_thinner_card() -> None:
@@ -200,7 +225,9 @@ def test_no_branch_carries_an_empty_value_without_a_state() -> None:
         check(card[section], section)
 
 
-def test_the_schema_is_named() -> None:
+def test_the_schema_is_named_and_the_new_passport_api_is_compatible() -> None:
     card = build_host_card(_node(), facts=_facts())
-    assert card["schema"] == CARD_SCHEMA == "host-card/v1"
+    passport = build_host_passport(_node(), facts=_facts())
+    assert card == passport
+    assert card["schema"] == CARD_SCHEMA == HOST_PASSPORT_SCHEMA == "host-card/v1"
     assert card["platform_family"] == "linux"
