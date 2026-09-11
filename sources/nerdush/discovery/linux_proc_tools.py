@@ -48,6 +48,7 @@ LINUX_OPERATIONS = frozenset(
         "lldp",
         "checkmk_agent",
         "log_anomalies",
+        "zfs",
     }
 )
 STABLE_OPERATIONS = frozenset({"hardware"})
@@ -393,6 +394,9 @@ class LinuxProcService:
             selected_operation,
             selector=selector,
             max_file_bytes=self.settings.linux_proc_tool_max_file_bytes,
+            zfs_max_dataset_records=self.settings.zfs_tool_max_dataset_records,
+            zfs_max_snapshot_records=self.settings.zfs_tool_max_snapshot_records,
+            zfs_max_property_datasets=self.settings.zfs_tool_max_property_datasets,
         )
         try:
             target = await asyncio.to_thread(
@@ -553,10 +557,10 @@ class LinuxProcService:
                     expected_uuid,
                     observed_uuid,
                 )
-            ttl = (
-                self.settings.linux_proc_tool_stable_cache_ttl_seconds
-                if selected_operation in STABLE_OPERATIONS
-                else self.settings.linux_proc_tool_cache_ttl_seconds
+            ttl = _probe_cache_ttl(
+                selected_operation,
+                probe.selector,
+                settings=self.settings,
             )
             await self.redis.set(
                 cache_key,
@@ -604,6 +608,32 @@ class LinuxProcService:
         return None
 
 
+def _probe_cache_ttl(
+    operation: str,
+    selector: str,
+    *,
+    settings: TopologySettings,
+) -> int:
+    """Return the configured freshness budget for one fixed read-only probe."""
+    if operation == "zfs":
+        view = _parse_zfs_selector(
+            selector,
+            max_dataset_records=settings.zfs_tool_max_dataset_records,
+            max_snapshot_records=settings.zfs_tool_max_snapshot_records,
+            max_property_datasets=settings.zfs_tool_max_property_datasets,
+        )["view"]
+        return (
+            settings.zfs_tool_stable_cache_ttl_seconds
+            if view == "properties"
+            else settings.zfs_tool_dynamic_cache_ttl_seconds
+        )
+    return (
+        settings.linux_proc_tool_stable_cache_ttl_seconds
+        if operation in STABLE_OPERATIONS
+        else settings.linux_proc_tool_cache_ttl_seconds
+    )
+
+
 def target_from_inventory(path: str | Path, host: str) -> LinuxTarget | None:
     needle = str(host).strip().lower()
     matches = [
@@ -619,6 +649,9 @@ def build_linux_probe(
     *,
     selector: str = "",
     max_file_bytes: int = 32_768,
+    zfs_max_dataset_records: int = 100,
+    zfs_max_snapshot_records: int = 200,
+    zfs_max_property_datasets: int = 50,
 ) -> LinuxProbe:
     selected_operation = str(operation).strip().lower()
     if selected_operation not in LINUX_OPERATIONS:
@@ -634,6 +667,13 @@ def build_linux_probe(
             raise ValueError("storage selector must be one exact block device")
     elif selected_operation == "log_anomalies":
         _parse_log_selector(selected)
+    elif selected_operation == "zfs":
+        _parse_zfs_selector(
+            selected,
+            max_dataset_records=zfs_max_dataset_records,
+            max_snapshot_records=zfs_max_snapshot_records,
+            max_property_datasets=zfs_max_property_datasets,
+        )
     elif selected:
         raise ValueError(f"{selected_operation} does not accept a selector")
 
@@ -641,11 +681,22 @@ def build_linux_probe(
         selected_operation,
         selected,
         max_file_bytes=max_file_bytes,
+        zfs_max_dataset_records=zfs_max_dataset_records,
+        zfs_max_snapshot_records=zfs_max_snapshot_records,
+        zfs_max_property_datasets=zfs_max_property_datasets,
     )
     return LinuxProbe(selected_operation, selected, command)
 
 
-def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
+def _probe_script(
+    operation: str,
+    selector: str,
+    *,
+    max_file_bytes: int,
+    zfs_max_dataset_records: int = 100,
+    zfs_max_snapshot_records: int = 200,
+    zfs_max_property_datasets: int = 50,
+) -> str:
     limit = max(1024, min(int(max_file_bytes), 262_144))
     prefix = (
         "LC_ALL=C; export LC_ALL; "
@@ -774,6 +825,13 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
             f"dmesg 2>&1 | tail -n 2000 | head -c {limit}; printf '\\n'; fi;"
         )
         return prefix + journal + fallback
+    if operation == "zfs":
+        return prefix + _zfs_probe_script(
+            selector,
+            max_dataset_records=zfs_max_dataset_records,
+            max_snapshot_records=zfs_max_snapshot_records,
+            max_property_datasets=zfs_max_property_datasets,
+        )
     commands: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
         "network_stack": (
             ("addresses", ("ip", "-details", "address", "show")),
@@ -1049,6 +1107,8 @@ def normalise_probe_data(
         }
     elif operation == "log_anomalies":
         data = _normalise_log_anomalies(available, selector)
+    elif operation == "zfs":
+        data = _normalise_zfs(available, selector)
     else:
         data = {
             "sections": {
@@ -1272,6 +1332,202 @@ def _normalise_log_anomalies(
         "events": returned,
         "collection_warnings": collection_warnings,
     }
+
+
+_ZFS_POOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_ZFS_VIEWS = frozenset({"summary", "datasets", "properties", "snapshots", "performance"})
+_ZFS_PROPERTY_NAMES = (
+    "compression,recordsize,atime,relatime,checksum,sync,dedup,copies,"
+    "primarycache,secondarycache,quota,refquota,reservation,refreservation,"
+    "readonly,canmount,mountpoint,snapdir,encryption,keystatus"
+)
+
+
+def _parse_zfs_selector(
+    selector: str,
+    *,
+    max_dataset_records: int = 100,
+    max_snapshot_records: int = 200,
+    max_property_datasets: int = 50,
+) -> dict[str, Any]:
+    raw = str(selector).strip()
+    if not raw:
+        return {"view": "summary", "pool": "", "offset": 0, "limit": 0}
+    try:
+        options = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("zfs selector must be a JSON object") from exc
+    if not isinstance(options, dict):
+        raise TypeError("zfs selector must be a JSON object")
+    view = str(options.get("view", "summary")).strip().lower()
+    if view not in _ZFS_VIEWS:
+        raise ValueError("zfs selector view must be summary, datasets, properties, snapshots or performance")
+    pool = str(options.get("pool", "")).strip()
+    if pool and not _ZFS_POOL_RE.fullmatch(pool):
+        raise ValueError("zfs selector pool must be one exact pool name")
+    offset = options.get("offset", 0)
+    limit = options.get("limit", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10_000:
+        raise ValueError("zfs selector offset must be an integer between 0 and 10000")
+    maximum = {
+        "datasets": max_dataset_records,
+        "snapshots": max_snapshot_records,
+        "properties": max_property_datasets,
+    }.get(view, 0)
+    if limit in (None, 0):
+        limit = maximum
+    if maximum and (
+        isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= maximum
+    ):
+        raise ValueError(f"zfs selector limit must be an integer between 1 and {maximum}")
+    if not maximum:
+        limit = 0
+        if offset:
+            raise ValueError("zfs selector offset is only supported for datasets, properties and snapshots")
+    return {"view": view, "pool": pool, "offset": offset, "limit": limit}
+
+
+def _zfs_probe_script(
+    selector: str,
+    *,
+    max_dataset_records: int,
+    max_snapshot_records: int,
+    max_property_datasets: int,
+) -> str:
+    options = _parse_zfs_selector(
+        selector,
+        max_dataset_records=max_dataset_records,
+        max_snapshot_records=max_snapshot_records,
+        max_property_datasets=max_property_datasets,
+    )
+    view = str(options["view"])
+    pool = str(options["pool"])
+    pool_arg = f" {shlex.quote(pool)}" if pool else ""
+    offset = int(options["offset"])
+    limit = int(options["limit"])
+    page = (
+        f"awk 'NR > {offset} && NR <= {offset + limit}'"
+        if limit
+        else "cat"
+    )
+    unavailable = (
+        "if ! command -v zfs >/dev/null 2>&1 || ! command -v zpool >/dev/null 2>&1; "
+        "then printf '@@NERDUSH_COMMAND:zfs_unavailable@@\\n'; "
+        "printf 'zfs_or_zpool_not_installed\\n'; "
+    )
+    if view == "summary":
+        body = (
+            "run zfs_version zfs version; "
+            "run zpool_version zpool version; "
+            "run pools zpool list -H -p -o name,size,alloc,free,cap,health,fragmentation,autotrim,dedupratio; "
+            f"run pool_status zpool status -P{pool_arg}; "
+        )
+    elif view == "datasets":
+        body = (
+            "printf '@@NERDUSH_COMMAND:datasets@@\\n'; "
+            "zfs list -H -p -o name,type,used,avail,refer,logicalused,usedbysnapshots,mountpoint"
+            f" -r{pool_arg} 2>&1 | {page}; printf '\\n'; "
+        )
+    elif view == "properties":
+        body = (
+            "printf '@@NERDUSH_COMMAND:properties@@\\n'; "
+            "zfs get -H -p -o name,property,value,source -r -t filesystem,volume "
+            f"{_ZFS_PROPERTY_NAMES}{pool_arg} 2>&1 | {page}; printf '\\n'; "
+        )
+    elif view == "snapshots":
+        body = (
+            "printf '@@NERDUSH_COMMAND:snapshots@@\\n'; "
+            "zfs list -H -p -t snapshot -o name,used,refer,creation"
+            f" -r{pool_arg} 2>&1 | {page}; printf '\\n'; "
+        )
+    else:
+        body = (
+            f"run zpool_iostat zpool iostat -H -p -v{pool_arg} 1 2; "
+            "emit /proc/spl/kstat/zfs/arcstats; "
+        )
+    return unavailable + "else " + body + "fi;"
+
+
+def _zfs_rows(value: str | None, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for line in str(value or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) != len(columns):
+            continue
+        rows.append({key: _scalar(item) for key, item in zip(columns, parts, strict=True)})
+    return rows
+
+
+def _normalise_zfs(available: dict[str, str], selector: str) -> dict[str, Any]:
+    options = _parse_zfs_selector(selector)
+    view = str(options["view"])
+    result: dict[str, Any] = {
+        "installed": "command:zfs_unavailable" not in available,
+        "view": view,
+        "pool": options["pool"] or None,
+        "offset": options["offset"],
+        "limit": options["limit"] or None,
+        "source": "openssh-fixed-readonly",
+    }
+    if not result["installed"]:
+        result["unavailable_reason"] = "zfs_or_zpool_not_installed"
+        return result
+    if view == "summary":
+        result.update(
+            {
+                "zfs_version": _lines(available.get("command:zfs_version"), 32),
+                "zpool_version": _lines(available.get("command:zpool_version"), 32),
+                "pools": _zfs_rows(
+                    available.get("command:pools"),
+                    (
+                        "name", "size_bytes", "allocated_bytes", "free_bytes", "capacity",
+                        "health", "fragmentation", "autotrim", "dedup_ratio",
+                    ),
+                ),
+                "pool_status": _lines(available.get("command:pool_status"), 512),
+            }
+        )
+    elif view == "datasets":
+        rows = _zfs_rows(
+            available.get("command:datasets"),
+            (
+                "name", "type", "used_bytes", "available_bytes", "referenced_bytes",
+                "logical_used_bytes", "used_by_snapshots_bytes", "mountpoint",
+            ),
+        )
+        result.update({"datasets": rows, "returned_records": len(rows)})
+    elif view == "properties":
+        properties: dict[str, dict[str, dict[str, Any]]] = {}
+        for row in _zfs_rows(
+            available.get("command:properties"),
+            ("dataset", "property", "value", "source"),
+        ):
+            dataset = str(row.pop("dataset"))
+            name = str(row.pop("property"))
+            properties.setdefault(dataset, {})[name] = row
+        result.update(
+            {
+                "datasets": properties,
+                "returned_datasets": len(properties),
+                "property_names": _ZFS_PROPERTY_NAMES.split(","),
+            }
+        )
+    elif view == "snapshots":
+        rows = _zfs_rows(
+            available.get("command:snapshots"),
+            ("name", "used_bytes", "referenced_bytes", "created_at"),
+        )
+        result.update({"snapshots": rows, "returned_records": len(rows)})
+    else:
+        result.update(
+            {
+                "zpool_iostat": _lines(available.get("command:zpool_iostat"), 512),
+                "arcstats": _parse_integer_pairs(
+                    available.get("/proc/spl/kstat/zfs/arcstats")
+                ),
+            }
+        )
+    return result
 
 
 def _words(value: str | None) -> list[str]:
