@@ -148,3 +148,32 @@ def test_real_action_proposal_may_request_confirmation() -> None:
     )
 
     assert result.ok is True
+
+
+def test_explicit_complete_evidence_contract_fails_closed_on_unread_parts() -> None:
+    result = validate_final_answer(
+        answer="Предварительный RCA",
+        user_text=(
+            "Не делай вывод по неполным данным: вызывай read_evidence_parts "
+            "для всех pending references."
+        ),
+        complete_evidence_required=True,
+        pending_evidence_refs=["request:E15:part:1", "request:E25:part:2"],
+        loaded_evidence_refs=["request:E15:part:1"],
+    )
+
+    assert result.ok is False
+    assert result.error == "mandatory_evidence_parts_unread:request:E25:part:2"
+    assert result.unread_evidence_refs == ("request:E25:part:2",)
+
+
+def test_complete_evidence_contract_accepts_all_loaded_parts() -> None:
+    result = validate_final_answer(
+        answer="RCA",
+        user_text="read_evidence_parts for every pending reference",
+        complete_evidence_required=True,
+        pending_evidence_refs=["request:E15:part:1"],
+        loaded_evidence_refs=["request:E15:part:1"],
+    )
+
+    assert result.ok is True
