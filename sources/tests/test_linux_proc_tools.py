@@ -376,3 +376,71 @@ def test_different_linux_operations_wait_for_the_same_host_and_run_once_each():
         assert execute_mock.call_count == 2
 
     asyncio.run(run())
+
+
+
+def test_zfs_probe_uses_fixed_commands_and_validates_structured_selector():
+    summary = build_linux_probe("zfs")
+    assert "zfs version" in summary.command
+    assert "zpool list" in summary.command
+    assert "zfs get all" not in summary.command
+    assert "keylocation" not in summary.command
+
+    datasets = build_linux_probe(
+        "zfs",
+        selector=json.dumps({"view": "datasets", "pool": "dpool16", "offset": 10, "limit": 20}),
+    )
+    assert "zfs list" in datasets.command
+    assert "dpool16" in datasets.command
+    assert "NR > 10" in datasets.command
+
+    with pytest.raises(ValueError):
+        build_linux_probe("zfs", selector=json.dumps({"view": "shell"}))
+    with pytest.raises(ValueError):
+        build_linux_probe("zfs", selector=json.dumps({"pool": "dpool16; reboot"}))
+
+
+def test_zfs_output_is_normalised_without_exposing_key_locations():
+    summary = normalise_probe_data(
+        "zfs",
+        {
+            "command:zfs_version": "zfs-2.1.11-1\nzfs-kmod-2.1.11-1",
+            "command:zpool_version": "zfs-2.1.11-1\nzfs-kmod-2.1.11-1",
+            "command:pools": "dpool16\t928867423232\t608795254784\t320072168448\t65%\tONLINE\t12%\ton\t1.00x",
+            "command:pool_status": "  pool: dpool16\n state: ONLINE\n  scan: scrub repaired 0B in 08:12:05 with 0 errors",
+        },
+    )
+    assert summary["installed"] is True
+    assert summary["pools"][0]["name"] == "dpool16"
+    assert summary["pools"][0]["free_bytes"] == 320072168448
+    assert "scrub repaired" in "\n".join(summary["pool_status"])
+
+    datasets = normalise_probe_data(
+        "zfs",
+        {
+            "command:datasets": (
+                "dpool16\tfilesystem\t608795254784\t320072168448\t1024\t700000000000\t100\t/dpool16\n"
+                "dpool16/vm\tfilesystem\t400\t320072168448\t200\t500\t50\t/dpool16/vm"
+            )
+        },
+        selector=json.dumps({"view": "datasets", "pool": "dpool16", "limit": 100}),
+    )
+    assert datasets["returned_records"] == 2
+    assert datasets["datasets"][0]["logical_used_bytes"] == 700000000000
+
+    properties = normalise_probe_data(
+        "zfs",
+        {
+            "command:properties": (
+                "dpool16/vm\tcompression\tzstd\tlocal\n"
+                "dpool16/vm\tencryption\taes-256-gcm\tlocal\n"
+                "dpool16/vm\tkeystatus\tavailable\t-"
+            )
+        },
+        selector=json.dumps({"view": "properties", "pool": "dpool16", "limit": 50}),
+    )
+    assert properties["datasets"]["dpool16/vm"]["compression"] == {
+        "value": "zstd",
+        "source": "local",
+    }
+    assert "keylocation" not in properties["property_names"]
