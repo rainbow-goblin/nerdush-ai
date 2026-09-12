@@ -79,6 +79,7 @@ from .context import ConversationContext
 from .context_broker import (
     CollectorRegistry,
     ContextPacker,
+    InformationRequest,
     RequestUnderstanding,
     context_window_notice,
     parse_understanding,
