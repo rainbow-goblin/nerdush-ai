@@ -196,6 +196,7 @@ def build_container(settings: Settings) -> Container:
         network_probes=network_probes,
         pfsense_config=pfsense_config,
         web_search=web_search,
+        nlp_router=nlp_router,
         tool_logging=settings.logging.tools,
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,

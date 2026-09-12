@@ -14,6 +14,7 @@ from nerdush.agent.context_broker import (
     understanding_destination,
     with_explicit_dynamic_requirements,
 )
+from nerdush.routing.linguistic_backend import AnalyzedToken
 
 
 @dataclass
@@ -226,28 +227,61 @@ def _dynamic_passport() -> dict:
     }
 
 
-def test_explicit_dynamic_wording_becomes_runtime_requirement() -> None:
-    assert explicit_dynamic_data_paths("Show datasets on node2") == (
-        "zfs.datasets",
+class _StubRouter:
+    """Stands in for NlpRouter, returning pre-lemmatized synthetic tokens."""
+
+    def __init__(self, rows: list[tuple[str, str, str]]) -> None:
+        self._rows = rows
+
+    async def analyze(self, language: str, text: str):
+        class _Doc:
+            tokens = tuple(
+                AnalyzedToken(text_, lemma, upos, head=0, deprel="root")
+                for text_, lemma, upos in self._rows
+            )
+
+        return _Doc()
+
+
+@pytest.mark.asyncio
+async def test_explicit_dynamic_wording_becomes_runtime_requirement() -> None:
+    datasets = _StubRouter(
+        [("Show", "show", "VERB"), ("datasets", "dataset", "NOUN")]
     )
-    assert explicit_dynamic_data_paths("Show zpool options") == (
+    assert await explicit_dynamic_data_paths(
+        datasets, "en", "Show datasets on node2"
+    ) == ("zfs.datasets",)
+
+    pool = _StubRouter(
+        [("zpool", "zpool", "NOUN"), ("options", "pool", "NOUN")]
+    )
+    assert await explicit_dynamic_data_paths(pool, "en", "Show zpool options") == (
         "zfs.pool_properties",
     )
-    assert explicit_dynamic_data_paths("Show all info lines from syslog") == (
-        "logs.system.lines",
+
+    lines = _StubRouter(
+        [("lines", "line", "NOUN"), ("syslog", "syslog", "NOUN")]
     )
+    assert await explicit_dynamic_data_paths(
+        lines, "en", "Show all info lines from syslog"
+    ) == ("logs.system.lines",)
 
 
-def test_code_requirements_cannot_be_omitted_by_model_understanding() -> None:
+@pytest.mark.asyncio
+async def test_code_requirements_cannot_be_omitted_by_model_understanding() -> None:
     original = RequestUnderstanding(
         request_type="infrastructure_query",
         objective="Show datasets",
         seed_entities=["node2"],
         information_needed=[],
     )
-    merged = with_explicit_dynamic_requirements(
+    merged = await with_explicit_dynamic_requirements(
         original,
         "Show datasets on node2",
+        router=_StubRouter(
+            [("Show", "show", "VERB"), ("datasets", "dataset", "NOUN")]
+        ),
+        language="en",
         target="node2",
     )
     assert original.information_needed == []

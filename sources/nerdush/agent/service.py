@@ -71,6 +71,7 @@ from nerdush.tool_runtime import (
     mandatory_delegation_call,
     mark_visible,
     request_snapshot,
+    set_tool_request_language,
     tool_call_origin,
     tool_request_scope,
 )
@@ -616,6 +617,7 @@ class AgentService:
         routing_text = self._verified_routing_text(state)
 
         if self.nlp_router is None:
+            set_tool_request_language("xx")
             return {"detected_language": "xx", "language_confidence": None}
         try:
             language, confidence = self.nlp_router.detect_language(routing_text)
@@ -625,6 +627,7 @@ class AgentService:
                 type(exc).__name__,
             )
             language, confidence = "xx", None
+        set_tool_request_language(language)
         logger.info(
             "NLP_LANGUAGE %s",
             json.dumps(
@@ -1555,9 +1558,11 @@ class AgentService:
                         priority=100,
                     )
                 ]
-            understanding = with_explicit_dynamic_requirements(
+            understanding = await with_explicit_dynamic_requirements(
                 understanding,
                 state["user_text"],
+                router=self.nlp_router,
+                language=str(state.get("detected_language", "xx")),
                 target=target,
             )
             understanding_payload = understanding.model_dump(mode="json")

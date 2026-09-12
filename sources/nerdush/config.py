@@ -266,6 +266,7 @@ class TopologySettings(BaseModel):
     snmp_tool_global_concurrency: int = Field(default=4, ge=1, le=32)
     snmp_tool_max_interfaces: int = Field(default=256, ge=1, le=2048)
     snmp_tool_batch_size: int = Field(default=16, ge=1, le=64)
+    snmp_tool_retries: int = Field(default=0, ge=0, le=5)
     linux_proc_tools_enabled: bool = True
     linux_proc_tool_cache_ttl_seconds: int = Field(default=60, ge=15, le=3600)
     linux_proc_tool_stable_cache_ttl_seconds: int = Field(default=600, ge=60, le=86_400)
@@ -334,6 +335,7 @@ class TopologySettings(BaseModel):
     snmp_community: str = "public"
     snmp_version: Literal["1", "2c"] = "2c"
     snmp_port: int = Field(default=161, ge=1, le=65_535)
+    snmp_probe_retries: int = Field(default=0, ge=0, le=5)
     checkmk_agent_probe_enabled: bool = True
     checkmk_agent_port: int = Field(default=6556, ge=1, le=65_535)
     checkmk_agent_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)

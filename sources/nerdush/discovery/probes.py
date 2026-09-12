@@ -93,6 +93,7 @@ async def _probe_snmp(
     version: str,
     port: int,
     timeout_seconds: float,
+    retries: int = 0,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {"available": False, "version": version, "port": port}
     try:
@@ -101,7 +102,7 @@ async def _probe_snmp(
             else UdpTransportTarget
         )
         target = await target_class.create(
-            (address, int(port)), timeout=timeout_seconds, retries=0
+            (address, int(port)), timeout=timeout_seconds, retries=retries
         )
         error_indication, error_status, error_index, var_binds = await asyncio.wait_for(
             get_cmd(
@@ -222,6 +223,7 @@ async def probe_graph_hosts(
     snmp_community: str,
     snmp_version: str,
     snmp_port: int,
+    snmp_retries: int = 0,
     checkmk_agent_enabled: bool,
     checkmk_agent_port: int,
     checkmk_agent_max_bytes: int,
@@ -246,6 +248,7 @@ async def probe_graph_hosts(
                         version=snmp_version,
                         port=snmp_port,
                         timeout_seconds=timeout_seconds,
+                        retries=snmp_retries,
                     )
                 )
                 call_names.append("snmp")

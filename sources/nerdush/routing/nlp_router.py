@@ -342,6 +342,16 @@ class NlpRouter:
             self._backends[language] = backend
             return backend
 
+    async def analyze(self, language: str, text: str) -> AnalysisDocument:
+        """Public entry point for lemma-level analysis outside routing itself.
+
+        Reuses the same per-language backend pool as ``route()`` -- callers
+        such as mandatory evidence topic detection get lemmas without a
+        second Stanza pipeline being loaded.
+        """
+
+        return await self._document_for(language, text)
+
     async def _document_for(self, language: str, text: str) -> AnalysisDocument:
         started = time.perf_counter()
         try:

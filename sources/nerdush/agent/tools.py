@@ -9,13 +9,14 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from nerdush.checkmk import TopologyService
 from nerdush.agent.context_broker import split_evidence_payload
+from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
 from nerdush.config import (
     DelegationSettings,
     ToolCacheSettings,
@@ -60,6 +61,9 @@ from nerdush.websearch import (
     TavilySearchError,
     TavilySearchService,
 )
+
+if TYPE_CHECKING:
+    from nerdush.routing.nlp_router import NlpRouter
 
 from .delegation import (
     contains_hidden_reasoning,
@@ -151,44 +155,33 @@ def _zfs_view_from_selector(selector: str) -> str:
     return "summary"
 
 
-# These are data requirements, not tool hints for the model.  They ensure that
-# a high-level inspection cannot answer "not available" from a static card
-# without first attempting the relevant bounded live provider.
-_MANDATORY_INSPECTION_HINTS: dict[str, tuple[str, ...]] = {
-    "zfs": (
-        "zfs", "zpool", "dataset", "datasets", "snapshot", "snapshots",
-        "arc", "l2arc", "compression", "recordsize", "dedup", "датасет", "снимк",
-    ),
-    "logs": ("syslog", "journal", "journalctl", "dmesg", "log line", "лог", "журнал"),
-    "interfaces": (
-        "interface", "interfaces", "packet loss", "link", "nic", "ethernet",
-        "network interface", "интерфейс", "потер", "линк",
-    ),
-    "storage": (
-        "disk", "disks", "diskspace", "filesystem", "mount", "raid", "lvm", "smart",
-        "storage", "диск", "место", "файлов", "раздел",
-    ),
-    "os": ("uptime", "kernel", "operating system", "версия ядра", "аптайм"),
-    "virtualization": ("virtualization", "hypervisor", "kvm", "vmware", "виртуализац"),
-}
-
-
-def _required_inspection_sections(
+# Data requirements, not tool hints for the model.  These ensure a high-level
+# inspection cannot answer "not available" from a static card without first
+# attempting the relevant bounded live provider.  The topic vocabulary itself
+# lives in routing/evidence_topics.py -- a single lemma-based source of truth
+# shared with the pre-flight context planner, covering all five supported
+# languages rather than a per-call-site literal keyword list.
+async def _required_inspection_sections(
     requested_sections: list[str],
     *,
     selector: str,
+    nlp_router: NlpRouter | None,
 ) -> list[str]:
     """Add mandatory evidence sections inferred from the original request.
 
-    This is intentionally deterministic and runs inside the high-level tool,
-    after the model has chosen the target but before any result is returned.
+    Runs inside the high-level tool, after the model has chosen the target but
+    before any result is returned.  Degrades to the model's own section choice
+    when the linguistic backend is unavailable: it can only ever add sections,
+    never remove one the model asked for.
     """
 
     state = current_tool_state()
-    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).casefold()
+    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).strip()
+    language = str(getattr(state, "detected_language", "xx") or "xx")
+    match = await detect_evidence_topics_in_text(nlp_router, language, text)
     expanded = list(requested_sections)
-    for section, hints in _MANDATORY_INSPECTION_HINTS.items():
-        if section not in expanded and any(hint in text for hint in hints):
+    for section in match.sections:
+        if section not in expanded:
             expanded.append(section)
     return expanded
 
@@ -678,6 +671,7 @@ def build_agent_tools(
     network_probes: NetworkProbeService | None = None,
     pfsense_config: PfSenseConfigService | None = None,
     web_search: TavilySearchService | None = None,
+    nlp_router: NlpRouter | None = None,
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
@@ -2376,9 +2370,10 @@ def build_agent_tools(
         virtualization or topology.
         """
         requested_sections, unknown_sections = _selected_sections(sections)
-        requested_sections = _required_inspection_sections(
+        requested_sections = await _required_inspection_sections(
             requested_sections,
             selector=selector,
+            nlp_router=nlp_router,
         )
         bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
         timezone_name = ""

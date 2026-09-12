@@ -69,7 +69,7 @@ class SnmpInterfaceService:
             target = await target_class.create(
                 (target_address, self.settings.snmp_port),
                 timeout=self.settings.snmp_tool_timeout_seconds,
-                retries=0,
+                retries=self.settings.snmp_tool_retries,
             )
             async with self._semaphore:
                 interfaces = await self._collect_interfaces(engine, target)

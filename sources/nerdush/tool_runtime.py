@@ -70,6 +70,10 @@ class ToolRequestState:
     max_identical_model_tool_calls: int = 1
     reserved_evidence_part_tool_calls: int = 0
     loaded_evidence_part_refs: set[str] = field(default_factory=set)
+    # Set once by _detect_language_node partway through the same request; the
+    # scope below spans the full graph run, so this is "xx" only for the brief
+    # window before that node runs.
+    detected_language: str = "xx"
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -228,6 +232,19 @@ def current_origin() -> str:
 
 def current_tool_state() -> ToolRequestState | None:
     return _current_state.get()
+
+
+def set_tool_request_language(language: str) -> None:
+    """Record the language detected for this request, once known.
+
+    Called from _detect_language_node partway through the graph run that
+    tool_request_scope wraps end to end, so tool calls later in the same
+    request (e.g. inspect_infrastructure) can read it back.
+    """
+
+    state = _current_state.get()
+    if state is not None:
+        state.detected_language = str(language or "xx")
 
 
 def loaded_evidence_part_refs() -> tuple[str, ...]:

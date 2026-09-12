@@ -14,9 +14,14 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
+
+from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
+
+if TYPE_CHECKING:
+    from nerdush.routing.nlp_router import NlpRouter
 
 
 
@@ -165,159 +170,30 @@ def parse_understanding(text: str) -> RequestUnderstanding:
     raise ValueError("request understanding model returned no valid JSON object")
 
 
-def explicit_dynamic_data_paths(user_text: str) -> tuple[str, ...]:
+async def explicit_dynamic_data_paths(
+    router: NlpRouter | None, language: str, user_text: str
+) -> tuple[str, ...]:
     """Return mandatory live-data paths for unambiguous user wording.
 
-    This compatibility layer covers explicit data names. Semantic request
-    understanding may add more paths, but it cannot remove these requirements.
+    This is a compatibility layer covering explicit topic mentions. Semantic
+    request understanding may add more paths, but it cannot remove these
+    requirements. Lemma-based via evidence_topics -- see that module for the
+    single-source-of-truth rationale and per-language confidence notes.
     """
 
-    text = str(user_text or "").casefold()
-    paths: list[str] = []
-
-    zfs_terms = (
-        "zfs",
-        "zpool",
-        "dataset",
-        "snapshot",
-        "arc",
-        "l2arc",
-        "датасет",
-        "снимк",
-    )
-    if any(term in text for term in zfs_terms):
-        zfs_views = (
-            (("dataset", "датасет"), "zfs.datasets"),
-            (("snapshot", "снимк"), "zfs.snapshots"),
-            (
-                (
-                    "pool option",
-                    "pool setting",
-                    "zpool option",
-                    "параметр пула",
-                    "настройк пула",
-                ),
-                "zfs.pool_properties",
-            ),
-            (
-                (
-                    "compression",
-                    "recordsize",
-                    "dedup",
-                    "сжат",
-                    "компресс",
-                ),
-                "zfs.properties",
-            ),
-            (
-                (
-                    "performance",
-                    "iostat",
-                    "arc",
-                    "l2arc",
-                    "производител",
-                ),
-                "zfs.performance",
-            ),
-        )
-        for terms, path in zfs_views:
-            if any(term in text for term in terms):
-                paths.append(path)
-        if not paths:
-            paths.append("zfs.summary")
-
-    log_terms = (
-        "syslog",
-        "journal",
-        "journalctl",
-        "dmesg",
-        "log line",
-        "лог",
-        "журнал",
-    )
-    if any(term in text for term in log_terms):
-        line_terms = (
-            "all",
-            "line",
-            "event",
-            "все",
-            "строк",
-            "событ",
-        )
-        paths.append(
-            "logs.system.lines"
-            if any(term in text for term in line_terms)
-            else "logs.system.anomalies"
-        )
-
-    explicit_groups = (
-        (
-            ("network interface", "interfaces", "interface", "интерфейс"),
-            "network.interfaces",
-        ),
-        (
-            (
-                "diskspace",
-                "filesystem",
-                "mount",
-                "raid",
-                "lvm",
-                "smart",
-                "storage",
-                "диск",
-                "файлов",
-                "раздел",
-            ),
-            "storage.summary",
-        ),
-        (
-            (
-                "kernel",
-                "operating system",
-                "uptime",
-                "версия ядра",
-                "аптайм",
-            ),
-            "system.summary",
-        ),
-        (
-            (
-                "virtualization",
-                "hypervisor",
-                "kvm",
-                "vmware",
-                "виртуализац",
-            ),
-            "diagnostics.virtualization",
-        ),
-    )
-    for terms, path in explicit_groups:
-        if any(term in text for term in terms):
-            paths.append(path)
-
-    path_terms = (
-        "packet loss",
-        "mtr",
-        "tracepath",
-        "traceroute",
-        "сетевой путь",
-        "потер",
-    )
-    if any(term in text for term in path_terms):
-        paths.extend(("topology.subgraph", "network.path_probe"))
-
-    return tuple(dict.fromkeys(paths))
-
-
-def with_explicit_dynamic_requirements(
+    match = await detect_evidence_topics_in_text(router, language, user_text)
+    return match.data_paths
+async def with_explicit_dynamic_requirements(
     understanding: RequestUnderstanding,
     user_text: str,
     *,
+    router: NlpRouter | None = None,
+    language: str = "xx",
     target: str = "",
 ) -> RequestUnderstanding:
     """Merge code-enforced dynamic paths into model-produced understanding."""
 
-    paths = explicit_dynamic_data_paths(user_text)
+    paths = await explicit_dynamic_data_paths(router, language, user_text)
     if not paths:
         return understanding
     existing = {

@@ -141,6 +141,7 @@ topology:
   snmp_tool_global_concurrency: 4
   snmp_tool_max_interfaces: 256
   snmp_tool_batch_size: 16
+  snmp_tool_retries: 0
   linux_proc_tools_enabled: true
   linux_proc_tool_cache_ttl_seconds: 60
   linux_proc_tool_stable_cache_ttl_seconds: 600
@@ -204,6 +205,9 @@ topology:
   snmp_community: public
   snmp_version: 2c
   snmp_port: 161
+  # sm-55-310/sm-55-314 have shown SNMP false negatives under this timeout;
+  # raise this before the timeout if that recurs.
+  snmp_probe_retries: 0
   checkmk_agent_probe_enabled: true
   checkmk_agent_port: 6556
   checkmk_agent_max_bytes: 65536

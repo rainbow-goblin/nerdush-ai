@@ -331,6 +331,7 @@ class DiscoveryOrchestrator:
                         snmp_community=self.settings.snmp_community,
                         snmp_version=self.settings.snmp_version,
                         snmp_port=self.settings.snmp_port,
+                        snmp_retries=self.settings.snmp_probe_retries,
                         checkmk_agent_enabled=(
                             self.settings.checkmk_agent_probe_enabled
                         ),
