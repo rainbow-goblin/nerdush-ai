@@ -124,6 +124,67 @@ _LINUX_DIAGNOSTICS = (
     "checkmk_agent",
 )
 
+_ZFS_VIEWS = (
+    "summary",
+    "datasets",
+    "properties",
+    "pool_properties",
+    "snapshots",
+    "performance",
+)
+
+_JUNOS_DIAGNOSTICS = (
+    "alarms",
+    "environment",
+    "routing_engine",
+    "storage",
+    "interface_optics",
+    "lldp",
+    "lacp",
+    "bgp_summary",
+    "bgp_neighbor",
+    "ospf_neighbors",
+    "isis_adjacencies",
+    "route",
+    "route_summary",
+    "arp",
+    "mac_table",
+    "vlans",
+)
+
+_JUNOS_CONFIG_HIERARCHIES = (
+    "chassis",
+    "ethernet-switching-options",
+    "interfaces",
+    "policy-options",
+    "protocols",
+    "routing-instances",
+    "routing-options",
+    "snmp",
+    "switch-options",
+    "system",
+    "vlans",
+)
+
+_PFSENSE_CONFIG_SECTIONS = (
+    "summary",
+    "system",
+    "interfaces",
+    "gateways",
+    "static_routes",
+    "virtual_ips",
+    "high_availability",
+    "dns",
+    "ntp",
+    "haproxy",
+    "firewall",
+    "nat",
+    "aliases",
+    "packages",
+    "certificates",
+    "dependencies",
+)
+
 
 def fact_name(key: str) -> str:
     """Drop the collector prefix from one fact key."""
@@ -464,7 +525,7 @@ def _volatile(
                     "freshness_seconds": 0,
                 }
             ],
-            data_path="linux.logs.system",
+            data_path="logs.system",
         )
         if shell
         else not_implemented_branch(
@@ -482,7 +543,7 @@ def _volatile(
                     "freshness_seconds": 0,
                 }
             ],
-            data_path="linux.diagnostics.pressure",
+            data_path="diagnostics.pressure",
         )
         if shell
         else not_implemented_branch(f"no diagnostic collector for {family}")
@@ -497,7 +558,7 @@ def _volatile(
                     "freshness_seconds": 0,
                 }
             ],
-            data_path="linux.zfs.datasets",
+            data_path="zfs.datasets",
         )
         if shell
         else (
@@ -532,6 +593,95 @@ def _volatile(
         ],
         data_path="network.path_probe",
     )
+    branches.update(_platform_live_branches(host, family))
+    return branches
+
+
+def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
+    """Declare every installed platform collector in the host passport."""
+
+    branches: dict[str, Any] = {}
+
+    def add(
+        branch: str,
+        data_path: str,
+        source: str,
+        tool: str,
+        arguments: Mapping[str, Any],
+    ) -> None:
+        branches[branch] = fetch_branch(
+            [
+                {
+                    "source": source,
+                    "tool": tool,
+                    "arguments": dict(arguments),
+                    "freshness_seconds": 0,
+                }
+            ],
+            data_path=data_path,
+        )
+
+    if family == "linux":
+        add("system_summary", "system.summary", "linux_ssh", "get_linux_system", {"host": host})
+        add("hardware_live", "hardware.live", "linux_ssh", "get_linux_hardware", {"host": host})
+        add("network_interfaces", "network.interfaces", "linux_ssh", "get_linux_interfaces", {"host": host})
+        add("storage_summary", "storage.summary", "linux_ssh", "get_linux_storage", {"host": host})
+        add(
+            "virtualization_summary",
+            "virtualization.summary",
+            "linux_ssh",
+            "get_linux_diagnostics",
+            {"host": host, "diagnostic": "virtualization"},
+        )
+        for diagnostic in _LINUX_DIAGNOSTICS:
+            add(
+                f"linux_diagnostic_{diagnostic}",
+                f"diagnostics.{diagnostic}",
+                "linux_ssh",
+                "get_linux_diagnostics",
+                {"host": host, "diagnostic": diagnostic},
+            )
+        for view in _ZFS_VIEWS:
+            add(
+                f"zfs_{view}",
+                f"zfs.{view}",
+                "linux_ssh",
+                "get_linux_zfs",
+                {"host": host, "view": view},
+            )
+        return branches
+
+    if family == "junos":
+        add("system_summary", "system.summary", "junos_netconf", "get_junos_system", {"host": host})
+        add("hardware_live", "hardware.live", "junos_netconf", "get_junos_chassis", {"host": host})
+        add("network_interfaces", "network.interfaces", "junos_netconf", "get_junos_interfaces", {"host": host})
+        for diagnostic in _JUNOS_DIAGNOSTICS:
+            add(
+                f"junos_diagnostic_{diagnostic}",
+                f"junos.diagnostics.{diagnostic}",
+                "junos_netconf",
+                "get_junos_diagnostics",
+                {"host": host, "diagnostic": diagnostic},
+            )
+        for hierarchy in _JUNOS_CONFIG_HIERARCHIES:
+            add(
+                f"junos_config_{hierarchy.replace('-', '_')}",
+                f"junos.configuration.{hierarchy}",
+                "junos_netconf",
+                "get_junos_committed_config",
+                {"host": host, "hierarchy": hierarchy},
+            )
+        return branches
+
+    if family == "pfsense":
+        for section in _PFSENSE_CONFIG_SECTIONS:
+            add(
+                f"pfsense_config_{section}",
+                f"pfsense.configuration.{section}",
+                "pfsense_ssh",
+                "get_pfsense_config",
+                {"host": host, "section": section},
+            )
     return branches
 
 
