@@ -1,6 +1,13 @@
 """Every card branch is a value, a way to fetch it, or a stated gap."""
 
-from nerdush.topology.card import CARD_SCHEMA, build_host_card, completeness, fact_name
+from nerdush.topology.card import (
+    CARD_SCHEMA,
+    HOST_PASSPORT_SCHEMA,
+    build_host_card,
+    build_host_passport,
+    completeness,
+    fact_name,
+)
 
 
 def _node(name="node1", family="linux", **attributes):
@@ -94,12 +101,36 @@ def test_volatile_values_name_who_can_answer_and_how_fresh() -> None:
     assert pools["state"] == "fetch"
     assert pools["candidates"][0]["services"] == ["zpool status"]
     assert pools["candidates"][0]["tool"] == "get_host_context"
+    assert pools["collection_policy"] == "mandatory_when_requested"
+    assert pools["data_path"] == "host.volatile.zfs_pools"
 
     cpu = card["volatile"]["cpu_utilization"]
     sources = [item["source"] for item in cpu["candidates"]]
     assert "linux_ssh" in sources, (
         "a shell host can be read live, not only via Check_MK"
     )
+
+
+def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
+    passport = build_host_passport(_node(), facts=_facts())
+    datasets = passport["volatile"]["zfs_datasets"]
+    assert datasets["state"] == "fetch"
+    assert datasets["data_path"] == "zfs.datasets"
+    assert datasets["collection_policy"] == "mandatory_when_requested"
+    assert datasets["candidates"] == [
+        {
+            "source": "linux_ssh",
+            "tool": "get_linux_zfs",
+            "arguments": {"host": "node1", "view": "datasets"},
+            "freshness_seconds": 0,
+        }
+    ]
+
+
+    lines = passport["volatile"]["logs_system_lines"]
+    assert lines["data_path"] == "logs.system.lines"
+    assert lines["candidates"][0]["arguments"]["include_all"] is True
+    assert lines["candidates"][0]["arguments"]["max_events"] == 100
 
 
 def test_a_branch_meaningless_here_says_so() -> None:
@@ -200,7 +231,71 @@ def test_no_branch_carries_an_empty_value_without_a_state() -> None:
         check(card[section], section)
 
 
-def test_the_schema_is_named() -> None:
+def test_the_schema_is_named_and_the_new_passport_api_is_compatible() -> None:
     card = build_host_card(_node(), facts=_facts())
-    assert card["schema"] == CARD_SCHEMA == "host-card/v1"
+    passport = build_host_passport(_node(), facts=_facts())
+    assert card == passport
+    assert card["schema"] == CARD_SCHEMA == HOST_PASSPORT_SCHEMA == "host-card/v1"
     assert card["platform_family"] == "linux"
+
+
+
+def test_every_fetch_branch_is_a_mandatory_named_collection_contract() -> None:
+    for family in ("linux", "junos", "pfsense"):
+        passport = build_host_passport(_node(family=family), facts={})
+
+        def check(node, path=""):
+            if not isinstance(node, dict):
+                return
+            if node.get("state") == "fetch":
+                assert node.get("data_path"), path
+                assert node.get("collection_policy") == "mandatory_when_requested", path
+                assert node.get("candidates"), path
+                return
+            for key, value in node.items():
+                check(value, f"{path}.{key}" if path else key)
+
+        check(passport["volatile"], "volatile")
+
+
+def test_linux_passport_declares_all_live_zfs_views() -> None:
+    volatile = build_host_passport(_node(), facts={})["volatile"]
+    expected = {
+        "summary",
+        "datasets",
+        "properties",
+        "pool_properties",
+        "snapshots",
+        "performance",
+    }
+    assert {
+        branch["data_path"].removeprefix("zfs.")
+        for branch in volatile.values()
+        if isinstance(branch, dict)
+        and str(branch.get("data_path", "")).startswith("zfs.")
+    } == expected
+
+
+def test_network_platform_passports_declare_runtime_collectors() -> None:
+    junos = build_host_passport(_node(family="junos"), facts={})["volatile"]
+    assert junos["network_interfaces"]["candidates"][0]["tool"] == (
+        "get_junos_interfaces"
+    )
+    assert junos["junos_diagnostic_bgp_summary"]["data_path"] == (
+        "junos.diagnostics.bgp_summary"
+    )
+    assert junos["junos_config_protocols"]["candidates"][0]["arguments"] == {
+        "host": "node1",
+        "hierarchy": "protocols",
+    }
+
+    pfsense = build_host_passport(
+        _node(family="pfsense"),
+        facts={},
+    )["volatile"]
+    assert pfsense["pfsense_config_firewall"]["data_path"] == (
+        "pfsense.configuration.firewall"
+    )
+    assert pfsense["pfsense_config_firewall"]["candidates"][0]["tool"] == (
+        "get_pfsense_config"
+    )

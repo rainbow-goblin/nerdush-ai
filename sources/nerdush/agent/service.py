@@ -79,11 +79,13 @@ from .context import ConversationContext
 from .context_broker import (
     CollectorRegistry,
     ContextPacker,
+    InformationRequest,
     RequestUnderstanding,
     context_window_notice,
     parse_understanding,
     understanding_destination,
     understanding_prompt,
+    with_explicit_dynamic_requirements,
 )
 from .delegation import (
     contains_hidden_reasoning,
@@ -865,7 +867,7 @@ class AgentService:
         }.get(destination, "conversation")
 
     async def _plan_context_node(self, state: AgentState) -> dict:
-        """Map the LLM's information needs to installed collectors and run wave zero."""
+        """Map information needs to installed collectors and run mandatory wave zero."""
 
         try:
             understanding = RequestUnderstanding.model_validate(
@@ -876,14 +878,15 @@ class AgentService:
 
         cards: dict[str, dict[str, Any]] = {}
         if self.topology_repository is not None:
+
             async def load_card(entity: str) -> None:
                 try:
                     card = await self.topology_repository.host_card(entity)
                     if card:
                         cards[entity] = card
-                except Exception as exc:  # noqa: BLE001 - card is an optimization
+                except Exception as exc:  # noqa: BLE001 - gap is reported below
                     logger.warning(
-                        "CONTEXT_HOST_CARD_UNAVAILABLE request_id=%s entity=%s "
+                        "CONTEXT_HOST_PASSPORT_UNAVAILABLE request_id=%s entity=%s "
                         "error_type=%s",
                         state["request_id"],
                         entity,
@@ -895,10 +898,22 @@ class AgentService:
             )
 
         planned = self.collector_registry.plan(understanding, host_cards=cards)
+        unresolved_paths = self.collector_registry.unresolved_data_paths(
+            understanding,
+            planned,
+        )
         runnable = [item for item in planned if item.name in self._tools_by_name]
-        unavailable = [item.name for item in planned if item.name not in self._tools_by_name]
+        unavailable = [item for item in planned if item.name not in self._tools_by_name]
 
         async def invoke_one(item):
+            base = {
+                "tool": item.name,
+                "arguments": item.arguments,
+                "information_kind": item.information_kind,
+                "reason": item.reason,
+                "data_path": item.data_path,
+                "required": item.required,
+            }
             try:
                 await self._invoke_retryable_tool(
                     item.name,
@@ -909,39 +924,128 @@ class AgentService:
                 mark_visible(item.name, item.arguments)
                 entry = lookup_entry(item.name, item.arguments)
                 return {
-                    "tool": item.name,
-                    "arguments": item.arguments,
-                    "information_kind": item.information_kind,
-                    "reason": item.reason,
-                    "status": "ok" if entry is not None and entry.status == "ok" else "error",
+                    **base,
+                    "status": (
+                        "ok"
+                        if entry is not None and entry.status == "ok"
+                        else "error"
+                    ),
                     "evidence_id": entry.evidence_id if entry is not None else "",
                 }
-            except Exception as exc:  # noqa: BLE001 - gaps remain visible to the LLM
+            except Exception as exc:  # noqa: BLE001 - failure becomes evidence
                 return {
-                    "tool": item.name,
-                    "arguments": item.arguments,
-                    "information_kind": item.information_kind,
-                    "reason": item.reason,
+                    **base,
                     "status": "error",
                     "error": type(exc).__name__,
                 }
 
-        outcomes = await asyncio.gather(*(invoke_one(item) for item in runnable))
+        lanes: dict[str, list[Any]] = {}
+        for item in runnable:
+            if item.name == "run_network_probe":
+                lane = f"probe:{item.arguments.get('source', 'monitoring')}"
+            else:
+                resource = next(
+                    (
+                        item.arguments.get(key)
+                        for key in ("host", "device", "asset", "target")
+                        if item.arguments.get(key)
+                    ),
+                    "",
+                )
+                lane = f"resource:{resource}" if resource else f"tool:{item.name}"
+            lanes.setdefault(lane, []).append(item)
+
+        async def invoke_lane(items):
+            results = []
+            completed: dict[str, dict[str, Any]] = {}
+            for item in items:
+                invocation_key = (
+                    f"{item.name}:"
+                    f"{json.dumps(item.arguments, sort_keys=True, default=str)}"
+                )
+                if invocation_key not in completed:
+                    completed[invocation_key] = await invoke_one(item)
+                result = dict(completed[invocation_key])
+                result.update(
+                    {
+                        "information_kind": item.information_kind,
+                        "reason": item.reason,
+                        "data_path": item.data_path,
+                        "required": item.required,
+                    }
+                )
+                results.append(result)
+            return results
+
+        lane_results = await asyncio.gather(
+            *(invoke_lane(items) for items in lanes.values())
+        )
+        outcomes = [outcome for lane in lane_results for outcome in lane]
+        outcomes.extend(
+            {
+                "tool": item.name,
+                "arguments": item.arguments,
+                "information_kind": item.information_kind,
+                "reason": item.reason,
+                "data_path": item.data_path,
+                "required": item.required,
+                "status": "unavailable",
+                "error": "collector_not_installed",
+            }
+            for item in unavailable
+        )
+
+        required_paths = list(
+            dict.fromkeys(
+                item.data_path for item in planned if item.required and item.data_path
+            )
+        )
+        failed_required_paths = [
+            path
+            for path in required_paths
+            if not any(
+                outcome.get("data_path") == path and outcome.get("status") == "ok"
+                for outcome in outcomes
+            )
+        ]
+        failed_required_calls = [
+            str(outcome.get("tool") or "")
+            for outcome in outcomes
+            if outcome.get("required")
+            and not outcome.get("data_path")
+            and outcome.get("status") != "ok"
+        ]
+        if unresolved_paths:
+            status = "incomplete"
+        elif failed_required_paths or failed_required_calls:
+            status = "completed_with_terminal_failures"
+        else:
+            status = "completed"
+
         records = [
             record for record in evidence_manifest() if record["tool"] != "consult_model"
         ]
         record_evidence_manifest(records)
         return {
             "context_plan": {
-                "status": "completed",
+                "status": status,
                 "complexity": understanding.complexity,
                 "requested": [
                     item.model_dump(mode="json")
                     for item in understanding.information_needed
                 ],
                 "calls": outcomes,
-                "unavailable_tools": unavailable,
+                "unresolved_data_paths": unresolved_paths,
+                "failed_required_data_paths": failed_required_paths,
+                "failed_required_calls": failed_required_calls,
+                "unavailable_tools": [item.name for item in unavailable],
                 "host_cards_used": sorted(cards),
+                "mandatory_collection_attempted": not unresolved_paths,
+                "mandatory_evidence_available": not (
+                    unresolved_paths
+                    or failed_required_paths
+                    or failed_required_calls
+                ),
             },
             "evidence_records": records,
             "tool_envelopes_closed": True,
@@ -1425,7 +1529,7 @@ class AgentService:
         )
 
     async def _collect_evidence_node(self, state: AgentState) -> dict:
-        """Collect a typed initial context wave, or the mandatory delegation baseline."""
+        """Collect mandatory dynamic evidence before the model/tool loop."""
 
         target = str(state["resolved_target"].get("target", ""))
         decision = state.get("route_decision", {})
@@ -1435,28 +1539,45 @@ class AgentService:
             "delegation",
         } or bool(policy.get("delegation_level"))
         if state.get("request_understanding") and not explicit_delegation:
-            understanding = dict(state["request_understanding"])
-            understanding["seed_entities"] = [target]
-            if not understanding.get("information_needed"):
-                understanding["information_needed"] = [
-                    {
-                        "subject": target,
-                        "target": target,
-                        "information_kind": "current_state",
-                        "reason": "Establish the current state of the resolved target",
-                        "priority": 100,
-                    }
+            understanding = RequestUnderstanding.model_validate(
+                state["request_understanding"]
+            ).model_copy(deep=True)
+            understanding.seed_entities = [target]
+            if not understanding.information_needed:
+                understanding.information_needed = [
+                    InformationRequest(
+                        subject=target,
+                        target=target,
+                        information_kind="current_state",
+                        reason=(
+                            "Establish the current state of the resolved target"
+                        ),
+                        priority=100,
+                    )
                 ]
-            context_update = await self._plan_context_node(
-                {**state, "request_understanding": understanding}
+            understanding = with_explicit_dynamic_requirements(
+                understanding,
+                state["user_text"],
+                target=target,
             )
+            understanding_payload = understanding.model_dump(mode="json")
+            context_update = await self._plan_context_node(
+                {**state, "request_understanding": understanding_payload}
+            )
+            context_plan = dict(context_update.get("context_plan") or {})
+            unresolved = list(context_plan.get("unresolved_data_paths") or [])
             return {
                 **context_update,
-                "request_understanding": understanding,
+                "request_understanding": understanding_payload,
                 "evidence_bundle": {
-                    "ok": True,
+                    "ok": not unresolved,
                     "host": target,
                     "profile": "adaptive_context",
+                    "mandatory_collection_status": context_plan.get("status"),
+                    "unresolved_data_paths": unresolved,
+                    "failed_required_data_paths": list(
+                        context_plan.get("failed_required_data_paths") or []
+                    ),
                 },
             }
 

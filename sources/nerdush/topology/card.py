@@ -21,7 +21,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-CARD_SCHEMA = "host-card/v1"
+# The persisted wire format keeps its historical name during migration.
+# "Host passport" is the product term: it is the complete broker-side record.
+HOST_PASSPORT_SCHEMA = "host-card/v1"
+CARD_SCHEMA = HOST_PASSPORT_SCHEMA
 
 #: The collector prefix is dropped: provenance lives in each branch's `source`.
 _FACT_PREFIX = "ansible_"
@@ -121,6 +124,67 @@ _LINUX_DIAGNOSTICS = (
     "checkmk_agent",
 )
 
+_ZFS_VIEWS = (
+    "summary",
+    "datasets",
+    "properties",
+    "pool_properties",
+    "snapshots",
+    "performance",
+)
+
+_JUNOS_DIAGNOSTICS = (
+    "alarms",
+    "environment",
+    "routing_engine",
+    "storage",
+    "interface_optics",
+    "lldp",
+    "lacp",
+    "bgp_summary",
+    "bgp_neighbor",
+    "ospf_neighbors",
+    "isis_adjacencies",
+    "route",
+    "route_summary",
+    "arp",
+    "mac_table",
+    "vlans",
+)
+
+_JUNOS_CONFIG_HIERARCHIES = (
+    "chassis",
+    "ethernet-switching-options",
+    "interfaces",
+    "policy-options",
+    "protocols",
+    "routing-instances",
+    "routing-options",
+    "snmp",
+    "switch-options",
+    "system",
+    "vlans",
+)
+
+_PFSENSE_CONFIG_SECTIONS = (
+    "summary",
+    "system",
+    "interfaces",
+    "gateways",
+    "static_routes",
+    "virtual_ips",
+    "high_availability",
+    "dns",
+    "ntp",
+    "haproxy",
+    "firewall",
+    "nat",
+    "aliases",
+    "packages",
+    "certificates",
+    "dependencies",
+)
+
 
 def fact_name(key: str) -> str:
     """Drop the collector prefix from one fact key."""
@@ -144,9 +208,21 @@ def value_branch(
 
 
 def fetch_branch(
-    candidates: list[dict[str, Any]], *, reason: str = ""
+    candidates: list[dict[str, Any]],
+    *,
+    reason: str = "",
+    data_path: str = "",
 ) -> dict[str, Any]:
+    """Declare how the runtime must obtain one volatile passport branch.
+
+    A fetch branch is a collection contract, not a suggestion for the model.
+    When its data path is requested, the runtime must invoke one of the named
+    read-only candidates or return the collector's terminal failure.
+    """
     branch: dict[str, Any] = {"state": "fetch", "candidates": candidates}
+    if data_path:
+        branch["data_path"] = data_path
+        branch["collection_policy"] = "mandatory_when_requested"
     if reason:
         branch["reason"] = reason
     return branch
@@ -176,7 +252,7 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def build_host_card(
+def build_host_passport(
     node: Mapping[str, Any],
     *,
     facts: Mapping[str, Any] | None = None,
@@ -199,7 +275,7 @@ def build_host_card(
     host = str(node.get("name") or "")
 
     card: dict[str, Any] = {
-        "schema": CARD_SCHEMA,
+        "schema": HOST_PASSPORT_SCHEMA,
         "host": host,
         "id": node.get("id"),
         "platform_family": family,
@@ -215,6 +291,22 @@ def build_host_card(
     }
     card["completeness"] = completeness(card)
     return card
+
+
+def build_host_card(
+    node: Mapping[str, Any],
+    *,
+    facts: Mapping[str, Any] | None = None,
+    services: Mapping[str, Any] | None = None,
+    retired_zones: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Backward-compatible alias for :func:\`build_host_passport\`."""
+    return build_host_passport(
+        node,
+        facts=facts,
+        services=services,
+        retired_zones=retired_zones,
+    )
 
 
 def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
@@ -415,7 +507,7 @@ def _volatile(
                 }
             )
         branches[name] = (
-            fetch_branch(candidates)
+            fetch_branch(candidates, data_path=f"host.volatile.{name}")
             if candidates
             else not_applicable_branch(
                 f"no {prefix} service on this host and no collector for {family}"
@@ -432,7 +524,8 @@ def _volatile(
                     "modes": ["anomalies", "all"],
                     "freshness_seconds": 0,
                 }
-            ]
+            ],
+            data_path="logs.system.anomalies",
         )
         if shell
         else not_implemented_branch(
@@ -449,14 +542,34 @@ def _volatile(
                     "allowed": list(_LINUX_DIAGNOSTICS),
                     "freshness_seconds": 0,
                 }
-            ]
+            ],
+            data_path="diagnostics.pressure",
         )
         if shell
         else not_implemented_branch(f"no diagnostic collector for {family}")
     )
-    branches["zfs_datasets"] = not_implemented_branch(
-        "no source lists zfs datasets: absent from ansible facts, and Check_MK "
-        "reports pools rather than datasets"
+    branches["zfs_datasets"] = (
+        fetch_branch(
+            [
+                {
+                    "source": "linux_ssh",
+                    "tool": "get_linux_zfs",
+                    "arguments": {"host": host, "view": "datasets"},
+                    "freshness_seconds": 0,
+                }
+            ],
+            data_path="zfs.datasets",
+        )
+        if shell
+        else (
+            not_applicable_branch(
+                f"OpenZFS datasets cannot apply to {family}"
+            )
+            if family in _NON_ANSIBLE_PLATFORMS
+            else not_implemented_branch(
+                f"no OpenZFS dataset collector is implemented for {family}"
+            )
+        )
     )
     branches["topology"] = fetch_branch(
         [
@@ -466,7 +579,8 @@ def _volatile(
                 "arguments": {"asset": host, "depth": 1},
                 "freshness_seconds": 0,
             }
-        ]
+        ],
+        data_path="topology.subgraph",
     )
     branches["path_probe"] = fetch_branch(
         [
@@ -476,8 +590,103 @@ def _volatile(
                 "arguments": {"source": "monitoring", "target": host, "probe": "ping"},
                 "freshness_seconds": 0,
             }
-        ]
+        ],
+        data_path="network.path_probe",
     )
+    branches.update(_platform_live_branches(host, family))
+    return branches
+
+
+def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
+    """Declare every installed platform collector in the host passport."""
+
+    branches: dict[str, Any] = {}
+
+    def add(
+        branch: str,
+        data_path: str,
+        source: str,
+        tool: str,
+        arguments: Mapping[str, Any],
+    ) -> None:
+        branches[branch] = fetch_branch(
+            [
+                {
+                    "source": source,
+                    "tool": tool,
+                    "arguments": dict(arguments),
+                    "freshness_seconds": 0,
+                }
+            ],
+            data_path=data_path,
+        )
+
+    if family == "linux":
+        add("system_summary", "system.summary", "linux_ssh", "get_linux_system", {"host": host})
+        add("hardware_live", "hardware.live", "linux_ssh", "get_linux_hardware", {"host": host})
+        add("network_interfaces", "network.interfaces", "linux_ssh", "get_linux_interfaces", {"host": host})
+        add("storage_summary", "storage.summary", "linux_ssh", "get_linux_storage", {"host": host})
+        add(
+            "logs_system_lines",
+            "logs.system.lines",
+            "linux_ssh",
+            "search_linux_log_anomalies",
+            {
+                "host": host,
+                "since_minutes": 360,
+                "include_all": True,
+                "max_events": 100,
+            },
+        )
+        for diagnostic in _LINUX_DIAGNOSTICS:
+            add(
+                f"linux_diagnostic_{diagnostic}",
+                f"diagnostics.{diagnostic}",
+                "linux_ssh",
+                "get_linux_diagnostics",
+                {"host": host, "diagnostic": diagnostic},
+            )
+        for view in _ZFS_VIEWS:
+            add(
+                f"zfs_{view}",
+                f"zfs.{view}",
+                "linux_ssh",
+                "get_linux_zfs",
+                {"host": host, "view": view},
+            )
+        return branches
+
+    if family == "junos":
+        add("system_summary", "system.summary", "junos_netconf", "get_junos_system", {"host": host})
+        add("hardware_live", "hardware.live", "junos_netconf", "get_junos_chassis", {"host": host})
+        add("network_interfaces", "network.interfaces", "junos_netconf", "get_junos_interfaces", {"host": host})
+        for diagnostic in _JUNOS_DIAGNOSTICS:
+            add(
+                f"junos_diagnostic_{diagnostic}",
+                f"junos.diagnostics.{diagnostic}",
+                "junos_netconf",
+                "get_junos_diagnostics",
+                {"host": host, "diagnostic": diagnostic},
+            )
+        for hierarchy in _JUNOS_CONFIG_HIERARCHIES:
+            add(
+                f"junos_config_{hierarchy.replace('-', '_')}",
+                f"junos.configuration.{hierarchy}",
+                "junos_netconf",
+                "get_junos_committed_config",
+                {"host": host, "hierarchy": hierarchy},
+            )
+        return branches
+
+    if family == "pfsense":
+        for section in _PFSENSE_CONFIG_SECTIONS:
+            add(
+                f"pfsense_config_{section}",
+                f"pfsense.configuration.{section}",
+                "pfsense_ssh",
+                "get_pfsense_config",
+                {"host": host, "section": section},
+            )
     return branches
 
 

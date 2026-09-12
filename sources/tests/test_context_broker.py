@@ -9,8 +9,10 @@ from nerdush.agent.context_broker import (
     InformationRequest,
     RequestUnderstanding,
     context_window_notice,
+    explicit_dynamic_data_paths,
     parse_understanding,
     understanding_destination,
+    with_explicit_dynamic_requirements,
 )
 
 
@@ -178,3 +180,128 @@ def test_already_loaded_parts_are_not_repeated() -> None:
     )
     assert second.loaded_refs == first.loaded_refs
     assert "result=\n" not in second.text
+
+
+
+def _dynamic_passport() -> dict:
+    return {
+        "volatile": {
+            "zfs_datasets": {
+                "state": "fetch",
+                "data_path": "zfs.datasets",
+                "collection_policy": "mandatory_when_requested",
+                "candidates": [
+                    {
+                        "tool": "get_linux_zfs",
+                        "arguments": {"host": "node2", "view": "datasets"},
+                    }
+                ],
+            },
+            "zfs_snapshots": {
+                "state": "fetch",
+                "data_path": "zfs.snapshots",
+                "collection_policy": "mandatory_when_requested",
+                "candidates": [
+                    {
+                        "tool": "get_linux_zfs",
+                        "arguments": {"host": "node2", "view": "snapshots"},
+                    }
+                ],
+            },
+            "pressure": {
+                "state": "fetch",
+                "data_path": "diagnostics.pressure",
+                "collection_policy": "mandatory_when_requested",
+                "candidates": [
+                    {
+                        "tool": "get_linux_diagnostics",
+                        "arguments": {
+                            "host": "node2",
+                            "diagnostic": "pressure",
+                        },
+                    }
+                ],
+            },
+        }
+    }
+
+
+def test_explicit_dynamic_wording_becomes_runtime_requirement() -> None:
+    assert explicit_dynamic_data_paths("Show datasets on node2") == (
+        "zfs.datasets",
+    )
+    assert explicit_dynamic_data_paths("Show zpool options") == (
+        "zfs.pool_properties",
+    )
+    assert explicit_dynamic_data_paths("Show all info lines from syslog") == (
+        "logs.system.lines",
+    )
+
+
+def test_code_requirements_cannot_be_omitted_by_model_understanding() -> None:
+    original = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Show datasets",
+        seed_entities=["node2"],
+        information_needed=[],
+    )
+    merged = with_explicit_dynamic_requirements(
+        original,
+        "Show datasets on node2",
+        target="node2",
+    )
+    assert original.information_needed == []
+    assert merged.information_needed[0].information_kind == "dynamic_data"
+    assert merged.information_needed[0].data_paths == ["zfs.datasets"]
+    assert merged.information_needed[0].priority == 100
+
+
+def test_named_dynamic_paths_drive_mandatory_collectors() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Show ZFS datasets and snapshots",
+        seed_entities=["node2"],
+        information_needed=[
+            InformationRequest(
+                subject="node2",
+                target="node2",
+                information_kind="dynamic_data",
+                data_paths=["zfs.datasets", "zfs.snapshots"],
+                priority=100,
+            )
+        ],
+    )
+    calls = CollectorRegistry().plan(
+        understanding,
+        host_card=_dynamic_passport(),
+    )
+    assert [(call.name, call.data_path, call.required) for call in calls] == [
+        ("get_linux_zfs", "zfs.datasets", True),
+        ("get_linux_zfs", "zfs.snapshots", True),
+    ]
+    assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
+
+
+def test_wildcard_paths_expand_and_unresolved_paths_fail_closed() -> None:
+    understanding = RequestUnderstanding(
+        request_type="incident_investigation",
+        objective="Inspect diagnostics",
+        seed_entities=["node2"],
+        information_needed=[
+            InformationRequest(
+                subject="node2",
+                information_kind="dynamic_data",
+                data_paths=["diagnostics.*", "zfs.performance"],
+            )
+        ],
+    )
+    calls = CollectorRegistry().plan(
+        understanding,
+        host_card=_dynamic_passport(),
+    )
+    assert [(call.name, call.data_path) for call in calls] == [
+        ("get_linux_diagnostics", "diagnostics.pressure")
+    ]
+    assert CollectorRegistry.unresolved_data_paths(understanding, calls) == [
+        "zfs.performance"
+    ]
