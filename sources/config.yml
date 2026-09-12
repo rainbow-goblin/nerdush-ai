@@ -214,6 +214,10 @@ topology:
   ansible_facts_enabled: true
   ansible_facts_timeout_seconds: 1800
   ansible_forks: 10
+  ansible_gather_subset:
+  - all
+  - '!facter'
+  - '!ohai'
   max_query_nodes: 200
   max_query_edges: 500
   max_query_depth: 3

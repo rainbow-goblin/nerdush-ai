@@ -458,6 +458,7 @@ class DiscoveryOrchestrator:
                         self.settings.juniper_netconf_ssh_common_args,
                         self.settings.juniper_netconf_timeout_seconds,
                         self.settings.juniper_netconf_discovery_concurrency,
+                        self.settings.ansible_gather_subset,
                     )
                     await self.repository.save_observation(
                         selected_run_id,
@@ -642,11 +643,13 @@ def _collect_ansible_facts(
     juniper_netconf_ssh_common_args: str = ("-o PubkeyAcceptedAlgorithms=+ssh-rsa"),
     juniper_netconf_timeout_seconds: float = 30.0,
     juniper_netconf_discovery_concurrency: int = 4,
+    ansible_gather_subset: list[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     try:
         import ansible_runner  # type: ignore
     except ImportError as exc:
         raise RuntimeError("ansible-runner is not installed") from exc
+    gather_subset = ansible_gather_subset or ["all", "!facter", "!ohai"]
     facts: dict[str, dict[str, Any]] = {}
     failures: list[dict[str, Any]] = []
 
@@ -695,12 +698,7 @@ def _collect_ansible_facts(
                     {
                         "name": "Gather bounded host facts",
                         "ansible.builtin.setup": {
-                            "gather_subset": [
-                                "min",
-                                "hardware",
-                                "network",
-                                "virtual",
-                            ]
+                            "gather_subset": gather_subset
                         },
                     }
                 ],

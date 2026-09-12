@@ -342,6 +342,15 @@ class TopologySettings(BaseModel):
     ansible_facts_enabled: bool = True
     ansible_facts_timeout_seconds: int = Field(default=1800, ge=30, le=7200)
     ansible_forks: int = Field(default=10, ge=1, le=100)
+    # "all" plus exclusions rather than an enumerated subset: the prior
+    # enumerated list (min/hardware/network/virtual) was missing whichever
+    # category actually carries platform identification or hardware fields
+    # for some hosts, and there is no cheap way to know which one without
+    # just asking for everything. facter/ohai are third-party fact plugins
+    # (Puppet/Chef) this project has no use for, so they are excluded.
+    ansible_gather_subset: list[str] = Field(
+        default_factory=lambda: ["all", "!facter", "!ohai"]
+    )
     max_query_nodes: int = Field(default=200, ge=1, le=2000)
     max_query_edges: int = Field(default=500, ge=1, le=5000)
     max_query_depth: int = Field(default=3, ge=1, le=10)

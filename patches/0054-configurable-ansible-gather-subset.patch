@@ -1,0 +1,166 @@
+--- a/sources/nerdush/__init__.py	2026-09-12 23:10:14.971551679 +0000
++++ b/sources/nerdush/__init__.py	2026-09-12 23:10:04.375941472 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.54"
++__version__ = "0.9.55"
+--- a/sources/nerdush/config.py	2026-09-12 23:10:14.966554873 +0000
++++ b/sources/nerdush/config.py	2026-09-12 23:08:01.431944284 +0000
+@@ -342,6 +342,15 @@
+     ansible_facts_enabled: bool = True
+     ansible_facts_timeout_seconds: int = Field(default=1800, ge=30, le=7200)
+     ansible_forks: int = Field(default=10, ge=1, le=100)
++    # "all" plus exclusions rather than an enumerated subset: the prior
++    # enumerated list (min/hardware/network/virtual) was missing whichever
++    # category actually carries platform identification or hardware fields
++    # for some hosts, and there is no cheap way to know which one without
++    # just asking for everything. facter/ohai are third-party fact plugins
++    # (Puppet/Chef) this project has no use for, so they are excluded.
++    ansible_gather_subset: list[str] = Field(
++        default_factory=lambda: ["all", "!facter", "!ohai"]
++    )
+     max_query_nodes: int = Field(default=200, ge=1, le=2000)
+     max_query_edges: int = Field(default=500, ge=1, le=5000)
+     max_query_depth: int = Field(default=3, ge=1, le=10)
+--- a/sources/nerdush/discovery/service.py	2026-09-12 23:10:14.947344505 +0000
++++ b/sources/nerdush/discovery/service.py	2026-09-12 23:08:16.059348795 +0000
+@@ -458,6 +458,7 @@
+                         self.settings.juniper_netconf_ssh_common_args,
+                         self.settings.juniper_netconf_timeout_seconds,
+                         self.settings.juniper_netconf_discovery_concurrency,
++                        self.settings.ansible_gather_subset,
+                     )
+                     await self.repository.save_observation(
+                         selected_run_id,
+@@ -642,11 +643,13 @@
+     juniper_netconf_ssh_common_args: str = ("-o PubkeyAcceptedAlgorithms=+ssh-rsa"),
+     juniper_netconf_timeout_seconds: float = 30.0,
+     juniper_netconf_discovery_concurrency: int = 4,
++    ansible_gather_subset: list[str] | None = None,
+ ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+     try:
+         import ansible_runner  # type: ignore
+     except ImportError as exc:
+         raise RuntimeError("ansible-runner is not installed") from exc
++    gather_subset = ansible_gather_subset or ["all", "!facter", "!ohai"]
+     facts: dict[str, dict[str, Any]] = {}
+     failures: list[dict[str, Any]] = []
+ 
+@@ -695,12 +698,7 @@
+                     {
+                         "name": "Gather bounded host facts",
+                         "ansible.builtin.setup": {
+-                            "gather_subset": [
+-                                "min",
+-                                "hardware",
+-                                "network",
+-                                "virtual",
+-                            ]
++                            "gather_subset": gather_subset
+                         },
+                     }
+                 ],
+--- a/sources/config.yml	2026-09-12 23:10:14.966861661 +0000
++++ b/sources/config.yml	2026-09-12 23:08:21.157760411 +0000
+@@ -214,6 +214,10 @@
+   ansible_facts_enabled: true
+   ansible_facts_timeout_seconds: 1800
+   ansible_forks: 10
++  ansible_gather_subset:
++  - all
++  - '!facter'
++  - '!ohai'
+   max_query_nodes: 200
+   max_query_edges: 500
+   max_query_depth: 3
+--- a/sources/tests/test_topology.py	2026-09-12 23:10:14.913816002 +0000
++++ b/sources/tests/test_topology.py	2026-09-12 23:09:15.397685594 +0000
+@@ -820,6 +820,70 @@
+     assert temporary.exists() is False
+ 
+ 
++def test_ansible_facts_default_gather_subset_is_broad() -> None:
++    captured = {}
++
++    def fake_run(**kwargs):
++        captured["playbook_content"] = json.loads(
++            (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
++                encoding="utf-8"
++            )
++        )
++        kwargs["event_handler"]({"event": "runner_on_ok", "event_data": {}})
++        return SimpleNamespace(status="successful", rc=0)
++
++    fake_module = SimpleNamespace(run=fake_run)
++    with (
++        patch.dict(sys.modules, {"ansible_runner": fake_module}),
++        patch(
++            "nerdush.discovery.service.collect_inventory_juniper_facts",
++            return_value=({}, []),
++        ),
++    ):
++        # No ansible_gather_subset argument at all -- the function must fall
++        # back to the broad default rather than requiring every caller to
++        # know the literal.
++        _collect_ansible_facts("/opt/nerdush/ansible-hosts", 60, 10)
++
++    task = captured["playbook_content"][0]["tasks"][0]
++    assert task["ansible.builtin.setup"]["gather_subset"] == [
++        "all",
++        "!facter",
++        "!ohai",
++    ]
++
++
++def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal() -> None:
++    captured = {}
++
++    def fake_run(**kwargs):
++        captured["playbook_content"] = json.loads(
++            (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
++                encoding="utf-8"
++            )
++        )
++        kwargs["event_handler"]({"event": "runner_on_ok", "event_data": {}})
++        return SimpleNamespace(status="successful", rc=0)
++
++    fake_module = SimpleNamespace(run=fake_run)
++    with (
++        patch.dict(sys.modules, {"ansible_runner": fake_module}),
++        patch(
++            "nerdush.discovery.service.collect_inventory_juniper_facts",
++            return_value=({}, []),
++        ),
++    ):
++        _collect_ansible_facts(
++            "/opt/nerdush/ansible-hosts",
++            60,
++            10,
++            ansible_gather_subset=["min", "network"],
++        )
++
++    task = captured["playbook_content"][0]["tasks"][0]
++    assert task["ansible.builtin.setup"]["gather_subset"] == ["min", "network"]
++
++
+ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
+     ansible_config = tmp_path / "ansible.cfg"
+     vault_vars = tmp_path / "secrets.yml"
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/docs/releases/0.9.55.md	2026-09-12 23:10:09.519941354 +0000
+@@ -0,0 +1,14 @@
++## Broader, configurable Ansible fact collection
++
++- Externalizes the `gather_subset` list used for topology fact collection to
++  `topology.ansible_gather_subset` instead of a literal inside
++  `_collect_ansible_facts`.
++- Changes the default from the enumerated `["min", "hardware", "network",
++  "virtual"]` to `["all", "!facter", "!ohai"]`: collect everything Ansible's
++  `setup` module offers except the two third-party fact plugins (Puppet's
++  Facter, Chef's Ohai) this project has no use for, rather than guessing
++  which enumerated category a given platform's identification or hardware
++  fields live in.
++- Watch collection time and payload size on the next full discovery run:
++  `all` returns noticeably more data per host than the four categories it
++  replaces.

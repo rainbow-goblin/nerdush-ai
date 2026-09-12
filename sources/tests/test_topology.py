@@ -820,6 +820,70 @@ def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
     assert temporary.exists() is False
 
 
+def test_ansible_facts_default_gather_subset_is_broad() -> None:
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured["playbook_content"] = json.loads(
+            (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
+                encoding="utf-8"
+            )
+        )
+        kwargs["event_handler"]({"event": "runner_on_ok", "event_data": {}})
+        return SimpleNamespace(status="successful", rc=0)
+
+    fake_module = SimpleNamespace(run=fake_run)
+    with (
+        patch.dict(sys.modules, {"ansible_runner": fake_module}),
+        patch(
+            "nerdush.discovery.service.collect_inventory_juniper_facts",
+            return_value=({}, []),
+        ),
+    ):
+        # No ansible_gather_subset argument at all -- the function must fall
+        # back to the broad default rather than requiring every caller to
+        # know the literal.
+        _collect_ansible_facts("/opt/nerdush/ansible-hosts", 60, 10)
+
+    task = captured["playbook_content"][0]["tasks"][0]
+    assert task["ansible.builtin.setup"]["gather_subset"] == [
+        "all",
+        "!facter",
+        "!ohai",
+    ]
+
+
+def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal() -> None:
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured["playbook_content"] = json.loads(
+            (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
+                encoding="utf-8"
+            )
+        )
+        kwargs["event_handler"]({"event": "runner_on_ok", "event_data": {}})
+        return SimpleNamespace(status="successful", rc=0)
+
+    fake_module = SimpleNamespace(run=fake_run)
+    with (
+        patch.dict(sys.modules, {"ansible_runner": fake_module}),
+        patch(
+            "nerdush.discovery.service.collect_inventory_juniper_facts",
+            return_value=({}, []),
+        ),
+    ):
+        _collect_ansible_facts(
+            "/opt/nerdush/ansible-hosts",
+            60,
+            10,
+            ansible_gather_subset=["min", "network"],
+        )
+
+    task = captured["playbook_content"][0]["tasks"][0]
+    assert task["ansible.builtin.setup"]["gather_subset"] == ["min", "network"]
+
+
 def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     ansible_config = tmp_path / "ansible.cfg"
     vault_vars = tmp_path / "secrets.yml"
