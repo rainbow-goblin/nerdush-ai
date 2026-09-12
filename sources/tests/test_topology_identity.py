@@ -147,7 +147,7 @@ def test_checkmk_objects_without_a_routable_address_are_not_hosts():
     assert [node["name"] for node in logical] == ["central-backup"]
 
 
-def test_local_128_addresses_are_excluded_from_canonical_graph() -> None:
+def test_junos_internal_fabric_addresses_are_excluded_from_canonical_graph() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": [_checkmk("junos-nan-old", "192.168.22.243")], "services": []},
         ansible_facts={
@@ -155,14 +155,24 @@ def test_local_128_addresses_are_excluded_from_canonical_graph() -> None:
                 "f9b63c24",
                 "08:c0:eb:15:35:ec",
                 "192.168.22.243",
-                secondaries=("128.0.0.1", "128.0.0.16", "192.168.55.243"),
+                secondaries=(
+                    "128.0.0.1",
+                    "128.0.0.16",
+                    "128.30.2.36",
+                    "127.0.0.1",
+                    "::1",
+                    "192.168.55.243",
+                ),
             )
         },
     )
     host = _host(graph, "junos-nan-old")
+    addresses = host["attributes"]["addresses"]
     assert "128.0.0.1" not in host["aliases"]
-    assert all(
-        not address.startswith("128.")
-        for address in host["attributes"]["addresses"]
-    )
-    assert "192.168.55.243" in host["attributes"]["addresses"]
+    assert "128.0.0.1" not in addresses
+    assert "128.0.0.16" not in addresses
+    assert "127.0.0.1" not in addresses
+    assert "::1" not in addresses
+    # Public 128/8 space outside the Junos internal /16 must survive.
+    assert "128.30.2.36" in addresses
+    assert "192.168.55.243" in addresses

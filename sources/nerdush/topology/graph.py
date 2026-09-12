@@ -39,20 +39,31 @@ def _list(value: Any) -> list[str]:
     return []
 
 
-_EXCLUDED_IPV4_NETWORKS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("128.0.0.0/8"),
-)
+# Junos assigns this block to the internal Ethernet between the Routing Engine
+# and the packet forwarding components, and ships it as a default martian. The
+# addresses are per-chassis and identify no host, so they are dropped. The block
+# is globally routable outside Junos, hence the /16: a wider mask would discard
+# real public addresses.
+_VENDOR_INTERNAL_IPV4_NETWORKS = (ipaddress.ip_network("128.0.0.0/16"),)
 
 
 def _ip(value: Any) -> str | None:
-    """Return an address permitted in canonical infrastructure data."""
+    """Return an address permitted in canonical infrastructure data.
+
+    Loopback names the observer rather than the observed host, so it is dropped
+    for both protocol versions before any address reaches topology, projections
+    or the answer.
+    """
 
     try:
         address = ipaddress.ip_address(str(value).strip())
     except ValueError:
         return None
-    if address.version == 4 and any(address in network for network in _EXCLUDED_IPV4_NETWORKS):
+    if address.is_loopback:
+        return None
+    if address.version == 4 and any(
+        address in network for network in _VENDOR_INTERNAL_IPV4_NETWORKS
+    ):
         return None
     return str(address)
 
@@ -430,11 +441,8 @@ def _is_checkmk_host(node: Mapping[str, Any]) -> bool:
 
 
 def _routable_ip(value: Any) -> str | None:
-    """An address usable for matching: loopback identifies nothing."""
-    address = _ip(value)
-    if address is None or address.startswith("127.") or address == "::1":
-        return None
-    return address
+    """An address usable for matching: loopback is already dropped by _ip."""
+    return _ip(value)
 
 
 def _host_interface_identities(builder: GraphBuilder) -> dict[str, dict[str, set[str]]]:
