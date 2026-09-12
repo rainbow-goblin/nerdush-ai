@@ -359,10 +359,10 @@ def _render_telegram_table_pages(
         ]
         start = offset + 1
         end = offset + len(page_rows)
+        body_text = "\n".join(body)
         pages.append(
             f"> Rows {start}–{end} of {total}\n\n"
-            f"```text\n{header}\n{separator}\n"
-            f"{'\n'.join(body)}\n```"
+            f"```text\n{header}\n{separator}\n{body_text}\n```"
         )
     return pages
 
@@ -1673,7 +1673,13 @@ async def _reply_chunks(
     reply_timeout_seconds: float = 30.0,
     table_page_rows: int = 10,
 ) -> None:
-    if file_threshold_chars is not None and len(text) > file_threshold_chars:
+    pages = _telegram_table_pages(text, table_page_rows)
+    table_was_rendered = pages != [text]
+    if (
+        file_threshold_chars is not None
+        and len(text) > file_threshold_chars
+        and not table_was_rendered
+    ):
         await _reply_document_with_flood_retry(
             update.effective_message,
             text=text,
@@ -1707,7 +1713,7 @@ async def _reply_chunks(
             sort_keys=True,
         ),
     )
-    for page in _telegram_table_pages(text, table_page_rows):
+    for page in pages:
         for chunk in split_message(page, chunk_size):
             rendered = markdown_to_telegram_html(chunk)
             try:
