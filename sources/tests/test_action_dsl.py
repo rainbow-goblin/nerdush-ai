@@ -8,13 +8,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
+from pydantic import BaseModel
+
 from nerdush.agent.service import AgentService
 from nerdush.config import NlpRoutingSettings
 from nerdush.routing import ActionExecutor, NlpRouter
 from nerdush.routing.action_dsl import ActionDefinitionError, _render
 from nerdush.routing.linguistic_backend import AnalysisDocument, AnalyzedToken
 from nerdush.routing.nlp_compile import compile_action_catalog
-from pydantic import BaseModel
 
 
 class _QueryArguments(BaseModel):
@@ -536,7 +537,12 @@ def test_monitoring_status_report_uses_bounded_llm_digest() -> None:
     assert "```" not in output
 
 
-def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
+def test_host_status_renderer_reports_unavailable_load_without_projection() -> None:
+    # No "evidence" key at all: the project_resources step's output is
+    # missing entirely. The old behaviour scanned perf_data/plugin_output
+    # with a regex to estimate numbers anyway -- that violated the evidence
+    # provenance contract (regex-over-raw-text) and is gone. The section now
+    # honestly reports itself unavailable instead.
     output = _render(
         "host_status_v1",
         {
@@ -563,11 +569,6 @@ def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
                                             "plugin_output": "RAM used: 43.81%",
                                         },
                                         {
-                                            "description": "Filesystem /",
-                                            "state": 0,
-                                            "perf_data": "used=31.4%;80;90;0;100",
-                                        },
-                                        {
                                             "description": "Filesystem /mnt/vmstore/vm",
                                             "state": 0,
                                             "perf_data": "used=62.09%;80;90;0;100",
@@ -583,11 +584,74 @@ def test_host_status_renderer_adds_current_resource_load_without_llm() -> None:
         },
     )
 
+    assert "**Нагрузка:** недоступно" in output
+    # None of the raw perf_data/plugin_output figures leak through.
+    assert "2.21" not in output
+    assert "43.81" not in output
+    assert "62.09" not in output
+    assert "**Сервисы:** **OK 3** | WARN 0 | CRIT 0 | UNKNOWN 0" in output
+    assert "Текущих проблем нет." in output
+
+
+def test_host_status_renderer_shows_resource_load_from_projection() -> None:
+    output = _render(
+        "host_status_v1",
+        {
+            "language": "ru",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "intkvm1",
+                        "platform": "linux",
+                        "sections": {
+                            "status": {
+                                "result": {
+                                    "found": True,
+                                    "host": {"state": 0, "address": "192.168.55.243"},
+                                    "services": [
+                                        {"description": "CPU utilization", "state": 0},
+                                        {"description": "Memory", "state": 0},
+                                        {
+                                            "description": "Filesystem /mnt/vmstore/vm",
+                                            "state": 0,
+                                        },
+                                    ],
+                                }
+                            },
+                            "problems": {"result": []},
+                        },
+                    }
+                ]
+            },
+            "evidence": {
+                "schema": "nerdush-evidence-projection/v1",
+                "records": {
+                    "intkvm1": {
+                        "checkmk.resources.summary": {
+                            "status": "present",
+                            "value": {
+                                "cpu": {"status": "present", "used_percent": 2.21},
+                                "memory": {"status": "present", "used_percent": 43.81},
+                                "storage": {
+                                    "filesystems": [
+                                        {"used_percent": 31.4, "mount": "/"},
+                                        {
+                                            "used_percent": 62.09,
+                                            "mount": "/mnt/vmstore/vm",
+                                        },
+                                    ]
+                                },
+                            },
+                        }
+                    }
+                },
+            },
+        },
+    )
+
     assert (
         "**Нагрузка:** CPU **2,21%** | ОЗУ **43,81%** | ФС /mnt/vmstore/vm **62,09%**"
     ) in output
-    assert "**Сервисы:** **OK 4** | WARN 0 | CRIT 0 | UNKNOWN 0" in output
-    assert "Текущих проблем нет." in output
 
 
 def test_host_status_renderer_prefers_registered_memory_projection() -> None:

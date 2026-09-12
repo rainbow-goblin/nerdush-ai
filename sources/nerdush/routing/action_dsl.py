@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
 from nerdush.tool_runtime import deterministic_evidence_scope
 
 logger = logging.getLogger(__name__)
@@ -863,31 +864,7 @@ _HOST_STATUS_LABELS: dict[str, dict[str, str]] = {
 # topology/resolver steps -- no extra tool call is made for any of it.
 _MAX_LISTED_ADDRESSES = 6
 _MAX_LISTED_MACS = 4
-_PERF_PERCENT = re.compile(r"(?:^|\s)(?P<metric>[^\s=]+)=(?P<value>-?\d+(?:[.,]\d+)?)%")
-_OUTPUT_PERCENT = re.compile(r"(?<![\d.,])(?P<value>\d+(?:[.,]\d+)?)\s*%")
 _MEMORY_USED_PATH = "checkmk.services[Memory].metrics[mem_used_percent].value"
-
-
-def _service_percent(row: dict[str, Any]) -> float | None:
-    """Read a current percentage from Check_MK perfdata, then plugin output."""
-
-    perf_data = str(row.get("perf_data") or "")
-    for match in _PERF_PERCENT.finditer(perf_data):
-        try:
-            value = float(match.group("value").replace(",", "."))
-        except ValueError:
-            continue
-        if 0 <= value <= 100:
-            return value
-    output = str(row.get("plugin_output") or "")
-    for match in _OUTPUT_PERCENT.finditer(output):
-        try:
-            value = float(match.group("value").replace(",", "."))
-        except ValueError:
-            continue
-        if 0 <= value <= 100:
-            return value
-    return None
 
 
 def _format_percent(value: float, language: str) -> str:
@@ -898,67 +875,50 @@ def _format_percent(value: float, language: str) -> str:
 
 
 def _resource_load_line(
-    services: list[dict[str, Any]],
     language: str,
     labels: dict[str, str],
     *,
     projected_memory: tuple[bool, float | None] = (False, None),
     projected_resources: tuple[bool, dict[str, Any]] | None = None,
 ) -> str:
-    """Compact current CPU, RAM and most-filled filesystem summary."""
+    """Compact current CPU, RAM and most-filled filesystem summary.
+
+    Every figure here comes from the evidence-registry projection
+    (checkmk.resources.summary, or the narrower Memory metric path) --
+    nothing in this function parses Check_MK's raw perf_data or
+    plugin_output text. When the project_resources step did not run or
+    did not return that schema, this reports the section as unavailable
+    rather than estimating numbers from text that was never contracted
+    to be machine-parsed.
+    """
 
     resources_are_projected, resource_values = projected_resources or (False, {})
-    cpu: float | None = None
-    memory_is_projected, memory = projected_memory
-    filesystems: list[tuple[float, str]] = []
-    for service in [] if resources_are_projected else services:
-        description = str(service.get("description") or "").strip()
-        lowered = description.casefold()
-        value = _service_percent(service)
-        if value is None:
-            continue
-        if (
-            cpu is None
-            and "cpu" in lowered
-            and any(marker in lowered for marker in ("util", "usage", "load"))
-        ):
-            cpu = value
-        elif (
-            not memory_is_projected
-            and memory is None
-            and (
-                lowered == "memory"
-                or "memory usage" in lowered
-                or "memory used" in lowered
-                or lowered.startswith("ram")
-            )
-            and "swap" not in lowered
-        ):
-            memory = value
-        elif lowered.startswith(("filesystem ", "nfs ")):
-            mount = description.split(" ", 1)[1].strip()
-            filesystems.append((value, mount))
+    _memory_is_projected, memory = projected_memory
+    if not resources_are_projected:
+        return f"**{labels['load']}:** {labels['unavailable']}"
 
+    cpu: float | None = None
+    filesystems: list[tuple[float, str]] = []
     gpu_text = ""
-    if resources_are_projected:
-        cpu_value = resource_values.get("cpu", {})
-        memory_value = resource_values.get("memory", {})
-        storage_value = resource_values.get("storage", {})
-        gpu_value = resource_values.get("gpu", {})
-        if isinstance(cpu_value, dict) and cpu_value.get("status") == "present":
-            cpu = float(cpu_value["used_percent"])
-        if isinstance(memory_value, dict) and memory_value.get("status") == "present":
-            memory = float(memory_value["used_percent"])
-        if isinstance(storage_value, dict):
-            filesystems = [
-                (float(item["used_percent"]), str(item["mount"]))
-                for item in storage_value.get("filesystems", [])
-                if isinstance(item, dict)
-                and item.get("used_percent") is not None
-                and item.get("mount") is not None
-            ]
-        if isinstance(gpu_value, dict) and gpu_value.get("status") == "present":
-            gpu_text = str(len(gpu_value.get("devices", [])))
+
+    cpu_value = resource_values.get("cpu", {})
+    memory_value = resource_values.get("memory", {})
+    storage_value = resource_values.get("storage", {})
+    gpu_value = resource_values.get("gpu", {})
+    if isinstance(cpu_value, dict) and cpu_value.get("status") == "present":
+        cpu = float(cpu_value["used_percent"])
+    if isinstance(memory_value, dict) and memory_value.get("status") == "present":
+        memory = float(memory_value["used_percent"])
+    if isinstance(storage_value, dict):
+        filesystems = [
+            (float(item["used_percent"]), str(item["mount"]))
+            for item in storage_value.get("filesystems", [])
+            if isinstance(item, dict)
+            and item.get("used_percent") is not None
+            and item.get("mount") is not None
+        ]
+    if isinstance(gpu_value, dict) and gpu_value.get("status") == "present":
+        gpu_text = str(len(gpu_value.get("devices", [])))
 
     parts: list[str] = []
     if cpu is not None:
@@ -1267,7 +1227,6 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
         if services:
             status_lines.append(_service_tally_line(tally, labels))
             resource_line = _resource_load_line(
-                services,
                 language,
                 labels,
                 projected_memory=_projected_memory(
