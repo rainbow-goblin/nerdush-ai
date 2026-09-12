@@ -957,8 +957,24 @@ class AgentService:
 
         async def invoke_lane(items):
             results = []
+            completed: dict[str, dict[str, Any]] = {}
             for item in items:
-                results.append(await invoke_one(item))
+                invocation_key = (
+                    f"{item.name}:"
+                    f"{json.dumps(item.arguments, sort_keys=True, default=str)}"
+                )
+                if invocation_key not in completed:
+                    completed[invocation_key] = await invoke_one(item)
+                result = dict(completed[invocation_key])
+                result.update(
+                    {
+                        "information_kind": item.information_kind,
+                        "reason": item.reason,
+                        "data_path": item.data_path,
+                        "required": item.required,
+                    }
+                )
+                results.append(result)
             return results
 
         lane_results = await asyncio.gather(
