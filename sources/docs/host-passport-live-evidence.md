@@ -69,7 +69,7 @@ For every dynamic information need:
 7. load every required evidence part while it remains available;
 8. permit a final answer only when each required need is present, not applicable, or has a terminal collection failure.
 
-The model may add information needs. It cannot skip a collector chosen by the planner or turn a missing value into an absence claim.
+The model may add information needs. It cannot skip a collector chosen by the planner or turn a missing value into an absence claim. Explicit requests for raw log lines use `logs.system.lines`; anomaly searches use `logs.system.anomalies`, so an aggregate cannot silently substitute for requested records.
 
 ## Examples
 
