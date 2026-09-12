@@ -25,7 +25,7 @@ class HostSelectorSpan:
 
 
 def normalize_ipv4(value: Any) -> str | None:
-    """Return a non-loopback IPv4 address without a prefix length."""
+    """Return an identity-eligible IPv4 address without a prefix length."""
 
     text = str(value or "").strip()
     if not text:
@@ -34,7 +34,11 @@ def normalize_ipv4(value: Any) -> str | None:
         address = ipaddress.ip_interface(text).ip if "/" in text else ipaddress.ip_address(text)
     except ValueError:
         return None
-    if address.version != 4 or address.is_loopback:
+    if (
+        address.version != 4
+        or address.is_loopback
+        or address in ipaddress.ip_network("128.0.0.0/8")
+    ):
         return None
     return str(address)
 
