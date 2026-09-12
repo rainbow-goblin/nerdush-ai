@@ -583,17 +583,22 @@ def _monitoring_summary_line(hosts: dict, services: dict) -> str:
     )
 
 
-# Livestatus state codes. Services: 0 OK / 1 WARN / 2 CRIT / 3 UNKNOWN.
-# Hosts use a different scale: 0 UP / 1 DOWN / 2 UNREACHABLE.
+# Livestatus service state codes: 0 OK / 1 WARN / 2 CRIT / 3 UNKNOWN.
 _SERVICE_STATE_LABELS: dict[int, tuple[str, str]] = {
     1: ("WARN", "🟡"),
     2: ("CRIT", "🔴"),
     3: ("UNKNOWN", "⚪"),
 }
-_HOST_STATE_LABELS: dict[int, tuple[str, str]] = {
-    0: ("UP", "🟢"),
-    1: ("DOWN", "🔴"),
-    2: ("UNREACHABLE", "🟠"),
+# Keyed on state_name (checkmk.checkmk_topology.HOST_STATES / _decorate),
+# the one place a host's numeric Livestatus state code is turned into text.
+# A second, numeric-keyed table here previously duplicated that mapping and
+# had silently fallen out of sync with it: it had no entry for PENDING,
+# so a freshly added, not-yet-checked host rendered as UNKNOWN instead.
+_HOST_STATE_EMOJI: dict[str, str] = {
+    "UP": "🟢",
+    "DOWN": "🔴",
+    "UNREACHABLE": "🟠",
+    "PENDING": "⚪",
 }
 
 
@@ -645,11 +650,8 @@ def _host_alert_lines(
         output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
         changed = row.get("last_state_change")
         age = _format_duration(now - float(changed), language) if changed else "?"
-        try:
-            state_code = int(row.get("state"))
-        except (TypeError, ValueError):
-            state_code = -1
-        label, emoji = _HOST_STATE_LABELS.get(state_code, ("DOWN", "🔴"))
+        label = str(row.get("state_name") or "DOWN").upper()
+        emoji = _HOST_STATE_EMOJI.get(label, "🔴")
         lines.append(
             _alert_line(
                 host, "host", output or "no additional output", label, emoji, age
@@ -1201,11 +1203,8 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
             if isinstance(status_result.get("host"), dict)
             else {}
         )
-        try:
-            state_code = int(host_row.get("state"))
-        except (TypeError, ValueError):
-            state_code = -1
-        label, emoji = _HOST_STATE_LABELS.get(state_code, ("UNKNOWN", "⚪"))
+        label = str(host_row.get("state_name") or "UNKNOWN").upper()
+        emoji = _HOST_STATE_EMOJI.get(label, "⚪")
         changed = host_row.get("last_state_change")
         age = _format_duration(now - float(changed), language) if changed else "?"
         address = str(host_row.get("address") or "").strip()
@@ -1268,6 +1267,11 @@ def _render_host_status_v1(arguments: dict[str, Any]) -> str:
             f"**{labels['problems']}:**\n"
             + ("\n".join(problem_lines) if problem_lines else labels["no_problems"])
         )
+    else:
+        # Silently omitting this block used to make "we could not check for
+        # problems" look identical to "we checked and there are none" -- the
+        # same failure mode _resource_load_line had before 0050.
+        blocks.append(f"**{labels['problems']}:**\n{labels['unavailable']}")
 
     changes_result, changes_available = _section_result(sections, "changes")
     if changes_available and isinstance(changes_result, dict):

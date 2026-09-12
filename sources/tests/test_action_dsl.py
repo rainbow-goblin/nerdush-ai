@@ -537,6 +537,76 @@ def test_monitoring_status_report_uses_bounded_llm_digest() -> None:
     assert "```" not in output
 
 
+@pytest.mark.parametrize(
+    ("state_name", "expected_label", "expected_emoji"),
+    [
+        ("UP", "UP", "🟢"),
+        ("DOWN", "DOWN", "🔴"),
+        ("UNREACHABLE", "UNREACHABLE", "🟠"),
+        # PENDING is a real Livestatus host state (freshly added, not yet
+        # checked). The numeric-code table this replaced had no entry for
+        # it and silently rendered it as UNKNOWN instead.
+        ("PENDING", "PENDING", "⚪"),
+    ],
+)
+def test_host_status_renderer_uses_the_decorated_state_name(
+    state_name: str, expected_label: str, expected_emoji: str
+) -> None:
+    output = _render(
+        "host_status_v1",
+        {
+            "language": "en",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "node9",
+                        "sections": {
+                            "status": {
+                                "result": {
+                                    "found": True,
+                                    "host": {"state_name": state_name},
+                                    "services": [],
+                                }
+                            },
+                            "problems": {"result": []},
+                        },
+                    }
+                ]
+            },
+        },
+    )
+    assert f"{expected_emoji} **{expected_label}**" in output
+
+
+def test_host_status_renderer_reports_problems_unavailable_when_check_failed() -> None:
+    # "problems" missing from sections entirely -- the underlying check did
+    # not run, as opposed to running and finding nothing. Silently omitting
+    # the block made the two indistinguishable.
+    output = _render(
+        "host_status_v1",
+        {
+            "language": "ru",
+            "data": {
+                "records": [
+                    {
+                        "canonical_host": "node9",
+                        "sections": {
+                            "status": {
+                                "result": {
+                                    "found": True,
+                                    "host": {"state_name": "UP"},
+                                    "services": [],
+                                }
+                            },
+                        },
+                    }
+                ]
+            },
+        },
+    )
+    assert "**Проблемы:**\nнедоступно" in output
+
+
 def test_host_status_renderer_reports_unavailable_load_without_projection() -> None:
     # No "evidence" key at all: the project_resources step's output is
     # missing entirely. The old behaviour scanned perf_data/plugin_output
@@ -556,7 +626,7 @@ def test_host_status_renderer_reports_unavailable_load_without_projection() -> N
                             "status": {
                                 "result": {
                                     "found": True,
-                                    "host": {"state": 0, "address": "192.168.55.243"},
+                                    "host": {"state": 0, "state_name": "UP", "address": "192.168.55.243"},
                                     "services": [
                                         {
                                             "description": "CPU utilization",
@@ -607,7 +677,7 @@ def test_host_status_renderer_shows_resource_load_from_projection() -> None:
                             "status": {
                                 "result": {
                                     "found": True,
-                                    "host": {"state": 0, "address": "192.168.55.243"},
+                                    "host": {"state": 0, "state_name": "UP", "address": "192.168.55.243"},
                                     "services": [
                                         {"description": "CPU utilization", "state": 0},
                                         {"description": "Memory", "state": 0},
@@ -668,7 +738,7 @@ def test_host_status_renderer_prefers_registered_memory_projection() -> None:
                             "status": {
                                 "result": {
                                     "found": True,
-                                    "host": {"state": 0},
+                                    "host": {"state": 0, "state_name": "UP"},
                                     "services": [
                                         {
                                             "description": "Memory",
@@ -861,7 +931,7 @@ def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
                             "status": {
                                 "result": {
                                     "found": True,
-                                    "host": {"state": 0},
+                                    "host": {"state": 0, "state_name": "UP"},
                                     "services": [
                                         {"state": 0},
                                         {"state": 1},
