@@ -300,7 +300,7 @@ def build_host_card(
     services: Mapping[str, Any] | None = None,
     retired_zones: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Backward-compatible alias for :func:\`build_host_passport\`."""
+    """Backward-compatible alias for ``build_host_passport``."""
     return build_host_passport(
         node,
         facts=facts,
