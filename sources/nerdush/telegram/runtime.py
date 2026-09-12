@@ -4,10 +4,10 @@ import asyncio
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import AsyncIterator
 
 
 @dataclass(slots=True)
@@ -112,12 +112,17 @@ class TelegramRuntime:
         try:
             yield request
         finally:
+            # No early return here: a `return` inside `finally` would
+            # silently swallow any exception still propagating from `yield`
+            # whenever this conversation's tracking entry was already gone
+            # (e.g. a concurrent request for the same conversation finishing
+            # and popping it first). The idempotent no-op stays; only the
+            # early exit that discarded exceptions is removed.
             requests = self._active_requests.get(conversation_id)
-            if requests is None:
-                return
-            requests.pop(request.request_id, None)
-            if not requests:
-                self._active_requests.pop(conversation_id, None)
+            if requests is not None:
+                requests.pop(request.request_id, None)
+                if not requests:
+                    self._active_requests.pop(conversation_id, None)
 
     def active_requests(self, conversation_id: str) -> tuple[ActiveRequest, ...]:
         requests = self._active_requests.get(conversation_id, {})

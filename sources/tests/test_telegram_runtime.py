@@ -1,6 +1,49 @@
 import asyncio
 
+import pytest
+
 from nerdush.telegram.runtime import TelegramRuntime
+
+
+def test_exception_inside_track_request_propagates() -> None:
+    async def exercise() -> None:
+        runtime = TelegramRuntime()
+        conversation_id = "telegram:1:0:2"
+        with pytest.raises(RuntimeError, match="boom"):
+            async with runtime.track_request(conversation_id, operation="agent_response"):
+                raise RuntimeError("boom")
+
+    asyncio.run(exercise())
+
+
+def test_exception_still_propagates_if_the_tracking_entry_is_already_gone() -> None:
+    # Simulates the race this guards against: another concurrent request for
+    # the same conversation finished first and, finding the shared dict
+    # empty, already popped the whole conversation_id entry before this
+    # request's own cleanup runs. A `return` inside `finally` would silently
+    # swallow the exception below instead of letting it propagate.
+    async def exercise() -> None:
+        runtime = TelegramRuntime()
+        conversation_id = "telegram:1:0:2"
+        with pytest.raises(RuntimeError, match="boom"):
+            async with runtime.track_request(conversation_id, operation="agent_response"):
+                del runtime._active_requests[conversation_id]
+                raise RuntimeError("boom")
+
+    asyncio.run(exercise())
+
+
+def test_cleanup_is_a_harmless_no_op_when_the_entry_is_already_gone() -> None:
+    async def exercise() -> None:
+        runtime = TelegramRuntime()
+        conversation_id = "telegram:1:0:2"
+        async with runtime.track_request(conversation_id, operation="agent_response"):
+            del runtime._active_requests[conversation_id]
+        # No exception on exit, and no crash from the finally block trying to
+        # clean up an entry that is already gone.
+        assert runtime.active_requests(conversation_id) == ()
+
+    asyncio.run(exercise())
 
 
 def test_request_tracking_exposes_state_and_cleans_up() -> None:
