@@ -50,6 +50,7 @@ InformationKind = Literal[
     "comparison_group",
     "hardware",
     "downtime",
+    "dynamic_data",
 ]
 
 
@@ -69,6 +70,14 @@ class InformationRequest(BaseModel):
         description="Exact host, service, interface, or asset identifier when known.",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
+    data_paths: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "Stable passport data paths required by this information need. "
+            "The runtime, not the model, executes their collection contracts."
+        ),
+    )
     priority: int = Field(default=50, ge=0, le=100)
 
 
@@ -149,6 +158,81 @@ def parse_understanding(text: str) -> RequestUnderstanding:
     raise ValueError("request understanding model returned no valid JSON object")
 
 
+def explicit_dynamic_data_paths(user_text: str) -> tuple[str, ...]:
+    """Return mandatory live-data paths for unambiguous user wording.
+
+    This compatibility layer covers explicit data names. Semantic request
+    understanding may add more paths, but it cannot remove these requirements.
+    """
+
+    text = str(user_text or "").casefold()
+    paths: list[str] = []
+
+    zfs_terms = ("zfs", "zpool", "dataset", "snapshot", "arc", "l2arc", "датасет", "снимк")
+    if any(term in text for term in zfs_terms):
+        if any(term in text for term in ("dataset", "датасет")):
+            paths.append("zfs.datasets")
+        elif any(term in text for term in ("snapshot", "снимк")):
+            paths.append("zfs.snapshots")
+        elif any(term in text for term in ("pool option", "pool setting", "zpool option", "параметр пула", "настройк пула")):
+            paths.append("zfs.pool_properties")
+        elif any(term in text for term in ("compression", "recordsize", "dedup", "сжат", "компресс")):
+            paths.append("zfs.properties")
+        elif any(term in text for term in ("performance", "iostat", "arc", "l2arc", "производител")):
+            paths.append("zfs.performance")
+        else:
+            paths.append("zfs.summary")
+
+    explicit_groups = (
+        (("syslog", "journal", "journalctl", "dmesg", "log line", "лог", "журнал"), "logs.system"),
+        (("network interface", "interfaces", "interface", "интерфейс"), "network.interfaces"),
+        (("diskspace", "filesystem", "mount", "raid", "lvm", "smart", "storage", "диск", "файлов", "раздел"), "storage.summary"),
+        (("kernel", "operating system", "uptime", "версия ядра", "аптайм"), "system.summary"),
+        (("virtualization", "hypervisor", "kvm", "vmware", "виртуализац"), "virtualization.summary"),
+    )
+    for terms, path in explicit_groups:
+        if any(term in text for term in terms):
+            paths.append(path)
+
+    if any(term in text for term in ("packet loss", "mtr", "tracepath", "traceroute", "сетевой путь", "потер")):
+        paths.extend(("topology.subgraph", "network.path_probe"))
+
+    return tuple(dict.fromkeys(paths))
+
+
+def with_explicit_dynamic_requirements(
+    understanding: RequestUnderstanding,
+    user_text: str,
+    *,
+    target: str = "",
+) -> RequestUnderstanding:
+    """Merge code-enforced dynamic paths into model-produced understanding."""
+
+    paths = explicit_dynamic_data_paths(user_text)
+    if not paths:
+        return understanding
+    existing = {
+        path
+        for request in understanding.information_needed
+        for path in request.data_paths
+    }
+    missing = [path for path in paths if path not in existing]
+    if not missing:
+        return understanding
+    merged = understanding.model_copy(deep=True)
+    merged.information_needed.append(
+        InformationRequest(
+            subject=target or merged.objective,
+            target=target,
+            information_kind="dynamic_data",
+            reason="Explicit dynamic data requested by the user",
+            data_paths=missing,
+            priority=100,
+        )
+    )
+    return merged
+
+
 def understanding_destination(understanding: RequestUnderstanding) -> str:
     """Map model understanding to existing graph destinations."""
 
@@ -167,6 +251,8 @@ class CollectorCall:
     arguments: dict[str, Any]
     information_kind: str
     reason: str
+    data_path: str = ""
+    required: bool = True
 
 
 class CollectorRegistry:
@@ -189,6 +275,7 @@ class CollectorRegistry:
         "comparison_group": ("get_problem_hosts",),
         "hardware": ("get_hardware_inventory",),
         "downtime": ("get_downtime_problems",),
+        "dynamic_data": (),
     }
 
     _CARD_BRANCHES: Mapping[str, tuple[str, ...]] = {
@@ -256,30 +343,90 @@ class CollectorRegistry:
     ) -> list[CollectorCall]:
         if not card:
             return []
-        path = self._CARD_BRANCHES.get(request.information_kind)
-        node: Any = card
-        for part in path or ():
-            node = node.get(part) if isinstance(node, Mapping) else None
-        if not isinstance(node, Mapping) or node.get("state") != "fetch":
-            return []
+
+        nodes: list[Mapping[str, Any]] = []
+        if request.data_paths:
+            nodes.extend(self._fetch_nodes_for_paths(card, request.data_paths))
+        else:
+            path = self._CARD_BRANCHES.get(request.information_kind)
+            node: Any = card
+            for part in path or ():
+                node = node.get(part) if isinstance(node, Mapping) else None
+            if isinstance(node, Mapping) and node.get("state") == "fetch":
+                nodes.append(node)
+
         result: list[CollectorCall] = []
-        for candidate in node.get("candidates") or []:
-            if not isinstance(candidate, Mapping) or not candidate.get("tool"):
-                continue
-            arguments = dict(candidate.get("arguments") or {})
-            if target and not any(
-                key in arguments for key in ("host", "asset", "target", "device")
-            ):
-                arguments["host"] = target
-            result.append(
-                CollectorCall(
-                    name=str(candidate["tool"]),
-                    arguments=arguments,
-                    information_kind=request.information_kind,
-                    reason=request.reason,
+        for node in nodes:
+            data_path = str(node.get("data_path") or "")
+            for candidate in node.get("candidates") or []:
+                if not isinstance(candidate, Mapping) or not candidate.get("tool"):
+                    continue
+                arguments = dict(candidate.get("arguments") or {})
+                if target and not any(
+                    key in arguments for key in ("host", "asset", "target", "device")
+                ):
+                    arguments["host"] = target
+                result.append(
+                    CollectorCall(
+                        name=str(candidate["tool"]),
+                        arguments=arguments,
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        data_path=data_path,
+                        required=(
+                            node.get("collection_policy")
+                            == "mandatory_when_requested"
+                        ),
+                    )
                 )
-            )
         return result
+
+    @classmethod
+    def _fetch_nodes_for_paths(
+        cls,
+        card: Mapping[str, Any],
+        requested_paths: Sequence[str],
+    ) -> list[Mapping[str, Any]]:
+        nodes: list[Mapping[str, Any]] = []
+
+        def walk(node: Any) -> None:
+            if not isinstance(node, Mapping):
+                return
+            if node.get("state") == "fetch" and node.get("data_path"):
+                actual = str(node["data_path"])
+                if any(cls._data_path_matches(item, actual) for item in requested_paths):
+                    nodes.append(node)
+                return
+            for value in node.values():
+                walk(value)
+
+        walk(card)
+        return nodes
+
+    @staticmethod
+    def _data_path_matches(requested: str, actual: str) -> bool:
+        expected = str(requested).strip()
+        if expected.endswith(".*"):
+            return actual.startswith(expected[:-1])
+        return actual == expected
+
+    @classmethod
+    def unresolved_data_paths(
+        cls,
+        understanding: RequestUnderstanding,
+        calls: Sequence[CollectorCall],
+    ) -> list[str]:
+        planned = [call.data_path for call in calls if call.data_path]
+        requested = [
+            path
+            for request in understanding.information_needed
+            for path in request.data_paths
+        ]
+        return [
+            path
+            for path in dict.fromkeys(requested)
+            if not any(cls._data_path_matches(path, actual) for actual in planned)
+        ]
 
     def _default_calls(
         self, request: InformationRequest, target: str
