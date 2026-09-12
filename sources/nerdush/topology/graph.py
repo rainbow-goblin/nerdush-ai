@@ -371,6 +371,16 @@ def _host_addresses(
     return list(dict.fromkeys(found))
 
 
+def _normalized_interface_address_entries(data: Mapping[str, Any]) -> list[Any]:
+    """Keep structured interface addresses only when their IPv4 is admissible."""
+
+    entries: list[Any] = []
+    for value in data.get("addresses", []) or []:
+        raw = value.get("address") if isinstance(value, Mapping) else value
+        if _ip(raw):
+            entries.append(value)
+    return entries
+
 def _interface_addresses(data: Mapping[str, Any]) -> list[str]:
     """Collect every IPv4 address carried by one interface.
 
@@ -859,7 +869,7 @@ def build_canonical_graph(
                     if isinstance(data.get("ipv6"), Mapping)
                     else None
                 ),
-                "addresses": _interface_addresses(data),
+                "addresses": _normalized_interface_address_entries(data),
                 "ipv4_addresses": _interface_addresses(data),
                 "physical": bool(data.get("pciid")),
                 "driver": data.get("module"),
