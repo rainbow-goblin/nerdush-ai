@@ -80,7 +80,7 @@ Request: show datasets on node2
 Target: node2 -> Linux host passport
 Information need: zfs
 Passport branch: volatile.zfs_datasets
-Collection contract: linux.zfs.datasets -> get_linux_zfs(view=datasets)
+Collection contract: zfs.datasets -> get_linux_zfs(view=datasets)
 Result: live SSH output becomes E15; the model receives E15 or its complete parts
 ```
 
@@ -99,8 +99,8 @@ Context assembler: supplies topology, live counters, probe result and relevant l
 
 1. Keep the existing full host-card representation and expose it as the Host Passport API.
 2. Ensure every `volatile.*` branch declares a stable `data_path` and mandatory collection policy.
-3. Extend `InformationKind` and `CollectorRegistry` until every current dynamic collector is reachable through a passport branch.
-4. Merge deterministic explicit requirements with LLM-produced information needs; do not make known dynamic requests depend on an LLM omission.
-5. Replace `_MANDATORY_INSPECTION_HINTS` and `live_sections` with Collection Planner rules.
+3. Keep every installed dynamic collector reachable through a passport branch.
+4. Merge deterministic explicit requirements with LLM-produced information needs; known dynamic requests never depend on an LLM omission.
+5. Retire `_MANDATORY_INSPECTION_HINTS` and `live_sections` as their call sites move to Collection Planner rules.
 6. Keep `PathRegistry/EvidenceResolver` for precise projections; align their freshness, provenance and terminal-status vocabulary with the Collection Planner.
-7. Make `collect_evidence` execute the mandatory plan before the model/tool loop.
+7. Run the mandatory collection wave before the model/tool loop and expose terminal collector failures as evidence.
