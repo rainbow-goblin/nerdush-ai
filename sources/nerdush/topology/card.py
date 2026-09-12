@@ -525,7 +525,7 @@ def _volatile(
                     "freshness_seconds": 0,
                 }
             ],
-            data_path="logs.system",
+            data_path="logs.system.anomalies",
         )
         if shell
         else not_implemented_branch(
@@ -627,11 +627,16 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
         add("network_interfaces", "network.interfaces", "linux_ssh", "get_linux_interfaces", {"host": host})
         add("storage_summary", "storage.summary", "linux_ssh", "get_linux_storage", {"host": host})
         add(
-            "virtualization_summary",
-            "virtualization.summary",
+            "logs_system_lines",
+            "logs.system.lines",
             "linux_ssh",
-            "get_linux_diagnostics",
-            {"host": host, "diagnostic": "virtualization"},
+            "search_linux_log_anomalies",
+            {
+                "host": host,
+                "since_minutes": 360,
+                "include_all": True,
+                "max_events": 100,
+            },
         )
         for diagnostic in _LINUX_DIAGNOSTICS:
             add(
