@@ -14,6 +14,7 @@ from nerdush.telegram.handlers import (
     _conversation_id,
     _format_nmap_networks,
     _large_result_caption,
+    _telegram_table_pages,
     _reply_chunks,
     _reply_text_chunks,
     action_approve_command,
@@ -212,6 +213,30 @@ def test_end_command_closes_context_without_creating_another() -> None:
     assert "Conversation ended: session-123" in response
     assert "next message will start a new context" in response
 
+
+def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
+    pages = _telegram_table_pages(
+        "\n".join(
+            [
+                "**node2 — ZFS datasets**",
+                "",
+                "| Dataset | Used | Mountpoint |",
+                "|---|---|---|",
+                "| dpool16/cpbclouds/agplenus/workarea | 48.5 TiB | /cpbclouds/agplenus/workarea |",
+                "| dpool16/cpbclouds/casterra/app_data | 438 TiB | /cpbclouds/casterra/app_data |",
+                "| dpool16/cpbclouds/finallyfoods/workarea | 24.3 TiB | /cpbclouds/finallyfoods/workarea |",
+            ]
+        ),
+        rows_per_page=2,
+    )
+
+    assert len(pages) == 2
+    assert "**node2 — ZFS datasets**" in pages[0]
+    assert "> Rows 1–2 of 3" in pages[0]
+    assert "> Rows 3–3 of 3" in pages[1]
+    assert "```text" in pages[0]
+    assert "dpool16/cpbclouds/agplenus/workarea" in pages[0]
+    assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
 
 def test_agent_reply_uses_telegram_html() -> None:
     message = SimpleNamespace(reply_text=AsyncMock())

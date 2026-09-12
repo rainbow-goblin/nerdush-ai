@@ -50,6 +50,7 @@ class TelegramSettings(BaseModel):
     reply_chunk_size: int = Field(default=4000, ge=500, le=4096)
     reply_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
     reply_file_threshold_chars: int = Field(default=4096, ge=500, le=1_000_000)
+    reply_table_page_rows: int = Field(default=10, ge=1, le=50)
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     update_dedup_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)

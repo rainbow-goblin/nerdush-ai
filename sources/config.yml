@@ -10,6 +10,8 @@ telegram:
   reply_chunk_size: 4000
   reply_timeout_seconds: 30
   reply_file_threshold_chars: 4096
+  # Maximum rows in one mobile-friendly rendering of a Markdown data table.
+  reply_table_page_rows: 10
   concurrent_updates: 8
   # Durable idempotency window for repeated Telegram webhook/poll updates.
   update_dedup_ttl_seconds: 86400
