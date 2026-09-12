@@ -939,7 +939,32 @@ class AgentService:
                     "error": type(exc).__name__,
                 }
 
-        outcomes = list(await asyncio.gather(*(invoke_one(item) for item in runnable)))
+        lanes: dict[str, list[Any]] = {}
+        for item in runnable:
+            if item.name == "run_network_probe":
+                lane = f"probe:{item.arguments.get('source', 'monitoring')}"
+            else:
+                resource = next(
+                    (
+                        item.arguments.get(key)
+                        for key in ("host", "device", "asset", "target")
+                        if item.arguments.get(key)
+                    ),
+                    "",
+                )
+                lane = f"resource:{resource}" if resource else f"tool:{item.name}"
+            lanes.setdefault(lane, []).append(item)
+
+        async def invoke_lane(items):
+            results = []
+            for item in items:
+                results.append(await invoke_one(item))
+            return results
+
+        lane_results = await asyncio.gather(
+            *(invoke_lane(items) for items in lanes.values())
+        )
+        outcomes = [outcome for lane in lane_results for outcome in lane]
         outcomes.extend(
             {
                 "tool": item.name,
