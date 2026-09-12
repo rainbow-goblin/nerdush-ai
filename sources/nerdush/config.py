@@ -667,25 +667,6 @@ class ToolPrefetchSettings(BaseModel):
         return self
 
 
-class ShadowRoutingSettings(BaseModel):
-    """Versioned semantic routing configuration, activated in Stage 5."""
-
-    enabled: bool = True
-    active: bool = True
-    path_map_version: str = "v1"
-    embedding_route: str = "knowledge"
-    similarity_threshold: float = Field(default=0.58, ge=-1.0, le=1.0)
-    ambiguity_margin: float = Field(default=0.08, ge=0.0, le=2.0)
-    candidate_limit: int = Field(default=3, ge=2, le=16)
-    query_context_chars: int = Field(default=1200, ge=0, le=8000)
-
-    @model_validator(mode="after")
-    def shadow_routing_is_valid(self) -> ShadowRoutingSettings:
-        if not self.path_map_version.strip():
-            raise ValueError("agent.shadow_routing.path_map_version cannot be empty")
-        return self
-
-
 class NlpRoutingSettings(BaseModel):
     """Controlled multilingual NLP routing compiled from user-owned datasets."""
 
@@ -1271,7 +1252,6 @@ class AgentSettings(BaseModel):
     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
     tool_result_encoding: ToolResultEncoding = "compact"
     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
-    shadow_routing: ShadowRoutingSettings = Field(default_factory=ShadowRoutingSettings)
     nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
     response_language: ResponseLanguageSettings = Field(
         default_factory=ResponseLanguageSettings
@@ -1494,13 +1474,6 @@ class Settings(BaseModel):
             if route_name not in self.llm.embeddings:
                 raise ValueError(
                     "agent.tool_prefetch.embedding_route references unknown embedding "
-                    f"route: {route_name}"
-                )
-        if self.agent.shadow_routing.enabled:
-            route_name = self.agent.shadow_routing.embedding_route
-            if route_name not in self.llm.embeddings:
-                raise ValueError(
-                    "agent.shadow_routing.embedding_route references unknown embedding "
                     f"route: {route_name}"
                 )
         return self

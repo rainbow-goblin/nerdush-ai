@@ -802,15 +802,6 @@ agent:
     - get_problem_services
     - get_recent_state_changes
     - get_downtime_problems
-  shadow_routing:
-    enabled: true
-    active: true
-    path_map_version: v1
-    embedding_route: knowledge
-    similarity_threshold: 0.58
-    ambiguity_margin: 0.08
-    candidate_limit: 3
-    query_context_chars: 1200
   tool_cache:
     enabled: true
     live_freshness_seconds: 120.0
