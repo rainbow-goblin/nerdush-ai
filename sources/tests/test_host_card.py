@@ -115,7 +115,7 @@ def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
     passport = build_host_passport(_node(), facts=_facts())
     datasets = passport["volatile"]["zfs_datasets"]
     assert datasets["state"] == "fetch"
-    assert datasets["data_path"] == "linux.zfs.datasets"
+    assert datasets["data_path"] == "zfs.datasets"
     assert datasets["collection_policy"] == "mandatory_when_requested"
     assert datasets["candidates"] == [
         {
@@ -231,3 +231,65 @@ def test_the_schema_is_named_and_the_new_passport_api_is_compatible() -> None:
     assert card == passport
     assert card["schema"] == CARD_SCHEMA == HOST_PASSPORT_SCHEMA == "host-card/v1"
     assert card["platform_family"] == "linux"
+
+
+
+def test_every_fetch_branch_is_a_mandatory_named_collection_contract() -> None:
+    for family in ("linux", "junos", "pfsense"):
+        passport = build_host_passport(_node(family=family), facts={})
+
+        def check(node, path=""):
+            if not isinstance(node, dict):
+                return
+            if node.get("state") == "fetch":
+                assert node.get("data_path"), path
+                assert node.get("collection_policy") == "mandatory_when_requested", path
+                assert node.get("candidates"), path
+                return
+            for key, value in node.items():
+                check(value, f"{path}.{key}" if path else key)
+
+        check(passport["volatile"], "volatile")
+
+
+def test_linux_passport_declares_all_live_zfs_views() -> None:
+    volatile = build_host_passport(_node(), facts={})["volatile"]
+    expected = {
+        "summary",
+        "datasets",
+        "properties",
+        "pool_properties",
+        "snapshots",
+        "performance",
+    }
+    assert {
+        branch["data_path"].removeprefix("zfs.")
+        for branch in volatile.values()
+        if isinstance(branch, dict)
+        and str(branch.get("data_path", "")).startswith("zfs.")
+    } == expected
+
+
+def test_network_platform_passports_declare_runtime_collectors() -> None:
+    junos = build_host_passport(_node(family="junos"), facts={})["volatile"]
+    assert junos["network_interfaces"]["candidates"][0]["tool"] == (
+        "get_junos_interfaces"
+    )
+    assert junos["junos_diagnostic_bgp_summary"]["data_path"] == (
+        "junos.diagnostics.bgp_summary"
+    )
+    assert junos["junos_config_protocols"]["candidates"][0]["arguments"] == {
+        "host": "node1",
+        "hierarchy": "protocols",
+    }
+
+    pfsense = build_host_passport(
+        _node(family="pfsense"),
+        facts={},
+    )["volatile"]
+    assert pfsense["pfsense_config_firewall"]["data_path"] == (
+        "pfsense.configuration.firewall"
+    )
+    assert pfsense["pfsense_config_firewall"]["candidates"][0]["tool"] == (
+        "get_pfsense_config"
+    )
