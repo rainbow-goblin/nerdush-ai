@@ -423,7 +423,7 @@ class CollectorRegistry:
                 candidates = card_calls or self._default_calls(request, target)
                 for call in candidates:
                     key = (
-                        f"{call.name}:"
+                        f"{call.data_path}:{call.name}:"
                         f"{json.dumps(call.arguments, sort_keys=True, default=str)}"
                     )
                     if key not in seen:
