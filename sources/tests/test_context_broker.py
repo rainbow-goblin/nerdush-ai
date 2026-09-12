@@ -234,7 +234,7 @@ def test_explicit_dynamic_wording_becomes_runtime_requirement() -> None:
         "zfs.pool_properties",
     )
     assert explicit_dynamic_data_paths("Show all info lines from syslog") == (
-        "logs.system",
+        "logs.system.lines",
     )
 
 
