@@ -261,6 +261,11 @@ class TopologySettings(BaseModel):
     juniper_netconf_tool_max_result_chars: int = Field(
         default=20_000, ge=1000, le=200_000
     )
+    snmp_tools_enabled: bool = True
+    snmp_tool_timeout_seconds: float = Field(default=8.0, ge=1.0, le=60.0)
+    snmp_tool_global_concurrency: int = Field(default=4, ge=1, le=32)
+    snmp_tool_max_interfaces: int = Field(default=256, ge=1, le=2048)
+    snmp_tool_batch_size: int = Field(default=16, ge=1, le=64)
     linux_proc_tools_enabled: bool = True
     linux_proc_tool_cache_ttl_seconds: int = Field(default=60, ge=15, le=3600)
     linux_proc_tool_stable_cache_ttl_seconds: int = Field(default=600, ge=60, le=86_400)
