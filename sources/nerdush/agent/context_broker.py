@@ -219,19 +219,31 @@ def explicit_dynamic_data_paths(user_text: str) -> tuple[str, ...]:
         if not paths:
             paths.append("zfs.summary")
 
+    log_terms = (
+        "syslog",
+        "journal",
+        "journalctl",
+        "dmesg",
+        "log line",
+        "лог",
+        "журнал",
+    )
+    if any(term in text for term in log_terms):
+        line_terms = (
+            "all",
+            "line",
+            "event",
+            "все",
+            "строк",
+            "событ",
+        )
+        paths.append(
+            "logs.system.lines"
+            if any(term in text for term in line_terms)
+            else "logs.system.anomalies"
+        )
+
     explicit_groups = (
-        (
-            (
-                "syslog",
-                "journal",
-                "journalctl",
-                "dmesg",
-                "log line",
-                "лог",
-                "журнал",
-            ),
-            "logs.system",
-        ),
         (
             ("network interface", "interfaces", "interface", "интерфейс"),
             "network.interfaces",
@@ -269,7 +281,7 @@ def explicit_dynamic_data_paths(user_text: str) -> tuple[str, ...]:
                 "vmware",
                 "виртуализац",
             ),
-            "virtualization.summary",
+            "diagnostics.virtualization",
         ),
     )
     for terms, path in explicit_groups:
