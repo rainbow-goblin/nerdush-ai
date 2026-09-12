@@ -1,7 +1,9 @@
 import asyncio
 import time
+from types import SimpleNamespace
 
 from langgraph.graph import END, START, StateGraph
+
 from nerdush.agent import progress
 from nerdush.agent import tools as agent_tools
 from nerdush.agent.progress import (
@@ -13,7 +15,7 @@ from nerdush.agent.progress import (
     split_stream_part,
 )
 from nerdush.agent.service import AgentService
-from nerdush.config import ToolLoggingSettings
+from nerdush.config import AgentSettings, ToolLoggingSettings
 from nerdush.tool_runtime import tool_request_scope
 
 
@@ -109,17 +111,33 @@ def test_stream_parser_supports_langgraph_v1_and_v2_shapes() -> None:
 
 
 def test_every_executed_outer_node_has_a_safe_phase() -> None:
-    expected = {
-        "load_context": "loading_context",
-        "route_request": "routing",
-        "resolve_target": "resolving_target",
-        "collect_evidence": "collecting_evidence",
-        "delegate": "delegating",
-        "respond": "generating_response",
-        "validate_result": "validating",
-        "persist": "persisting",
+    # A hand-typed subset of node names goes stale exactly the way this
+    # dict itself did: five nodes were added to the graph across three
+    # releases and none of them ever showed up here, because nothing forced
+    # this list to track the graph. Build a real (I/O-free) AgentService and
+    # ask its compiled graph for the actual node names instead.
+    class _Models:
+        def __init__(self) -> None:
+            self.defaults = SimpleNamespace(
+                system_prompt="STATIC", options={}, temperature=None, mode="tool_agent"
+            )
+
+    service = AgentService(
+        settings=AgentSettings(),
+        models=_Models(),
+        sessions=SimpleNamespace(),
+        tools=[],
+    )
+    node_names = {
+        name for name in service.graph.get_graph().nodes if not name.startswith("__")
     }
-    assert {name: progress_phase_for_node(name) for name in expected} == expected
+    assert node_names  # the graph must have real nodes for this check to mean anything
+
+    missing = {name for name in node_names if progress_phase_for_node(name) is None}
+    assert not missing, (
+        f"nodes with no progress phase, so no signal reaches the user while they "
+        f"run: {sorted(missing)}"
+    )
 
 
 def test_agent_drains_updates_and_custom_progress_without_streaming_tokens() -> None:
