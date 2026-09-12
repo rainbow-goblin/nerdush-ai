@@ -282,6 +282,90 @@ def _is_markdown_table_separator(line: str) -> bool:
     return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
 
 
+def _telegram_table_pages(text: str, rows_per_page: int) -> list[str]:
+    """Render Markdown data tables as short Telegram-safe code-block pages."""
+
+    pages: list[str] = []
+    prose: list[str] = []
+    source = text.splitlines()
+    index = 0
+
+    def flush_prose() -> None:
+        value = "\n".join(prose).strip()
+        if value:
+            pages.append(value)
+        prose.clear()
+
+    while index < len(source):
+        headers = _markdown_table_cells(source[index].strip())
+        if (
+            headers is None
+            or index + 1 >= len(source)
+            or not _is_markdown_table_separator(source[index + 1].strip())
+        ):
+            prose.append(source[index])
+            index += 1
+            continue
+
+        rows: list[list[str]] = []
+        cursor = index + 2
+        while cursor < len(source):
+            row = _markdown_table_cells(source[cursor].strip())
+            if row is None or len(row) != len(headers):
+                break
+            rows.append(row)
+            cursor += 1
+
+        if not rows:
+            prose.extend(source[index:cursor])
+            index = cursor
+            continue
+
+        prefix = "\n".join(prose).strip()
+        prose.clear()
+        table_pages = _render_telegram_table_pages(headers, rows, rows_per_page)
+        if prefix:
+            table_pages[0] = f"{prefix}\n\n{table_pages[0]}"
+        pages.extend(table_pages)
+        index = cursor
+
+    flush_prose()
+    return pages or [text]
+
+
+def _render_telegram_table_pages(
+    headers: list[str],
+    rows: list[list[str]],
+    rows_per_page: int,
+) -> list[str]:
+    pages: list[str] = []
+    total = len(rows)
+    for offset in range(0, total, rows_per_page):
+        page_rows = rows[offset : offset + rows_per_page]
+        widths = [
+            max(len(headers[column]), *(len(row[column]) for row in page_rows))
+            for column in range(len(headers))
+        ]
+        header = "  ".join(
+            headers[column].ljust(widths[column]) for column in range(len(headers))
+        )
+        separator = "  ".join("-" * width for width in widths)
+        body = [
+            "  ".join(
+                row[column].ljust(widths[column])
+                for column in range(len(headers))
+            ).rstrip()
+            for row in page_rows
+        ]
+        start = offset + 1
+        end = offset + len(page_rows)
+        pages.append(
+            f"> Rows {start}–{end} of {total}\n\n"
+            f"```text\n{header}\n{separator}\n"
+            f"{'\n'.join(body)}\n```"
+        )
+    return pages
+
 async def _reply_document_with_flood_retry(
     message,
     *,
@@ -1532,6 +1616,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     "reply_timeout_seconds",
                     30.0,
                 ),
+                table_page_rows=getattr(
+                    container.settings.telegram,
+                    "reply_table_page_rows",
+                    10,
+                ),
             )
 
 
@@ -1582,6 +1671,7 @@ async def _reply_chunks(
     *,
     file_threshold_chars: int | None = None,
     reply_timeout_seconds: float = 30.0,
+    table_page_rows: int = 10,
 ) -> None:
     if file_threshold_chars is not None and len(text) > file_threshold_chars:
         await _reply_document_with_flood_retry(
@@ -1617,23 +1707,24 @@ async def _reply_chunks(
             sort_keys=True,
         ),
     )
-    for chunk in split_message(text, chunk_size):
-        rendered = markdown_to_telegram_html(chunk)
-        try:
-            await _reply_text_with_flood_retry(
-                update.effective_message,
-                rendered,
-                parse_mode=ParseMode.HTML,
-            )
-        except BadRequest as exc:
-            logger.warning(
-                "Telegram rejected rendered HTML; sending normalized plain text: %s",
-                exc,
-            )
-            await _reply_text_with_flood_retry(
-                update.effective_message,
-                markdown_to_plain_text(chunk),
-            )
+    for page in _telegram_table_pages(text, table_page_rows):
+        for chunk in split_message(page, chunk_size):
+            rendered = markdown_to_telegram_html(chunk)
+            try:
+                await _reply_text_with_flood_retry(
+                    update.effective_message,
+                    rendered,
+                    parse_mode=ParseMode.HTML,
+                )
+            except BadRequest as exc:
+                logger.warning(
+                    "Telegram rejected rendered HTML; sending normalized plain text: %s",
+                    exc,
+                )
+                await _reply_text_with_flood_retry(
+                    update.effective_message,
+                    markdown_to_plain_text(chunk),
+                )
 
 
 async def set_commands(application) -> None:
