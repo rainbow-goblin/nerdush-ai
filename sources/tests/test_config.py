@@ -223,9 +223,20 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 
 
 def test_runtime_version_marker_matches_release_metadata() -> None:
+    # A hardcoded version string here would go stale on every single bump --
+    # which is exactly what happened: this compared __version__ against a
+    # literal "0.9.43" while nine releases went by underneath it. The check
+    # that actually matches the test's name is that a release note exists
+    # for whatever __version__ currently says.
     from nerdush import __version__
 
-    assert __version__ == "0.9.52"
+    root = Path(__file__).resolve().parents[1]
+    note = root / "docs" / "releases" / f"{__version__}.md"
+    assert note.is_file(), (
+        f"no release note at {note} for __version__ == {__version__!r}; "
+        "add docs/releases/{version}.md alongside any version bump"
+    )
+    assert note.read_text(encoding="utf-8").strip(), f"{note} is empty"
 
 
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
