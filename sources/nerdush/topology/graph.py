@@ -39,11 +39,22 @@ def _list(value: Any) -> list[str]:
     return []
 
 
+_EXCLUDED_IPV4_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("128.0.0.0/8"),
+)
+
+
 def _ip(value: Any) -> str | None:
+    """Return an address permitted in canonical infrastructure data."""
+
     try:
-        return str(ipaddress.ip_address(str(value).strip()))
+        address = ipaddress.ip_address(str(value).strip())
     except ValueError:
         return None
+    if address.version == 4 and any(address in network for network in _EXCLUDED_IPV4_NETWORKS):
+        return None
+    return str(address)
 
 
 def _mac(value: Any) -> str | None:
@@ -360,6 +371,16 @@ def _host_addresses(
     return list(dict.fromkeys(found))
 
 
+def _normalized_interface_address_entries(data: Mapping[str, Any]) -> list[Any]:
+    """Keep structured interface addresses only when their IPv4 is admissible."""
+
+    entries: list[Any] = []
+    for value in data.get("addresses", []) or []:
+        raw = value.get("address") if isinstance(value, Mapping) else value
+        if _ip(raw):
+            entries.append(value)
+    return entries
+
 def _interface_addresses(data: Mapping[str, Any]) -> list[str]:
     """Collect every IPv4 address carried by one interface.
 
@@ -660,7 +681,7 @@ def build_canonical_graph(
                 "checkmk_groups": _list(row.get("groups")),
                 "checkmk_labels": _labels(row.get("labels")),
             },
-            aliases=[row.get("display_name"), row.get("address")],
+            aliases=[row.get("display_name"), _ip(row.get("address"))],
             source="checkmk_livestatus",
         )
         for parent in _list(row.get("parents")):
@@ -848,7 +869,7 @@ def build_canonical_graph(
                     if isinstance(data.get("ipv6"), Mapping)
                     else None
                 ),
-                "addresses": data.get("addresses", []),
+                "addresses": _normalized_interface_address_entries(data),
                 "ipv4_addresses": _interface_addresses(data),
                 "physical": bool(data.get("pciid")),
                 "driver": data.get("module"),

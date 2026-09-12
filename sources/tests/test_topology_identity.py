@@ -145,3 +145,24 @@ def test_checkmk_objects_without_a_routable_address_are_not_hosts():
     assert [host["name"] for host in _hosts(graph)] == ["node1"]
     logical = [node for node in graph["nodes"] if node["type"] == "logical_object"]
     assert [node["name"] for node in logical] == ["central-backup"]
+
+
+def test_local_128_addresses_are_excluded_from_canonical_graph() -> None:
+    graph = build_canonical_graph(
+        checkmk={"hosts": [_checkmk("junos-nan-old", "192.168.22.243")], "services": []},
+        ansible_facts={
+            "junos-nan-old": _linux_facts(
+                "f9b63c24",
+                "08:c0:eb:15:35:ec",
+                "192.168.22.243",
+                secondaries=("128.0.0.1", "128.0.0.16", "192.168.55.243"),
+            )
+        },
+    )
+    host = _host(graph, "junos-nan-old")
+    assert "128.0.0.1" not in host["aliases"]
+    assert all(
+        not address.startswith("128.")
+        for address in host["attributes"]["addresses"]
+    )
+    assert "192.168.55.243" in host["attributes"]["addresses"]
