@@ -127,6 +127,12 @@ def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
     ]
 
 
+    lines = passport["volatile"]["logs_system_lines"]
+    assert lines["data_path"] == "logs.system.lines"
+    assert lines["candidates"][0]["arguments"]["include_all"] is True
+    assert lines["candidates"][0]["arguments"]["max_events"] == 100
+
+
 def test_a_branch_meaningless_here_says_so() -> None:
     card = build_host_card(_node(family="junos"), facts={})
     assert card["identity"]["product_uuid"]["state"] == "not_applicable"
