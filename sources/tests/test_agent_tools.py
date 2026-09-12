@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, Mock
 from nerdush.agent.delegation import delegation_baseline_arguments
 from nerdush.agent.tools import build_agent_tools
 from nerdush.config import DelegationLevelSettings, DelegationSettings
+from nerdush.routing.linguistic_backend import AnalyzedToken
 from nerdush.tool_runtime import (
     remember_entry,
+    set_tool_request_language,
     tool_call_origin,
     tool_request_scope,
 )
@@ -1107,6 +1109,22 @@ def test_inspection_mandates_zfs_live_evidence_when_static_section_is_insufficie
         ),
         get_hardware_inventory=AsyncMock(return_value={"facts": {"ansible_devices": {}}}),
     )
+
+    class _StubRouter:
+        """Stands in for NlpRouter: real word-for-lemma analysis is Stanza's
+        job, not this test's -- this only proves the mandatory-section wiring
+        reaches evidence_topics and back, which is what regressed once
+        _MANDATORY_INSPECTION_HINTS was replaced by lemma-based detection."""
+
+        async def analyze(self, language: str, text: str):
+            class _Doc:
+                tokens = (
+                    AnalyzedToken("zpool", "zpool", "NOUN", head=0, deprel="root"),
+                    AnalyzedToken("options", "option", "NOUN", head=0, deprel="root"),
+                )
+
+            return _Doc()
+
     tools = build_agent_tools(
         topology=object(),
         incidents=object(),
@@ -1114,10 +1132,12 @@ def test_inspection_mandates_zfs_live_evidence_when_static_section_is_insufficie
         enable_model_consultation=False,
         topology_repository=repository,
         linux_proc=linux_proc,
+        nlp_router=_StubRouter(),
     )
     inspect = next(item for item in tools if item.name == "inspect_infrastructure")
 
     with tool_request_scope("mandatory-zfs"):
+        set_tool_request_language("en")
         payload = asyncio.run(
             inspect.ainvoke(
                 {"targets": "node2", "sections": "hardware", "selector": "zpool options"}
