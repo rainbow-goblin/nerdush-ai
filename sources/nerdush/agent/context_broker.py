@@ -168,33 +168,123 @@ def explicit_dynamic_data_paths(user_text: str) -> tuple[str, ...]:
     text = str(user_text or "").casefold()
     paths: list[str] = []
 
-    zfs_terms = ("zfs", "zpool", "dataset", "snapshot", "arc", "l2arc", "датасет", "снимк")
+    zfs_terms = (
+        "zfs",
+        "zpool",
+        "dataset",
+        "snapshot",
+        "arc",
+        "l2arc",
+        "датасет",
+        "снимк",
+    )
     if any(term in text for term in zfs_terms):
-        if any(term in text for term in ("dataset", "датасет")):
-            paths.append("zfs.datasets")
-        elif any(term in text for term in ("snapshot", "снимк")):
-            paths.append("zfs.snapshots")
-        elif any(term in text for term in ("pool option", "pool setting", "zpool option", "параметр пула", "настройк пула")):
-            paths.append("zfs.pool_properties")
-        elif any(term in text for term in ("compression", "recordsize", "dedup", "сжат", "компресс")):
-            paths.append("zfs.properties")
-        elif any(term in text for term in ("performance", "iostat", "arc", "l2arc", "производител")):
-            paths.append("zfs.performance")
-        else:
+        zfs_views = (
+            (("dataset", "датасет"), "zfs.datasets"),
+            (("snapshot", "снимк"), "zfs.snapshots"),
+            (
+                (
+                    "pool option",
+                    "pool setting",
+                    "zpool option",
+                    "параметр пула",
+                    "настройк пула",
+                ),
+                "zfs.pool_properties",
+            ),
+            (
+                (
+                    "compression",
+                    "recordsize",
+                    "dedup",
+                    "сжат",
+                    "компресс",
+                ),
+                "zfs.properties",
+            ),
+            (
+                (
+                    "performance",
+                    "iostat",
+                    "arc",
+                    "l2arc",
+                    "производител",
+                ),
+                "zfs.performance",
+            ),
+        )
+        for terms, path in zfs_views:
+            if any(term in text for term in terms):
+                paths.append(path)
+        if not paths:
             paths.append("zfs.summary")
 
     explicit_groups = (
-        (("syslog", "journal", "journalctl", "dmesg", "log line", "лог", "журнал"), "logs.system"),
-        (("network interface", "interfaces", "interface", "интерфейс"), "network.interfaces"),
-        (("diskspace", "filesystem", "mount", "raid", "lvm", "smart", "storage", "диск", "файлов", "раздел"), "storage.summary"),
-        (("kernel", "operating system", "uptime", "версия ядра", "аптайм"), "system.summary"),
-        (("virtualization", "hypervisor", "kvm", "vmware", "виртуализац"), "virtualization.summary"),
+        (
+            (
+                "syslog",
+                "journal",
+                "journalctl",
+                "dmesg",
+                "log line",
+                "лог",
+                "журнал",
+            ),
+            "logs.system",
+        ),
+        (
+            ("network interface", "interfaces", "interface", "интерфейс"),
+            "network.interfaces",
+        ),
+        (
+            (
+                "diskspace",
+                "filesystem",
+                "mount",
+                "raid",
+                "lvm",
+                "smart",
+                "storage",
+                "диск",
+                "файлов",
+                "раздел",
+            ),
+            "storage.summary",
+        ),
+        (
+            (
+                "kernel",
+                "operating system",
+                "uptime",
+                "версия ядра",
+                "аптайм",
+            ),
+            "system.summary",
+        ),
+        (
+            (
+                "virtualization",
+                "hypervisor",
+                "kvm",
+                "vmware",
+                "виртуализац",
+            ),
+            "virtualization.summary",
+        ),
     )
     for terms, path in explicit_groups:
         if any(term in text for term in terms):
             paths.append(path)
 
-    if any(term in text for term in ("packet loss", "mtr", "tracepath", "traceroute", "сетевой путь", "потер")):
+    path_terms = (
+        "packet loss",
+        "mtr",
+        "tracepath",
+        "traceroute",
+        "сетевой путь",
+        "потер",
+    )
+    if any(term in text for term in path_terms):
         paths.extend(("topology.subgraph", "network.path_probe"))
 
     return tuple(dict.fromkeys(paths))
