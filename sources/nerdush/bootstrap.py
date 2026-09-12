@@ -10,6 +10,7 @@ from nerdush.checkmk import LivestatusClient, TopologyService
 from nerdush.config import Settings
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
+from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
 from nerdush.hitl import ActionGateway, RedisActionStore
@@ -51,6 +52,7 @@ class Container:
     network_discovery: NetworkDiscoveryService
     topology_repository: TopologyRepository
     juniper_netconf: JuniperNetconfService | None
+    snmp_interfaces: SnmpInterfaceService | None
     linux_proc: LinuxProcService | None
     network_probes: NetworkProbeService | None
     pfsense_config: PfSenseConfigService | None
@@ -153,6 +155,11 @@ def build_container(settings: Settings) -> Container:
         and settings.topology.juniper_netconf_tools_enabled
         else None
     )
+    snmp_interfaces = (
+        SnmpInterfaceService(settings.topology)
+        if settings.topology.snmp_probe_enabled and settings.topology.snmp_tools_enabled
+        else None
+    )
     linux_proc = (
         LinuxProcService(redis.runtime, settings.topology)
         if settings.topology.linux_proc_tools_enabled
@@ -184,6 +191,7 @@ def build_container(settings: Settings) -> Container:
         network_discovery=network_discovery,
         topology_repository=topology_repository,
         juniper_netconf=juniper_netconf,
+        snmp_interfaces=snmp_interfaces,
         linux_proc=linux_proc,
         network_probes=network_probes,
         pfsense_config=pfsense_config,
@@ -242,6 +250,7 @@ def build_container(settings: Settings) -> Container:
         network_discovery=network_discovery,
         topology_repository=topology_repository,
         juniper_netconf=juniper_netconf,
+        snmp_interfaces=snmp_interfaces,
         linux_proc=linux_proc,
         network_probes=network_probes,
         pfsense_config=pfsense_config,

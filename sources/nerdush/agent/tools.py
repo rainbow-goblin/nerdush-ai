@@ -24,6 +24,7 @@ from nerdush.config import (
 )
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
+from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
 from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
@@ -672,6 +673,7 @@ def build_agent_tools(
     network_discovery: NetworkDiscoveryService | None = None,
     topology_repository: TopologyRepository | None = None,
     juniper_netconf: JuniperNetconfService | None = None,
+    snmp_interfaces: SnmpInterfaceService | None = None,
     linux_proc: LinuxProcService | None = None,
     network_probes: NetworkProbeService | None = None,
     pfsense_config: PfSenseConfigService | None = None,
@@ -1432,18 +1434,32 @@ def build_agent_tools(
                 "operation": operation,
                 "selector": interface,
             }
+            async def query_interfaces() -> dict[str, Any]:
+                if identity_error:
+                    return identity_error
+                result = await juniper_netconf.query(
+                    inventory_host, operation, selector=interface, force_refresh=force_refresh
+                )
+                if (
+                    operation == "interfaces"
+                    and snmp_interfaces is not None
+                    and result.get("error") in {"netconf_host_busy", "netconf_transport_error"}
+                    and topology_repository is not None
+                ):
+                    identity = await topology_repository.resolve_host_identity(canonical or host)
+                    locators = identity.get("locators") if isinstance(identity, dict) else {}
+                    address = locators.get("address") if isinstance(locators, dict) else None
+                    if address:
+                        return await snmp_interfaces.query_interfaces(
+                            host=canonical or host, address=str(address),
+                            fallback_from=str(result["error"]),
+                        )
+                return result
+
             return await _execute_tool(
                 "get_junos_interfaces",
                 arguments,
-                lambda: (
-                    identity_error
-                    or juniper_netconf.query(
-                        inventory_host,
-                        operation,
-                        selector=interface,
-                        force_refresh=force_refresh,
-                    )
-                ),
+                query_interfaces,
                 tool_logging,
                 tool_result_encoding,
                 cache_enabled=tool_cache.enabled,
