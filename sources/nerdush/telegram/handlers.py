@@ -339,21 +339,26 @@ def _render_telegram_table_pages(
     rows_per_page: int,
 ) -> list[str]:
     pages: list[str] = []
-    total = len(rows)
+    display_headers = [markdown_to_plain_text(value).strip() for value in headers]
+    display_rows = [
+        [markdown_to_plain_text(value).strip() for value in row] for row in rows
+    ]
+    total = len(display_rows)
     for offset in range(0, total, rows_per_page):
-        page_rows = rows[offset : offset + rows_per_page]
+        page_rows = display_rows[offset : offset + rows_per_page]
         widths = [
-            max(len(headers[column]), *(len(row[column]) for row in page_rows))
-            for column in range(len(headers))
+            max(len(display_headers[column]), *(len(row[column]) for row in page_rows))
+            for column in range(len(display_headers))
         ]
         header = "  ".join(
-            headers[column].ljust(widths[column]) for column in range(len(headers))
+            display_headers[column].ljust(widths[column])
+            for column in range(len(display_headers))
         )
         separator = "  ".join("-" * width for width in widths)
         body = [
             "  ".join(
                 row[column].ljust(widths[column])
-                for column in range(len(headers))
+                for column in range(len(display_headers))
             ).rstrip()
             for row in page_rows
         ]
