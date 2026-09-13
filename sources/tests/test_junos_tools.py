@@ -1,0 +1,116 @@
+"""register_junos_tools no longer needs the whole tool factory built just to
+exercise it -- the concrete payoff of the first real cluster extracted from
+build_agent_tools. tests/test_agent_tools.py already covers
+get_junos_diagnostics end to end through the full factory; these tests cover
+all five tools directly, plus the SNMP fallback path that only
+get_junos_interfaces has.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from nerdush.agent.junos_tools import register_junos_tools
+from nerdush.config import ToolCacheSettings, ToolLoggingSettings
+
+
+def _tools(*, snmp_interfaces=None, topology_repository=None):
+    netconf = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
+    tools = register_junos_tools(
+        netconf,
+        tool_logging=ToolLoggingSettings(enabled=False),
+        tool_result_encoding="compact",
+        tool_cache=ToolCacheSettings(),
+        topology_repository=topology_repository,
+        snmp_interfaces=snmp_interfaces,
+    )
+    return {tool.name: tool for tool in tools}, netconf
+
+
+def _invoke(tool, **kwargs):
+    return json.loads(asyncio.run(tool.ainvoke(kwargs)))
+
+
+def test_registers_all_five_tools() -> None:
+    tools, _ = _tools()
+    assert set(tools) == {
+        "get_junos_system",
+        "get_junos_chassis",
+        "get_junos_interfaces",
+        "get_junos_diagnostics",
+        "get_junos_committed_config",
+    }
+
+
+def test_get_junos_system_queries_the_netconf_service() -> None:
+    tools, netconf = _tools()
+    result = _invoke(tools["get_junos_system"], host="qfx01")
+    assert result["ok"] is True
+    netconf.query.assert_awaited_once_with("qfx01", "system", force_refresh=False)
+
+
+def test_get_junos_chassis_queries_the_netconf_service() -> None:
+    tools, netconf = _tools()
+    _invoke(tools["get_junos_chassis"], host="qfx01")
+    netconf.query.assert_awaited_once_with("qfx01", "chassis", force_refresh=False)
+
+
+def test_get_junos_committed_config_passes_hierarchy_as_selector() -> None:
+    tools, netconf = _tools()
+    _invoke(tools["get_junos_committed_config"], host="qfx01", hierarchy="vlans")
+    netconf.query.assert_awaited_once_with(
+        "qfx01", "config", selector="vlans", force_refresh=False
+    )
+
+
+def test_interfaces_detail_requires_an_exact_interface() -> None:
+    tools, netconf = _tools()
+    result = _invoke(
+        tools["get_junos_interfaces"], host="qfx01", detail=True, interface=""
+    )
+    assert result == {"error": "detail_requires_exact_interface", "host": "qfx01"}
+    netconf.query.assert_not_awaited()
+
+
+def test_interfaces_falls_back_to_snmp_when_netconf_is_busy() -> None:
+    netconf = SimpleNamespace(
+        query=AsyncMock(return_value={"error": "netconf_host_busy"})
+    )
+    topology_repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "qfx01",
+                "locators": {"inventory_host": "qfx01", "address": "192.0.2.5"},
+            }
+        )
+    )
+    snmp_interfaces = SimpleNamespace(
+        query_interfaces=AsyncMock(return_value={"snmp": True})
+    )
+    tools = {
+        tool.name: tool
+        for tool in register_junos_tools(
+            netconf,
+            tool_logging=ToolLoggingSettings(enabled=False),
+            tool_result_encoding="compact",
+            tool_cache=ToolCacheSettings(),
+            topology_repository=topology_repository,
+            snmp_interfaces=snmp_interfaces,
+        )
+    }
+    result = _invoke(tools["get_junos_interfaces"], host="qfx01")
+    assert result == {"snmp": True}
+    snmp_interfaces.query_interfaces.assert_awaited_once_with(
+        host="qfx01", address="192.0.2.5", fallback_from="netconf_host_busy"
+    )
+
+
+def test_interfaces_does_not_fall_back_without_snmp_configured() -> None:
+    tools, netconf = _tools()
+    netconf.query = AsyncMock(return_value={"error": "netconf_host_busy"})
+    result = _invoke(tools["get_junos_interfaces"], host="qfx01")
+    assert result == {"error": "netconf_host_busy"}

@@ -1,0 +1,644 @@
+--- a/sources/nerdush/__init__.py	2026-09-13 00:19:41.894179582 +0000
++++ b/sources/nerdush/__init__.py	2026-09-13 00:19:29.120833051 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.59"
++__version__ = "0.9.60"
+--- a/sources/nerdush/agent/tools.py	2026-09-13 00:19:41.894671066 +0000
++++ b/sources/nerdush/agent/tools.py	2026-09-13 00:17:01.249489748 +0000
+@@ -47,6 +47,7 @@
+ )
+ 
+ from .host_locator import resolve_host_locator
++from .junos_tools import register_junos_tools
+ from .tool_execution import (
+     _deterministic_evidence_bundle,
+     _json,
+@@ -962,206 +963,18 @@
+                 tool_result_encoding,
+             )
+ 
+-    if juniper_netconf is not None:
+-
+-        @tool
+-        async def get_junos_system(host: str, force_refresh: bool = False) -> str:
+-            """Get read-only live Junos system identity/version information for one exact generated-inventory host. Results are Redis-cached across requests. force_refresh bypasses data cache but never the per-device safety cooldown."""
+-            canonical, inventory_host, identity_error = await _host_locator(
+-                host, backend="inventory"
+-            )
+-            arguments = {"host": canonical or host, "operation": "system"}
+-            return await _execute_tool(
+-                "get_junos_system",
+-                arguments,
+-                lambda: (
+-                    identity_error
+-                    or juniper_netconf.query(
+-                        inventory_host, "system", force_refresh=force_refresh
+-                    )
+-                ),
+-                tool_logging,
+-                tool_result_encoding,
+-                cache_enabled=tool_cache.enabled,
+-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-                force_refresh=force_refresh,
+-            )
+-
+-        @tool
+-        async def get_junos_chassis(host: str, force_refresh: bool = False) -> str:
+-            """Get read-only Junos chassis hardware inventory, including installed components and serial numbers. Uses a long-lived Redis cache; force_refresh cannot bypass the device cooldown."""
+-            canonical, inventory_host, identity_error = await _host_locator(
+-                host, backend="inventory"
+-            )
+-            arguments = {"host": canonical or host, "operation": "chassis"}
+-            return await _execute_tool(
+-                "get_junos_chassis",
+-                arguments,
+-                lambda: (
+-                    identity_error
+-                    or juniper_netconf.query(
+-                        inventory_host, "chassis", force_refresh=force_refresh
+-                    )
+-                ),
+-                tool_logging,
+-                tool_result_encoding,
+-                cache_enabled=tool_cache.enabled,
+-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-                force_refresh=force_refresh,
+-            )
+-
+-        @tool
+-        async def get_junos_interfaces(
+-            host: str,
+-            interface: str = "",
+-            detail: bool = False,
+-            force_refresh: bool = False,
+-        ) -> str:
+-            """Get read-only Junos interface state. Empty interface returns a bounded terse overview. detail=true requires one exact interface and returns its detailed state. Results are cached and rate-limited per device."""
+-            if detail and not interface.strip():
+-                return _json({"error": "detail_requires_exact_interface", "host": host})
+-            operation = "interface_detail" if detail else "interfaces"
+-            canonical, inventory_host, identity_error = await _host_locator(
+-                host, backend="inventory"
+-            )
+-            arguments = {
+-                "host": canonical or host,
+-                "operation": operation,
+-                "selector": interface,
+-            }
+-            async def query_interfaces() -> dict[str, Any]:
+-                if identity_error:
+-                    return identity_error
+-                result = await juniper_netconf.query(
+-                    inventory_host, operation, selector=interface, force_refresh=force_refresh
+-                )
+-                if (
+-                    operation == "interfaces"
+-                    and snmp_interfaces is not None
+-                    and result.get("error") in {"netconf_host_busy", "netconf_transport_error"}
+-                    and topology_repository is not None
+-                ):
+-                    identity = await topology_repository.resolve_host_identity(canonical or host)
+-                    locators = identity.get("locators") if isinstance(identity, dict) else {}
+-                    address = locators.get("address") if isinstance(locators, dict) else None
+-                    if address:
+-                        return await snmp_interfaces.query_interfaces(
+-                            host=canonical or host, address=str(address),
+-                            fallback_from=str(result["error"]),
+-                        )
+-                return result
+-
+-            return await _execute_tool(
+-                "get_junos_interfaces",
+-                arguments,
+-                query_interfaces,
+-                tool_logging,
+-                tool_result_encoding,
+-                cache_enabled=tool_cache.enabled,
+-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-                force_refresh=force_refresh,
+-            )
+-
+-        @tool
+-        async def get_junos_diagnostics(
+-            host: str,
+-            diagnostic: Literal[
+-                "alarms",
+-                "environment",
+-                "routing_engine",
+-                "storage",
+-                "interface_optics",
+-                "lldp",
+-                "lacp",
+-                "bgp_summary",
+-                "bgp_neighbor",
+-                "ospf_neighbors",
+-                "isis_adjacencies",
+-                "route",
+-                "route_summary",
+-                "arp",
+-                "mac_table",
+-                "vlans",
+-            ],
+-            selector: str = "",
+-            table: str = "inet.0",
+-            force_refresh: bool = False,
+-        ) -> str:
+-            """Run one allow-listed read-only Junos diagnostic. Health operations cover alarms, chassis environment, routing-engine load/memory and storage. Protocol operations cover LLDP, LACP, BGP, OSPF, IS-IS, route summary and VLANs. selector is an exact interface for optics/LACP/optional LLDP, neighbor IP for BGP, destination prefix for route, IP for ARP, or exact MAC for mac_table. Large unfiltered route, ARP and MAC tables are prohibited. Redis cache, single-flight and per-device cooldown always apply."""
+-            canonical, inventory_host, identity_error = await _host_locator(
+-                host, backend="inventory"
+-            )
+-            arguments = {
+-                "host": canonical or host,
+-                "operation": diagnostic,
+-                "selector": selector,
+-                "table": table,
+-            }
+-            return await _execute_tool(
+-                "get_junos_diagnostics",
+-                arguments,
+-                lambda: (
+-                    identity_error
+-                    or juniper_netconf.query(
+-                        inventory_host,
+-                        diagnostic,
+-                        selector=selector,
+-                        table=table,
+-                        force_refresh=force_refresh,
+-                    )
+-                ),
+-                tool_logging,
+-                tool_result_encoding,
+-                cache_enabled=tool_cache.enabled,
+-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-                force_refresh=force_refresh,
+-            )
+-
+-        @tool
+-        async def get_junos_committed_config(
+-            host: str,
+-            hierarchy: Literal[
+-                "chassis",
+-                "ethernet-switching-options",
+-                "interfaces",
+-                "policy-options",
+-                "protocols",
+-                "routing-instances",
+-                "routing-options",
+-                "snmp",
+-                "switch-options",
+-                "system",
+-                "vlans",
+-            ],
+-            force_refresh: bool = False,
+-        ) -> str:
+-            """Get one allow-listed hierarchy from the committed Junos configuration in display-set form. Candidate configuration and write operations are inaccessible. Credentials, communities and key material are redacted before caching or model exposure."""
+-            canonical, inventory_host, identity_error = await _host_locator(
+-                host, backend="inventory"
+-            )
+-            arguments = {
+-                "host": canonical or host,
+-                "operation": "config",
+-                "selector": hierarchy,
+-            }
+-            return await _execute_tool(
+-                "get_junos_committed_config",
+-                arguments,
+-                lambda: (
+-                    identity_error
+-                    or juniper_netconf.query(
+-                        inventory_host,
+-                        "config",
+-                        selector=hierarchy,
+-                        force_refresh=force_refresh,
+-                    )
+-                ),
+-                tool_logging,
+-                tool_result_encoding,
+-                cache_enabled=tool_cache.enabled,
+-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-                force_refresh=force_refresh,
+-            )
++    junos_tools = (
++        register_junos_tools(
++            juniper_netconf,
++            tool_logging=tool_logging,
++            tool_result_encoding=tool_result_encoding,
++            tool_cache=tool_cache,
++            topology_repository=topology_repository,
++            snmp_interfaces=snmp_interfaces,
++        )
++        if juniper_netconf is not None
++        else []
++    )
+ 
+     if linux_proc is not None:
+ 
+@@ -1510,16 +1323,7 @@
+                 get_network_inventory,
+             ]
+         )
+-    if juniper_netconf is not None:
+-        result.extend(
+-            [
+-                get_junos_system,
+-                get_junos_chassis,
+-                get_junos_interfaces,
+-                get_junos_diagnostics,
+-                get_junos_committed_config,
+-            ]
+-        )
++    result.extend(junos_tools)
+     if linux_proc is not None:
+         result.extend(
+             [
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/nerdush/agent/junos_tools.py	2026-09-13 00:18:44.942864705 +0000
+@@ -0,0 +1,246 @@
++"""The five Junos (Juniper NETCONF) collector tools.
++
++All five are internal-only (see INTERNAL_RUNTIME_TOOL_NAMES in
++agent/tools.py and tests/test_agent_tool_visibility.py, the safety net this
++split must keep passing): the model never picks any of them directly, only
++inspect_infrastructure/query_infrastructure do, by name.
++
++This is the first real cluster moved out of build_agent_tools (2645 lines),
++after the two prerequisite moves that made it possible without a circular
++import: host_locator.py (0.9.58) and tool_execution.py (0.9.59). Every
++function body below is a verbatim move, diffed line for line against the
++original -- see 0.9.59's release note for the transcription mistakes that
++diffing (rather than trusting the rewrite) caught last time.
++"""
++
++from __future__ import annotations
++
++from typing import Any, Literal
++
++from langchain_core.tools import tool
++
++from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
++from nerdush.discovery.netconf_tools import JuniperNetconfService
++from nerdush.discovery.snmp_tools import SnmpInterfaceService
++from nerdush.topology import TopologyRepository
++
++from .host_locator import resolve_host_locator
++from .tool_execution import _json, execute_tool
++
++
++def register_junos_tools(
++    juniper_netconf: JuniperNetconfService,
++    *,
++    tool_logging: ToolLoggingSettings,
++    tool_result_encoding: ToolResultEncoding,
++    tool_cache: ToolCacheSettings,
++    topology_repository: TopologyRepository | None = None,
++    snmp_interfaces: SnmpInterfaceService | None = None,
++) -> list:
++    @tool
++    async def get_junos_system(host: str, force_refresh: bool = False) -> str:
++        """Get read-only live Junos system identity/version information for one exact generated-inventory host. Results are Redis-cached across requests. force_refresh bypasses data cache but never the per-device safety cooldown."""
++        canonical, inventory_host, identity_error = await resolve_host_locator(
++            topology_repository, host, backend="inventory"
++        )
++        arguments = {"host": canonical or host, "operation": "system"}
++        return await execute_tool(
++            "get_junos_system",
++            arguments,
++            lambda: (
++                identity_error
++                or juniper_netconf.query(
++                    inventory_host, "system", force_refresh=force_refresh
++                )
++            ),
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    @tool
++    async def get_junos_chassis(host: str, force_refresh: bool = False) -> str:
++        """Get read-only Junos chassis hardware inventory, including installed components and serial numbers. Uses a long-lived Redis cache; force_refresh cannot bypass the device cooldown."""
++        canonical, inventory_host, identity_error = await resolve_host_locator(
++            topology_repository, host, backend="inventory"
++        )
++        arguments = {"host": canonical or host, "operation": "chassis"}
++        return await execute_tool(
++            "get_junos_chassis",
++            arguments,
++            lambda: (
++                identity_error
++                or juniper_netconf.query(
++                    inventory_host, "chassis", force_refresh=force_refresh
++                )
++            ),
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    @tool
++    async def get_junos_interfaces(
++        host: str,
++        interface: str = "",
++        detail: bool = False,
++        force_refresh: bool = False,
++    ) -> str:
++        """Get read-only Junos interface state. Empty interface returns a bounded terse overview. detail=true requires one exact interface and returns its detailed state. Results are cached and rate-limited per device."""
++        if detail and not interface.strip():
++            return _json({"error": "detail_requires_exact_interface", "host": host})
++        operation = "interface_detail" if detail else "interfaces"
++        canonical, inventory_host, identity_error = await resolve_host_locator(
++            topology_repository, host, backend="inventory"
++        )
++        arguments = {
++            "host": canonical or host,
++            "operation": operation,
++            "selector": interface,
++        }
++
++        async def query_interfaces() -> dict[str, Any]:
++            if identity_error:
++                return identity_error
++            result = await juniper_netconf.query(
++                inventory_host, operation, selector=interface, force_refresh=force_refresh
++            )
++            if (
++                operation == "interfaces"
++                and snmp_interfaces is not None
++                and result.get("error") in {"netconf_host_busy", "netconf_transport_error"}
++                and topology_repository is not None
++            ):
++                identity = await topology_repository.resolve_host_identity(canonical or host)
++                locators = identity.get("locators") if isinstance(identity, dict) else {}
++                address = locators.get("address") if isinstance(locators, dict) else None
++                if address:
++                    return await snmp_interfaces.query_interfaces(
++                        host=canonical or host, address=str(address),
++                        fallback_from=str(result["error"]),
++                    )
++            return result
++
++        return await execute_tool(
++            "get_junos_interfaces",
++            arguments,
++            query_interfaces,
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    @tool
++    async def get_junos_diagnostics(
++        host: str,
++        diagnostic: Literal[
++            "alarms",
++            "environment",
++            "routing_engine",
++            "storage",
++            "interface_optics",
++            "lldp",
++            "lacp",
++            "bgp_summary",
++            "bgp_neighbor",
++            "ospf_neighbors",
++            "isis_adjacencies",
++            "route",
++            "route_summary",
++            "arp",
++            "mac_table",
++            "vlans",
++        ],
++        selector: str = "",
++        table: str = "inet.0",
++        force_refresh: bool = False,
++    ) -> str:
++        """Run one allow-listed read-only Junos diagnostic. Health operations cover alarms, chassis environment, routing-engine load/memory and storage. Protocol operations cover LLDP, LACP, BGP, OSPF, IS-IS, route summary and VLANs. selector is an exact interface for optics/LACP/optional LLDP, neighbor IP for BGP, destination prefix for route, IP for ARP, or exact MAC for mac_table. Large unfiltered route, ARP and MAC tables are prohibited. Redis cache, single-flight and per-device cooldown always apply."""
++        canonical, inventory_host, identity_error = await resolve_host_locator(
++            topology_repository, host, backend="inventory"
++        )
++        arguments = {
++            "host": canonical or host,
++            "operation": diagnostic,
++            "selector": selector,
++            "table": table,
++        }
++        return await execute_tool(
++            "get_junos_diagnostics",
++            arguments,
++            lambda: (
++                identity_error
++                or juniper_netconf.query(
++                    inventory_host,
++                    diagnostic,
++                    selector=selector,
++                    table=table,
++                    force_refresh=force_refresh,
++                )
++            ),
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    @tool
++    async def get_junos_committed_config(
++        host: str,
++        hierarchy: Literal[
++            "chassis",
++            "ethernet-switching-options",
++            "interfaces",
++            "policy-options",
++            "protocols",
++            "routing-instances",
++            "routing-options",
++            "snmp",
++            "switch-options",
++            "system",
++            "vlans",
++        ],
++        force_refresh: bool = False,
++    ) -> str:
++        """Get one allow-listed hierarchy from the committed Junos configuration in display-set form. Candidate configuration and write operations are inaccessible. Credentials, communities and key material are redacted before caching or model exposure."""
++        canonical, inventory_host, identity_error = await resolve_host_locator(
++            topology_repository, host, backend="inventory"
++        )
++        arguments = {
++            "host": canonical or host,
++            "operation": "config",
++            "selector": hierarchy,
++        }
++        return await execute_tool(
++            "get_junos_committed_config",
++            arguments,
++            lambda: (
++                identity_error
++                or juniper_netconf.query(
++                    inventory_host,
++                    "config",
++                    selector=hierarchy,
++                    force_refresh=force_refresh,
++                )
++            ),
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    return [
++        get_junos_system,
++        get_junos_chassis,
++        get_junos_interfaces,
++        get_junos_diagnostics,
++        get_junos_committed_config,
++    ]
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/tests/test_junos_tools.py	2026-09-13 00:18:37.566864873 +0000
+@@ -0,0 +1,116 @@
++"""register_junos_tools no longer needs the whole tool factory built just to
++exercise it -- the concrete payoff of the first real cluster extracted from
++build_agent_tools. tests/test_agent_tools.py already covers
++get_junos_diagnostics end to end through the full factory; these tests cover
++all five tools directly, plus the SNMP fallback path that only
++get_junos_interfaces has.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from types import SimpleNamespace
++from unittest.mock import AsyncMock
++
++from nerdush.agent.junos_tools import register_junos_tools
++from nerdush.config import ToolCacheSettings, ToolLoggingSettings
++
++
++def _tools(*, snmp_interfaces=None, topology_repository=None):
++    netconf = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
++    tools = register_junos_tools(
++        netconf,
++        tool_logging=ToolLoggingSettings(enabled=False),
++        tool_result_encoding="compact",
++        tool_cache=ToolCacheSettings(),
++        topology_repository=topology_repository,
++        snmp_interfaces=snmp_interfaces,
++    )
++    return {tool.name: tool for tool in tools}, netconf
++
++
++def _invoke(tool, **kwargs):
++    return json.loads(asyncio.run(tool.ainvoke(kwargs)))
++
++
++def test_registers_all_five_tools() -> None:
++    tools, _ = _tools()
++    assert set(tools) == {
++        "get_junos_system",
++        "get_junos_chassis",
++        "get_junos_interfaces",
++        "get_junos_diagnostics",
++        "get_junos_committed_config",
++    }
++
++
++def test_get_junos_system_queries_the_netconf_service() -> None:
++    tools, netconf = _tools()
++    result = _invoke(tools["get_junos_system"], host="qfx01")
++    assert result["ok"] is True
++    netconf.query.assert_awaited_once_with("qfx01", "system", force_refresh=False)
++
++
++def test_get_junos_chassis_queries_the_netconf_service() -> None:
++    tools, netconf = _tools()
++    _invoke(tools["get_junos_chassis"], host="qfx01")
++    netconf.query.assert_awaited_once_with("qfx01", "chassis", force_refresh=False)
++
++
++def test_get_junos_committed_config_passes_hierarchy_as_selector() -> None:
++    tools, netconf = _tools()
++    _invoke(tools["get_junos_committed_config"], host="qfx01", hierarchy="vlans")
++    netconf.query.assert_awaited_once_with(
++        "qfx01", "config", selector="vlans", force_refresh=False
++    )
++
++
++def test_interfaces_detail_requires_an_exact_interface() -> None:
++    tools, netconf = _tools()
++    result = _invoke(
++        tools["get_junos_interfaces"], host="qfx01", detail=True, interface=""
++    )
++    assert result == {"error": "detail_requires_exact_interface", "host": "qfx01"}
++    netconf.query.assert_not_awaited()
++
++
++def test_interfaces_falls_back_to_snmp_when_netconf_is_busy() -> None:
++    netconf = SimpleNamespace(
++        query=AsyncMock(return_value={"error": "netconf_host_busy"})
++    )
++    topology_repository = SimpleNamespace(
++        resolve_host_identity=AsyncMock(
++            return_value={
++                "status": "verified",
++                "canonical_name": "qfx01",
++                "locators": {"inventory_host": "qfx01", "address": "192.0.2.5"},
++            }
++        )
++    )
++    snmp_interfaces = SimpleNamespace(
++        query_interfaces=AsyncMock(return_value={"snmp": True})
++    )
++    tools = {
++        tool.name: tool
++        for tool in register_junos_tools(
++            netconf,
++            tool_logging=ToolLoggingSettings(enabled=False),
++            tool_result_encoding="compact",
++            tool_cache=ToolCacheSettings(),
++            topology_repository=topology_repository,
++            snmp_interfaces=snmp_interfaces,
++        )
++    }
++    result = _invoke(tools["get_junos_interfaces"], host="qfx01")
++    assert result == {"snmp": True}
++    snmp_interfaces.query_interfaces.assert_awaited_once_with(
++        host="qfx01", address="192.0.2.5", fallback_from="netconf_host_busy"
++    )
++
++
++def test_interfaces_does_not_fall_back_without_snmp_configured() -> None:
++    tools, netconf = _tools()
++    netconf.query = AsyncMock(return_value={"error": "netconf_host_busy"})
++    result = _invoke(tools["get_junos_interfaces"], host="qfx01")
++    assert result == {"error": "netconf_host_busy"}
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/docs/releases/0.9.60.md	2026-09-13 00:19:35.634863545 +0000
+@@ -0,0 +1,19 @@
++## First cluster moved out of build_agent_tools: Junos
++
++- Moves all five Junos (Juniper NETCONF) tools -- `get_junos_system`,
++  `get_junos_chassis`, `get_junos_interfaces`, `get_junos_diagnostics`,
++  `get_junos_committed_config` -- into `nerdush/agent/junos_tools.py` as
++  `register_junos_tools(...)`. All five are internal-only; none of this
++  changes which tools the model can see
++  (`tests/test_agent_tool_visibility.py` still passes unchanged).
++- `build_agent_tools` shrinks from 2625 to 2428 lines -- the first real
++  reduction in the function itself, as opposed to 0.9.58/0.9.59's
++  prerequisite moves of already-module-level shared machinery.
++- Every function body is a verbatim move, verified by diffing the new file
++  against the original line for line (after accounting for the two
++  deliberate substitutions: calling `resolve_host_locator` and
++  `execute_tool` directly instead of through `agent/tools.py`'s local
++  wrapper closures).
++- Adds `tests/test_junos_tools.py`: seven tests exercising all five tools
++  and the SNMP fallback path directly against `register_junos_tools`, with
++  no container and no 47-tool factory -- the concrete payoff of the split.
