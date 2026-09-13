@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import math
 import re
-import time
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
@@ -32,29 +29,15 @@ from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, Source
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
-from nerdush.observability import current_request_id, redact_log_content
+from nerdush.observability import current_request_id
 from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
 from nerdush.tool_runtime import (
-    argument_fingerprint,
     current_origin,
     current_tool_state,
     delegation_is_mandatory,
-    entry_age_seconds,
-    entry_is_fresh,
-    evidence_may_reach_model,
     internal_tool_scope,
-    is_internal_tool_call,
-    loggable_arguments,
     lookup_entry,
     mark_evidence_parts_loaded,
-    mark_visible,
-    record_call,
-    remember_entry,
-    reserve_model_tool_call,
-)
-from nerdush.tool_serialization import (
-    DEFAULT_MAX_MODEL_RESULT_CHARS,
-    serialize_tool_result,
 )
 from nerdush.topology import TopologyRepository
 from nerdush.websearch import (
@@ -64,6 +47,13 @@ from nerdush.websearch import (
 )
 
 from .host_locator import resolve_host_locator
+from .tool_execution import (
+    _deterministic_evidence_bundle,
+    _json,
+)
+from .tool_execution import (
+    execute_tool as _execute_tool,
+)
 
 if TYPE_CHECKING:
     from nerdush.routing.nlp_router import NlpRouter
@@ -75,8 +65,6 @@ from .delegation import (
     explicit_delegation_level,
     extract_host_candidate,
 )
-from .progress import ProgressEvent, emit_graph_progress
-from .resilience import classify_failure
 
 logger = logging.getLogger(__name__)
 
@@ -125,10 +113,6 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
         "run_network_probe",
     }
 )
-
-
-_EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
-_DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
 
 
 def _zfs_view_from_selector(selector: str) -> str:
@@ -187,372 +171,6 @@ async def _required_inspection_sections(
         if section not in expanded:
             expanded.append(section)
     return expanded
-
-
-def _origin_exposes_evidence(origin: str) -> bool:
-    return origin in {"agent", "runtime-evidence"}
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
-
-
-def _tool_progress_started(name: str, arguments: dict[str, Any]) -> None:
-    """Expose the real inner tool phase without arguments or result content."""
-
-    state = current_tool_state()
-    request_id = state.request_id if state is not None else current_request_id()
-    if not request_id:
-        return
-    current = 0
-    if state is not None:
-        state.progress_active_tools += 1
-        current = state.progress_completed_tools + state.progress_active_tools
-    if name == "consult_model":
-        level = str(arguments.get("level", "")).strip().upper()
-        emit_graph_progress(
-            ProgressEvent.create(
-                request_id=request_id,
-                phase="delegating",
-                node="tool",
-                detail=level if _DELEGATION_LEVEL_RE.fullmatch(level) else "",
-            )
-        )
-        return
-    emit_graph_progress(
-        ProgressEvent.create(
-            request_id=request_id,
-            phase="collecting_evidence",
-            node="tool",
-            current=current,
-        )
-    )
-
-
-def _tool_progress_completed(name: str, arguments: dict[str, Any]) -> None:
-    """Close one inner phase and return the surface to response generation."""
-
-    state = current_tool_state()
-    request_id = state.request_id if state is not None else current_request_id()
-    if not request_id:
-        return
-    if state is not None:
-        state.progress_active_tools = max(0, state.progress_active_tools - 1)
-        state.progress_completed_tools += 1
-    phase = "delegating" if name == "consult_model" else "collecting_evidence"
-    level = str(arguments.get("level", "")).strip().upper()
-    emit_graph_progress(
-        ProgressEvent.create(
-            request_id=request_id,
-            phase=phase,
-            status="completed",
-            node="tool",
-            detail=(
-                level
-                if phase == "delegating" and _DELEGATION_LEVEL_RE.fullmatch(level)
-                else ""
-            ),
-            current=(state.progress_completed_tools if state is not None else 0),
-        )
-    )
-    if state is None or state.progress_active_tools == 0:
-        emit_graph_progress(
-            ProgressEvent.create(
-                request_id=request_id,
-                phase="generating_response",
-                node="tool_agent",
-            )
-        )
-
-
-def _requested_evidence_ids(value: str) -> list[str]:
-    result: list[str] = []
-    for match in _EVIDENCE_ID_RE.finditer(str(value)):
-        evidence_id = match.group(0).upper()
-        if evidence_id not in result:
-            result.append(evidence_id)
-    return result
-
-
-def _deterministic_evidence_bundle(
-    evidence_ids: str,
-    *,
-    max_chars: int,
-) -> tuple[str, list[str], list[str]]:
-    """Resolve evidence IDs against the request-local store.
-
-    The primary model's free-form evidence argument is deliberately not used as
-    infrastructure evidence. If no IDs are supplied, all current non-delegation
-    entries are selected in collection order for runtime-enforced escalation.
-    """
-
-    state = current_tool_state()
-    entries = [
-        entry
-        for entry in (state.entries.values() if state is not None else [])
-        if entry.name != "consult_model" and entry.visible_to_model
-    ]
-    by_id = {entry.evidence_id.upper(): entry for entry in entries}
-    requested = _requested_evidence_ids(evidence_ids)
-    selected_ids = requested or [entry.evidence_id for entry in entries]
-    unknown = [item for item in selected_ids if item.upper() not in by_id]
-    if unknown:
-        return "", [], unknown
-
-    blocks: list[str] = []
-    used: list[str] = []
-    remaining = max_chars
-    for evidence_id in selected_ids:
-        entry = by_id[evidence_id.upper()]
-        block = "\n".join(
-            [
-                f"[{entry.evidence_id}] tool={entry.name}",
-                "arguments="
-                + json.dumps(
-                    entry.arguments,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    default=str,
-                ),
-                "result=",
-                entry.payload,
-            ]
-        )
-        separator = "\n\n" if blocks else ""
-        available = remaining - len(separator)
-        if available <= 0:
-            break
-        blocks.append(separator + block[:available])
-        used.append(entry.evidence_id)
-        remaining -= len(separator) + min(len(block), available)
-        if len(block) > available:
-            break
-    return "".join(blocks), used, []
-
-
-async def _execute_tool(
-    name: str,
-    arguments: dict[str, Any],
-    operation: Callable[[], object | Awaitable[object]],
-    settings: ToolLoggingSettings,
-    result_encoding: ToolResultEncoding,
-    *,
-    cache_enabled: bool = True,
-    cache_freshness_seconds: float | None = None,
-    force_refresh: bool = False,
-) -> str:
-    start = time.monotonic()
-    origin = current_origin()
-    fingerprint = argument_fingerprint(name, arguments)
-    logged_arguments = loggable_arguments(
-        arguments,
-        content_enabled=settings.content,
-    )
-    allowed, budget_error = reserve_model_tool_call(
-        name,
-        arguments,
-        max_calls=None,
-        max_identical_calls=None,
-    )
-    _tool_progress_started(name, arguments)
-
-    if settings.enabled:
-        logger.info(
-            "TOOL_START %s",
-            _json(
-                {
-                    "name": name,
-                    "request_id": current_request_id(),
-                    "origin": origin,
-                    "arguments": logged_arguments,
-                    "argument_fingerprint": fingerprint,
-                    "force_refresh": force_refresh,
-                }
-            ),
-        )
-
-    cached = lookup_entry(name, arguments) if cache_enabled else None
-    cached_age_seconds = entry_age_seconds(cached) if cached is not None else None
-    cache_bypass_reason: str | None = None
-    if cached is not None:
-        if force_refresh:
-            cache_bypass_reason = "force_refresh"
-        elif not entry_is_fresh(cached, cache_freshness_seconds):
-            cache_bypass_reason = "stale"
-
-    if allowed and cached is not None and cache_bypass_reason is None:
-        # If the model has already seen the exact payload in this request, return
-        # only a stable reference. If a speculative prefetch was not injected due
-        # to the actual payload budget, replay the cached full payload once.
-        returned_reference = bool(cached.visible_to_model)
-        if returned_reference:
-            payload = _json(
-                {
-                    "cache_hit": True,
-                    "evidence_id": cached.evidence_id,
-                    "message": (
-                        "Exact fresh tool result already supplied earlier in this request; "
-                        "reuse that evidence instead of requesting it again."
-                    ),
-                }
-            )
-        else:
-            payload = cached.payload
-            if _origin_exposes_evidence(origin):
-                mark_visible(name, arguments)
-
-        duration_ms = round((time.monotonic() - start) * 1000)
-        record_call(
-            name=name,
-            arguments=arguments,
-            evidence_id=cached.evidence_id,
-            cache_hit=True,
-            returned_reference=returned_reference,
-            result_chars=cached.payload_chars,
-            baseline_result_chars=cached.baseline_chars,
-            duration_ms=duration_ms,
-        )
-        if settings.enabled:
-            logger.info(
-                "TOOL_END %s",
-                _json(
-                    {
-                        "name": name,
-                        "request_id": current_request_id(),
-                        "origin": origin,
-                        "duration_ms": duration_ms,
-                        "arguments": logged_arguments,
-                        "argument_fingerprint": fingerprint,
-                        "force_refresh": force_refresh,
-                        "evidence_id": cached.evidence_id,
-                        "cache_hit": True,
-                        "cache_return": "reference"
-                        if returned_reference
-                        else "full_replay",
-                        "cache_age_seconds": round(cached_age_seconds or 0.0, 3),
-                        "cache_freshness_seconds": cache_freshness_seconds,
-                        "fetched_at": cached.fetched_at,
-                        "result_chars": len(payload),
-                        "cached_result_chars": cached.payload_chars,
-                        "baseline_result_chars": cached.baseline_chars,
-                        "result_encoding": "cache-ref"
-                        if returned_reference
-                        else cached.encoding,
-                    }
-                ),
-            )
-        _tool_progress_completed(name, arguments)
-        return payload
-
-    try:
-        if not allowed:
-            result = {
-                "error": budget_error,
-                "tool": name,
-                "stop_tool_calls": True,
-                "message": (
-                    "The model-visible tool budget is exhausted. Use the evidence "
-                    "already returned and produce the best bounded final answer now."
-                ),
-            }
-        else:
-            pending = operation()
-            result = await pending if inspect.isawaitable(pending) else pending
-    except Exception as exc:
-        if settings.enabled:
-            logger.exception(
-                "TOOL_ERROR %s",
-                _json(
-                    {
-                        "name": name,
-                        "request_id": current_request_id(),
-                        "origin": origin,
-                        "arguments": logged_arguments,
-                        "argument_fingerprint": fingerprint,
-                        "force_refresh": force_refresh,
-                    }
-                ),
-            )
-        # Tool failures are evidence failures, not model failures. Returning a
-        # bounded envelope keeps the current agent turn alive and prevents each
-        # fallback model from repeating the same failing operation.
-        disposition = classify_failure(exc, component="tool")
-        result = {
-            "error": "tool_execution_failed",
-            "tool": name,
-            "error_type": type(exc).__name__,
-            "retryable": disposition.retryable,
-        }
-
-    serialized = serialize_tool_result(
-        result,
-        mode=result_encoding,
-        max_model_chars=(
-            DEFAULT_MAX_MODEL_RESULT_CHARS
-            if evidence_may_reach_model() and not is_internal_tool_call()
-            else None
-        ),
-    )
-    payload = serialized.payload
-    entry = remember_entry(
-        name=name,
-        arguments=arguments,
-        payload=payload,
-        payload_chars=serialized.payload_chars,
-        baseline_chars=serialized.baseline_chars,
-        encoding=serialized.encoding,
-        visible_to_model=_origin_exposes_evidence(origin),
-        replace_existing=(cached is not None),
-    )
-    evidence_id = entry.evidence_id if entry is not None else ""
-    duration_ms = round((time.monotonic() - start) * 1000)
-    record_call(
-        name=name,
-        arguments=arguments,
-        evidence_id=evidence_id,
-        cache_hit=False,
-        returned_reference=False,
-        result_chars=serialized.payload_chars,
-        baseline_result_chars=serialized.baseline_chars,
-        duration_ms=duration_ms,
-    )
-
-    if settings.enabled:
-        event: dict[str, Any] = {
-            "name": name,
-            "request_id": current_request_id(),
-            "origin": origin,
-            "duration_ms": duration_ms,
-            "arguments": logged_arguments,
-            "argument_fingerprint": fingerprint,
-            "force_refresh": force_refresh,
-            "evidence_id": evidence_id,
-            "cache_hit": False,
-            "cache_bypass_reason": cache_bypass_reason,
-            "replaced_evidence_id": cached.evidence_id if cached is not None else None,
-            "cached_age_seconds": (
-                round(cached_age_seconds, 3) if cached_age_seconds is not None else None
-            ),
-            "cache_freshness_seconds": cache_freshness_seconds,
-            "fetched_at": entry.fetched_at if entry is not None else time.time(),
-            "result_chars": serialized.payload_chars,
-            "baseline_result_chars": serialized.baseline_chars,
-            "chars_saved": serialized.chars_saved,
-            "result_encoding": serialized.encoding,
-        }
-        if serialized.baseline_chars:
-            event["size_ratio"] = round(
-                serialized.payload_chars / serialized.baseline_chars,
-                3,
-            )
-        if settings.content:
-            event["result"] = redact_log_content(
-                payload,
-                settings.max_content_chars,
-            )
-        logger.info("TOOL_END %s", _json(event))
-    _tool_progress_completed(name, arguments)
-    return payload
 
 
 def _apply_selector_to_outcome(

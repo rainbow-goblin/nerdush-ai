@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from langgraph.graph import END, START, StateGraph
 
 from nerdush.agent import progress
+from nerdush.agent import tool_execution as agent_tool_execution
 from nerdush.agent import tools as agent_tools
 from nerdush.agent.progress import (
     PROGRESS_SCHEMA,
@@ -178,7 +179,7 @@ def test_agent_drains_updates_and_custom_progress_without_streaming_tokens() -> 
 
 def test_inner_tool_runtime_publishes_evidence_and_resume_phases(monkeypatch) -> None:
     emitted: list[ProgressEvent] = []
-    monkeypatch.setattr(agent_tools, "emit_graph_progress", emitted.append)
+    monkeypatch.setattr(agent_tool_execution, "emit_graph_progress", emitted.append)
 
     async def operation() -> object:
         return {"status": "ok"}
@@ -206,7 +207,7 @@ def test_inner_tool_runtime_publishes_evidence_and_resume_phases(monkeypatch) ->
 
 def test_inner_delegation_progress_exposes_only_allowlisted_level(monkeypatch) -> None:
     emitted: list[ProgressEvent] = []
-    monkeypatch.setattr(agent_tools, "emit_graph_progress", emitted.append)
+    monkeypatch.setattr(agent_tool_execution, "emit_graph_progress", emitted.append)
 
     async def operation() -> object:
         return {"delegated_final": True, "answer": "ok"}
