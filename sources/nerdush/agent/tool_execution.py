@@ -23,6 +23,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
@@ -34,6 +35,7 @@ from nerdush.tool_runtime import (
     entry_age_seconds,
     entry_is_fresh,
     evidence_may_reach_model,
+    internal_tool_scope,
     is_internal_tool_call,
     loggable_arguments,
     lookup_entry,
@@ -420,3 +422,90 @@ async def execute_tool(
         logger.info("TOOL_END %s", _json(event))
     _tool_progress_completed(name, arguments)
     return payload
+
+
+def _content_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                chunks.append(block)
+            elif isinstance(block, dict) and block.get("text"):
+                chunks.append(str(block["text"]))
+        return "\n".join(chunks)
+    return str(content)
+
+
+async def invoke_internal_tool(
+    internal_tools: dict[str, Any],
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    selected = internal_tools.get(name)
+    if selected is None:
+        return {"source_tool": name, "error": "source_not_available"}
+    call_arguments = dict(arguments)
+    if force_refresh and name in {
+        "get_host_context",
+        "get_problem_services",
+        "get_recent_state_changes",
+        "get_downtime_problems",
+        "get_junos_system",
+        "get_junos_chassis",
+        "get_junos_interfaces",
+        "get_junos_diagnostics",
+        "get_junos_committed_config",
+        "get_linux_system",
+        "get_linux_hardware",
+        "get_linux_interfaces",
+        "get_linux_storage",
+        "get_linux_zfs",
+        "get_linux_diagnostics",
+        "search_linux_log_anomalies",
+        "get_pfsense_config",
+        "run_network_probe",
+        "discover_network_hosts",
+    }:
+        call_arguments["force_refresh"] = True
+    try:
+        with internal_tool_scope():
+            raw = await selected.ainvoke(call_arguments)
+        try:
+            payload: object = json.loads(_content_text(raw))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = _content_text(raw)
+        entry = lookup_entry(name, call_arguments)
+        if (
+            entry is not None
+            and isinstance(payload, dict)
+            and payload.get("cache_hit") is True
+            and payload.get("evidence_id") == entry.evidence_id
+        ):
+            try:
+                payload = json.loads(entry.payload)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                payload = entry.payload
+        outcome: dict[str, Any] = {"source_tool": name, "result": payload}
+        if entry is not None:
+            outcome["evidence"] = {
+                "evidence_id": entry.evidence_id,
+                "source": entry.source,
+                "observed_at": datetime.fromtimestamp(
+                    entry.fetched_at,
+                    tz=UTC,
+                )
+                .isoformat()
+                .replace("+00:00", "Z"),
+                "payload_hash": entry.payload_hash,
+            }
+        return outcome
+    except Exception as exc:  # noqa: BLE001 - capability boundary
+        return {
+            "source_tool": name,
+            "error": "source_execution_failed",
+            "error_type": type(exc).__name__,
+        }

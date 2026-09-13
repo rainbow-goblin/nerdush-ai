@@ -1,0 +1,483 @@
+--- a/sources/nerdush/__init__.py	2026-09-13 12:57:51.498005883 +0000
++++ b/sources/nerdush/__init__.py	2026-09-13 12:57:34.982051822 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.65"
++__version__ = "0.9.66"
+--- a/sources/nerdush/agent/tools.py	2026-09-13 12:57:51.498275640 +0000
++++ b/sources/nerdush/agent/tools.py	2026-09-13 12:55:03.041296693 +0000
+@@ -35,8 +35,6 @@
+     current_origin,
+     current_tool_state,
+     delegation_is_mandatory,
+-    internal_tool_scope,
+-    lookup_entry,
+     mark_evidence_parts_loaded,
+ )
+ from nerdush.topology import TopologyRepository
+@@ -52,10 +50,13 @@
+ from .linux_tools import register_linux_tools
+ from .network_discovery_tools import register_network_discovery_tools
+ from .network_probe_tool import register_network_probe_tools
++from .operational_knowledge_tool import register_operational_knowledge_tools
+ from .pfsense_tools import register_pfsense_tools
+ from .tool_execution import (
++    _content_text,
+     _deterministic_evidence_bundle,
+     _json,
++    invoke_internal_tool,
+ )
+ from .tool_execution import (
+     execute_tool as _execute_tool,
+@@ -702,70 +703,9 @@
+         *,
+         force_refresh: bool = False,
+     ) -> dict[str, Any]:
+-        selected = internal_tools.get(name)
+-        if selected is None:
+-            return {"source_tool": name, "error": "source_not_available"}
+-        call_arguments = dict(arguments)
+-        if force_refresh and name in {
+-            "get_host_context",
+-            "get_problem_services",
+-            "get_recent_state_changes",
+-            "get_downtime_problems",
+-            "get_junos_system",
+-            "get_junos_chassis",
+-            "get_junos_interfaces",
+-            "get_junos_diagnostics",
+-            "get_junos_committed_config",
+-            "get_linux_system",
+-            "get_linux_hardware",
+-            "get_linux_interfaces",
+-            "get_linux_storage",
+-            "get_linux_zfs",
+-            "get_linux_diagnostics",
+-            "search_linux_log_anomalies",
+-            "get_pfsense_config",
+-            "run_network_probe",
+-            "discover_network_hosts",
+-        }:
+-            call_arguments["force_refresh"] = True
+-        try:
+-            with internal_tool_scope():
+-                raw = await selected.ainvoke(call_arguments)
+-            try:
+-                payload: object = json.loads(_content_text(raw))
+-            except (TypeError, ValueError, json.JSONDecodeError):
+-                payload = _content_text(raw)
+-            entry = lookup_entry(name, call_arguments)
+-            if (
+-                entry is not None
+-                and isinstance(payload, dict)
+-                and payload.get("cache_hit") is True
+-                and payload.get("evidence_id") == entry.evidence_id
+-            ):
+-                try:
+-                    payload = json.loads(entry.payload)
+-                except (TypeError, ValueError, json.JSONDecodeError):
+-                    payload = entry.payload
+-            outcome: dict[str, Any] = {"source_tool": name, "result": payload}
+-            if entry is not None:
+-                outcome["evidence"] = {
+-                    "evidence_id": entry.evidence_id,
+-                    "source": entry.source,
+-                    "observed_at": datetime.fromtimestamp(
+-                        entry.fetched_at,
+-                        tz=UTC,
+-                    )
+-                    .isoformat()
+-                    .replace("+00:00", "Z"),
+-                    "payload_hash": entry.payload_hash,
+-                }
+-            return outcome
+-        except Exception as exc:  # noqa: BLE001 - capability boundary
+-            return {
+-                "source_tool": name,
+-                "error": "source_execution_failed",
+-                "error_type": type(exc).__name__,
+-            }
++        return await invoke_internal_tool(
++            internal_tools, name, arguments, force_refresh=force_refresh
++        )
+ 
+     def _selected_sections(value: str) -> tuple[list[str], list[str]]:
+         requested = [
+@@ -1622,44 +1562,6 @@
+             else None,
+         )
+ 
+-    @tool
+-    async def search_operational_knowledge(
+-        query: str,
+-        target: str = "",
+-        service: str = "",
+-        limit: int = 5,
+-    ) -> str:
+-        """Search confirmed incident knowledge, optionally scoped to one target or service.
+-
+-        This is historical supporting evidence only. It never substitutes for
+-        current live monitoring or infrastructure evidence.
+-        """
+-        bounded_limit = max(1, min(int(limit), 10))
+-        arguments = {
+-            "query": query,
+-            "target": target,
+-            "service": service,
+-            "limit": bounded_limit,
+-        }
+-
+-        async def operation_impl() -> object:
+-            return await _invoke_internal(
+-                "search_confirmed_incidents",
+-                {
+-                    "query": query,
+-                    "host": target,
+-                    "service": service,
+-                    "limit": bounded_limit,
+-                },
+-            )
+-
+-        return await _execute_tool(
+-            "search_operational_knowledge",
+-            arguments,
+-            operation_impl,
+-            tool_logging,
+-            tool_result_encoding,
+-        )
+ 
+     @tool
+     async def read_evidence_parts(
+@@ -1769,22 +1671,14 @@
+             explore_topology,
+             run_network_diagnostics,
+             read_evidence_parts,
+-            search_operational_knowledge,
+             search_web,
+         ]
+     )
++    result.extend(
++        register_operational_knowledge_tools(
++            internal_tools,
++            tool_logging=tool_logging,
++            tool_result_encoding=tool_result_encoding,
++        )
++    )
+     return result
+-
+-
+-def _content_text(content: object) -> str:
+-    if isinstance(content, str):
+-        return content
+-    if isinstance(content, list):
+-        chunks: list[str] = []
+-        for block in content:
+-            if isinstance(block, str):
+-                chunks.append(block)
+-            elif isinstance(block, dict) and block.get("text"):
+-                chunks.append(str(block["text"]))
+-        return "\n".join(chunks)
+-    return str(content)
+--- a/sources/nerdush/agent/tool_execution.py	2026-09-13 12:57:51.191480887 +0000
++++ b/sources/nerdush/agent/tool_execution.py	2026-09-13 12:33:19.238517889 +0000
+@@ -23,6 +23,7 @@
+ import re
+ import time
+ from collections.abc import Awaitable, Callable
++from datetime import UTC, datetime
+ from typing import Any
+ 
+ from nerdush.config import ToolLoggingSettings, ToolResultEncoding
+@@ -34,6 +35,7 @@
+     entry_age_seconds,
+     entry_is_fresh,
+     evidence_may_reach_model,
++    internal_tool_scope,
+     is_internal_tool_call,
+     loggable_arguments,
+     lookup_entry,
+@@ -420,3 +422,90 @@
+         logger.info("TOOL_END %s", _json(event))
+     _tool_progress_completed(name, arguments)
+     return payload
++
++
++def _content_text(content: object) -> str:
++    if isinstance(content, str):
++        return content
++    if isinstance(content, list):
++        chunks: list[str] = []
++        for block in content:
++            if isinstance(block, str):
++                chunks.append(block)
++            elif isinstance(block, dict) and block.get("text"):
++                chunks.append(str(block["text"]))
++        return "\n".join(chunks)
++    return str(content)
++
++
++async def invoke_internal_tool(
++    internal_tools: dict[str, Any],
++    name: str,
++    arguments: dict[str, Any],
++    *,
++    force_refresh: bool = False,
++) -> dict[str, Any]:
++    selected = internal_tools.get(name)
++    if selected is None:
++        return {"source_tool": name, "error": "source_not_available"}
++    call_arguments = dict(arguments)
++    if force_refresh and name in {
++        "get_host_context",
++        "get_problem_services",
++        "get_recent_state_changes",
++        "get_downtime_problems",
++        "get_junos_system",
++        "get_junos_chassis",
++        "get_junos_interfaces",
++        "get_junos_diagnostics",
++        "get_junos_committed_config",
++        "get_linux_system",
++        "get_linux_hardware",
++        "get_linux_interfaces",
++        "get_linux_storage",
++        "get_linux_zfs",
++        "get_linux_diagnostics",
++        "search_linux_log_anomalies",
++        "get_pfsense_config",
++        "run_network_probe",
++        "discover_network_hosts",
++    }:
++        call_arguments["force_refresh"] = True
++    try:
++        with internal_tool_scope():
++            raw = await selected.ainvoke(call_arguments)
++        try:
++            payload: object = json.loads(_content_text(raw))
++        except (TypeError, ValueError, json.JSONDecodeError):
++            payload = _content_text(raw)
++        entry = lookup_entry(name, call_arguments)
++        if (
++            entry is not None
++            and isinstance(payload, dict)
++            and payload.get("cache_hit") is True
++            and payload.get("evidence_id") == entry.evidence_id
++        ):
++            try:
++                payload = json.loads(entry.payload)
++            except (TypeError, ValueError, json.JSONDecodeError):
++                payload = entry.payload
++        outcome: dict[str, Any] = {"source_tool": name, "result": payload}
++        if entry is not None:
++            outcome["evidence"] = {
++                "evidence_id": entry.evidence_id,
++                "source": entry.source,
++                "observed_at": datetime.fromtimestamp(
++                    entry.fetched_at,
++                    tz=UTC,
++                )
++                .isoformat()
++                .replace("+00:00", "Z"),
++                "payload_hash": entry.payload_hash,
++            }
++        return outcome
++    except Exception as exc:  # noqa: BLE001 - capability boundary
++        return {
++            "source_tool": name,
++            "error": "source_execution_failed",
++            "error_type": type(exc).__name__,
++        }
+--- /dev/null	2026-09-03 03:54:40.962548333 +0000
++++ b/sources/nerdush/agent/operational_knowledge_tool.py	2026-09-13 12:56:00.340677774 +0000
+@@ -0,0 +1,72 @@
++"""The search_operational_knowledge tool -- one of the eight tools the model
++can actually choose (see INTERNAL_RUNTIME_TOOL_NAMES in agent/tools.py and
++tests/test_agent_tool_visibility.py, the safety net this split must keep
++passing).
++
++First of the eight model-visible tools moved out of build_agent_tools,
++smallest first. Depends on invoke_internal_tool (tool_execution.py) and the
++fully assembled internal_tools dict -- both already exist by the time
++build_agent_tools calls this factory, since every internal cluster is
++extracted and concatenated before any model-visible tool is registered.
++
++Verbatim move, diffed line for line against the original.
++"""
++
++from __future__ import annotations
++
++from typing import Any
++
++from langchain_core.tools import tool
++
++from nerdush.config import ToolLoggingSettings, ToolResultEncoding
++
++from .tool_execution import execute_tool, invoke_internal_tool
++
++
++def register_operational_knowledge_tools(
++    internal_tools: dict[str, Any],
++    *,
++    tool_logging: ToolLoggingSettings,
++    tool_result_encoding: ToolResultEncoding,
++) -> list:
++    @tool
++    async def search_operational_knowledge(
++        query: str,
++        target: str = "",
++        service: str = "",
++        limit: int = 5,
++    ) -> str:
++        """Search confirmed incident knowledge, optionally scoped to one target or service.
++
++        This is historical supporting evidence only. It never substitutes for
++        current live monitoring or infrastructure evidence.
++        """
++        bounded_limit = max(1, min(int(limit), 10))
++        arguments = {
++            "query": query,
++            "target": target,
++            "service": service,
++            "limit": bounded_limit,
++        }
++
++        async def operation_impl() -> object:
++            return await invoke_internal_tool(
++                internal_tools,
++                "search_confirmed_incidents",
++                {
++                    "query": query,
++                    "host": target,
++                    "service": service,
++                    "limit": bounded_limit,
++                },
++            )
++
++        return await execute_tool(
++            "search_operational_knowledge",
++            arguments,
++            operation_impl,
++            tool_logging,
++            tool_result_encoding,
++        )
++
++    return [search_operational_knowledge]
+--- /dev/null	2026-09-03 03:54:40.962548333 +0000
++++ b/sources/tests/test_operational_knowledge_tool.py	2026-09-13 12:55:53.197186688 +0000
+@@ -0,0 +1,84 @@
++"""register_operational_knowledge_tools no longer needs the whole tool
++factory built just to exercise it. This is the first of the eight
++model-visible tools extracted from build_agent_tools, so it also
++demonstrates the pattern the remaining seven will follow: a fake
++internal_tools dict standing in for the 39 already-extracted internal
++collectors, exercised through invoke_internal_tool exactly as the real
++container would.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from unittest.mock import AsyncMock
++
++from nerdush.agent.operational_knowledge_tool import (
++    register_operational_knowledge_tools,
++)
++from nerdush.config import ToolLoggingSettings
++
++
++def _tools(*, search_confirmed_incidents=None):
++    internal_tools = {}
++    if search_confirmed_incidents is not None:
++        internal_tools["search_confirmed_incidents"] = search_confirmed_incidents
++    tools = register_operational_knowledge_tools(
++        internal_tools,
++        tool_logging=ToolLoggingSettings(enabled=False),
++        tool_result_encoding="compact",
++    )
++    return {tool.name: tool for tool in tools}, internal_tools
++
++
++def _invoke(tool, **kwargs):
++    return json.loads(asyncio.run(tool.ainvoke(kwargs)))
++
++
++def test_registers_the_one_tool() -> None:
++    tools, _ = _tools(search_confirmed_incidents=AsyncMock())
++    assert set(tools) == {"search_operational_knowledge"}
++
++
++def test_delegates_to_search_confirmed_incidents_by_name() -> None:
++    incidents_tool = AsyncMock()
++    incidents_tool.ainvoke = AsyncMock(return_value='{"ok": true}')
++    tools, _ = _tools(search_confirmed_incidents=incidents_tool)
++
++    result = _invoke(
++        tools["search_operational_knowledge"],
++        query="disk full",
++        target="node2",
++        service="storage",
++        limit=3,
++    )
++
++    assert result == {
++        "source_tool": "search_confirmed_incidents",
++        "result": {"ok": True},
++    }
++    incidents_tool.ainvoke.assert_awaited_once_with(
++        {"query": "disk full", "host": "node2", "service": "storage", "limit": 3}
++    )
++
++
++def test_bounds_the_limit_to_ten() -> None:
++    incidents_tool = AsyncMock()
++    incidents_tool.ainvoke = AsyncMock(return_value="[]")
++    tools, _ = _tools(search_confirmed_incidents=incidents_tool)
++
++    _invoke(tools["search_operational_knowledge"], query="anything", limit=999)
++
++    call_args = incidents_tool.ainvoke.await_args.args[0]
++    assert call_args["limit"] == 10
++
++
++def test_missing_source_tool_reports_source_not_available() -> None:
++    tools, _ = _tools(search_confirmed_incidents=None)
++
++    result = _invoke(tools["search_operational_knowledge"], query="anything")
++
++    assert result == {
++        "source_tool": "search_confirmed_incidents",
++        "error": "source_not_available",
++    }
+--- /dev/null	2026-09-03 03:54:40.962548333 +0000
++++ b/sources/docs/releases/0.9.66.md	2026-09-13 12:57:42.940675427 +0000
+@@ -0,0 +1,28 @@
++## Prerequisite for the model-visible tools, plus the first one moved
++
++- Moves `_invoke_internal` and `_content_text` into
++  `nerdush/agent/tool_execution.py` (as `invoke_internal_tool`, taking the
++  fully assembled `internal_tools` dict as an explicit parameter). This is
++  the same kind of move `_host_locator` (0.9.58) and `_execute_tool`
++  (0.9.59) were for the internal clusters: several of the eight
++  model-visible tools call collectors by name through this, so it had to
++  move out before any of them could, to avoid a circular import between
++  `agent/tools.py` and a new per-tool module.
++- Moves the first of the eight model-visible tools --
++  `search_operational_knowledge`, the smallest -- into
++  `nerdush/agent/operational_knowledge_tool.py` as
++  `register_operational_knowledge_tools(...)`. The model-visible tool set
++  itself is unchanged (`tests/test_agent_tool_visibility.py` still passes);
++  only where the tool's code lives changed.
++- `build_agent_tools` shrinks from 1488 to 1395 lines.
++- Both moves verbatim, verified by diffing the new files against the
++  original line for line.
++- Adds `tests/test_operational_knowledge_tool.py`: four tests against
++  `register_operational_knowledge_tools` directly, including the
++  `source_not_available` path when the named internal tool is missing --
++  the first test coverage of that branch anywhere in the suite.
++
++Seven model-visible tools remain inside `build_agent_tools`, largest last:
++`search_web`, `run_network_diagnostics`, `explore_topology`,
++`read_evidence_parts`, `query_infrastructure`, `consult_model`,
++`inspect_infrastructure`.

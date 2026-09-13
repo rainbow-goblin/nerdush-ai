@@ -35,8 +35,6 @@ from nerdush.tool_runtime import (
     current_origin,
     current_tool_state,
     delegation_is_mandatory,
-    internal_tool_scope,
-    lookup_entry,
     mark_evidence_parts_loaded,
 )
 from nerdush.topology import TopologyRepository
@@ -52,10 +50,13 @@ from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
 from .network_discovery_tools import register_network_discovery_tools
 from .network_probe_tool import register_network_probe_tools
+from .operational_knowledge_tool import register_operational_knowledge_tools
 from .pfsense_tools import register_pfsense_tools
 from .tool_execution import (
+    _content_text,
     _deterministic_evidence_bundle,
     _json,
+    invoke_internal_tool,
 )
 from .tool_execution import (
     execute_tool as _execute_tool,
@@ -702,70 +703,9 @@ def build_agent_tools(
         *,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
-        selected = internal_tools.get(name)
-        if selected is None:
-            return {"source_tool": name, "error": "source_not_available"}
-        call_arguments = dict(arguments)
-        if force_refresh and name in {
-            "get_host_context",
-            "get_problem_services",
-            "get_recent_state_changes",
-            "get_downtime_problems",
-            "get_junos_system",
-            "get_junos_chassis",
-            "get_junos_interfaces",
-            "get_junos_diagnostics",
-            "get_junos_committed_config",
-            "get_linux_system",
-            "get_linux_hardware",
-            "get_linux_interfaces",
-            "get_linux_storage",
-            "get_linux_zfs",
-            "get_linux_diagnostics",
-            "search_linux_log_anomalies",
-            "get_pfsense_config",
-            "run_network_probe",
-            "discover_network_hosts",
-        }:
-            call_arguments["force_refresh"] = True
-        try:
-            with internal_tool_scope():
-                raw = await selected.ainvoke(call_arguments)
-            try:
-                payload: object = json.loads(_content_text(raw))
-            except (TypeError, ValueError, json.JSONDecodeError):
-                payload = _content_text(raw)
-            entry = lookup_entry(name, call_arguments)
-            if (
-                entry is not None
-                and isinstance(payload, dict)
-                and payload.get("cache_hit") is True
-                and payload.get("evidence_id") == entry.evidence_id
-            ):
-                try:
-                    payload = json.loads(entry.payload)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    payload = entry.payload
-            outcome: dict[str, Any] = {"source_tool": name, "result": payload}
-            if entry is not None:
-                outcome["evidence"] = {
-                    "evidence_id": entry.evidence_id,
-                    "source": entry.source,
-                    "observed_at": datetime.fromtimestamp(
-                        entry.fetched_at,
-                        tz=UTC,
-                    )
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                    "payload_hash": entry.payload_hash,
-                }
-            return outcome
-        except Exception as exc:  # noqa: BLE001 - capability boundary
-            return {
-                "source_tool": name,
-                "error": "source_execution_failed",
-                "error_type": type(exc).__name__,
-            }
+        return await invoke_internal_tool(
+            internal_tools, name, arguments, force_refresh=force_refresh
+        )
 
     def _selected_sections(value: str) -> tuple[list[str], list[str]]:
         requested = [
@@ -1622,44 +1562,6 @@ def build_agent_tools(
             else None,
         )
 
-    @tool
-    async def search_operational_knowledge(
-        query: str,
-        target: str = "",
-        service: str = "",
-        limit: int = 5,
-    ) -> str:
-        """Search confirmed incident knowledge, optionally scoped to one target or service.
-
-        This is historical supporting evidence only. It never substitutes for
-        current live monitoring or infrastructure evidence.
-        """
-        bounded_limit = max(1, min(int(limit), 10))
-        arguments = {
-            "query": query,
-            "target": target,
-            "service": service,
-            "limit": bounded_limit,
-        }
-
-        async def operation_impl() -> object:
-            return await _invoke_internal(
-                "search_confirmed_incidents",
-                {
-                    "query": query,
-                    "host": target,
-                    "service": service,
-                    "limit": bounded_limit,
-                },
-            )
-
-        return await _execute_tool(
-            "search_operational_knowledge",
-            arguments,
-            operation_impl,
-            tool_logging,
-            tool_result_encoding,
-        )
 
     @tool
     async def read_evidence_parts(
@@ -1769,22 +1671,14 @@ def build_agent_tools(
             explore_topology,
             run_network_diagnostics,
             read_evidence_parts,
-            search_operational_knowledge,
             search_web,
         ]
     )
+    result.extend(
+        register_operational_knowledge_tools(
+            internal_tools,
+            tool_logging=tool_logging,
+            tool_result_encoding=tool_result_encoding,
+        )
+    )
     return result
-
-
-def _content_text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        chunks: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                chunks.append(block)
-            elif isinstance(block, dict) and block.get("text"):
-                chunks.append(str(block["text"]))
-        return "\n".join(chunks)
-    return str(content)
