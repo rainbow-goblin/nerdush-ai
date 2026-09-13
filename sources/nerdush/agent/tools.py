@@ -14,9 +14,9 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
-from nerdush.checkmk import TopologyService
+
 from nerdush.agent.context_broker import split_evidence_payload
-from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
+from nerdush.checkmk import TopologyService
 from nerdush.config import (
     DelegationSettings,
     ToolCacheSettings,
@@ -25,14 +25,15 @@ from nerdush.config import (
 )
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
-from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
+from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import current_request_id, redact_log_content
+from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
 from nerdush.tool_runtime import (
     argument_fingerprint,
     current_origin,
@@ -61,6 +62,8 @@ from nerdush.websearch import (
     TavilySearchError,
     TavilySearchService,
 )
+
+from .host_locator import resolve_host_locator
 
 if TYPE_CHECKING:
     from nerdush.routing.nlp_router import NlpRouter
@@ -683,35 +686,15 @@ def build_agent_tools(
     async def _host_locator(
         host: str, *, backend: Literal["checkmk", "inventory"]
     ) -> tuple[str, str, dict[str, str] | None]:
-        """Resolve every non-empty host input to a canonical backend locator."""
+        """Resolve every non-empty host input to a canonical backend locator.
 
-        requested = str(host or "").strip()
-        if not requested or topology_repository is None:
-            return requested, requested, None
-        resolved = await topology_repository.resolve_host_identity(requested)
-        if resolved.get("status") != "verified":
-            return (
-                "",
-                "",
-                {
-                    "error": str(resolved.get("error") or "host_identity_not_found"),
-                    "query": requested,
-                },
-            )
-        canonical = str(resolved.get("canonical_name") or "").strip()
-        locators = resolved.get("locators")
-        locators = locators if isinstance(locators, dict) else {}
-        locator = str(locators.get(f"{backend}_host") or "").strip()
-        if not locator:
-            return (
-                "",
-                "",
-                {
-                    "error": f"{backend}_locator_unavailable",
-                    "canonical_host": canonical,
-                },
-            )
-        return canonical, locator, None
+        Thin wrapper: the real logic lives in host_locator.py now, so it can
+        be imported and tested standalone. Kept here as a same-signature
+        closure over topology_repository so none of this file's nine call
+        sites needed to change.
+        """
+
+        return await resolve_host_locator(topology_repository, host, backend=backend)
 
     async def _linux_query(
         host: str,

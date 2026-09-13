@@ -1,0 +1,241 @@
+--- a/sources/nerdush/__init__.py	2026-09-13 00:00:47.617812471 +0000
++++ b/sources/nerdush/__init__.py	2026-09-13 00:00:36.277699554 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.57"
++__version__ = "0.9.58"
+--- a/sources/nerdush/agent/tools.py	2026-09-13 00:00:47.590279695 +0000
++++ b/sources/nerdush/agent/tools.py	2026-09-12 23:59:06.939248119 +0000
+@@ -14,9 +14,9 @@
+ 
+ from langchain_core.messages import HumanMessage, SystemMessage
+ from langchain_core.tools import tool
+-from nerdush.checkmk import TopologyService
++
+ from nerdush.agent.context_broker import split_evidence_payload
+-from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
++from nerdush.checkmk import TopologyService
+ from nerdush.config import (
+     DelegationSettings,
+     ToolCacheSettings,
+@@ -25,14 +25,15 @@
+ )
+ from nerdush.discovery.linux_proc_tools import LinuxProcService
+ from nerdush.discovery.netconf_tools import JuniperNetconfService
+-from nerdush.discovery.snmp_tools import SnmpInterfaceService
+ from nerdush.discovery.network_probe_tools import NetworkProbeService
+ from nerdush.discovery.pfsense_config import PfSenseConfigService
++from nerdush.discovery.snmp_tools import SnmpInterfaceService
+ from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
+ from nerdush.memory import IncidentMemory
+ from nerdush.models import ModelRegistry
+ from nerdush.network import NetworkDiscoveryService
+ from nerdush.observability import current_request_id, redact_log_content
++from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
+ from nerdush.tool_runtime import (
+     argument_fingerprint,
+     current_origin,
+@@ -62,6 +63,8 @@
+     TavilySearchService,
+ )
+ 
++from .host_locator import resolve_host_locator
++
+ if TYPE_CHECKING:
+     from nerdush.routing.nlp_router import NlpRouter
+ 
+@@ -683,35 +686,15 @@
+     async def _host_locator(
+         host: str, *, backend: Literal["checkmk", "inventory"]
+     ) -> tuple[str, str, dict[str, str] | None]:
+-        """Resolve every non-empty host input to a canonical backend locator."""
++        """Resolve every non-empty host input to a canonical backend locator.
+ 
+-        requested = str(host or "").strip()
+-        if not requested or topology_repository is None:
+-            return requested, requested, None
+-        resolved = await topology_repository.resolve_host_identity(requested)
+-        if resolved.get("status") != "verified":
+-            return (
+-                "",
+-                "",
+-                {
+-                    "error": str(resolved.get("error") or "host_identity_not_found"),
+-                    "query": requested,
+-                },
+-            )
+-        canonical = str(resolved.get("canonical_name") or "").strip()
+-        locators = resolved.get("locators")
+-        locators = locators if isinstance(locators, dict) else {}
+-        locator = str(locators.get(f"{backend}_host") or "").strip()
+-        if not locator:
+-            return (
+-                "",
+-                "",
+-                {
+-                    "error": f"{backend}_locator_unavailable",
+-                    "canonical_host": canonical,
+-                },
+-            )
+-        return canonical, locator, None
++        Thin wrapper: the real logic lives in host_locator.py now, so it can
++        be imported and tested standalone. Kept here as a same-signature
++        closure over topology_repository so none of this file's nine call
++        sites needed to change.
++        """
++
++        return await resolve_host_locator(topology_repository, host, backend=backend)
+ 
+     async def _linux_query(
+         host: str,
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/nerdush/agent/host_locator.py	2026-09-12 23:58:27.099249030 +0000
+@@ -0,0 +1,51 @@
++"""Canonical host-locator resolution, shared across every tool cluster.
++
++Extracted from build_agent_tools as the first step of splitting that
++2645-line function into modules grouped by collector family (see
++tests/test_agent_tool_visibility.py for the safety net this split must keep
++passing). _host_locator was the one helper genuinely shared across multiple
++future clusters -- Junos, topology, and inspect_infrastructure itself all
++call it -- so it moves out before any single cluster does, rather than
++being awkwardly owned by whichever cluster happened to move first.
++"""
++
++from __future__ import annotations
++
++from typing import Literal
++
++
++async def resolve_host_locator(
++    topology_repository,
++    host: str,
++    *,
++    backend: Literal["checkmk", "inventory"],
++) -> tuple[str, str, dict[str, str] | None]:
++    """Resolve every non-empty host input to a canonical backend locator."""
++
++    requested = str(host or "").strip()
++    if not requested or topology_repository is None:
++        return requested, requested, None
++    resolved = await topology_repository.resolve_host_identity(requested)
++    if resolved.get("status") != "verified":
++        return (
++            "",
++            "",
++            {
++                "error": str(resolved.get("error") or "host_identity_not_found"),
++                "query": requested,
++            },
++        )
++    canonical = str(resolved.get("canonical_name") or "").strip()
++    locators = resolved.get("locators")
++    locators = locators if isinstance(locators, dict) else {}
++    locator = str(locators.get(f"{backend}_host") or "").strip()
++    if not locator:
++        return (
++            "",
++            "",
++            {
++                "error": f"{backend}_locator_unavailable",
++                "canonical_host": canonical,
++            },
++        )
++    return canonical, locator, None
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/tests/test_host_locator.py	2026-09-13 00:00:11.867246634 +0000
+@@ -0,0 +1,75 @@
++"""resolve_host_locator no longer needs the whole 47-tool factory built just
++to exercise it -- this is the concrete payoff of pulling it out of
++build_agent_tools: one dependency (topology_repository), tested directly.
++"""
++
++from __future__ import annotations
++
++from unittest.mock import AsyncMock
++
++import pytest
++
++from nerdush.agent.host_locator import resolve_host_locator
++
++
++@pytest.mark.asyncio
++async def test_empty_host_short_circuits_without_a_lookup() -> None:
++    repository = AsyncMock()
++    canonical, locator, error = await resolve_host_locator(
++        repository, "  ", backend="checkmk"
++    )
++    assert (canonical, locator, error) == ("", "", None)
++    repository.resolve_host_identity.assert_not_called()
++
++
++@pytest.mark.asyncio
++async def test_no_repository_returns_the_input_unchanged() -> None:
++    canonical, locator, error = await resolve_host_locator(
++        None, "node2", backend="checkmk"
++    )
++    assert (canonical, locator, error) == ("node2", "node2", None)
++
++
++@pytest.mark.asyncio
++async def test_verified_host_returns_the_backend_specific_locator() -> None:
++    repository = AsyncMock()
++    repository.resolve_host_identity.return_value = {
++        "status": "verified",
++        "canonical_name": "node2",
++        "locators": {"checkmk_host": "node2.monitoring", "inventory_host": "node2"},
++    }
++    canonical, locator, error = await resolve_host_locator(
++        repository, "Node2", backend="checkmk"
++    )
++    assert canonical == "node2"
++    assert locator == "node2.monitoring"
++    assert error is None
++
++
++@pytest.mark.asyncio
++async def test_unverified_host_reports_the_identity_error() -> None:
++    repository = AsyncMock()
++    repository.resolve_host_identity.return_value = {
++        "status": "ambiguous",
++        "error": "multiple_candidates",
++    }
++    canonical, locator, error = await resolve_host_locator(
++        repository, "node2", backend="checkmk"
++    )
++    assert (canonical, locator) == ("", "")
++    assert error == {"error": "multiple_candidates", "query": "node2"}
++
++
++@pytest.mark.asyncio
++async def test_verified_host_missing_the_requested_backend_locator() -> None:
++    repository = AsyncMock()
++    repository.resolve_host_identity.return_value = {
++        "status": "verified",
++        "canonical_name": "node2",
++        "locators": {"inventory_host": "node2"},
++    }
++    canonical, locator, error = await resolve_host_locator(
++        repository, "node2", backend="checkmk"
++    )
++    assert (canonical, locator) == ("", "")
++    assert error == {"error": "checkmk_locator_unavailable", "canonical_host": "node2"}
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/docs/releases/0.9.58.md	2026-09-13 00:00:41.723245951 +0000
+@@ -0,0 +1,15 @@
++## First extraction from build_agent_tools: the shared host locator
++
++- Moves `_host_locator`'s logic into `nerdush/agent/host_locator.py` as a
++  plain function, `resolve_host_locator(topology_repository, host, *,
++  backend)`. It was the one helper genuinely shared across several future
++  tool clusters (Junos, topology, `inspect_infrastructure` itself), so it
++  moves out before any single cluster does.
++- `build_agent_tools` keeps a same-signature one-line wrapper closure calling
++  the extracted function, so none of its nine existing call sites needed to
++  change.
++- Adds direct unit tests for the extracted function (`tests/test_host_locator.py`):
++  five cases, no container, no tool factory, running in milliseconds -- the
++  concrete payoff this split is for.
++- `tests/test_agent_tool_visibility.py` (added in 0.9.57) still passes
++  unchanged: this move did not touch which tools the model can see.
