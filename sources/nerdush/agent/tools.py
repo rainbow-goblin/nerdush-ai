@@ -46,6 +46,7 @@ from nerdush.websearch import (
     TavilySearchService,
 )
 
+from .checkmk_tools import register_checkmk_tools
 from .host_locator import resolve_host_locator
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
@@ -318,272 +319,14 @@ def build_agent_tools(
         return await resolve_host_locator(topology_repository, host, backend=backend)
 
 
-    async def _canonical_checkmk_arguments(
-        arguments: dict[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, str] | None]:
-        """Replace an optional Check_MK host selector with its canonical name."""
-
-        selected = str(arguments.get("host") or "").strip()
-        if not selected:
-            return arguments, None
-        canonical, _, error = await _host_locator(selected, backend="checkmk")
-        if error is not None:
-            return arguments, error
-        return {**arguments, "host": canonical}, None
-
-    @tool
-    async def get_monitoring_summary(force_refresh: bool = False) -> str:
-        """Get live Check_MK host/service counts by state. Use when high-level counts themselves answer or materially frame an overview. Do not use as a mandatory first step before detailed diagnosis; for broad diagnosis call the relevant problem/change/downtime tools directly in one parallel batch. Set force_refresh=true only to bypass still-fresh request-local evidence when a deliberate re-check is required."""
-        return await _execute_tool(
-            "get_monitoring_summary",
-            {},
-            topology.monitoring_summary,
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_critical_services(
-        host: str = "",
-        hard_state_only: bool = True,
-        unacknowledged_only: bool = True,
-        exclude_downtime: bool = True,
-        limit: int = 100,
-        force_refresh: bool = False,
-    ) -> str:
-        """Get current CRIT services from Check_MK, optionally for one exact host. Set force_refresh=true only when a deliberate re-check of current state is required. Defaults return actionable hard, unacknowledged problems outside downtime. This is a focused CRIT view; do not call it together with get_problem_services unless that separate actionable subset is actually needed. Use get_service_context for full metrics."""
-        arguments = {
-            "host": host,
-            "hard_state_only": hard_state_only,
-            "unacknowledged_only": unacknowledged_only,
-            "exclude_downtime": exclude_downtime,
-            "limit": limit,
-        }
-        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
-        return await _execute_tool(
-            "get_critical_services",
-            arguments,
-            lambda: identity_error or topology.critical_services(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_problem_hosts(
-        host: str = "",
-        hard_state_only: bool = False,
-        unacknowledged_only: bool = False,
-        exclude_downtime: bool = False,
-        limit: int = 100,
-        force_refresh: bool = False,
-    ) -> str:
-        """Get current non-UP Check_MK hosts with state age, acknowledgment, downtime, parent, and group data. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {
-            "host": host,
-            "hard_state_only": hard_state_only,
-            "unacknowledged_only": unacknowledged_only,
-            "exclude_downtime": exclude_downtime,
-            "limit": limit,
-        }
-        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
-        return await _execute_tool(
-            "get_problem_hosts",
-            arguments,
-            lambda: identity_error or topology.problem_hosts(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_problem_services(
-        host: str = "",
-        hard_state_only: bool = False,
-        unacknowledged_only: bool = False,
-        exclude_downtime: bool = False,
-        limit: int = 100,
-        force_refresh: bool = False,
-    ) -> str:
-        """Get current WARN, CRIT, and UNKNOWN Check_MK services, optionally restricted to one exact host. Set force_refresh=true only when a deliberate re-check of current state is required. Prefer this broad service-problem view for general diagnosis; use get_critical_services only when a distinct actionable CRIT subset is needed, and get_service_context for selected full metrics."""
-        arguments = {
-            "host": host,
-            "hard_state_only": hard_state_only,
-            "unacknowledged_only": unacknowledged_only,
-            "exclude_downtime": exclude_downtime,
-            "limit": limit,
-        }
-        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
-        return await _execute_tool(
-            "get_problem_services",
-            arguments,
-            lambda: identity_error or topology.problem_services(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_recent_state_changes(
-        minutes: int = 60,
-        host: str = "",
-        problems_only: bool = True,
-        limit: int = 50,
-        force_refresh: bool = False,
-    ) -> str:
-        """Get hosts and services whose current state changed recently. Use for incident timelines, correlation, and cascade analysis. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {
-            "minutes": minutes,
-            "host": host,
-            "problems_only": problems_only,
-            "limit": limit,
-        }
-        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
-        return await _execute_tool(
-            "get_recent_state_changes",
-            arguments,
-            lambda: identity_error or topology.recent_state_changes(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_downtime_problems(
-        host: str = "", limit: int = 100, force_refresh: bool = False
-    ) -> str:
-        """Get current non-OK hosts and services that are inside scheduled downtime. Use to distinguish maintenance from actionable incidents. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {"host": host, "limit": limit}
-        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
-        return await _execute_tool(
-            "get_downtime_problems",
-            arguments,
-            lambda: identity_error or topology.downtime_problems(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def find_monitored_objects(
-        query: str, limit: int = 20, force_refresh: bool = False
-    ) -> str:
-        """Find Check_MK hosts and services by partial case-insensitive name. Use before exact-name tools when the user supplied an incomplete name. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {"query": query, "limit": limit}
-        return await _execute_tool(
-            "find_monitored_objects",
-            arguments,
-            lambda: topology.find_monitored_objects(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_group_problems(
-        group: str,
-        group_kind: Literal["host", "service"] = "host",
-        limit: int = 100,
-        force_refresh: bool = False,
-    ) -> str:
-        """Get current non-OK services belonging to an exact Check_MK host group or service group. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {
-            "group": group,
-            "group_kind": group_kind,
-            "limit": limit,
-        }
-        return await _execute_tool(
-            "get_group_problems",
-            arguments,
-            lambda: topology.group_problems(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_host_context(host: str, force_refresh: bool = False) -> str:
-        """Get detailed live Check_MK context for one exact host: status, services, parents, groups, and child hosts. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        canonical, checkmk_host, error = await _host_locator(host, backend="checkmk")
-        arguments = {"host": canonical or host}
-        return await _execute_tool(
-            "get_host_context",
-            arguments,
-            lambda: error or topology.host_context(host=checkmk_host),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def get_service_context(
-        host: str, service: str, force_refresh: bool = False
-    ) -> str:
-        """Get detailed live Check_MK data for one exact host/service, including long output, metrics, state age, attempts, acknowledgment, and downtime. Set force_refresh=true only when a deliberate re-check of current state is required."""
-        arguments = {"host": host, "service": service}
-        arguments, identity_error = await _canonical_checkmk_arguments(arguments)
-        return await _execute_tool(
-            "get_service_context",
-            arguments,
-            lambda: identity_error or topology.service_context(**arguments),
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def search_confirmed_incidents(
-        query: str,
-        host: str = "",
-        service: str = "",
-        limit: int = 5,
-    ) -> str:
-        """Semantically search human-confirmed incident resolutions; filters are optional exact names."""
-        bounded_limit = max(1, min(limit, 10))
-        arguments = {
-            "query": query,
-            "host": host,
-            "service": service,
-            "limit": bounded_limit,
-        }
-
-        async def operation() -> object:
-            matches = await incidents.search(
-                query_text=query,
-                host=host,
-                service=service,
-                limit=bounded_limit,
-            )
-            return [match.as_dict() for match in matches]
-
-        return await _execute_tool(
-            "search_confirmed_incidents",
-            arguments,
-            operation,
-            tool_logging,
-            tool_result_encoding,
-        )
+    checkmk_tools = register_checkmk_tools(
+        topology,
+        incidents,
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
+        tool_cache=tool_cache,
+        topology_repository=topology_repository,
+    )
 
     if network_discovery is not None:
 
@@ -982,19 +725,7 @@ def build_agent_tools(
                 force_refresh=force_refresh,
             )
 
-    result = [
-        get_monitoring_summary,
-        get_critical_services,
-        get_problem_hosts,
-        get_problem_services,
-        get_recent_state_changes,
-        get_downtime_problems,
-        find_monitored_objects,
-        get_group_problems,
-        get_host_context,
-        get_service_context,
-        search_confirmed_incidents,
-    ]
+    result = list(checkmk_tools)
     if network_discovery is not None:
         result.append(discover_network_hosts)
     if topology_repository is not None:
