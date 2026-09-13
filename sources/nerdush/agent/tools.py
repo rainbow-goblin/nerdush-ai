@@ -50,6 +50,8 @@ from .checkmk_tools import register_checkmk_tools
 from .host_locator import resolve_host_locator
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
+from .network_discovery_tools import register_network_discovery_tools
+from .network_probe_tool import register_network_probe_tools
 from .pfsense_tools import register_pfsense_tools
 from .tool_execution import (
     _deterministic_evidence_bundle,
@@ -329,25 +331,15 @@ def build_agent_tools(
         topology_repository=topology_repository,
     )
 
-    if network_discovery is not None:
-
-        @tool
-        async def discover_network_hosts(
-            network_id: str = "", force_refresh: bool = False
-        ) -> str:
-            """Discover ICMP-reachable IPv4 hosts with fping in configured allow-listed networks. Use the Redis-cached result until its discovery TTL expires; an expired or missing cache is rescanned automatically. network_id must be a configured network id; empty or 'all' means all configured networks. Set force_refresh=true only for an explicit deliberate rescan."""
-            arguments = {"network_id": network_id}
-            return await _execute_tool(
-                "discover_network_hosts",
-                arguments,
-                lambda: network_discovery.discover(
-                    network_id=network_id, force_refresh=force_refresh
-                ),
-                tool_logging,
-                tool_result_encoding,
-                cache_enabled=False,
-                force_refresh=force_refresh,
-            )
+    network_discovery_tools = (
+        register_network_discovery_tools(
+            network_discovery,
+            tool_logging=tool_logging,
+            tool_result_encoding=tool_result_encoding,
+        )
+        if network_discovery is not None
+        else []
+    )
 
     topology_tools = (
         register_topology_tools(
@@ -396,58 +388,24 @@ def build_agent_tools(
         else []
     )
 
-    if network_probes is not None:
-
-        @tool
-        async def run_network_probe(
-            target: str,
-            probe: Literal["ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"],
-            source: str = "monitoring",
-            port: int = 0,
-            path: str = "/",
-            scheme: Literal["http", "https"] = "https",
-            count: int = 4,
-            force_refresh: bool = False,
-        ) -> str:
-            """Run one cached bounded network-path probe from monitoring or an exact Linux inventory host. Targets must remain inside configured discovery networks/DNS suffixes and TCP ports are allow-listed. Rate limits apply even with force_refresh."""
-            arguments = {
-                "target": target,
-                "probe": probe,
-                "source": source,
-                "port": port,
-                "path": path,
-                "scheme": scheme,
-                "count": count,
-            }
-            return await _execute_tool(
-                "run_network_probe",
-                arguments,
-                lambda: network_probes.query(
-                    target,
-                    probe,
-                    source=source,
-                    port=port,
-                    path=path,
-                    scheme=scheme,
-                    count=count,
-                    force_refresh=force_refresh,
-                ),
-                tool_logging,
-                tool_result_encoding,
-                cache_enabled=tool_cache.enabled,
-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
-                force_refresh=force_refresh,
-            )
+    network_probe_tools = (
+        register_network_probe_tools(
+            network_probes,
+            tool_logging=tool_logging,
+            tool_result_encoding=tool_result_encoding,
+            tool_cache=tool_cache,
+        )
+        if network_probes is not None
+        else []
+    )
 
     result = list(checkmk_tools)
-    if network_discovery is not None:
-        result.append(discover_network_hosts)
+    result.extend(network_discovery_tools)
     result.extend(topology_tools)
     result.extend(junos_tools)
     result.extend(linux_tools)
     result.extend(pfsense_tools)
-    if network_probes is not None:
-        result.append(run_network_probe)
+    result.extend(network_probe_tools)
 
     delegation = delegation or DelegationSettings()
     if enable_model_consultation and delegation.enabled:
