@@ -1,0 +1,264 @@
+--- a/sources/nerdush/__init__.py	2026-09-13 00:46:42.599749772 +0000
++++ b/sources/nerdush/__init__.py	2026-09-13 00:46:31.998749048 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.61"
++__version__ = "0.9.62"
+--- a/sources/nerdush/agent/tools.py	2026-09-13 00:46:42.600146893 +0000
++++ b/sources/nerdush/agent/tools.py	2026-09-13 00:45:13.503008857 +0000
+@@ -49,6 +49,7 @@
+ from .host_locator import resolve_host_locator
+ from .junos_tools import register_junos_tools
+ from .linux_tools import register_linux_tools
++from .pfsense_tools import register_pfsense_tools
+ from .tool_execution import (
+     _deterministic_evidence_bundle,
+     _json,
+@@ -926,59 +927,17 @@
+         else []
+     )
+ 
+-    if pfsense_config is not None:
+-
+-        @tool
+-        async def get_pfsense_config(
+-            host: str,
+-            section: Literal[
+-                "summary",
+-                "system",
+-                "interfaces",
+-                "gateways",
+-                "static_routes",
+-                "virtual_ips",
+-                "high_availability",
+-                "dns",
+-                "ntp",
+-                "haproxy",
+-                "firewall",
+-                "nat",
+-                "aliases",
+-                "packages",
+-                "certificates",
+-                "dependencies",
+-            ],
+-            selector: str = "",
+-            force_refresh: bool = False,
+-        ) -> str:
+-            """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
+-            canonical, inventory_host, identity_error = await _host_locator(
+-                host, backend="inventory"
+-            )
+-            arguments = {
+-                "host": canonical or host,
+-                "section": section,
+-                "selector": selector,
+-            }
+-            return await _execute_tool(
+-                "get_pfsense_config",
+-                arguments,
+-                lambda: (
+-                    identity_error
+-                    or pfsense_config.query(
+-                        inventory_host,
+-                        section,
+-                        selector=selector,
+-                        force_refresh=force_refresh,
+-                    )
+-                ),
+-                tool_logging,
+-                tool_result_encoding,
+-                cache_enabled=tool_cache.enabled,
+-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-                force_refresh=force_refresh,
+-            )
++    pfsense_tools = (
++        register_pfsense_tools(
++            pfsense_config,
++            tool_logging=tool_logging,
++            tool_result_encoding=tool_result_encoding,
++            tool_cache=tool_cache,
++            topology_repository=topology_repository,
++        )
++        if pfsense_config is not None
++        else []
++    )
+ 
+     if network_probes is not None:
+ 
+@@ -1058,8 +1017,7 @@
+         )
+     result.extend(junos_tools)
+     result.extend(linux_tools)
+-    if pfsense_config is not None:
+-        result.append(get_pfsense_config)
++    result.extend(pfsense_tools)
+     if network_probes is not None:
+         result.append(run_network_probe)
+ 
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/nerdush/agent/pfsense_tools.py	2026-09-13 00:45:43.142750165 +0000
+@@ -0,0 +1,88 @@
++"""The pfSense configuration tool.
++
++Internal-only (see INTERNAL_RUNTIME_TOOL_NAMES in agent/tools.py and
++tests/test_agent_tool_visibility.py, the safety net this split must keep
++passing): the model never picks it directly, only
++inspect_infrastructure/query_infrastructure do, by name.
++
++Third cluster moved out of build_agent_tools, after Junos (0.9.60) and Linux
++(0.9.61). Smallest remaining cluster: one tool, two shared dependencies
++already extracted (host_locator.py, tool_execution.py). Verbatim move,
++diffed line for line against the original.
++"""
++
++from __future__ import annotations
++
++from typing import Literal
++
++from langchain_core.tools import tool
++
++from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
++from nerdush.discovery.pfsense_config import PfSenseConfigService
++from nerdush.topology import TopologyRepository
++
++from .host_locator import resolve_host_locator
++from .tool_execution import execute_tool
++
++
++def register_pfsense_tools(
++    pfsense_config: PfSenseConfigService,
++    *,
++    tool_logging: ToolLoggingSettings,
++    tool_result_encoding: ToolResultEncoding,
++    tool_cache: ToolCacheSettings,
++    topology_repository: TopologyRepository | None = None,
++) -> list:
++    @tool
++    async def get_pfsense_config(
++        host: str,
++        section: Literal[
++            "summary",
++            "system",
++            "interfaces",
++            "gateways",
++            "static_routes",
++            "virtual_ips",
++            "high_availability",
++            "dns",
++            "ntp",
++            "haproxy",
++            "firewall",
++            "nat",
++            "aliases",
++            "packages",
++            "certificates",
++            "dependencies",
++        ],
++        selector: str = "",
++        force_refresh: bool = False,
++    ) -> str:
++        """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
++        canonical, inventory_host, identity_error = await resolve_host_locator(
++            topology_repository, host, backend="inventory"
++        )
++        arguments = {
++            "host": canonical or host,
++            "section": section,
++            "selector": selector,
++        }
++        return await execute_tool(
++            "get_pfsense_config",
++            arguments,
++            lambda: (
++                identity_error
++                or pfsense_config.query(
++                    inventory_host,
++                    section,
++                    selector=selector,
++                    force_refresh=force_refresh,
++                )
++            ),
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    return [get_pfsense_config]
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/tests/test_pfsense_tools.py	2026-09-13 00:45:36.034750328 +0000
+@@ -0,0 +1,57 @@
++"""register_pfsense_tools no longer needs the whole tool factory built just
++to exercise it. tests/test_agent_tools.py already covers get_pfsense_config
++end to end through the full factory; these cover it directly, plus the
++identity-error path that requires a topology_repository stub.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from types import SimpleNamespace
++from unittest.mock import AsyncMock
++
++from nerdush.agent.pfsense_tools import register_pfsense_tools
++from nerdush.config import ToolCacheSettings, ToolLoggingSettings
++
++
++def _tools(*, topology_repository=None):
++    pfsense_config = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
++    tools = register_pfsense_tools(
++        pfsense_config,
++        tool_logging=ToolLoggingSettings(enabled=False),
++        tool_result_encoding="compact",
++        tool_cache=ToolCacheSettings(),
++        topology_repository=topology_repository,
++    )
++    return {tool.name: tool for tool in tools}, pfsense_config
++
++
++def _invoke(tool, **kwargs):
++    return json.loads(asyncio.run(tool.ainvoke(kwargs)))
++
++
++def test_registers_the_one_tool() -> None:
++    tools, _ = _tools()
++    assert set(tools) == {"get_pfsense_config"}
++
++
++def test_queries_the_pfsense_service_for_the_requested_section() -> None:
++    tools, pfsense_config = _tools()
++    result = _invoke(tools["get_pfsense_config"], host="fw01", section="firewall")
++    assert result["ok"] is True
++    pfsense_config.query.assert_awaited_once_with(
++        "fw01", "firewall", selector="", force_refresh=False
++    )
++
++
++def test_unverified_host_reports_the_identity_error_without_querying() -> None:
++    topology_repository = SimpleNamespace(
++        resolve_host_identity=AsyncMock(
++            return_value={"status": "ambiguous", "error": "multiple_candidates"}
++        )
++    )
++    tools, pfsense_config = _tools(topology_repository=topology_repository)
++    result = _invoke(tools["get_pfsense_config"], host="fw01", section="summary")
++    assert result == {"error": "multiple_candidates", "query": "fw01"}
++    pfsense_config.query.assert_not_awaited()
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/docs/releases/0.9.62.md	2026-09-13 00:46:35.978748957 +0000
+@@ -0,0 +1,12 @@
++## Third cluster moved out of build_agent_tools: pfSense
++
++- Moves `get_pfsense_config` into `nerdush/agent/pfsense_tools.py` as
++  `register_pfsense_tools(...)`. Internal-only; the model-visible tool set
++  is unchanged (`tests/test_agent_tool_visibility.py` still passes).
++- `build_agent_tools` shrinks from 2149 to 2106 lines -- the smallest
++  remaining cluster, one tool, confirming the pattern scales down cleanly
++  as well as up.
++- Verbatim move, verified by diffing the new file against the original line
++  for line.
++- Adds `tests/test_pfsense_tools.py`: three tests against
++  `register_pfsense_tools` directly, including the identity-error path.

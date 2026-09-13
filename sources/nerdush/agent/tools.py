@@ -49,6 +49,7 @@ from nerdush.websearch import (
 from .host_locator import resolve_host_locator
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
+from .pfsense_tools import register_pfsense_tools
 from .tool_execution import (
     _deterministic_evidence_bundle,
     _json,
@@ -926,59 +927,17 @@ def build_agent_tools(
         else []
     )
 
-    if pfsense_config is not None:
-
-        @tool
-        async def get_pfsense_config(
-            host: str,
-            section: Literal[
-                "summary",
-                "system",
-                "interfaces",
-                "gateways",
-                "static_routes",
-                "virtual_ips",
-                "high_availability",
-                "dns",
-                "ntp",
-                "haproxy",
-                "firewall",
-                "nat",
-                "aliases",
-                "packages",
-                "certificates",
-                "dependencies",
-            ],
-            selector: str = "",
-            force_refresh: bool = False,
-        ) -> str:
-            """Get one normalized secret-free section of the cached pfSense configuration. Hosts must be in the generated [pfsense] inventory group. The collector reads only /cf/conf/config.xml over direct OpenSSH, stores no raw XML, and reuses the parsed snapshot until an explicit refresh or discovery detects a changed SHA-256 digest. selector applies a bounded textual filter inside the selected section."""
-            canonical, inventory_host, identity_error = await _host_locator(
-                host, backend="inventory"
-            )
-            arguments = {
-                "host": canonical or host,
-                "section": section,
-                "selector": selector,
-            }
-            return await _execute_tool(
-                "get_pfsense_config",
-                arguments,
-                lambda: (
-                    identity_error
-                    or pfsense_config.query(
-                        inventory_host,
-                        section,
-                        selector=selector,
-                        force_refresh=force_refresh,
-                    )
-                ),
-                tool_logging,
-                tool_result_encoding,
-                cache_enabled=tool_cache.enabled,
-                cache_freshness_seconds=tool_cache.live_freshness_seconds,
-                force_refresh=force_refresh,
-            )
+    pfsense_tools = (
+        register_pfsense_tools(
+            pfsense_config,
+            tool_logging=tool_logging,
+            tool_result_encoding=tool_result_encoding,
+            tool_cache=tool_cache,
+            topology_repository=topology_repository,
+        )
+        if pfsense_config is not None
+        else []
+    )
 
     if network_probes is not None:
 
@@ -1058,8 +1017,7 @@ def build_agent_tools(
         )
     result.extend(junos_tools)
     result.extend(linux_tools)
-    if pfsense_config is not None:
-        result.append(get_pfsense_config)
+    result.extend(pfsense_tools)
     if network_probes is not None:
         result.append(run_network_probe)
 
