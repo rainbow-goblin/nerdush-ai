@@ -920,7 +920,11 @@ class GrammarFrameMatcher:
                 if polarity_mismatch:
                     rejected_for_negation = True
                     continue
-            elif has_negation and not bool(frame.get("allows_negation")):
+            elif (
+                not evidence_scope
+                and has_negation
+                and not bool(frame.get("allows_negation"))
+            ):
                 rejected_for_negation = True
                 continue
 
