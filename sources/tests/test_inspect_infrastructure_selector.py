@@ -10,7 +10,7 @@ it was present, unfiltered, in the payload it already held.
 
 from __future__ import annotations
 
-from nerdush.agent.tools import _apply_selector_to_outcome
+from nerdush.agent.infrastructure_inspection_tool import _apply_selector_to_outcome
 
 
 def _status_outcome(rows: list[list[object]]) -> dict[str, object]:

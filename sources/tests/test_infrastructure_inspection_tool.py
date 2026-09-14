@@ -1,0 +1,163 @@
+"""register_infrastructure_inspection_tools no longer needs the whole tool
+factory built just to exercise it. tests/test_agent_tools.py already covers
+inspect_infrastructure end to end through the full container, and
+tests/test_inspect_infrastructure_selector.py covers _apply_selector_to_outcome
+directly. These tests cover the dispatch logic itself: no-targets fallback,
+identity errors, and platform-specific section routing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from nerdush.agent.infrastructure_inspection_tool import (
+    register_infrastructure_inspection_tools,
+)
+from nerdush.config import ToolCacheSettings, ToolLoggingSettings
+
+
+def _fake_tool(result="{}"):
+    tool = AsyncMock()
+    tool.ainvoke = AsyncMock(return_value=result)
+    return tool
+
+
+def _tools(*, topology_repository=None, linux_proc=None, **internal_tools):
+    tools = register_infrastructure_inspection_tools(
+        internal_tools,
+        tool_logging=ToolLoggingSettings(enabled=False),
+        tool_result_encoding="compact",
+        tool_cache=ToolCacheSettings(),
+        topology_repository=topology_repository,
+        linux_proc=linux_proc,
+        nlp_router=None,
+    )
+    return {tool.name: tool for tool in tools}
+
+
+def _invoke(tool, **kwargs):
+    return json.loads(asyncio.run(tool.ainvoke(kwargs)))
+
+
+def test_registers_the_one_tool() -> None:
+    tools = _tools()
+    assert set(tools) == {"inspect_infrastructure"}
+
+
+def test_unknown_section_is_rejected_before_any_dispatch() -> None:
+    tools = _tools()
+    result = _invoke(tools["inspect_infrastructure"], sections="not_a_real_section")
+    assert result == {
+        "error": "unsupported_inspection_sections",
+        "unsupported": ["not_a_real_section"],
+    }
+
+
+def test_no_targets_falls_back_to_fleet_overview() -> None:
+    summary = _fake_tool('{"hosts": 10}')
+    problems = _fake_tool('{"count": 2}')
+    tools = _tools(
+        get_monitoring_summary=summary,
+        get_problem_hosts=problems,
+    )
+
+    result = _invoke(tools["inspect_infrastructure"])
+
+    assert result["scope"] == "infrastructure"
+    assert result["sections"]["monitoring_overview"]["result"] == {"hosts": 10}
+    assert result["sections"]["problem_hosts"]["result"] == {"count": 2}
+    summary.ainvoke.assert_awaited_once_with({})
+    problems.ainvoke.assert_awaited_once_with({"limit": 100})
+
+
+def test_unverified_target_reports_the_identity_error() -> None:
+    topology_repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={"status": "ambiguous", "error": "multiple_candidates"}
+        )
+    )
+    tools = _tools(
+        topology_repository=topology_repository,
+        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
+    )
+
+    result = _invoke(tools["inspect_infrastructure"], targets="node2")
+
+    record = result["records"][0]
+    assert record["error"] == {
+        "error": "multiple_candidates",
+        "query": "node2",
+    }
+    assert record["requested_target"] == "node2"
+
+
+def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
+    topology_repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "node2",
+                "locators": {"checkmk_host": "node2", "inventory_host": "node2"},
+            }
+        )
+    )
+    linux_system = _fake_tool('{"kernel": "5.10"}')
+    tools = _tools(
+        topology_repository=topology_repository,
+        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
+        get_linux_system=linux_system,
+    )
+
+    result = _invoke(
+        tools["inspect_infrastructure"], targets="node2", sections="os"
+    )
+
+    record = result["records"][0]
+    assert record["platform"] == "linux"
+    assert record["sections"]["os"]["result"] == {"kernel": "5.10"}
+    linux_system.ainvoke.assert_awaited_once_with({"host": "node2"})
+
+
+def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
+    topology_repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "junos-314",
+                "locators": {
+                    "checkmk_host": "junos-314",
+                    "inventory_host": "junos-314",
+                },
+            }
+        )
+    )
+    junos_system = _fake_tool('{"model": "ex4550"}')
+    tools = _tools(
+        topology_repository=topology_repository,
+        get_topology_asset=_fake_tool('{"platform": {"family": "junos"}}'),
+        get_junos_system=junos_system,
+    )
+
+    result = _invoke(
+        tools["inspect_infrastructure"], targets="junos-314", sections="os"
+    )
+
+    record = result["records"][0]
+    assert record["platform"] == "junos"
+    assert record["sections"]["os"]["result"] == {"model": "ex4550"}
+    junos_system.ainvoke.assert_awaited_once_with({"host": "junos-314"})
+
+
+def test_today_time_window_does_not_raise_without_targets() -> None:
+    tools = _tools(
+        get_monitoring_summary=_fake_tool("{}"),
+        get_problem_hosts=_fake_tool("[]"),
+    )
+    result = _invoke(tools["inspect_infrastructure"], time_window="today")
+    # No targets -> the fleet-overview branch, which doesn't itself include
+    # time_window metadata; the tool still resolves and bounds a timezone
+    # before reaching that branch, without raising.
+    assert result["scope"] == "infrastructure"
