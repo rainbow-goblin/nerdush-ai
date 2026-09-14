@@ -686,6 +686,7 @@ class NlpRouter:
                 )
                 self._rules = None
                 self._actions = None
+                self._evidence_rules = None
                 self._grammar_matchers.clear()
                 if status.refreshed:
                     logger.info(
