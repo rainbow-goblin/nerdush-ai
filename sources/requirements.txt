@@ -20,3 +20,4 @@ ansible-runner>=2.4,<3
 ncclient>=0.7,<1
 pysnmp>=7.1.29,<8
 yappi>=1.7.6,<2
+pytest-asyncio>=1.0,<2
