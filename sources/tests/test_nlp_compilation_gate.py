@@ -7,6 +7,7 @@ each test self-contained and skipped cleanly when a model is unavailable.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -49,16 +50,14 @@ def _load_backend(language: str) -> StanzaBackend:
         pytest.skip(f"Stanza model not installed: {language}")
 
 
-def _rebuild_phrase(analysis: list[dict]) -> str:
-    """Reconstruct the source phrase from the token analysis stored in a rule."""
+def _materialize_source_phrase(source_text: str) -> str:
+    """Replace DSL slot syntax with a concrete token before Stanza analysis.
 
-    parts: list[str] = []
-    for token in analysis:
-        if "text" not in token:  # typed slot placeholder
-            parts.append("srv1 ")
-            continue
-        parts.append(str(token["text"]) + (" " if token.get("space_after", True) else ""))
-    return "".join(parts).strip()
+    A compiled grammar frame is evaluated against an utterance, never against
+    the literal DSL slot marker in the source phrase.
+    """
+
+    return re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "srv1", source_text)
 
 
 def _compiled_catalog() -> dict:
@@ -152,7 +151,7 @@ def test_every_compiled_rule_matches_its_own_phrase(language: str) -> None:
 
     dead: list[tuple[str, str]] = []
     for rule in rules:
-        phrase = str(rule.get("source_text") or "")
+        phrase = _materialize_source_phrase(str(rule.get("source_text") or ""))
         analysis = backend.analyze(phrase)
         matcher = GrammarFrameMatcher(
             {rule["rule_id"]: rule["grammar_frame"]},
