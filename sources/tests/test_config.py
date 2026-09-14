@@ -36,7 +36,6 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "gemini_37_flash",
         "fireworks_minimax_m3",
         "fireworks_qwen3p7_plus",
-        "gemini_37_flash",
         "fireworks_qwen38_max",
         "fireworks_deepseek_v4_pro_0813",
         "fireworks_kimi_k3",
