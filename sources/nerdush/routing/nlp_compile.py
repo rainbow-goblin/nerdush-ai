@@ -12,6 +12,7 @@ import yaml
 
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing.compiled_catalog import ensure_compiled_catalog
+from nerdush.routing.evidence_topics import compile_evidence_requirement_rules
 from nerdush.routing.action_dsl import (
     CATALOG_SCHEMA,
     ActionDefinitionError,
@@ -698,6 +699,7 @@ def compile_action_catalog(
             for language in sorted(required_languages)
         },
         "actions": [actions[action_id] for action_id in sorted(actions)],
+        "evidence_rules": compile_evidence_requirement_rules(),
         "rules": rules,
     }
     output_file.parent.mkdir(parents=True, exist_ok=True)
