@@ -250,7 +250,7 @@ def build_grammar_frame_v5(
 ) -> dict[str, Any]:
     """Compile a validated v5 Universal Dependencies frame."""
 
-    if match_scope not in {"full_clause", "full_utterance"}:
+    if match_scope not in {"full_clause", "full_utterance", "evidence"}:
         raise ValueError(f"Unsupported grammar v5 match scope: {match_scope}")
     marker_lookup = {
         str(marker): str(slot) for marker, slot in marker_to_slot.items()
@@ -749,6 +749,7 @@ class GrammarFrameMatcher:
             return [], "invalid_frame"
         if not any(node.get("kind") != "slot" for node in required):
             return [], "invalid_frame"
+        evidence_scope = str(frame.get("match_scope") or "") == "evidence"
 
         required.sort(
             key=lambda node: (
@@ -808,7 +809,7 @@ class GrammarFrameMatcher:
                     if anchor_match:
                         return
                     if position == len(anchors):
-                        anchor_match = _relations_hold(
+                        anchor_match = evidence_scope or _relations_hold(
                             anchors,
                             mapping,
                             by_id,
@@ -823,7 +824,7 @@ class GrammarFrameMatcher:
                             continue
                         mapping[node_id] = token_index
                         used.add(token_index)
-                        if _relations_hold(
+                        if evidence_scope or _relations_hold(
                             anchors[: position + 1],
                             mapping,
                             by_id,
@@ -844,7 +845,7 @@ class GrammarFrameMatcher:
 
         def visit(position: int, mapping: dict[str, int], used: set[int]) -> None:
             if position == len(required):
-                if _relations_hold(
+                if evidence_scope or _relations_hold(
                     required,
                     mapping,
                     by_id,
@@ -860,7 +861,9 @@ class GrammarFrameMatcher:
                     continue
                 mapping[node_id] = token_index
                 used.add(token_index)
-                if _relations_hold(required[: position + 1], mapping, by_id, by_index):
+                if evidence_scope or _relations_hold(
+                    required[: position + 1], mapping, by_id, by_index
+                ):
                     visit(position + 1, mapping, used)
                 used.remove(token_index)
                 mapping.pop(node_id, None)
@@ -905,7 +908,7 @@ class GrammarFrameMatcher:
                 or token.lemma.casefold() in negative_lemmas
                 for token in component
             )
-            if is_v5:
+            if is_v5 and not evidence_scope:
                 expected_polarity = str(
                     frame.get("expected_polarity") or "positive"
                 )
@@ -947,7 +950,7 @@ class GrammarFrameMatcher:
                     if fixed_value is not None
                     else " ".join(by_index[index].text for index in positions).strip()
                 )
-            if is_v5:
+            if is_v5 and not evidence_scope:
                 scope = str(frame.get("match_scope") or "full_clause")
                 scoped_tokens = tokens if scope == "full_utterance" else component
                 covered = set(span_positions)
