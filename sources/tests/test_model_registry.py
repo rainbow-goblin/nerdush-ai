@@ -27,6 +27,7 @@ def _registry(monkeypatch) -> ModelRegistry:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     settings = load_settings(_config_path())
     return ModelRegistry(
         settings.llm.connections,
@@ -122,6 +123,7 @@ def test_consultation_exposes_configured_profiles(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     assert registry.consultation_profiles() == [
         "openai_gpt56_luna_high",
+        "gemini_37_flash",
         "fireworks_minimax_m3",
         "fireworks_qwen3p7_plus",
         "fireworks_qwen38_max",
