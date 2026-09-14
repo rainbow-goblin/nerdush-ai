@@ -12,7 +12,7 @@ import re
 import pytest
 import yaml
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
-from nerdush.routing.grammar_frames import GrammarFrameMatcher
+from nerdush.routing.grammar_frames import GrammarFrameMatcher, slot_surrogate
 from nerdush.routing.linguistic_backend import (
     AnalysisDocument,
     AnalyzedToken,
@@ -50,14 +50,54 @@ def _load_backend(language: str) -> StanzaBackend:
         pytest.skip(f"Stanza model not installed: {language}")
 
 
-def _materialize_source_phrase(source_text: str) -> str:
-    """Replace DSL slot syntax with a concrete token before Stanza analysis.
+def _protected_source_phrase(
+    rule: dict,
+) -> tuple[str, dict[str, str]]:
+    """Rebuild the compiler's protected phrase and its typed slot markers."""
 
-    A compiled grammar frame is evaluated against an utterance, never against
-    the literal DSL slot marker in the source phrase.
-    """
+    bindings = rule.get("slot_bindings")
+    if not isinstance(bindings, dict):
+        return str(rule.get("source_text") or ""), {}
 
-    return re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "srv1", source_text)
+    markers: dict[str, str] = {}
+    position = 0
+
+    def replace_slot(match: re.Match[str]) -> str:
+        nonlocal position
+        name = match.group(1)
+        binding = bindings.get(name)
+        if not isinstance(binding, dict) or not binding.get("type"):
+            raise AssertionError(f"missing slot binding for {name!r}")
+        marker = slot_surrogate(str(binding["type"]), position)
+        position += 1
+        markers[name] = marker
+        return marker
+
+    return (
+        re.sub(
+            r"\{([A-Za-z_][A-Za-z0-9_]*)\}",
+            replace_slot,
+            str(rule.get("source_text") or ""),
+        ),
+        markers,
+    )
+
+
+def _fixed_slots(
+    analysis: AnalysisDocument, markers: dict[str, str]
+) -> dict[str, dict[int, str]]:
+    """Return compiler-equivalent protected token locations for each slot."""
+
+    result: dict[str, dict[int, str]] = {}
+    for name, marker in markers.items():
+        positions = {
+            index: marker
+            for index, token in enumerate(analysis.tokens)
+            if token.text == marker
+        }
+        assert positions, f"slot marker removed by Stanza: {name}"
+        result[name] = positions
+    return result
 
 
 def _compiled_catalog() -> dict:
@@ -151,13 +191,19 @@ def test_every_compiled_rule_matches_its_own_phrase(language: str) -> None:
 
     dead: list[tuple[str, str]] = []
     for rule in rules:
-        phrase = _materialize_source_phrase(str(rule.get("source_text") or ""))
+        phrase, markers = _protected_source_phrase(rule)
         analysis = backend.analyze(phrase)
         matcher = GrammarFrameMatcher(
             {rule["rule_id"]: rule["grammar_frame"]},
             expected_schema="nerdush-ud-grammar-frame/v5",
         )
-        if not matcher(analysis.tokens):
+        if not matcher(
+            analysis.tokens,
+            fixed_slots=_fixed_slots(analysis, markers),
+            require_fixed_asset_slots=bool(
+                rule["grammar_frame"].get("requires_verified_asset")
+            ),
+        ):
             dead.append((rule["rule_id"], phrase))
 
     assert not dead, f"{language}: rules that cannot match their own phrase: {dead[:10]}"
