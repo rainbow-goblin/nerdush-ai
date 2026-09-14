@@ -26,7 +26,7 @@ CATALOG_SCHEMA = "nerdush-action-catalog/v2"
 GRAMMAR_FRAME_SCHEMA = "nerdush-ud-grammar-frame/v5"
 REPORT_SCHEMA = "nerdush-action-compilation-report/v2"
 LOCK_FILENAME = ".nerdush-compiled-catalog.lock"
-COMPILER_SCHEMA_VERSION = 9
+COMPILER_SCHEMA_VERSION = 10
 
 Compiler = Callable[..., dict[str, Any]]
 
@@ -85,7 +85,12 @@ def _source_files(
 
 def _compiler_files() -> dict[str, str]:
     directory = Path(__file__).resolve().parent
-    names = ("nlp_compile.py", "grammar_frames.py", "linguistic_backend.py")
+    names = (
+        "nlp_compile.py",
+        "grammar_frames.py",
+        "linguistic_backend.py",
+        "evidence_topics.py",
+    )
     return {name: _sha256(directory / name) for name in names}
 
 
