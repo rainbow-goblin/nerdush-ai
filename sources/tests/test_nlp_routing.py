@@ -18,6 +18,7 @@ from nerdush.routing.linguistic_backend import (
     AnalyzedToken,
     normalize_hebrew,
 )
+from nerdush.routing.evidence_topics import compile_evidence_requirement_rules
 from nerdush.routing.nlp_compile import (
     _dataset_phrase_entries,
     compile_action_catalog,
@@ -1508,3 +1509,71 @@ def test_language_detector_identifies_supported_latin_languages() -> None:
     assert spanish_confidence is not None
     assert portuguese == "pt"
     assert portuguese_confidence is not None
+
+
+def test_router_emits_compiled_evidence_from_its_single_ud_document(
+    tmp_path: Path,
+) -> None:
+    compiled = tmp_path / "routes.yml"
+    _write_rules(
+        compiled,
+        [
+            {
+                "rule_id": "unrelated:en:1",
+                "path_id": "unrelated",
+                "destination": "deterministic_action",
+                "language": "en",
+                "priority": 1,
+                "source_priority": 1,
+                "action_priority": 1,
+                "pattern": [{"LOWER": "unrelated"}],
+                "grammar_frame": _grammar_frame(
+                    {
+                        "id": "n0",
+                        "kind": "token",
+                        "lemma": "unrelated",
+                        "lower": "unrelated",
+                        "upos": "NOUN",
+                        "head": None,
+                        "deprel": "root",
+                        "required": True,
+                    },
+                    semantic_anchor_count=1,
+                    language="en",
+                ),
+            }
+        ],
+    )
+    payload = yaml.safe_load(compiled.read_text(encoding="utf-8"))
+    payload["evidence_rules"] = compile_evidence_requirement_rules()
+    compiled.write_text(
+        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    router = NlpRouter(
+        NlpRoutingSettings(
+            rules_version="v1",
+            supported_languages={"en"},
+            matcher_mode="grammar_v5",
+        ),
+        compiled_rules_file=compiled,
+    )
+    document = AnalysisDocument(
+        language="en",
+        text="Show syslog",
+        normalized_text="Show syslog",
+        backend="test",
+        model="test",
+        processors="tokenize,lemma,pos,depparse",
+        tokens=(
+            AnalyzedToken("Show", "show", "VERB", head=0, deprel="root"),
+            AnalyzedToken("syslog", "syslog", "NOUN", head=1, deprel="obj"),
+        ),
+    )
+    router._document_for = AsyncMock(return_value=document)
+
+    decision = asyncio.run(router.route("Show syslog", language="en"))
+
+    assert decision.evidence_data_paths == ("logs.system.anomalies",)
+    assert decision.evidence_sections == ("logs",)
+    router._document_for.assert_awaited_once_with("en", "Show syslog")
