@@ -73,10 +73,11 @@ def _compiler(calls: list[int]):
             "schema": "nerdush-action-catalog/v2",
             "rules_version": settings.rules_version,
             "compiler": {
-                "schema_version": 9,
+                "schema_version": 10,
                 "matcher_mode": "grammar_v5",
                 "grammar_frame_schema": "nerdush-ud-grammar-frame/v5",
             },
+            "evidence_rules": [{"rule_id": "evidence:sample:en:1"}],
             "rules": [{"rule_id": "sample:en:1"}],
         }
         output_file.parent.mkdir(parents=True, exist_ok=True)
