@@ -8,6 +8,7 @@ from nerdush.tool_runtime import (
     remember_entry,
     request_snapshot,
     reserve_model_tool_call,
+    set_tool_request_evidence_requirements,
     tool_call_origin,
     tool_request_scope,
 )
@@ -151,3 +152,17 @@ def test_evidence_part_reservation_preserves_slots_for_reader() -> None:
             )
             assert allowed is True
             assert reason == ""
+
+
+def test_route_evidence_requirements_are_available_to_tools() -> None:
+    with tool_request_scope("r-evidence"):
+        set_tool_request_evidence_requirements(
+            {
+                "data_paths": ["logs.system.lines"],
+                "sections": ["logs"],
+            }
+        )
+        state = current_tool_state()
+        assert state is not None
+        assert state.evidence_data_paths == ("logs.system.lines",)
+        assert state.evidence_sections == ("logs",)
