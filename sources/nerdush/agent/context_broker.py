@@ -177,7 +177,11 @@ def with_route_evidence_requirements(
     No text analysis happens in the Context Broker.
     """
 
-    paths = tuple(dict.fromkeys(str(path).strip() for path in data_paths if str(path).strip()))
+    paths = tuple(
+        dict.fromkeys(
+            str(path).strip() for path in data_paths if str(path).strip()
+        )
+    )
     if not paths:
         return understanding
     existing = {
