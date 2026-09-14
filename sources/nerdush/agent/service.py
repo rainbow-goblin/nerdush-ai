@@ -71,6 +71,7 @@ from nerdush.tool_runtime import (
     mandatory_delegation_call,
     mark_visible,
     request_snapshot,
+    set_tool_request_evidence_requirements,
     set_tool_request_language,
     tool_call_origin,
     tool_request_scope,
@@ -86,7 +87,7 @@ from .context_broker import (
     parse_understanding,
     understanding_destination,
     understanding_prompt,
-    with_explicit_dynamic_requirements,
+    with_route_evidence_requirements,
 )
 from .delegation import (
     contains_hidden_reasoning,
@@ -679,6 +680,11 @@ class AgentService:
             policy["delegation_level"] = explicit_level
             policy["delegation_source"] = "explicit_request"
             observation["policy"] = policy
+        set_tool_request_evidence_requirements(
+            observation.get("evidence_requirements")
+            if isinstance(observation.get("evidence_requirements"), Mapping)
+            else None
+        )
         record_route_decision(observation)
         logger.info(
             "ROUTE_DECISION request_id=%s decision=%s",
@@ -809,6 +815,9 @@ class AgentService:
             "language": str(state.get("detected_language", "xx")),
             "language_confidence": state.get("language_confidence"),
             "matched_record_ids": list(route_hint.get("matched_record_ids", [])),
+            "evidence_requirements": dict(
+                route_hint.get("evidence_requirements", {})
+            ),
             "route_plan": [],
             "policy": policy,
         }
@@ -1558,11 +1567,15 @@ class AgentService:
                         priority=100,
                     )
                 ]
-            understanding = await with_explicit_dynamic_requirements(
+            requirements = decision.get("evidence_requirements", {})
+            evidence_paths = (
+                requirements.get("data_paths", ())
+                if isinstance(requirements, Mapping)
+                else ()
+            )
+            understanding = with_route_evidence_requirements(
                 understanding,
-                state["user_text"],
-                router=self.nlp_router,
-                language=str(state.get("detected_language", "xx")),
+                evidence_paths,
                 target=target,
             )
             understanding_payload = understanding.model_dump(mode="json")
