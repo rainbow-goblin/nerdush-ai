@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import math
-import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
@@ -12,7 +11,6 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
-from nerdush.agent.context_broker import split_evidence_payload
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
     DelegationSettings,
@@ -35,19 +33,18 @@ from nerdush.tool_runtime import (
     current_origin,
     current_tool_state,
     delegation_is_mandatory,
-    mark_evidence_parts_loaded,
 )
 from nerdush.topology import TopologyRepository
 from nerdush.websearch import (
-    TavilyConfigurationError,
-    TavilySearchError,
     TavilySearchService,
 )
 
 from .checkmk_tools import register_checkmk_tools
+from .evidence_reading_tool import register_evidence_reading_tools
 from .host_locator import resolve_host_locator
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
+from .network_diagnostics_tool import register_network_diagnostics_tools
 from .network_discovery_tools import register_network_discovery_tools
 from .network_probe_tool import register_network_probe_tools
 from .operational_knowledge_tool import register_operational_knowledge_tools
@@ -61,7 +58,9 @@ from .tool_execution import (
 from .tool_execution import (
     execute_tool as _execute_tool,
 )
+from .topology_exploration_tool import register_topology_exploration_tools
 from .topology_tools import register_topology_tools
+from .web_search_tool import register_web_search_tools
 
 if TYPE_CHECKING:
     from nerdush.routing.nlp_router import NlpRouter
@@ -1372,308 +1371,38 @@ def build_agent_tools(
             tool_result_encoding,
         )
 
-    @tool
-    async def explore_topology(
-        operation: Literal[
-            "resolve", "search", "neighborhood", "impact", "unaccounted"
-        ],
-        target: str = "",
-        query: str = "",
-        relations: str = "",
-        depth: int = 1,
-        limit: int = 100,
-    ) -> str:
-        """Resolve identities and explore canonical topology without source-specific tools.
-
-        Resolve accepts a name, DNS alias, IP or MAC and returns the canonical host.
-        Search finds assets, neighborhood follows bounded relations, impact follows
-        only causal dependencies, and unaccounted lists observations without a
-        verified canonical owner.
-        """
-        bounded_depth = max(1, min(int(depth), 3))
-        bounded_limit = max(1, min(int(limit), 500))
-        arguments = {
-            "operation": operation,
-            "target": target,
-            "query": query,
-            "relations": relations,
-            "depth": bounded_depth,
-            "limit": bounded_limit,
-        }
-
-        async def operation_impl() -> object:
-            if operation == "resolve":
-                value = target or query
-                if not value:
-                    return {"error": "target_required"}
-                return await _invoke_internal("resolve_host_identity", {"query": value})
-            if operation == "search":
-                if not query:
-                    return {"error": "search_query_required"}
-                return await _invoke_internal(
-                    "search_topology_assets",
-                    {"query": query, "limit": bounded_limit},
-                )
-            if operation == "neighborhood":
-                if not target:
-                    return {"error": "target_required"}
-                return await _invoke_internal(
-                    "get_topology_subgraph",
-                    {
-                        "asset": target,
-                        "depth": bounded_depth,
-                        "relations": relations,
-                    },
-                )
-            if operation == "impact":
-                if not target:
-                    return {"error": "target_required"}
-                return await _invoke_internal(
-                    "get_topology_blast_radius",
-                    {"asset": target, "depth": bounded_depth},
-                )
-            if operation == "unaccounted":
-                return await _invoke_internal(
-                    "get_unaccounted_hosts", {"limit": bounded_limit}
-                )
-            return {"error": "unsupported_topology_operation"}
-
-        return await _execute_tool(
-            "explore_topology",
-            arguments,
-            operation_impl,
-            tool_logging,
-            tool_result_encoding,
-        )
-
-    @tool
-    async def run_network_diagnostics(
-        operation: Literal["probe", "discover"],
-        target: str = "",
-        probe: Literal[
-            "ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"
-        ] = "ping",
-        source: str = "monitoring",
-        network_id: str = "",
-        port: int = 0,
-        path: str = "/",
-        force_refresh: bool = False,
-    ) -> str:
-        """Run a bounded read-only network probe or discovery operation.
-
-        Probe uses allow-listed ping, path, TCP, HTTP, TLS or DNS checks. Discover
-        runs only in configured allow-listed networks. No arbitrary command,
-        address range, port, credential or configuration change is accepted.
-        """
-        arguments = {
-            "operation": operation,
-            "target": target,
-            "probe": probe,
-            "source": source,
-            "network_id": network_id,
-            "port": port,
-            "path": path,
-        }
-
-        async def operation_impl() -> object:
-            if operation == "discover":
-                return await _invoke_internal(
-                    "discover_network_hosts",
-                    {"network_id": network_id},
-                    force_refresh=force_refresh,
-                )
-            if operation == "probe":
-                if not target:
-                    return {"error": "target_required"}
-                return await _invoke_internal(
-                    "run_network_probe",
-                    {
-                        "target": target,
-                        "probe": probe,
-                        "source": source,
-                        "port": port,
-                        "path": path,
-                    },
-                    force_refresh=force_refresh,
-                )
-            return {"error": "unsupported_network_operation"}
-
-        return await _execute_tool(
-            "run_network_diagnostics",
-            arguments,
-            operation_impl,
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
-            force_refresh=force_refresh,
-        )
-
-    @tool
-    async def search_web(
-        query: str,
-        *,
-        max_results: int = 5,
-        search_depth: Literal["basic", "advanced"] = "basic",
-        topic: Literal["general", "news", "finance"] = "general",
-        include_answer: bool = False,
-    ) -> str:
-        """Search the public web for information outside this system's own inventory.
-
-        Use this for anything the infrastructure tools cannot answer: vendor
-        advisories, CVEs, release notes, documentation, or general knowledge.
-        Do not use it as a substitute for live Check_MK/topology evidence
-        about this environment's own hosts and services -- those questions
-        go through inspect_infrastructure/query_infrastructure instead.
-        search_depth="advanced" costs more and is slower; reserve it for
-        queries basic search clearly failed to answer well.
-        """
-        if web_search is None:
-            return _json({"error": "web_search_unavailable"})
-        bounded_results = max(1, min(int(max_results), 10))
-
-        async def operation_impl() -> object:
-            try:
-                return await web_search.search(
-                    query,
-                    max_results=bounded_results,
-                    search_depth=search_depth,
-                    topic=topic,
-                    include_answer=include_answer,
-                )
-            except TavilyConfigurationError as exc:
-                return {"error": "web_search_not_configured", "detail": str(exc)}
-            except TavilySearchError as exc:
-                return {"error": "web_search_failed", "detail": str(exc)}
-
-        return await _execute_tool(
-            "search_web",
-            {
-                "query": query,
-                "max_results": bounded_results,
-                "search_depth": search_depth,
-            },
-            operation_impl,
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=tool_cache.enabled,
-            cache_freshness_seconds=web_search.settings.cache_freshness_seconds
-            if web_search is not None
-            else None,
-        )
-
-
-    @tool
-    async def read_evidence_parts(
-        evidence_refs: str,
-        max_parts: int = 4,
-    ) -> str:
-        """Load named parts from the current request's evidence manifest.
-
-        Use this when CONTEXT COVERAGE lists pending references. Pass comma-separated
-        references exactly as shown, for example request-id:E7:part:2. A bare E7 or
-        request-id:E7 selects its next parts. Only evidence already approved as model
-        visible can be read; this tool cannot expose runtime-only collector output.
-        """
-
-        bounded_parts = max(1, min(int(max_parts), 16))
-        arguments = {
-            "evidence_refs": evidence_refs,
-            "max_parts": bounded_parts,
-        }
-
-        async def operation_impl() -> object:
-            state = current_tool_state()
-            if state is None:
-                return {"error": "evidence_registry_unavailable"}
-            requested = [
-                item.strip()
-                for item in re.split(r"[,\n]+", str(evidence_refs))
-                if item.strip()
-            ]
-            if not requested:
-                return {"error": "evidence_refs_required"}
-            entries = [
-                entry
-                for entry in state.entries.values()
-                if entry.visible_to_model
-                and entry.status == "ok"
-                and entry.name not in {"consult_model", "read_evidence_parts"}
-            ]
-            by_id = {entry.evidence_id.upper(): entry for entry in entries}
-            by_ref = {entry.evidence_ref: entry for entry in entries}
-            loaded: list[dict[str, object]] = []
-            pending: list[str] = []
-            unknown: list[str] = []
-            for requested_ref in requested:
-                match = re.fullmatch(r"(.+?):part:(\d+)", requested_ref)
-                base_ref = match.group(1) if match else requested_ref
-                requested_part = int(match.group(2)) if match else None
-                entry = by_ref.get(base_ref) or by_id.get(base_ref.upper())
-                if entry is None:
-                    unknown.append(requested_ref)
-                    continue
-                parts = split_evidence_payload(entry.payload, 4_096, 3.0)
-                indexes = (
-                    [requested_part]
-                    if requested_part is not None
-                    else list(range(1, len(parts) + 1))
-                )
-                for index in indexes:
-                    ref = f"{entry.evidence_ref}:part:{index}"
-                    if not 1 <= index <= len(parts):
-                        unknown.append(ref)
-                    elif len(loaded) < bounded_parts:
-                        loaded.append(
-                            {
-                                "evidence_id": entry.evidence_id,
-                                "evidence_ref": ref,
-                                "part": index,
-                                "part_count": len(parts),
-                                "source": entry.source,
-                                "tool": entry.name,
-                                "target": entry.target,
-                                "observed_at": entry.fetched_at,
-                                "payload_hash": entry.payload_hash,
-                                "result": parts[index - 1],
-                            }
-                        )
-                    else:
-                        pending.append(ref)
-            mark_evidence_parts_loaded(
-                str(item["evidence_ref"]) for item in loaded
-            )
-            return {
-                "loaded": loaded,
-                "pending": pending,
-                "unknown": unknown,
-                "coverage": {
-                    "requested": len(requested),
-                    "loaded_parts": len(loaded),
-                    "pending_parts": len(pending),
-                    "complete": not pending and not unknown,
-                },
-            }
-
-        return await _execute_tool(
-            "read_evidence_parts",
-            arguments,
-            operation_impl,
-            tool_logging,
-            tool_result_encoding,
-            cache_enabled=False,
-        )
+    topology_exploration_tools = register_topology_exploration_tools(
+        internal_tools,
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
+    )
+    network_diagnostics_tools = register_network_diagnostics_tools(
+        internal_tools,
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
+        tool_cache=tool_cache,
+    )
+    web_search_tools = register_web_search_tools(
+        web_search,
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
+        tool_cache=tool_cache,
+    )
+    evidence_reading_tools = register_evidence_reading_tools(
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
+    )
 
     result.extend(
         [
             inspect_infrastructure,
             query_infrastructure,
-            explore_topology,
-            run_network_diagnostics,
-            read_evidence_parts,
-            search_web,
         ]
     )
+    result.extend(topology_exploration_tools)
+    result.extend(network_diagnostics_tools)
+    result.extend(evidence_reading_tools)
+    result.extend(web_search_tools)
     result.extend(
         register_operational_knowledge_tools(
             internal_tools,
