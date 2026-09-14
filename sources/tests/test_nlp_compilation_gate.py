@@ -33,9 +33,11 @@ def _token(text: str, lemma: str, upos: str = "NOUN") -> AnalyzedToken:
     return AnalyzedToken(text=text, lemma=lemma, upos=upos)
 
 
-def _load_backend(language: str) -> StanzaBackend:
+def _load_backend(
+    language: str, settings: NlpRoutingSettings | None = None
+) -> StanzaBackend:
     pytest.importorskip("stanza")
-    settings = NlpRoutingSettings()
+    settings = settings or NlpRoutingSettings()
     try:
         return StanzaBackend(
             language,
@@ -100,8 +102,8 @@ def _fixed_slots(
     return result
 
 
-def _compiled_catalog() -> dict:
-    settings = NlpRoutingSettings()
+def _compiled_catalog(settings: NlpRoutingSettings | None = None) -> dict:
+    settings = settings or NlpRoutingSettings()
     candidates = [
         Path(settings.selected_compiled_rules_file),
         REPOSITORY_ROOT / "routing" / "nlp" / "compiled" / "actions.v2.yml",
@@ -183,8 +185,11 @@ def test_lemma_overrides_are_part_of_the_source_hash() -> None:
 def test_every_compiled_rule_matches_its_own_phrase(language: str) -> None:
     """A rule that cannot match the phrase it was compiled from is dead weight."""
 
-    catalog = _compiled_catalog()
-    backend = _load_backend(language)
+    # Re-analysis must use the same language overrides as compilation.
+    # In particular, Russian and Hebrew normalize several surface forms here.
+    settings = load_nlp_routing_settings(REPOSITORY_ROOT / "config.yml")
+    catalog = _compiled_catalog(settings)
+    backend = _load_backend(language, settings)
     rules = [rule for rule in catalog["rules"] if rule["language"] == language]
     if not rules:
         pytest.skip(f"no compiled rules for language: {language}")
