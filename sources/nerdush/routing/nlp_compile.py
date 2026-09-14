@@ -686,7 +686,7 @@ def compile_action_catalog(
         "rules_version": settings.rules_version,
         "source_hash": source_hash.hexdigest(),
         "compiler": {
-            "schema_version": 9,
+            "schema_version": 10,
             "stanza_version": importlib.metadata.version("stanza"),
             "stanza_resources_version": settings.stanza_resources_version,
             "normative_syntax": UD_STANDARD,
