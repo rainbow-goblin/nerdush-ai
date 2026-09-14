@@ -33,6 +33,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     ]
     assert settings.llm.defaults.consultation_models == [
         "openai_gpt56_luna_high",
+        "gemini_37_flash",
         "fireworks_minimax_m3",
         "fireworks_qwen3p7_plus",
         "gemini_37_flash",
