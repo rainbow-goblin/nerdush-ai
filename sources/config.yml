@@ -397,7 +397,8 @@ llm:
           reasoning_effort: medium
 
     fireworks_qwen38_max:
-      capability: chat      model: accounts/fireworks/models/qwen3p8-2p4t-a95b
+      capability: chat
+      model: accounts/fireworks/models/qwen3p8-2p4t-a95b
       connections:
       - fireworks_primary
       priority: 55
