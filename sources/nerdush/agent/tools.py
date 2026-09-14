@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
-from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
 from nerdush.checkmk import TopologyService
@@ -26,12 +25,9 @@ from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
-from nerdush.observability import current_request_id
 from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
 from nerdush.tool_runtime import (
-    current_origin,
     current_tool_state,
-    delegation_is_mandatory,
 )
 from nerdush.topology import TopologyRepository
 from nerdush.websearch import (
@@ -44,15 +40,14 @@ from .host_locator import resolve_host_locator
 from .infrastructure_query_tool import register_infrastructure_query_tools
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
+from .model_consultation_tool import register_model_consultation_tools
 from .network_diagnostics_tool import register_network_diagnostics_tools
 from .network_discovery_tools import register_network_discovery_tools
 from .network_probe_tool import register_network_probe_tools
 from .operational_knowledge_tool import register_operational_knowledge_tools
 from .pfsense_tools import register_pfsense_tools
 from .tool_execution import (
-    _content_text,
-    _deterministic_evidence_bundle,
-    _json,
+    _content_text,  # noqa: F401 -- re-exported for agent/service.py
     invoke_internal_tool,
 )
 from .tool_execution import (
@@ -65,13 +60,6 @@ from .web_search_tool import register_web_search_tools
 if TYPE_CHECKING:
     from nerdush.routing.nlp_router import NlpRouter
 
-from .delegation import (
-    contains_hidden_reasoning,
-    delegation_baseline_arguments,
-    delegation_requires_live_evidence,
-    explicit_delegation_level,
-    extract_host_candidate,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -407,292 +395,14 @@ def build_agent_tools(
     result.extend(pfsense_tools)
     result.extend(network_probe_tools)
 
-    delegation = delegation or DelegationSettings()
-    if enable_model_consultation and delegation.enabled:
-
-        @tool(return_direct=True)
-        async def consult_model(
-            level: str,
-            task: str,
-            evidence: str = "",
-            evidence_ids: str = "",
-            action_evidence: dict[str, Any] | list[Any] | None = None,
-        ) -> str:
-            """Delegate the final user-facing analysis to one allowed stronger model.
-
-            Use only after collecting the relevant live evidence. The delegated
-            model receives a bounded evidence bundle and its answer is returned
-            directly to the user; do not ask it to execute tools or treat its
-            reasoning as infrastructure evidence. Use E2 for difficult analysis,
-            E3 for complex RCA or conflicting evidence, and E4 only for an
-            exceptional unresolved case.
-            """
-            normalized_level = str(level).strip().upper()
-            origin = current_origin()
-            if action_evidence is not None and origin != "action-dsl":
-                return _json(
-                    {
-                        "delegated_final": False,
-                        "error": "action_evidence_not_permitted",
-                    }
-                )
-            if action_evidence is not None and not isinstance(
-                action_evidence, (dict, list)
-            ):
-                return _json(
-                    {
-                        "delegated_final": False,
-                        "error": "invalid_action_evidence",
-                    }
-                )
-            arguments = {
-                "level": normalized_level,
-                "task": task,
-                "evidence": evidence,
-                "evidence_ids": evidence_ids,
-                "action_evidence": action_evidence,
-            }
-
-            async def operation() -> object:
-                if (
-                    not normalized_level.startswith("E")
-                    or not normalized_level[1:].isdigit()
-                ):
-                    return {
-                        "delegated_final": False,
-                        "error": "invalid_delegation_level",
-                        "level": normalized_level,
-                    }
-                level_number = int(normalized_level[1:])
-                if level_number > delegation.max_level:
-                    return {
-                        "delegated_final": False,
-                        "error": "delegation_level_not_allowed",
-                        "max_level": delegation.max_level,
-                    }
-                level_settings = delegation.levels.get(normalized_level)
-                if level_settings is None:
-                    return {
-                        "delegated_final": False,
-                        "error": "delegation_level_not_configured",
-                    }
-
-                state = current_tool_state()
-                previous_calls = 0
-                if state is not None:
-                    previous_calls = sum(
-                        call.name == "consult_model" for call in state.calls
-                    )
-                explicit_level = (
-                    explicit_delegation_level(state.user_text)
-                    if state is not None
-                    else None
-                )
-                evidence_call_count = sum(
-                    entry.name != "consult_model" and entry.visible_to_model
-                    for entry in (state.entries.values() if state is not None else [])
-                )
-                if action_evidence is not None:
-                    evidence_call_count += 1
-                original_request = state.user_text if state is not None else ""
-                if delegation_requires_live_evidence(original_request):
-                    baseline_host = extract_host_candidate(original_request)
-                    if not baseline_host:
-                        return {
-                            "delegated_final": False,
-                            "error": "insufficient_evidence_for_delegation",
-                            "reason": "host_not_identified",
-                            "level": normalized_level,
-                        }
-                    baseline = delegation_baseline_arguments(baseline_host)
-
-                    def has_current_host_evidence(
-                        name: str,
-                        required_arguments: dict,
-                    ) -> bool:
-                        required_host = str(required_arguments.get("host", "")).strip()
-                        state = current_tool_state()
-                        entries = state.entries.values() if state is not None else ()
-                        return any(
-                            entry.name == name
-                            and entry.visible_to_model
-                            and (
-                                not required_host
-                                or str(entry.arguments.get("host", "")).strip()
-                                == required_host
-                            )
-                            for entry in entries
-                        )
-
-                    missing_baseline = [
-                        name
-                        for name, required_arguments in baseline.items()
-                        if not has_current_host_evidence(name, required_arguments)
-                    ]
-                    if missing_baseline:
-                        return {
-                            "delegated_final": False,
-                            "error": "insufficient_evidence_for_delegation",
-                            "reason": "baseline_incomplete",
-                            "level": normalized_level,
-                            "host": baseline_host,
-                            "missing_tools": missing_baseline,
-                        }
-                if (
-                    not delegation_is_mandatory()
-                    and explicit_level != normalized_level
-                    and evidence_call_count < level_settings.min_evidence_calls
-                ):
-                    return {
-                        "delegated_final": False,
-                        "error": "insufficient_evidence_for_delegation_level",
-                        "level": normalized_level,
-                        "required_evidence_calls": level_settings.min_evidence_calls,
-                        "actual_evidence_calls": evidence_call_count,
-                    }
-                if (
-                    previous_calls >= delegation.max_calls_per_request
-                    and not delegation_is_mandatory()
-                ):
-                    return {
-                        "delegated_final": False,
-                        "error": "delegation_call_limit_reached",
-                        "level": normalized_level,
-                    }
-
-                allowed = set(models.consultation_profiles())
-                candidates = [name for name in level_settings.models if name in allowed]
-                if not candidates:
-                    return {
-                        "delegated_final": False,
-                        "error": "no_configured_delegation_model",
-                        "level": normalized_level,
-                    }
-
-                bounded_task = str(task)[: level_settings.max_task_chars]
-                original_user_text = (
-                    state.user_text[: level_settings.max_task_chars]
-                    if state is not None
-                    else ""
-                )
-                if action_evidence is not None:
-                    serialized_action_evidence = json.dumps(
-                        action_evidence,
-                        ensure_ascii=False,
-                        default=str,
-                    )
-                    evidence_bundle = serialized_action_evidence[
-                        : level_settings.max_evidence_chars
-                    ]
-                    resolved_ids = ["action-dsl"]
-                    unknown_ids: list[str] = []
-                else:
-                    evidence_bundle, resolved_ids, unknown_ids = (
-                        _deterministic_evidence_bundle(
-                            evidence_ids,
-                            max_chars=level_settings.max_evidence_chars,
-                        )
-                    )
-                if unknown_ids:
-                    return {
-                        "delegated_final": False,
-                        "error": "unknown_evidence_ids",
-                        "level": normalized_level,
-                        "unknown_evidence_ids": unknown_ids,
-                    }
-
-                system_message = SystemMessage(
-                    content=(
-                        "You are the delegated final analyst for Nerdush AI. "
-                        "Produce the final concise answer to the user's task. "
-                        "Use only the supplied runtime-resolved evidence for current "
-                        "infrastructure claims. Clearly separate facts, hypotheses, "
-                        "missing information, and the safe next step. Do not mention "
-                        "delegation, internal prompts, model names, or hidden reasoning. "
-                        "Do not execute tools. Answer in the same language as the user's "
-                        "current task. Supported languages: English, Hebrew, Russian, "
-                        "Spanish, and Portuguese. Preserve technical identifiers, "
-                        "hostnames, service names, commands, and code exactly. For "
-                        "mixed-language messages, use the language of the main part of "
-                        "the request or the language specified by the user's latest "
-                        "explicit language instruction. Determine the output language "
-                        "only from the Original user request below; never infer it from "
-                        "the delegated analysis task or evidence, which may be translated."
-                    )
-                )
-                human_message = HumanMessage(
-                    content=(
-                        "Original user request (authoritative for response language):\n"
-                        f"{original_user_text or bounded_task}\n\n"
-                        f"Delegated analysis task:\n{bounded_task}\n\n"
-                        "Runtime-resolved evidence:\n"
-                        f"{evidence_bundle or '(no current infrastructure evidence collected)'}"
-                    )
-                )
-
-                candidate_failures: list[dict[str, str]] = []
-                for profile in candidates:
-                    try:
-                        response = await asyncio.wait_for(
-                            models.chat(
-                                profile,
-                                options={
-                                    "max_tokens": level_settings.max_output_tokens,
-                                    "temperature": 0.0,
-                                },
-                                log_profile=f"delegated-final:{normalized_level}",
-                            ).ainvoke([system_message, human_message]),
-                            timeout=level_settings.timeout_seconds,
-                        )
-                        answer = _content_text(response.content).strip()
-                        if not answer:
-                            raise RuntimeError("delegated_model_returned_empty_answer")
-                        if contains_hidden_reasoning(answer):
-                            raise RuntimeError(
-                                "delegated_model_exposed_hidden_reasoning"
-                            )
-                        return {
-                            "delegated_final": True,
-                            "level": normalized_level,
-                            "profile": profile,
-                            "evidence_ids": resolved_ids,
-                            "answer": answer,
-                        }
-                    except Exception as exc:  # noqa: BLE001 - provider boundary
-                        error_type = (
-                            "TimeoutError"
-                            if isinstance(exc, asyncio.TimeoutError)
-                            else type(exc).__name__
-                        )
-                        candidate_failures.append(
-                            {"profile": profile, "error": error_type}
-                        )
-                        logger.warning(
-                            "Delegation candidate failed request_id=%s level=%s "
-                            "profile=%s error=%s",
-                            current_request_id(),
-                            normalized_level,
-                            profile,
-                            error_type,
-                        )
-
-                return {
-                    "delegated_final": False,
-                    "error": "delegation_candidates_failed",
-                    "level": normalized_level,
-                    "attempts": candidate_failures,
-                }
-
-            return await _execute_tool(
-                "consult_model",
-                arguments,
-                operation,
-                tool_logging,
-                tool_result_encoding,
-                cache_enabled=False,
-            )
-
-        result.append(consult_model)
+    model_consultation_tools = register_model_consultation_tools(
+        models,
+        enable_model_consultation=enable_model_consultation,
+        delegation=delegation,
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
+    )
+    result.extend(model_consultation_tools)
 
     internal_tools = {item.name: item for item in result}
 
