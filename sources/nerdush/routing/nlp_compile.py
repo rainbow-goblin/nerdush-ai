@@ -463,6 +463,10 @@ def compile_action_catalog(
     for path in sorted([*actions_dir.glob("*.yml"), *source_dir.rglob("*.yml"), tool_catalog_file]):
         source_hash.update(str(path.relative_to(hash_root)).encode())
         source_hash.update(path.read_bytes())
+    evidence_rules = compile_evidence_requirement_rules()
+    source_hash.update(
+        json.dumps(evidence_rules, ensure_ascii=False, sort_keys=True).encode()
+    )
     # Settings that change the compiled patterns must invalidate the artifact.
     source_hash.update(
         json.dumps(
@@ -699,7 +703,7 @@ def compile_action_catalog(
             for language in sorted(required_languages)
         },
         "actions": [actions[action_id] for action_id in sorted(actions)],
-        "evidence_rules": compile_evidence_requirement_rules(),
+        "evidence_rules": evidence_rules,
         "rules": rules,
     }
     output_file.parent.mkdir(parents=True, exist_ok=True)
