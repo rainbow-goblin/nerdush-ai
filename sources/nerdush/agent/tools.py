@@ -23,7 +23,6 @@ from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
 from nerdush.discovery.snmp_tools import SnmpInterfaceService
-from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
@@ -42,6 +41,7 @@ from nerdush.websearch import (
 from .checkmk_tools import register_checkmk_tools
 from .evidence_reading_tool import register_evidence_reading_tools
 from .host_locator import resolve_host_locator
+from .infrastructure_query_tool import register_infrastructure_query_tools
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
 from .network_diagnostics_tool import register_network_diagnostics_tools
@@ -1134,242 +1134,12 @@ def build_agent_tools(
             force_refresh=force_refresh,
         )
 
-    registry = PathRegistry()
-
-    async def _fetch_projection_source(
-        source: str,
-        section: str,
-        target: str,
-    ) -> SourceResult:
-        if (source, section) != ("checkmk_livestatus", "host_services"):
-            return SourceResult(
-                source=source,
-                section=section,
-                error="source_not_available",
-            )
-        outcome = await _invoke_internal("get_host_context", {"host": target})
-        evidence = outcome.get("evidence")
-        provenance: tuple[EvidenceRef, ...] = ()
-        if isinstance(evidence, dict) and evidence.get("evidence_id"):
-            provenance = (
-                EvidenceRef(
-                    evidence_id=str(evidence["evidence_id"]),
-                    source=str(evidence.get("source") or source),
-                    observed_at=str(evidence.get("observed_at") or ""),
-                    payload_hash=str(evidence.get("payload_hash") or ""),
-                ),
-            )
-        payload = outcome.get("result")
-        source_error = str(outcome.get("error") or "")
-        if not source_error and isinstance(payload, dict) and payload.get("error"):
-            source_error = str(payload["error"])
-        return SourceResult(
-            source=source,
-            section=section,
-            payload=payload,
-            provenance=provenance,
-            error=source_error,
-        )
-
-    evidence_resolver = EvidenceResolver(
-        _fetch_projection_source,
-        registry=registry,
+    infrastructure_query_tools = register_infrastructure_query_tools(
+        topology,
+        internal_tools,
+        tool_logging=tool_logging,
+        tool_result_encoding=tool_result_encoding,
     )
-
-    @tool
-    async def query_infrastructure(
-        operation: Literal[
-            "list",
-            "search",
-            "fields",
-            "compare",
-            "evidence",
-            "fleet_evidence",
-            "changes",
-            "monitoring_overview",
-            "group",
-        ],
-        targets: str | list[str] = "",
-        query: str = "",
-        fields: str = "",
-        view: Literal["summary", "details"] = "summary",
-        include_dependencies: bool = False,
-        limit: int = 500,
-        offset: int = 0,
-    ) -> str:
-        """Query, filter or compare retained infrastructure data across sources.
-
-        Use list for complete compact asset coverage, search for an unknown
-        identifier such as an IP/MAC/serial, fields for allow-listed fact-path
-        selection, compare for retained facts across named targets, evidence for
-        registered live Check_MK paths across named targets, fleet_evidence for
-        the same symmetric paths across every monitored canonical host, changes for topology
-        generations, monitoring_overview for live fleet counts, and group for one
-        allow-listed monitoring selector supplied in query.
-        Results are bounded and always include coverage/truncation information.
-        """
-        target_text = (
-            ",".join(str(item).strip() for item in targets if str(item).strip())
-            if isinstance(targets, list)
-            else str(targets)
-        )
-        bounded_limit = max(1, min(int(limit), 500))
-        bounded_offset = max(0, int(offset))
-        arguments = {
-            "operation": operation,
-            "targets": target_text,
-            "query": query,
-            "fields": fields,
-            "view": view,
-            "include_dependencies": include_dependencies,
-            "limit": bounded_limit,
-            "offset": bounded_offset,
-        }
-
-        async def operation_impl() -> object:
-            if operation == "fleet_evidence":
-                requested_paths = [
-                    item.strip() for item in str(fields).split(",") if item.strip()
-                ] or ["checkmk.host.state", "checkmk.resources.summary"]
-                inventory_outcome = await _invoke_internal(
-                    "get_network_inventory",
-                    {
-                        "hosts": target_text,
-                        "view": "summary",
-                        "include_dependencies": False,
-                        "limit": bounded_limit,
-                        "offset": bounded_offset,
-                    },
-                )
-                inventory = inventory_outcome.get("result")
-                if not isinstance(inventory, dict) or inventory.get("error"):
-                    return {
-                        "error": "fleet_inventory_unavailable",
-                        "source": inventory_outcome,
-                    }
-                inventory_hosts = inventory.get("hosts")
-                if (
-                    isinstance(inventory_hosts, dict)
-                    and inventory_hosts.get("format") == "table-v1"
-                ):
-                    columns = [str(item) for item in inventory_hosts.get("columns", [])]
-                    inventory_hosts = [
-                        dict(zip(columns, row, strict=False))
-                        for row in inventory_hosts.get("rows", [])
-                        if isinstance(row, list)
-                    ]
-                if not isinstance(inventory_hosts, list):
-                    inventory_hosts = []
-                requested_targets = sorted(
-                    {
-                        str(item.get("canonical_host") or "").strip()
-                        for item in inventory_hosts
-                        if isinstance(item, dict)
-                        and item.get("monitoring") == "checkmk"
-                        and str(item.get("canonical_host") or "").strip()
-                    }
-                )
-                try:
-                    result = (
-                        await evidence_resolver.resolve(
-                            requested_paths,
-                            requested_targets,
-                        )
-                    ).as_dict()
-                except ValueError as exc:
-                    return {
-                        "error": "invalid_evidence_request",
-                        "detail": str(exc),
-                        "registry_version": registry.VERSION,
-                        "supported_paths": registry.describe(),
-                    }
-                result["fleet_coverage"] = {
-                    "inventory_complete": bool(
-                        isinstance(inventory.get("coverage"), dict)
-                        and inventory["coverage"].get("complete")
-                    ),
-                    "inventory_hosts": int(inventory.get("available_hosts", 0)),
-                    "monitored_hosts": len(requested_targets),
-                    "returned_hosts": len(result.get("records", {})),
-                    "offset": bounded_offset,
-                    "limit": bounded_limit,
-                }
-                return result
-            if operation in {"evidence", "compare"}:
-                requested_paths = [
-                    item.strip() for item in str(fields).split(",") if item.strip()
-                ]
-                use_projection = operation == "evidence" or any(
-                    path.startswith("checkmk.") for path in requested_paths
-                )
-                if use_projection:
-                    requested_targets = [
-                        item.strip() for item in target_text.split(",") if item.strip()
-                    ]
-                    try:
-                        projection = await evidence_resolver.resolve(
-                            requested_paths,
-                            requested_targets,
-                        )
-                    except ValueError as exc:
-                        return {
-                            "error": "invalid_evidence_request",
-                            "detail": str(exc),
-                            "registry_version": registry.VERSION,
-                            "supported_paths": registry.describe(),
-                        }
-                    return projection.as_dict()
-            if operation == "list":
-                return await _invoke_internal(
-                    "get_network_inventory",
-                    {
-                        "hosts": target_text,
-                        "view": view,
-                        "include_dependencies": include_dependencies,
-                        "limit": bounded_limit,
-                        "offset": bounded_offset,
-                    },
-                )
-            if operation == "search":
-                if not str(query).strip():
-                    return {"error": "search_query_required"}
-                return await _invoke_internal(
-                    "search_infrastructure_inventory",
-                    {
-                        "query": query,
-                        "host": target_text,
-                        "include_hardware": True,
-                        "include_topology": True,
-                        "limit": bounded_limit,
-                    },
-                )
-            if operation in {"fields", "compare"}:
-                if not str(fields).strip():
-                    return {"error": "field_paths_required"}
-                return await _invoke_internal(
-                    "query_hardware_inventory",
-                    {
-                        "paths": fields,
-                        "hosts": target_text,
-                        "limit": bounded_limit,
-                        "offset": bounded_offset,
-                    },
-                )
-            if operation == "changes":
-                return await _invoke_internal("get_topology_changes", {})
-            if operation == "monitoring_overview":
-                return await _invoke_internal("get_monitoring_summary", {})
-            if operation == "group":
-                return await topology.group_hosts_by_monitoring_selector(query)
-            return {"error": "unsupported_query_operation"}
-
-        return await _execute_tool(
-            "query_infrastructure",
-            arguments,
-            operation_impl,
-            tool_logging,
-            tool_result_encoding,
-        )
 
     topology_exploration_tools = register_topology_exploration_tools(
         internal_tools,
@@ -1396,9 +1166,9 @@ def build_agent_tools(
     result.extend(
         [
             inspect_infrastructure,
-            query_infrastructure,
         ]
     )
+    result.extend(infrastructure_query_tools)
     result.extend(topology_exploration_tools)
     result.extend(network_diagnostics_tools)
     result.extend(evidence_reading_tools)
