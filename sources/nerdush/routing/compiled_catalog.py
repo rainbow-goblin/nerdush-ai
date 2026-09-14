@@ -166,6 +166,8 @@ def _catalog_is_valid(path: Path, settings: object) -> bool:
         and compiler.get("schema_version") == COMPILER_SCHEMA_VERSION
         and compiler.get("matcher_mode") == getattr(settings, "matcher_mode")
         and compiler.get("grammar_frame_schema") == GRAMMAR_FRAME_SCHEMA
+        and isinstance(payload.get("evidence_rules"), list)
+        and payload["evidence_rules"]
         and isinstance(payload.get("rules"), list)
         and payload["rules"]
     )
