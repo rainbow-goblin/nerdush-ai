@@ -14,15 +14,9 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
-
-from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
-
-if TYPE_CHECKING:
-    from nerdush.routing.nlp_router import NlpRouter
-
 
 
 def estimate_tokens(text: str, *, chars_per_token: float = 3.0) -> int:
@@ -170,30 +164,20 @@ def parse_understanding(text: str) -> RequestUnderstanding:
     raise ValueError("request understanding model returned no valid JSON object")
 
 
-async def explicit_dynamic_data_paths(
-    router: NlpRouter | None, language: str, user_text: str
-) -> tuple[str, ...]:
-    """Return mandatory live-data paths for unambiguous user wording.
-
-    This is a compatibility layer covering explicit topic mentions. Semantic
-    request understanding may add more paths, but it cannot remove these
-    requirements. Lemma-based via evidence_topics -- see that module for the
-    single-source-of-truth rationale and per-language confidence notes.
-    """
-
-    match = await detect_evidence_topics_in_text(router, language, user_text)
-    return match.data_paths
-async def with_explicit_dynamic_requirements(
+def with_route_evidence_requirements(
     understanding: RequestUnderstanding,
-    user_text: str,
+    data_paths: Sequence[str],
     *,
-    router: NlpRouter | None = None,
-    language: str = "xx",
     target: str = "",
 ) -> RequestUnderstanding:
-    """Merge code-enforced dynamic paths into model-produced understanding."""
+    """Merge route-owned mandatory paths into model-produced understanding.
 
-    paths = await explicit_dynamic_data_paths(router, language, user_text)
+    The caller receives these paths from RouteDecision.evidence_requirements,
+    which is produced by the same UD parse and grammar matcher as the route.
+    No text analysis happens in the Context Broker.
+    """
+
+    paths = tuple(dict.fromkeys(str(path).strip() for path in data_paths if str(path).strip()))
     if not paths:
         return understanding
     existing = {
@@ -210,7 +194,7 @@ async def with_explicit_dynamic_requirements(
             subject=target or merged.objective,
             target=target,
             information_kind="dynamic_data",
-            reason="Explicit dynamic data requested by the user",
+            reason="Mandatory evidence required by the routed UD frame",
             data_paths=missing,
             priority=100,
         )
