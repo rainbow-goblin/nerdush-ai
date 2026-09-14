@@ -20,6 +20,7 @@ from nerdush.routing.grammar_frames import (
     slot_surrogate,
 )
 from nerdush.routing.compiled_catalog import ensure_compiled_catalog
+from nerdush.routing.evidence_topics import evidence_topics_from_matches
 from nerdush.routing.linguistic_backend import AnalysisDocument, StanzaBackend
 from nerdush.routing.stanza_models import (
     MANIFEST_FILENAME as STANZA_MODEL_MANIFEST_FILENAME,
@@ -89,6 +90,8 @@ class RouteDecision:
     decision_margin: float | None = None
     matched_record_ids: tuple[str, ...] = ()
     evidence_profile: str = "none"
+    evidence_data_paths: tuple[str, ...] = ()
+    evidence_sections: tuple[str, ...] = ()
     tool_group: str = "none"
     delegation_policy: str = "disallowed"
     hard_override: str = ""
@@ -109,6 +112,10 @@ class RouteDecision:
             "decision_margin": self.decision_margin,
             "matched_record_ids": list(self.matched_record_ids),
             "evidence_profile": self.evidence_profile,
+            "evidence_requirements": {
+                "data_paths": list(self.evidence_data_paths),
+                "sections": list(self.evidence_sections),
+            },
             "tool_group": self.tool_group,
             "delegation_policy": self.delegation_policy,
             "hard_override": self.hard_override,
@@ -139,6 +146,7 @@ class NlpRouter:
         )
         self._rules: dict[str, CompiledRule] | None = None
         self._actions: dict[str, dict[str, Any]] | None = None
+        self._evidence_rules: dict[str, dict[str, Any]] | None = None
         self._grammar_matchers: dict[str, GrammarFrameMatcher] = {}
         self._backends: dict[str, StanzaBackend] = {}
         self._backend_locks: dict[str, asyncio.Lock] = {}
@@ -181,6 +189,37 @@ class NlpRouter:
             if not action_id or action_id in actions:
                 raise RuntimeError("Compiled NLP action id is missing or duplicated")
             actions[action_id] = dict(raw_action)
+        evidence_rules: dict[str, dict[str, Any]] = {}
+        for item in raw.get("evidence_rules", []):
+            if not isinstance(item, dict):
+                raise TypeError("Compiled evidence rule must be a mapping")
+            rule_id = self._text(item.get("rule_id"))
+            frame = item.get("grammar_frame")
+            data_paths = item.get("data_paths")
+            sections = item.get("sections")
+            if (
+                not rule_id
+                or rule_id in evidence_rules
+                or not isinstance(frame, Mapping)
+                or not isinstance(data_paths, list)
+                or not isinstance(sections, list)
+            ):
+                raise RuntimeError(
+                    f"Invalid compiled evidence rule: {rule_id or '<missing>'}"
+                )
+            if self._text(frame.get("schema")) != GRAMMAR_FRAME_SCHEMA_V5:
+                raise RuntimeError(
+                    f"Unsupported UD evidence frame schema: {rule_id}"
+                )
+            evidence_rules[rule_id] = {
+                "data_paths": tuple(
+                    self._text(value) for value in data_paths if self._text(value)
+                ),
+                "sections": tuple(
+                    self._text(value) for value in sections if self._text(value)
+                ),
+                "grammar_frame": dict(frame),
+            }
         rules: dict[str, CompiledRule] = {}
         for item in raw.get("rules", []):
             if not isinstance(item, dict):
@@ -249,6 +288,7 @@ class NlpRouter:
             if rules[rule_id].action_id and rules[rule_id].action_id not in actions:
                 raise RuntimeError(f"Compiled NLP rule references an unknown action: {rule_id}")
         self._actions = actions
+        self._evidence_rules = evidence_rules
         self._rules = rules
         return rules
 
@@ -393,9 +433,16 @@ class NlpRouter:
             return existing
         matcher = GrammarFrameMatcher(
             {
-                rule.rule_id: rule.grammar_frame
-                for rule in self._load_rules().values()
-                if rule.language == language and rule.grammar_frame is not None
+                **{
+                    rule.rule_id: rule.grammar_frame
+                    for rule in self._load_rules().values()
+                    if rule.language == language and rule.grammar_frame is not None
+                },
+                **{
+                    rule_id: rule["grammar_frame"]
+                    for rule_id, rule in (self._evidence_rules or {}).items()
+                    if str(rule["grammar_frame"].get("language")) == language
+                },
             },
             expected_schema=GRAMMAR_FRAME_SCHEMA_V5,
         )
@@ -851,6 +898,17 @@ class NlpRouter:
                 require_fixed_asset_slots=True,
                 diagnostics=grammar_diagnostics,
             )
+            evidence_match = evidence_topics_from_matches(
+                (
+                    match
+                    for match in grammar_matches
+                    if match.rule_id in (self._evidence_rules or {})
+                ),
+                self._evidence_rules or {},
+            )
+            grammar_matches = [
+                match for match in grammar_matches if match.rule_id in rules
+            ]
             candidates: list[_RouteCandidate] = []
             for match in grammar_matches:
                 rule = rules.get(match.rule_id)
@@ -987,6 +1045,8 @@ class NlpRouter:
                     reason=reason,
                     language=language,
                     language_confidence=confidence,
+                    evidence_data_paths=evidence_match.data_paths,
+                    evidence_sections=evidence_match.sections,
                 )
             primary = selected[0]
 
@@ -1010,6 +1070,8 @@ class NlpRouter:
                 destination=primary.rule.destination,
                 matched_record_ids=tuple(candidate.rule.rule_id for candidate in selected),
                 evidence_profile=primary.rule.evidence_profile,
+                evidence_data_paths=evidence_match.data_paths,
+                evidence_sections=evidence_match.sections,
                 tool_group=primary.rule.tool_group,
                 delegation_policy=primary.rule.delegation_policy,
                 decision_status="selected",
