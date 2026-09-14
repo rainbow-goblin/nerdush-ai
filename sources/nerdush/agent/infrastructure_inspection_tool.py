@@ -30,16 +30,11 @@ from langchain_core.tools import tool
 
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.discovery.linux_proc_tools import LinuxProcService
-from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
 from nerdush.tool_runtime import current_tool_state
 from nerdush.topology import TopologyRepository
 
 from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool, invoke_internal_tool
-
-if TYPE_CHECKING:
-    from nerdush.routing.nlp_router import NlpRouter
-
 
 def _zfs_view_from_selector(selector: str) -> str:
     """Map an inspection selector to a fixed ZFS view without exposing commands."""
@@ -74,26 +69,12 @@ def _zfs_view_from_selector(selector: str) -> str:
 # lives in routing/evidence_topics.py -- a single lemma-based source of truth
 # shared with the pre-flight context planner, covering all five supported
 # languages rather than a per-call-site literal keyword list.
-async def _required_inspection_sections(
-    requested_sections: list[str],
-    *,
-    selector: str,
-    nlp_router: NlpRouter | None,
-) -> list[str]:
-    """Add mandatory evidence sections inferred from the original request.
-
-    Runs inside the high-level tool, after the model has chosen the target but
-    before any result is returned.  Degrades to the model's own section choice
-    when the linguistic backend is unavailable: it can only ever add sections,
-    never remove one the model asked for.
-    """
+def _required_inspection_sections(requested_sections: list[str]) -> list[str]:
+    """Add requirements already emitted by the shared UD routing pass."""
 
     state = current_tool_state()
-    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).strip()
-    language = str(getattr(state, "detected_language", "xx") or "xx")
-    match = await detect_evidence_topics_in_text(nlp_router, language, text)
     expanded = list(requested_sections)
-    for section in match.sections:
+    for section in state.evidence_sections if state is not None else ():
         if section not in expanded:
             expanded.append(section)
     return expanded
@@ -212,7 +193,6 @@ def register_infrastructure_inspection_tools(
     tool_cache: ToolCacheSettings,
     topology_repository: TopologyRepository | None = None,
     linux_proc: LinuxProcService | None = None,
-    nlp_router: NlpRouter | None = None,
 ) -> list:
     def _selected_sections(value: str) -> tuple[list[str], list[str]]:
         requested = [
@@ -288,11 +268,7 @@ def register_infrastructure_inspection_tools(
         virtualization or topology.
         """
         requested_sections, unknown_sections = _selected_sections(sections)
-        requested_sections = await _required_inspection_sections(
-            requested_sections,
-            selector=selector,
-            nlp_router=nlp_router,
-        )
+        requested_sections = _required_inspection_sections(requested_sections)
         bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
         timezone_name = ""
         if time_window == "today":
