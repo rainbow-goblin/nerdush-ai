@@ -33,7 +33,6 @@ def _tools(*, topology_repository=None, linux_proc=None, **internal_tools):
         tool_cache=ToolCacheSettings(),
         topology_repository=topology_repository,
         linux_proc=linux_proc,
-        nlp_router=None,
     )
     return {tool.name: tool for tool in tools}
 
