@@ -26,10 +26,18 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yml"
 
 @pytest.fixture(scope="module")
 def application() -> Application:
-    os.environ.setdefault("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
-    settings = load_settings(str(CONFIG_PATH))
-    container = build_container(settings)
-    return build_telegram_application(container)
+    token_env = "NERDUSH_TELEGRAM_BOT_TOKEN"
+    previous_token = os.environ.get(token_env)
+    os.environ[token_env] = "123456:test-token"
+    try:
+        settings = load_settings(str(CONFIG_PATH))
+        container = build_container(settings)
+        yield build_telegram_application(container)
+    finally:
+        if previous_token is None:
+            os.environ.pop(token_env, None)
+        else:
+            os.environ[token_env] = previous_token
 
 
 def test_build_telegram_application_returns_a_real_application(
