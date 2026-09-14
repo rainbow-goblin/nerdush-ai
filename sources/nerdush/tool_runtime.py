@@ -74,6 +74,8 @@ class ToolRequestState:
     # scope below spans the full graph run, so this is "xx" only for the brief
     # window before that node runs.
     detected_language: str = "xx"
+    evidence_data_paths: tuple[str, ...] = ()
+    evidence_sections: tuple[str, ...] = ()
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -232,6 +234,25 @@ def current_origin() -> str:
 
 def current_tool_state() -> ToolRequestState | None:
     return _current_state.get()
+
+
+def set_tool_request_evidence_requirements(
+    requirements: Mapping[str, object] | None,
+) -> None:
+    """Record mandatory requirements emitted by the shared UD routing pass."""
+
+    state = _current_state.get()
+    if state is None:
+        return
+    payload = requirements or {}
+    raw_paths = payload.get("data_paths", ()) if isinstance(payload, Mapping) else ()
+    raw_sections = payload.get("sections", ()) if isinstance(payload, Mapping) else ()
+    state.evidence_data_paths = tuple(
+        dict.fromkeys(str(value).strip() for value in raw_paths if str(value).strip())
+    )
+    state.evidence_sections = tuple(
+        dict.fromkeys(str(value).strip() for value in raw_sections if str(value).strip())
+    )
 
 
 def set_tool_request_language(language: str) -> None:
