@@ -241,7 +241,6 @@ def build_agent_tools(
         tool_cache=tool_cache,
         topology_repository=topology_repository,
         linux_proc=linux_proc,
-        nlp_router=nlp_router,
     )
 
     infrastructure_query_tools = register_infrastructure_query_tools(
