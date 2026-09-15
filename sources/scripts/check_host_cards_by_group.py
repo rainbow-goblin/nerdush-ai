@@ -21,9 +21,9 @@ def _count_states(card: dict) -> dict[str, int]:
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
-            status = node.get("status")
-            if status in counts:
-                counts[status] += 1
+            state = node.get("state")
+            if state in counts:
+                counts[state] += 1
                 return
             for value in node.values():
                 walk(value)
