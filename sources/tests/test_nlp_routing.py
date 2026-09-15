@@ -1045,6 +1045,9 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     async def scenario() -> tuple[
         list, object, list, object, object, object, list[float]
     ]:
+        # Production prepares all Stanza pipelines before accepting requests.
+        # Keep cold-start work outside the per-request routing SLO.
+        await router.prepare_linguistic_backends()
         hosts = []
         durations = []
         for text in host_requests:
@@ -1115,12 +1118,11 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
             decision.as_dict(),
         )
         assert decision.destination == "conversation"
+    p95_index = max(0, int(len(durations) * 0.95) - 1)
     # CPU-only Stanza dependency parsing is part of the deterministic route.
-    # Median protects the ordinary user path. A full pytest run shares the
-    # container with other CPU work, so a one-off scheduler stall is bounded
-    # separately instead of treating wall-clock p95 as deterministic.
+    # The SLO applies after startup pipeline preparation, as in production.
     assert sorted(durations)[len(durations) // 2] < 0.25
-    assert max(durations) < 1.0
+    assert sorted(durations)[p95_index] < 0.35
 
 
 def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> None:
@@ -1192,6 +1194,9 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
     )
 
     async def scenario() -> tuple[list, list, list[float]]:
+        # Production prepares all Stanza pipelines before accepting requests.
+        # Keep cold-start work outside the per-request routing SLO.
+        await router.prepare_linguistic_backends()
         positives = []
         durations = []
         for text in accepted:
@@ -1221,12 +1226,11 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
     assert all(
         decision.path_id == "fallback_conversation" for decision in negatives
     )
+    p95_index = max(0, int(len(durations) * 0.95) - 1)
     # CPU-only Stanza dependency parsing is part of the deterministic route.
-    # Median protects the ordinary user path. A full pytest run shares the
-    # container with other CPU work, so a one-off scheduler stall is bounded
-    # separately instead of treating wall-clock p95 as deterministic.
+    # The SLO applies after startup pipeline preparation, as in production.
     assert sorted(durations)[len(durations) // 2] < 0.25
-    assert max(durations) < 1.0
+    assert sorted(durations)[p95_index] < 0.35
 
 
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:
