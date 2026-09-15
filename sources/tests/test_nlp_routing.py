@@ -1045,11 +1045,17 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     async def scenario() -> tuple[
         list, object, list, object, object, object, list[float]
     ]:
-        # Production provisions models, then creates every Stanza pipeline
-        # before accepting requests. Keep this one-time startup work outside
-        # the per-request routing SLO.
+        # Production provisions models, builds every language's grammar
+        # matcher, then creates every Stanza pipeline -- all before
+        # accepting requests (agent/service.py -> NlpRouter.initialize()).
+        # Matcher construction is a separate one-time cost from the Stanza
+        # pipeline itself: skipping it here left a ~7s first-call outlier
+        # in earlier ad-hoc measurements, invisible to p50/p95 because a
+        # single outlier out of 100+ calls never lands above the p95 rank.
         await router.prepare_linguistic_backends()
         await router._document_for("ru", "Покажи состояние мониторинга")
+        for language in sorted(settings.supported_languages):
+            router._grammar_matcher_for(language)
         hosts = []
         durations = []
         for text in host_requests:
@@ -1196,11 +1202,17 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
     )
 
     async def scenario() -> tuple[list, list, list[float]]:
-        # Production provisions models, then creates every Stanza pipeline
-        # before accepting requests. Keep this one-time startup work outside
-        # the per-request routing SLO.
+        # Production provisions models, builds every language's grammar
+        # matcher, then creates every Stanza pipeline -- all before
+        # accepting requests (agent/service.py -> NlpRouter.initialize()).
+        # Matcher construction is a separate one-time cost from the Stanza
+        # pipeline itself: skipping it here left a ~7s first-call outlier
+        # in earlier ad-hoc measurements, invisible to p50/p95 because a
+        # single outlier out of 100+ calls never lands above the p95 rank.
         await router.prepare_linguistic_backends()
         await router._document_for("en", "Show monitoring status")
+        for language in sorted(settings.supported_languages):
+            router._grammar_matcher_for(language)
         positives = []
         durations = []
         for text in accepted:
