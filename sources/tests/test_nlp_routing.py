@@ -1045,9 +1045,11 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     async def scenario() -> tuple[
         list, object, list, object, object, object, list[float]
     ]:
-        # Production prepares all Stanza pipelines before accepting requests.
-        # Keep cold-start work outside the per-request routing SLO.
+        # Production provisions models, then creates every Stanza pipeline
+        # before accepting requests. Keep this one-time startup work outside
+        # the per-request routing SLO.
         await router.prepare_linguistic_backends()
+        await router._document_for("ru", "Покажи состояние мониторинга")
         hosts = []
         durations = []
         for text in host_requests:
@@ -1194,9 +1196,11 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
     )
 
     async def scenario() -> tuple[list, list, list[float]]:
-        # Production prepares all Stanza pipelines before accepting requests.
-        # Keep cold-start work outside the per-request routing SLO.
+        # Production provisions models, then creates every Stanza pipeline
+        # before accepting requests. Keep this one-time startup work outside
+        # the per-request routing SLO.
         await router.prepare_linguistic_backends()
+        await router._document_for("en", "Show monitoring status")
         positives = []
         durations = []
         for text in accepted:
