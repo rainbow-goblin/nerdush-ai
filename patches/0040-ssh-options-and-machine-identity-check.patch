@@ -1,0 +1,275 @@
+diff --git a/sources/docs/releases/0.9.37.md b/sources/docs/releases/0.9.37.md
+new file mode 100644
+index 0000000..3350c0d
+--- /dev/null
++++ b/sources/docs/releases/0.9.37.md
+@@ -0,0 +1,9 @@
++## SSH reaches legacy hosts, and every reply says which machine answered
++
++- Stops a changed host key from stalling a scheduled connection for the full
++  diagnostic timeout, and accepts the legacy key exchange and host key
++  algorithms this estate's older devices still offer.
++- Reads the hardware uuid in every fixed probe and compares it with the machine
++  recorded in the topology. A mismatch is reported to the person in words and
++  written to the log; the connection is not blocked, because the reply is real
++  and only its ownership is uncertain.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 7c8fc44..828f1fe 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.36"
++__version__ = "0.9.37"
+diff --git a/sources/nerdush/agent/tools.py b/sources/nerdush/agent/tools.py
+index 2caa2aa..c64b3c4 100644
+--- a/sources/nerdush/agent/tools.py
++++ b/sources/nerdush/agent/tools.py
+@@ -657,6 +657,7 @@ def build_agent_tools(
+         if linux_proc is None:
+             return {"error": "linux_proc_unavailable"}
+         verified_aliases: tuple[str, ...] = ()
++        identity: dict[str, Any] = {}
+         if topology_repository is None:
+             canonical, execution = host, host
+         else:
+@@ -701,6 +702,8 @@ def build_agent_tools(
+             query_arguments["selector"] = selector
+         if verified_aliases:
+             query_arguments["aliases"] = verified_aliases
++        if expected_uuid := str(identity.get("product_uuid") or "").strip():
++            query_arguments["expected_uuid"] = expected_uuid
+         result = await linux_proc.query(execution, operation, **query_arguments)
+         if isinstance(result, dict):
+             result["canonical_host"] = canonical
+diff --git a/sources/nerdush/discovery/linux_openssh.py b/sources/nerdush/discovery/linux_openssh.py
+index 2e5209d..95c606b 100644
+--- a/sources/nerdush/discovery/linux_openssh.py
++++ b/sources/nerdush/discovery/linux_openssh.py
+@@ -374,6 +374,21 @@ def _ansible_config_defaults(path: str | None) -> dict[str, str]:
+     return defaults
+ 
+ 
++_KEX_ALGORITHMS = (
++    "diffie-hellman-group1-sha1,"
++    "curve25519-sha256,"
++    "curve25519-sha256@libssh.org,"
++    "ecdh-sha2-nistp256,"
++    "ecdh-sha2-nistp384,"
++    "ecdh-sha2-nistp521,"
++    "diffie-hellman-group-exchange-sha256,"
++    "diffie-hellman-group16-sha512,"
++    "diffie-hellman-group18-sha512,"
++    "diffie-hellman-group14-sha256,"
++    "diffie-hellman-group14-sha1"
++)
++
++
+ def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str]:
+     command = [
+         settings.linux_ssh_binary,
+@@ -386,6 +401,19 @@ def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str
+         "ServerAliveCountMax=1",
+         "-o",
+         "NumberOfPasswordPrompts=1",
++        # A changed key must not stall a scheduled connection waiting for an
++        # answer nobody is there to give. Machine identity is confirmed after
++        # the connection instead, from the hardware uuid.
++        "-o",
++        "StrictHostKeyChecking=no",
++        # Older switches and appliances in this estate still offer legacy
++        # algorithms; refusing them turns a reachable device into a timeout.
++        "-o",
++        "HostKeyAlgorithms=+ssh-dss",
++        "-o",
++        "PubkeyAcceptedKeyTypes=+ssh-rsa",
++        "-o",
++        f"KexAlgorithms={_KEX_ALGORITHMS}",
+     ]
+     if target.password:
+         command.extend(
+diff --git a/sources/nerdush/discovery/linux_proc_tools.py b/sources/nerdush/discovery/linux_proc_tools.py
+index a4e466b..e25fb40 100644
+--- a/sources/nerdush/discovery/linux_proc_tools.py
++++ b/sources/nerdush/discovery/linux_proc_tools.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ import asyncio
+ import hashlib
+ import json
++import logging
+ import math
+ import re
+ import shlex
+@@ -54,6 +55,9 @@ _INTERFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$")
+ _DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+ _FILE_MARKER_RE = re.compile(r"^@@NERDUSH_FILE:(/.+)@@$")
+ _COMMAND_MARKER_RE = re.compile(r"^@@NERDUSH_COMMAND:([a-z0-9_-]+)@@$")
++logger = logging.getLogger(__name__)
++
++_IDENTITY_MARKER = "@@NERDUSH_IDENTITY@@"
+ _UNAVAILABLE = "@@NERDUSH_UNAVAILABLE@@"
+ _LOG_SELECTOR_MAX_QUERY = 160
+ _LOG_SELECTOR_MAX_REGEX = 2048
+@@ -337,6 +341,34 @@ class LinuxProbe:
+     command: str
+ 
+ 
++def _observed_identity(output: Any) -> str:
++    """Read the hardware uuid the answering machine reported, if any."""
++    text = getattr(output, "stdout", None) or str(output or "")
++    marker = text.find(_IDENTITY_MARKER)
++    if marker < 0:
++        return ""
++    tail = text[marker + len(_IDENTITY_MARKER) :].lstrip("\r\n")
++    value = tail.splitlines()[0].strip() if tail else ""
++    return "" if value.startswith("@@") else value
++
++
++def identity_warning(expected: str, observed: str) -> str:
++    """Describe an identity mismatch in words a person can act on.
++
++    The connection is not blocked: the address was reached and the reply is
++    real. What is uncertain is whose reply it is, and that must be said rather
++    than hidden.
++    """
++    wanted = str(expected or "").strip().lower()
++    seen = str(observed or "").strip().lower()
++    if not wanted or not seen or wanted == seen:
++        return ""
++    return (
++        "machine identity does not match the topology: expected hardware uuid "
++        f"{wanted}, the host that answered reported {seen}"
++    )
++
++
+ class LinuxProcService:
+     """Cached and rate-limited fixed Linux diagnostics over direct OpenSSH."""
+ 
+@@ -354,6 +386,7 @@ class LinuxProcService:
+         selector: str = "",
+         force_refresh: bool = False,
+         aliases: Iterable[str] = (),
++        expected_uuid: str = "",
+     ) -> dict[str, Any]:
+         selected_operation = str(operation).strip().lower()
+         probe = build_linux_probe(
+@@ -462,6 +495,7 @@ class LinuxProcService:
+                     settings=self.settings,
+                 )
+             files = parse_probe_output(command_result)
++            observed_uuid = _observed_identity(command_result)
+             data = normalise_probe_data(
+                 selected_operation,
+                 files,
+@@ -489,6 +523,15 @@ class LinuxProcService:
+                 "cache_hit": False,
+                 "data": data,
+             }
++            if warning := identity_warning(expected_uuid, observed_uuid):
++                result["identity_warning"] = warning
++                logger.warning(
++                    "LINUX_IDENTITY_MISMATCH host=%s address=%s expected=%s observed=%s",
++                    target.name,
++                    target.host,
++                    expected_uuid,
++                    observed_uuid,
++                )
+             ttl = (
+                 self.settings.linux_proc_tool_stable_cache_ttl_seconds
+                 if selected_operation in STABLE_OPERATIONS
+@@ -590,6 +633,12 @@ def _probe_script(operation: str, selector: str, *, max_file_bytes: int) -> str:
+         f"else printf '{_UNAVAILABLE}\\n'; fi; }}; "
+         'run(){ n="$1"; shift; printf \'@@NERDUSH_COMMAND:%s@@\\n\' "$n"; '
+         f"\"$@\" 2>&1 | head -c {limit}; printf '\\n'; }}; "
++        # One cheap file read that says which machine actually answered. Reading
++        # it costs nothing and is the only value in the reply tied to the
++        # hardware rather than to the address that was dialled.
++        f"printf '{_IDENTITY_MARKER}\\n'; "
++        "cat /sys/class/dmi/id/product_uuid 2>/dev/null "
++        "|| printf '@@NERDUSH_UNAVAILABLE@@'; printf '\\n'; "
+     )
+     constants: dict[str, tuple[str, ...]] = {
+         "system": (
+diff --git a/sources/nerdush/topology/repository.py b/sources/nerdush/topology/repository.py
+index 36c02fe..727db16 100644
+--- a/sources/nerdush/topology/repository.py
++++ b/sources/nerdush/topology/repository.py
+@@ -34,6 +34,15 @@ class _HostIdentitySnapshot:
+     authoritative_host_count: int
+ 
+ 
++def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
++    """Return the hardware uuid recorded for one host node, if any."""
++    facts = ((node or {}).get("attributes") or {}).get("facts") or {}
++    hardware = facts.get("hardware") if isinstance(facts, Mapping) else None
++    if not isinstance(hardware, Mapping):
++        return ""
++    return str(hardware.get("product_uuid") or "").strip()
++
++
+ class TopologyRepository:
+     """Versioned Redis topology with bounded graph queries.
+ 
+@@ -1121,6 +1130,8 @@ class TopologyRepository:
+                 ),
+                 "ipv4": sorted(identities[node_id]["ips"]),
+                 "macs": sorted(identities[node_id]["macs"]),
++                # Published so a connection can confirm which machine answered.
++                "product_uuid": _node_product_uuid(nodes.get(node_id)),
+             },
+         }
+ 
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index 8be6f25..70571bd 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -225,7 +225,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.36"
++    assert __version__ == "0.9.37"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+diff --git a/sources/tests/test_log_classification.py b/sources/tests/test_log_classification.py
+index 50786c0..d53a283 100644
+--- a/sources/tests/test_log_classification.py
++++ b/sources/tests/test_log_classification.py
+@@ -123,3 +123,35 @@ def test_distinct_defects_do_not_fold() -> None:
+         "sshd[777]: Failed password for root from 10.0.0.5 port 22",
+     ]
+     assert len({_log_dedup_key(line) for line in lines}) == len(lines)
++
++
++def test_identity_mismatch_warns_without_blocking() -> None:
++    """The reply is real; what is uncertain is whose reply it is."""
++    from nerdush.discovery.linux_proc_tools import identity_warning
++
++    warning = identity_warning("f9b63c24-2ac8", "32e42ce6-3b9d")
++    assert "f9b63c24-2ac8" in warning
++    assert "32e42ce6-3b9d" in warning
++    assert identity_warning("f9b63c24-2ac8", "F9B63C24-2AC8") == ""
++    assert identity_warning("", "32e42ce6-3b9d") == ""
++    assert identity_warning("f9b63c24-2ac8", "") == ""
++
++
++def test_every_probe_reports_which_machine_answered() -> None:
++    from nerdush.discovery.linux_proc_tools import LINUX_OPERATIONS, build_linux_probe
++
++    for operation in LINUX_OPERATIONS:
++        selector = ""
++        if operation in {"link"}:
++            selector = "eth0"
++        command = build_linux_probe(operation, selector=selector).command
++        assert "/sys/class/dmi/id/product_uuid" in command, operation
++
++
++def test_identity_is_parsed_from_the_probe_reply() -> None:
++    from nerdush.discovery.linux_proc_tools import _observed_identity
++
++    reply = "@@NERDUSH_IDENTITY@@\nf9b63c24-2ac8-a38b-42b5-50ebf651edc6\nrest"
++    assert _observed_identity(reply) == "f9b63c24-2ac8-a38b-42b5-50ebf651edc6"
++    assert _observed_identity("@@NERDUSH_IDENTITY@@\n@@NERDUSH_UNAVAILABLE@@") == ""
++    assert _observed_identity("no marker here") == ""

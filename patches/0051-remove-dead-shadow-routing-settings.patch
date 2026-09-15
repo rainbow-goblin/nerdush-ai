@@ -1,0 +1,86 @@
+--- a/sources/nerdush/__init__.py	2026-09-12 22:35:54.130614313 +0000
++++ b/sources/nerdush/__init__.py	2026-09-12 22:35:45.672459043 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.51"
++__version__ = "0.9.52"
+--- a/sources/nerdush/config.py	2026-09-12 22:35:53.972332410 +0000
++++ b/sources/nerdush/config.py	2026-09-12 22:34:47.066937377 +0000
+@@ -667,25 +667,6 @@
+         return self
+ 
+ 
+-class ShadowRoutingSettings(BaseModel):
+-    """Versioned semantic routing configuration, activated in Stage 5."""
+-
+-    enabled: bool = True
+-    active: bool = True
+-    path_map_version: str = "v1"
+-    embedding_route: str = "knowledge"
+-    similarity_threshold: float = Field(default=0.58, ge=-1.0, le=1.0)
+-    ambiguity_margin: float = Field(default=0.08, ge=0.0, le=2.0)
+-    candidate_limit: int = Field(default=3, ge=2, le=16)
+-    query_context_chars: int = Field(default=1200, ge=0, le=8000)
+-
+-    @model_validator(mode="after")
+-    def shadow_routing_is_valid(self) -> ShadowRoutingSettings:
+-        if not self.path_map_version.strip():
+-            raise ValueError("agent.shadow_routing.path_map_version cannot be empty")
+-        return self
+-
+-
+ class NlpRoutingSettings(BaseModel):
+     """Controlled multilingual NLP routing compiled from user-owned datasets."""
+ 
+@@ -1271,7 +1252,6 @@
+     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
+     tool_result_encoding: ToolResultEncoding = "compact"
+     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
+-    shadow_routing: ShadowRoutingSettings = Field(default_factory=ShadowRoutingSettings)
+     nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
+     response_language: ResponseLanguageSettings = Field(
+         default_factory=ResponseLanguageSettings
+@@ -1496,13 +1476,6 @@
+                     "agent.tool_prefetch.embedding_route references unknown embedding "
+                     f"route: {route_name}"
+                 )
+-        if self.agent.shadow_routing.enabled:
+-            route_name = self.agent.shadow_routing.embedding_route
+-            if route_name not in self.llm.embeddings:
+-                raise ValueError(
+-                    "agent.shadow_routing.embedding_route references unknown embedding "
+-                    f"route: {route_name}"
+-                )
+         return self
+ 
+     def _validate_candidates(
+--- a/sources/config.yml	2026-09-12 22:35:53.972879470 +0000
++++ b/sources/config.yml	2026-09-12 22:34:51.698473726 +0000
+@@ -802,15 +802,6 @@
+     - get_problem_services
+     - get_recent_state_changes
+     - get_downtime_problems
+-  shadow_routing:
+-    enabled: true
+-    active: true
+-    path_map_version: v1
+-    embedding_route: knowledge
+-    similarity_threshold: 0.58
+-    ambiguity_margin: 0.08
+-    candidate_limit: 3
+-    query_context_chars: 1200
+   tool_cache:
+     enabled: true
+     live_freshness_seconds: 120.0
+--- a/sources/tests/test_config.py	2026-09-12 22:35:54.131262717 +0000
++++ b/sources/tests/test_config.py	2026-09-12 22:35:45.673932459 +0000
+@@ -225,7 +225,7 @@
+ def test_runtime_version_marker_matches_release_metadata() -> None:
+     from nerdush import __version__
+ 
+-    assert __version__ == "0.9.51"
++    assert __version__ == "0.9.52"
+ 
+ 
+ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:

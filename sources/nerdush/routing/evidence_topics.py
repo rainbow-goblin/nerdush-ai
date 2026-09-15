@@ -185,6 +185,29 @@ _LOG_LINE_TERMS = {
 _RULES = (*_SINGLE_RULES, _RuleSpec("logs-lines", ("logs.system.lines",), ("logs",), _LOG_LINE_TERMS))
 
 
+def log_domain_anchor_terms() -> frozenset[str]:
+    """Multilingual terms that classify a request as being about the logs
+    domain (see the logs-anomalies/logs-lines rules above).
+
+    These terms identify a request's topic, not a literal filter value.
+    A domain word like "syslog" restates that the request is about logs
+    -- it is not, by itself, a promise that the word appears verbatim in
+    the evidence the request is looking for. Reused as a literal filter
+    (nerdush/agent/infrastructure_inspection_tool.py), it can exclude the
+    exact evidence it was meant to find: a Check_MK service named
+    "Log /var/log/kern.log" does not contain the word "syslog", even
+    though a request that says "syslog" is unambiguously about it.
+    """
+    terms: set[str] = set()
+    for spec in _RULES:
+        if "logs" not in spec.sections:
+            continue
+        for variants in spec.terms.values():
+            for lemmas in variants:
+                terms.add(" ".join(lemmas).casefold())
+    return frozenset(terms)
+
+
 def _frame(language: str, lemmas: tuple[str, ...]) -> dict[str, Any]:
     nodes: list[dict[str, Any]] = []
     for index, lemma in enumerate(lemmas):

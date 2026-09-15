@@ -679,17 +679,103 @@ class GrammarFrameMatcher:
         expected_schema: str | None = None,
     ) -> None:
         self._expected_schema = expected_schema
-        self._frames: dict[str, dict[str, Any]] = {
-            str(rule_id): dict(frame) for rule_id, frame in (frames or {}).items()
-        }
-        if expected_schema is not None:
-            for frame in self._frames.values():
-                validate_grammar_frame(frame, expected_schema=expected_schema)
+        self._frames: dict[str, dict[str, Any]] = {}
+        self._anchor_index: dict[tuple[str, str], set[str]] = {}
+        # Frames with zero required, non-slot anchors are already treated as
+        # "invalid_frame" by _match_frame and never produce a match. They
+        # cannot be keyed into the index at all (no anchor to key them
+        # under), so they are tracked here and always evaluated -- keeping
+        # both the outcome (no match) and the diagnostics (an explicit
+        # invalid_frame entry, not silence) identical to before this index
+        # existed.
+        self._unanchored_rule_ids: set[str] = set()
+        # Precomputed per-frame data (node copies, the filtered+sorted
+        # required list, the id lookup, and whether the frame is
+        # structurally valid) -- built once here instead of being rebuilt
+        # by _match_frame on every request this frame is evaluated for.
+        # The frame itself never changes after being added, so redoing
+        # this work per request was pure overhead, not a correctness
+        # requirement.
+        self._compiled_nodes: dict[
+            str, tuple[list[dict[str, Any]], dict[str, dict[str, Any]], bool] | None
+        ] = {}
+        for rule_id, frame in (frames or {}).items():
+            self.add(str(rule_id), frame)
 
     def add(self, rule_id: str, frame: Mapping[str, Any]) -> None:
         if self._expected_schema is not None:
             validate_grammar_frame(frame, expected_schema=self._expected_schema)
         self._frames[rule_id] = dict(frame)
+        self._compiled_nodes[rule_id] = self._compile_frame_nodes(frame)
+        keys = self._anchor_keys(frame)
+        if not keys:
+            self._unanchored_rule_ids.add(rule_id)
+            return
+        for key in keys:
+            self._anchor_index.setdefault(key, set()).add(rule_id)
+
+    @staticmethod
+    def _compile_frame_nodes(
+        frame: Mapping[str, Any],
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], bool] | None:
+        """Precompute the static part of _match_frame's setup.
+
+        Returns None for a structurally invalid frame -- the same three
+        conditions _match_frame checked before this cache existed (missing
+        node list, no required nodes, no non-slot required node) -- so
+        __call__ can report "invalid_frame" without re-deriving anything.
+        Node dicts are copied here, once, rather than on every request.
+        """
+        raw_nodes = frame.get("nodes")
+        if not isinstance(raw_nodes, list):
+            return None
+        nodes = [dict(node) for node in raw_nodes if isinstance(node, Mapping)]
+        required = [node for node in nodes if bool(node.get("required"))]
+        by_id = {str(node["id"]): node for node in nodes if node.get("id")}
+        if not required:
+            return None
+        if not any(node.get("kind") != "slot" for node in required):
+            return None
+        required.sort(
+            key=lambda node: (
+                0 if _dep_base(node.get("deprel")) == "root" else 1,
+                1 if node.get("kind") == "slot" else 0,
+                str(node.get("id")),
+            )
+        )
+        evidence_scope = str(frame.get("match_scope") or "") == "evidence"
+        return required, by_id, evidence_scope
+
+    @staticmethod
+    def _anchor_keys(frame: Mapping[str, Any]) -> set[tuple[str, str]]:
+        """Index keys for a frame's required, non-slot anchor nodes.
+
+        These are the same lemma/lower fields _token_matches checks first
+        (see above). A frame cannot match unless every one of its required
+        anchors is present in the request, so the candidate set built from
+        these keys is a safe over-approximation: __call__ still runs the
+        exact _match_frame check on every candidate, unchanged from before.
+        It can include a frame that still fails on a second anchor or a
+        morphology constraint, but it never excludes one that would have
+        matched -- those two rejection paths are untouched by this index.
+        """
+        keys: set[tuple[str, str]] = set()
+        raw_nodes = frame.get("nodes")
+        if not isinstance(raw_nodes, list):
+            return keys
+        for node in raw_nodes:
+            if not isinstance(node, Mapping):
+                continue
+            if not node.get("required") or node.get("kind") == "slot":
+                continue
+            lemma = _casefold(node.get("lemma"))
+            if lemma:
+                keys.add(("lemma", lemma))
+                continue
+            lower = _casefold(node.get("lower"))
+            if lower:
+                keys.add(("text", lower))
+        return keys
 
     def __call__(
         self,
@@ -711,8 +797,18 @@ class GrammarFrameMatcher:
                 protected_positions=protected_positions,
             )
         by_index = {token.index: token for token in tokens}
+
+        request_keys: set[tuple[str, str]] = set()
+        for token in tokens:
+            request_keys.add(("lemma", token.lemma.casefold()))
+            request_keys.add(("text", token.text.casefold()))
+        candidate_ids: set[str] = set(self._unanchored_rule_ids)
+        for key in request_keys:
+            candidate_ids.update(self._anchor_index.get(key, ()))
+
         matches: list[GrammarMatch] = []
-        for rule_id, frame in self._frames.items():
+        for rule_id in candidate_ids:
+            frame = self._frames[rule_id]
             frame_matches, reason = self._match_frame(
                 rule_id,
                 frame,
@@ -727,6 +823,11 @@ class GrammarFrameMatcher:
                 reason_counts[reason] = int(reason_counts.get(reason, 0)) + 1
                 rule_reasons = diagnostics.setdefault("rule_reasons", {})
                 rule_reasons[rule_id] = reason
+        if diagnostics is not None:
+            # Frames the index ruled out before the exact check ran -- kept
+            # visible so catalog size stays inspectable during debugging,
+            # rather than silently vanishing from diagnostics.
+            diagnostics["pruned_by_index"] = len(self._frames) - len(candidate_ids)
         return matches
 
     def _match_frame(
@@ -739,25 +840,10 @@ class GrammarFrameMatcher:
         fixed_slots: Mapping[str, Mapping[int, str]],
         require_fixed_asset_slots: bool,
     ) -> tuple[list[GrammarMatch], str]:
-        raw_nodes = frame.get("nodes")
-        if not isinstance(raw_nodes, list):
+        compiled = self._compiled_nodes.get(rule_id)
+        if compiled is None:
             return [], "invalid_frame"
-        nodes = [dict(node) for node in raw_nodes if isinstance(node, Mapping)]
-        required = [node for node in nodes if bool(node.get("required"))]
-        by_id = {str(node["id"]): node for node in nodes if node.get("id")}
-        if not required:
-            return [], "invalid_frame"
-        if not any(node.get("kind") != "slot" for node in required):
-            return [], "invalid_frame"
-        evidence_scope = str(frame.get("match_scope") or "") == "evidence"
-
-        required.sort(
-            key=lambda node: (
-                0 if _dep_base(node.get("deprel")) == "root" else 1,
-                1 if node.get("kind") == "slot" else 0,
-                str(node.get("id")),
-            )
-        )
+        required, by_id, evidence_scope = compiled
         candidates: dict[str, list[int]] = {}
         for node in required:
             node_id = str(node["id"])

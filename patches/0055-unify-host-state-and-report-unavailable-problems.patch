@@ -1,0 +1,208 @@
+--- a/sources/nerdush/__init__.py	2026-09-12 23:32:28.996306643 +0000
++++ b/sources/nerdush/__init__.py	2026-09-12 23:32:18.446894131 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.55"
++__version__ = "0.9.56"
+--- a/sources/nerdush/routing/action_dsl.py	2026-09-12 23:32:28.987164515 +0000
++++ b/sources/nerdush/routing/action_dsl.py	2026-09-12 23:31:42.336476292 +0000
+@@ -583,17 +583,22 @@
+     )
+ 
+ 
+-# Livestatus state codes. Services: 0 OK / 1 WARN / 2 CRIT / 3 UNKNOWN.
+-# Hosts use a different scale: 0 UP / 1 DOWN / 2 UNREACHABLE.
++# Livestatus service state codes: 0 OK / 1 WARN / 2 CRIT / 3 UNKNOWN.
+ _SERVICE_STATE_LABELS: dict[int, tuple[str, str]] = {
+     1: ("WARN", "🟡"),
+     2: ("CRIT", "🔴"),
+     3: ("UNKNOWN", "⚪"),
+ }
+-_HOST_STATE_LABELS: dict[int, tuple[str, str]] = {
+-    0: ("UP", "🟢"),
+-    1: ("DOWN", "🔴"),
+-    2: ("UNREACHABLE", "🟠"),
++# Keyed on state_name (checkmk.checkmk_topology.HOST_STATES / _decorate),
++# the one place a host's numeric Livestatus state code is turned into text.
++# A second, numeric-keyed table here previously duplicated that mapping and
++# had silently fallen out of sync with it: it had no entry for PENDING,
++# so a freshly added, not-yet-checked host rendered as UNKNOWN instead.
++_HOST_STATE_EMOJI: dict[str, str] = {
++    "UP": "🟢",
++    "DOWN": "🔴",
++    "UNREACHABLE": "🟠",
++    "PENDING": "⚪",
+ }
+ 
+ 
+@@ -645,11 +650,8 @@
+         output = str(row.get("plugin_output") or "").strip().replace("\n", " ")
+         changed = row.get("last_state_change")
+         age = _format_duration(now - float(changed), language) if changed else "?"
+-        try:
+-            state_code = int(row.get("state"))
+-        except (TypeError, ValueError):
+-            state_code = -1
+-        label, emoji = _HOST_STATE_LABELS.get(state_code, ("DOWN", "🔴"))
++        label = str(row.get("state_name") or "DOWN").upper()
++        emoji = _HOST_STATE_EMOJI.get(label, "🔴")
+         lines.append(
+             _alert_line(
+                 host, "host", output or "no additional output", label, emoji, age
+@@ -1201,11 +1203,8 @@
+             if isinstance(status_result.get("host"), dict)
+             else {}
+         )
+-        try:
+-            state_code = int(host_row.get("state"))
+-        except (TypeError, ValueError):
+-            state_code = -1
+-        label, emoji = _HOST_STATE_LABELS.get(state_code, ("UNKNOWN", "⚪"))
++        label = str(host_row.get("state_name") or "UNKNOWN").upper()
++        emoji = _HOST_STATE_EMOJI.get(label, "⚪")
+         changed = host_row.get("last_state_change")
+         age = _format_duration(now - float(changed), language) if changed else "?"
+         address = str(host_row.get("address") or "").strip()
+@@ -1268,6 +1267,11 @@
+             f"**{labels['problems']}:**\n"
+             + ("\n".join(problem_lines) if problem_lines else labels["no_problems"])
+         )
++    else:
++        # Silently omitting this block used to make "we could not check for
++        # problems" look identical to "we checked and there are none" -- the
++        # same failure mode _resource_load_line had before 0050.
++        blocks.append(f"**{labels['problems']}:**\n{labels['unavailable']}")
+ 
+     changes_result, changes_available = _section_result(sections, "changes")
+     if changes_available and isinstance(changes_result, dict):
+--- a/sources/tests/test_action_dsl.py	2026-09-12 23:32:28.987504660 +0000
++++ b/sources/tests/test_action_dsl.py	2026-09-12 23:31:27.516384338 +0000
+@@ -537,6 +537,76 @@
+     assert "```" not in output
+ 
+ 
++@pytest.mark.parametrize(
++    ("state_name", "expected_label", "expected_emoji"),
++    [
++        ("UP", "UP", "🟢"),
++        ("DOWN", "DOWN", "🔴"),
++        ("UNREACHABLE", "UNREACHABLE", "🟠"),
++        # PENDING is a real Livestatus host state (freshly added, not yet
++        # checked). The numeric-code table this replaced had no entry for
++        # it and silently rendered it as UNKNOWN instead.
++        ("PENDING", "PENDING", "⚪"),
++    ],
++)
++def test_host_status_renderer_uses_the_decorated_state_name(
++    state_name: str, expected_label: str, expected_emoji: str
++) -> None:
++    output = _render(
++        "host_status_v1",
++        {
++            "language": "en",
++            "data": {
++                "records": [
++                    {
++                        "canonical_host": "node9",
++                        "sections": {
++                            "status": {
++                                "result": {
++                                    "found": True,
++                                    "host": {"state_name": state_name},
++                                    "services": [],
++                                }
++                            },
++                            "problems": {"result": []},
++                        },
++                    }
++                ]
++            },
++        },
++    )
++    assert f"{expected_emoji} **{expected_label}**" in output
++
++
++def test_host_status_renderer_reports_problems_unavailable_when_check_failed() -> None:
++    # "problems" missing from sections entirely -- the underlying check did
++    # not run, as opposed to running and finding nothing. Silently omitting
++    # the block made the two indistinguishable.
++    output = _render(
++        "host_status_v1",
++        {
++            "language": "ru",
++            "data": {
++                "records": [
++                    {
++                        "canonical_host": "node9",
++                        "sections": {
++                            "status": {
++                                "result": {
++                                    "found": True,
++                                    "host": {"state_name": "UP"},
++                                    "services": [],
++                                }
++                            },
++                        },
++                    }
++                ]
++            },
++        },
++    )
++    assert "**Проблемы:**\nнедоступно" in output
++
++
+ def test_host_status_renderer_reports_unavailable_load_without_projection() -> None:
+     # No "evidence" key at all: the project_resources step's output is
+     # missing entirely. The old behaviour scanned perf_data/plugin_output
+@@ -556,7 +626,7 @@
+                             "status": {
+                                 "result": {
+                                     "found": True,
+-                                    "host": {"state": 0, "address": "192.168.55.243"},
++                                    "host": {"state": 0, "state_name": "UP", "address": "192.168.55.243"},
+                                     "services": [
+                                         {
+                                             "description": "CPU utilization",
+@@ -607,7 +677,7 @@
+                             "status": {
+                                 "result": {
+                                     "found": True,
+-                                    "host": {"state": 0, "address": "192.168.55.243"},
++                                    "host": {"state": 0, "state_name": "UP", "address": "192.168.55.243"},
+                                     "services": [
+                                         {"description": "CPU utilization", "state": 0},
+                                         {"description": "Memory", "state": 0},
+@@ -668,7 +738,7 @@
+                             "status": {
+                                 "result": {
+                                     "found": True,
+-                                    "host": {"state": 0},
++                                    "host": {"state": 0, "state_name": "UP"},
+                                     "services": [
+                                         {
+                                             "description": "Memory",
+@@ -861,7 +931,7 @@
+                             "status": {
+                                 "result": {
+                                     "found": True,
+-                                    "host": {"state": 0},
++                                    "host": {"state": 0, "state_name": "UP"},
+                                     "services": [
+                                         {"state": 0},
+                                         {"state": 1},
+--- /dev/null	2026-09-03 03:50:50.901283474 +0000
++++ b/sources/docs/releases/0.9.56.md	2026-09-12 23:32:23.474894016 +0000
+@@ -0,0 +1,12 @@
++## One source of truth for host state, honest "problems unavailable"
++
++- Removes a second, independent numeric-code-to-label table for host state
++  (`_HOST_STATE_LABELS`) in the host status renderer. It had drifted from the
++  canonical mapping (`checkmk/topology.py`'s `_decorate`/`HOST_STATES`,
++  already attached to every host row as `state_name`): it had no entry for
++  `PENDING`, so a freshly added, not-yet-checked host silently rendered as
++  `UNKNOWN`. The renderer now reads the already-decorated `state_name`
++  directly instead of re-deriving a label from the raw numeric code.
++- Reports the problems section as unavailable when the underlying check did
++  not run, instead of silently omitting the block -- the same failure mode
++  the resource-load line had before 0.9.51, now fixed in the same card.

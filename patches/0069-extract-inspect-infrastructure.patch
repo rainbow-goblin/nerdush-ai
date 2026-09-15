@@ -1,0 +1,1597 @@
+--- a/sources/nerdush/__init__.py	2026-09-14 11:00:52.056421695 +0000
++++ b/sources/nerdush/__init__.py	2026-09-14 11:00:21.435491691 +0000
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.69"
++__version__ = "0.9.70"
+--- a/sources/nerdush/agent/tools.py	2026-09-14 11:00:52.056724996 +0000
++++ b/sources/nerdush/agent/tools.py	2026-09-14 10:59:29.383521520 +0000
+@@ -1,14 +1,7 @@
+ from __future__ import annotations
+ 
+-import asyncio
+-import json
+ import logging
+-import math
+-from datetime import UTC, datetime
+-from typing import TYPE_CHECKING, Any, Literal
+-from zoneinfo import ZoneInfo
+-
+-from langchain_core.tools import tool
++from typing import TYPE_CHECKING, Literal
+ 
+ from nerdush.checkmk import TopologyService
+ from nerdush.config import (
+@@ -25,10 +18,6 @@
+ from nerdush.memory import IncidentMemory
+ from nerdush.models import ModelRegistry
+ from nerdush.network import NetworkDiscoveryService
+-from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
+-from nerdush.tool_runtime import (
+-    current_tool_state,
+-)
+ from nerdush.topology import TopologyRepository
+ from nerdush.websearch import (
+     TavilySearchService,
+@@ -37,6 +26,7 @@
+ from .checkmk_tools import register_checkmk_tools
+ from .evidence_reading_tool import register_evidence_reading_tools
+ from .host_locator import resolve_host_locator
++from .infrastructure_inspection_tool import register_infrastructure_inspection_tools
+ from .infrastructure_query_tool import register_infrastructure_query_tools
+ from .junos_tools import register_junos_tools
+ from .linux_tools import register_linux_tools
+@@ -48,10 +38,9 @@
+ from .pfsense_tools import register_pfsense_tools
+ from .tool_execution import (
+     _content_text,  # noqa: F401 -- re-exported for agent/service.py
+-    invoke_internal_tool,
+ )
+ from .tool_execution import (
+-    execute_tool as _execute_tool,
++    execute_tool as _execute_tool,  # noqa: F401 -- re-exported; tests patch agent_tools._execute_tool directly
+ )
+ from .topology_exploration_tool import register_topology_exploration_tools
+ from .topology_tools import register_topology_tools
+@@ -110,167 +99,6 @@
+ )
+ 
+ 
+-def _zfs_view_from_selector(selector: str) -> str:
+-    """Map an inspection selector to a fixed ZFS view without exposing commands."""
+-
+-    raw = str(selector or "").strip()
+-    if raw.startswith("{"):
+-        try:
+-            value = json.loads(raw)
+-        except (TypeError, ValueError, json.JSONDecodeError):
+-            value = None
+-        if isinstance(value, dict):
+-            selected = str(value.get("view") or "").strip().lower()
+-            if selected in {"summary", "datasets", "properties", "pool_properties", "snapshots", "performance"}:
+-                return selected
+-    text = raw.casefold()
+-    if any(word in text for word in ("snapshot", "снимк")):
+-        return "snapshots"
+-    if any(word in text for word in ("performance", "iostat", "arc", "производител")):
+-        return "performance"
+-    if any(word in text for word in ("zpool", "pool option", "pool setting", "параметр пула", "настройк пула")):
+-        return "pool_properties"
+-    if any(word in text for word in ("property", "option", "setting", "compression", "recordsize", "свойств", "компрес")):
+-        return "properties"
+-    if any(word in text for word in ("dataset", "filesystem", "datasets", "датасет", "файлов")):
+-        return "datasets"
+-    return "summary"
+-
+-
+-# Data requirements, not tool hints for the model.  These ensure a high-level
+-# inspection cannot answer "not available" from a static card without first
+-# attempting the relevant bounded live provider.  The topic vocabulary itself
+-# lives in routing/evidence_topics.py -- a single lemma-based source of truth
+-# shared with the pre-flight context planner, covering all five supported
+-# languages rather than a per-call-site literal keyword list.
+-async def _required_inspection_sections(
+-    requested_sections: list[str],
+-    *,
+-    selector: str,
+-    nlp_router: NlpRouter | None,
+-) -> list[str]:
+-    """Add mandatory evidence sections inferred from the original request.
+-
+-    Runs inside the high-level tool, after the model has chosen the target but
+-    before any result is returned.  Degrades to the model's own section choice
+-    when the linguistic backend is unavailable: it can only ever add sections,
+-    never remove one the model asked for.
+-    """
+-
+-    state = current_tool_state()
+-    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).strip()
+-    language = str(getattr(state, "detected_language", "xx") or "xx")
+-    match = await detect_evidence_topics_in_text(nlp_router, language, text)
+-    expanded = list(requested_sections)
+-    for section in match.sections:
+-        if section not in expanded:
+-            expanded.append(section)
+-    return expanded
+-
+-
+-def _apply_selector_to_outcome(
+-    section: str, outcome: dict[str, Any], value: str
+-) -> dict[str, Any]:
+-    """Filter a status/problems outcome to services matching `value`.
+-
+-    `selector` is forwarded as a live query argument for sections that
+-    accept one natively (diagnostics, logs, hardware, configuration).
+-    status and problems instead return a fixed Check_MK payload, so
+-    without this step `selector` was silently ignored for exactly the
+-    two sections most commonly paired with it: a service-name filter
+-    such as "Memory" or "Filesystem /". The unfiltered status payload
+-    can carry 30-90 service rows, and a service that is currently OK
+-    never appears in the problems payload at all, so the caller had no
+-    reliable way to isolate the one row it asked for.
+-    """
+-
+-    if section not in {"status", "problems"}:
+-        return outcome
+-    needle = value.strip().lower()
+-    if not needle:
+-        return outcome
+-    result = outcome.get("result")
+-
+-    if section == "status" and isinstance(result, dict):
+-        services = result.get("services")
+-        rows = services.get("rows") if isinstance(services, dict) else None
+-        if isinstance(rows, list):
+-            columns = services.get("columns") or []
+-            description_index = (
+-                columns.index("description") if "description" in columns else 1
+-            )
+-            matched = [
+-                row
+-                for row in rows
+-                if isinstance(row, list)
+-                and len(row) > description_index
+-                and needle in str(row[description_index]).lower()
+-            ]
+-            filtered_services = dict(services)
+-            filtered_services["rows"] = matched
+-            filtered_result = dict(result)
+-            filtered_result["services"] = filtered_services
+-            return {
+-                **outcome,
+-                "result": filtered_result,
+-                "selector_filter": {
+-                    "selector": value,
+-                    "matched": len(matched),
+-                    "total": len(rows),
+-                },
+-            }
+-        if isinstance(result, dict) and "message" in result:
+-            # Deduplicated against evidence already visible to the
+-            # model this request: no local payload to filter, so make
+-            # the pointer itself carry the filter intent instead of a
+-            # generic "reuse that evidence" instruction.
+-            return {
+-                **outcome,
+-                "result": {
+-                    **result,
+-                    "message": (
+-                        result["message"]
+-                        + f" Within that evidence, look at the services "
+-                        f"table for the row whose description matches "
+-                        f"'{value}'; do not report it as unavailable "
+-                        f"without checking that table."
+-                    ),
+-                },
+-            }
+-
+-    if section == "problems":
+-        if isinstance(result, list):
+-            matched = [
+-                item
+-                for item in result
+-                if isinstance(item, dict)
+-                and needle in str(item.get("description", "")).lower()
+-            ]
+-            return {
+-                **outcome,
+-                "result": matched,
+-                "selector_filter": {
+-                    "selector": value,
+-                    "matched": len(matched),
+-                    "total": len(result),
+-                },
+-            }
+-        if isinstance(result, dict) and "message" in result:
+-            return {
+-                **outcome,
+-                "result": {
+-                    **result,
+-                    "message": (
+-                        result["message"] + f" Within that evidence, check whether a "
+-                        f"service matching '{value}' is present; a "
+-                        f"service in OK state will not appear in the "
+-                        f"problems list at all, which does not mean "
+-                        f"its metric is unavailable."
+-                    ),
+-                },
+-            }
+-
+-    return outcome
+ 
+ 
+ def build_agent_tools(
+@@ -406,443 +234,15 @@
+ 
+     internal_tools = {item.name: item for item in result}
+ 
+-    async def _invoke_internal(
+-        name: str,
+-        arguments: dict[str, Any],
+-        *,
+-        force_refresh: bool = False,
+-    ) -> dict[str, Any]:
+-        return await invoke_internal_tool(
+-            internal_tools, name, arguments, force_refresh=force_refresh
+-        )
+-
+-    def _selected_sections(value: str) -> tuple[list[str], list[str]]:
+-        requested = [
+-            item.strip().lower()
+-            for item in str(value or "summary").split(",")
+-            if item.strip()
+-        ]
+-        if not requested:
+-            requested = ["summary"]
+-        expanded: list[str] = []
+-        for item in requested:
+-            if item == "summary":
+-                expanded.extend(
+-                    ["status", "problems", "changes", "downtime", "topology"]
+-                )
+-            else:
+-                expanded.append(item)
+-        known = {
+-            "status",
+-            "problems",
+-            "changes",
+-            "downtime",
+-            "hardware",
+-            "interfaces",
+-            "storage",
+-            "zfs",
+-            "os",
+-            "virtualization",
+-            "diagnostics",
+-            "logs",
+-            "topology",
+-            "configuration",
+-        }
+-        return list(dict.fromkeys(item for item in expanded if item in known)), [
+-            item for item in requested if item != "summary" and item not in known
+-        ]
+-
+-    @tool
+-    async def inspect_infrastructure(
+-        targets: str = "",
+-        sections: str = "summary",
+-        time_range_minutes: int = 60,
+-        depth: int = 1,
+-        selector: str = "",
+-        detail: Literal["summary", "details"] = "summary",
+-        time_window: Literal["rolling", "today"] = "rolling",
+-        log_mode: Literal["anomalies", "all"] = "anomalies",
+-        force_refresh: bool = False,
+-    ) -> str:
+-        """Inspect current infrastructure through one capability-oriented interface.
+-
+-        Targets accepts canonical names, aliases, DNS names, non-loopback IPs or
+-        MAC addresses. Every target is resolved to its canonical identity before
+-        source access. Sections is a comma-separated allow-list: status, problems,
+-        changes, downtime, hardware, interfaces, storage, zfs, os, virtualization,
+-        diagnostics, logs, topology, configuration; summary is the default
+-        monitoring-and-topology baseline. The tool selects the suitable read-only
+-        source internally (Check_MK, topology, stored discovery, Linux, Junos or
+-        pfSense), returns source provenance per section, and never changes state.
+-
+-        selector narrows a specific section rather than the whole result: for
+-        status and problems it is a case-insensitive substring match against the
+-        Check_MK service description (e.g. "Memory", "Filesystem /"); a service
+-        currently in OK state will not appear under problems at all regardless of
+-        selector, so an empty problems match does not mean the metric is
+-        unavailable, only that it is not currently a problem. For diagnostics it
+-        selects the Linux/Junos diagnostic name; for logs it is a free-text log
+-        query; for configuration it is a Junos hierarchy or pfSense config
+-        section. For zfs it selects summary, datasets, properties, pool_properties,
+-        snapshots or performance; ordinary words such as datasets, snapshots,
+-        compression and zpool options map to the corresponding fixed read-only view.
+-        It has no effect on changes, downtime, hardware, interfaces, storage, os,
+-        virtualization or topology.
+-        """
+-        requested_sections, unknown_sections = _selected_sections(sections)
+-        requested_sections = await _required_inspection_sections(
+-            requested_sections,
+-            selector=selector,
+-            nlp_router=nlp_router,
+-        )
+-        bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
+-        timezone_name = ""
+-        if time_window == "today":
+-            timezone_name = str(
+-                getattr(
+-                    getattr(linux_proc, "settings", None),
+-                    "discovery_schedule_timezone",
+-                    "Asia/Jerusalem",
+-                )
+-            )
+-            try:
+-                local_now = datetime.now(ZoneInfo(timezone_name))
+-            except Exception:  # noqa: BLE001 - invalid runtime timezone fallback
+-                timezone_name = "UTC"
+-                local_now = datetime.now(UTC)
+-            local_midnight = local_now.replace(
+-                hour=0, minute=0, second=0, microsecond=0
+-            )
+-            bounded_minutes = max(
+-                1,
+-                min(
+-                    math.ceil((local_now - local_midnight).total_seconds() / 60),
+-                    10_080,
+-                ),
+-            )
+-        bounded_depth = max(1, min(int(depth), 3))
+-        arguments = {
+-            "targets": targets,
+-            "sections": ",".join(requested_sections),
+-            "time_range_minutes": bounded_minutes,
+-            "depth": bounded_depth,
+-            "selector": selector,
+-            "detail": detail,
+-            "time_window": time_window,
+-            "log_mode": log_mode,
+-        }
+-
+-        async def operation() -> object:
+-            if unknown_sections:
+-                return {
+-                    "error": "unsupported_inspection_sections",
+-                    "unsupported": unknown_sections,
+-                }
+-            raw_targets = [
+-                item.strip() for item in str(targets).split(",") if item.strip()
+-            ]
+-            if not raw_targets:
+-                overview = await _invoke_internal("get_monitoring_summary", {})
+-                problems = await _invoke_internal("get_problem_hosts", {"limit": 100})
+-                return {
+-                    "scope": "infrastructure",
+-                    "sections": {
+-                        "monitoring_overview": overview,
+-                        "problem_hosts": problems,
+-                    },
+-                    "coverage": {"complete": True},
+-                }
+-
+-            async def inspect_one(requested: str) -> dict[str, Any]:
+-                topology = await _invoke_internal(
+-                    "get_topology_asset", {"query": requested}
+-                )
+-                topology_result = topology.get("result")
+-                platform = ""
+-                if isinstance(topology_result, dict):
+-                    platform = str(
+-                        topology_result.get("platform", {}).get("family") or ""
+-                    ).lower()
+-                canonical, _, identity_error = await _host_locator(
+-                    requested,
+-                    backend=(
+-                        "checkmk"
+-                        if {"status", "problems", "changes", "downtime"}
+-                        & set(requested_sections)
+-                        else "inventory"
+-                    ),
+-                )
+-                if identity_error is not None:
+-                    return {
+-                        "requested_target": requested,
+-                        "error": identity_error,
+-                        "topology": topology,
+-                    }
+-                calls: list[tuple[str, str, dict[str, Any]]] = []
+-                if "status" in requested_sections:
+-                    calls.append(("status", "get_host_context", {"host": canonical}))
+-                if "problems" in requested_sections:
+-                    calls.append(
+-                        (
+-                            "problems",
+-                            "get_problem_services",
+-                            {
+-                                "host": canonical,
+-                                "hard_state_only": False,
+-                                "unacknowledged_only": False,
+-                                "exclude_downtime": False,
+-                                "limit": 100,
+-                            },
+-                        )
+-                    )
+-                if "changes" in requested_sections:
+-                    calls.append(
+-                        (
+-                            "changes",
+-                            "get_recent_state_changes",
+-                            {
+-                                "host": canonical,
+-                                "minutes": bounded_minutes,
+-                                "problems_only": True,
+-                                "limit": 100,
+-                            },
+-                        )
+-                    )
+-                if "downtime" in requested_sections:
+-                    calls.append(
+-                        (
+-                            "downtime",
+-                            "get_downtime_problems",
+-                            {"host": canonical, "limit": 100},
+-                        )
+-                    )
+-                if "topology" in requested_sections:
+-                    calls.append(
+-                        (
+-                            "topology",
+-                            "get_topology_subgraph",
+-                            {"asset": canonical, "depth": bounded_depth},
+-                        )
+-                    )
+-                inventory_sections = {
+-                    "hardware": "summary",
+-                    "interfaces": "network",
+-                    "storage": "storage",
+-                    "os": "os",
+-                    "virtualization": "virtualization",
+-                }
+-                for section, inventory_section in inventory_sections.items():
+-                    if section in requested_sections:
+-                        output_section = (
+-                            f"{section}_inventory"
+-                            if (
+-                                platform == "linux"
+-                                and section in {"interfaces", "storage", "os", "virtualization"}
+-                            )
+-                            or (
+-                                platform == "junos"
+-                                and section in {"interfaces", "storage", "os"}
+-                            )
+-                            else section
+-                        )
+-                        calls.append(
+-                            (
+-                                output_section,
+-                                "get_hardware_inventory",
+-                                {"host": canonical, "section": inventory_section},
+-                            )
+-                        )
+-                live_sections: dict[str, tuple[str, dict[str, Any]]] = {}
+-                if platform == "linux":
+-                    live_sections = {
+-                        "os": ("get_linux_system", {"host": canonical}),
+-                        "interfaces": ("get_linux_interfaces", {"host": canonical}),
+-                        "storage": ("get_linux_storage", {"host": canonical}),
+-                        "virtualization": (
+-                            "get_linux_diagnostics",
+-                            {"host": canonical, "diagnostic": "virtualization"},
+-                        ),
+-                        "zfs": (
+-                            "get_linux_zfs",
+-                            {
+-                                "host": canonical,
+-                                "view": _zfs_view_from_selector(selector),
+-                            },
+-                        ),
+-                    }
+-                elif platform == "junos":
+-                    live_sections = {
+-                        "os": ("get_junos_system", {"host": canonical}),
+-                        "interfaces": ("get_junos_interfaces", {"host": canonical}),
+-                        "storage": (
+-                            "get_junos_diagnostics",
+-                            {"host": canonical, "diagnostic": "storage", "selector": ""},
+-                        ),
+-                    }
+-                for section in requested_sections:
+-                    source = live_sections.get(section)
+-                    if source is not None:
+-                        source_name, source_arguments = source
+-                        calls.append((section, source_name, source_arguments))
+-                if "zfs" in requested_sections and platform != "linux":
+-                    calls.append(
+-                        (
+-                            "zfs",
+-                            "get_host_details",
+-                            {"host": canonical, "section": "zfs"},
+-                        )
+-                    )
+-                if "diagnostics" in requested_sections:
+-                    if platform == "junos":
+-                        calls.append(
+-                            (
+-                                "diagnostics",
+-                                "get_junos_diagnostics",
+-                                {
+-                                    "host": canonical,
+-                                    "diagnostic": selector or "environment",
+-                                    "selector": "",
+-                                },
+-                            )
+-                        )
+-                    elif platform == "linux":
+-                        calls.append(
+-                            (
+-                                "diagnostics",
+-                                "get_linux_diagnostics",
+-                                {
+-                                    "host": canonical,
+-                                    "diagnostic": selector or "pressure",
+-                                },
+-                            )
+-                        )
+-                if "logs" in requested_sections and platform == "linux":
+-                    calls.append(
+-                        (
+-                            "logs",
+-                            "search_linux_log_anomalies",
+-                            {
+-                                "host": canonical,
+-                                "since_minutes": bounded_minutes,
+-                                "query": selector,
+-                                "max_events": 100 if detail == "details" else 50,
+-                                "include_all": log_mode == "all",
+-                            },
+-                        )
+-                    )
+-                if "configuration" in requested_sections:
+-                    if platform == "junos":
+-                        calls.append(
+-                            (
+-                                "configuration",
+-                                "get_junos_committed_config",
+-                                {
+-                                    "host": canonical,
+-                                    "hierarchy": selector or "system",
+-                                },
+-                            )
+-                        )
+-                    elif platform == "pfsense":
+-                        calls.append(
+-                            (
+-                                "configuration",
+-                                "get_pfsense_config",
+-                                {
+-                                    "host": canonical,
+-                                    "section": selector or "summary",
+-                                },
+-                            )
+-                        )
+-                outcomes = await asyncio.gather(
+-                    *(
+-                        _invoke_internal(
+-                            source_name,
+-                            source_arguments,
+-                            force_refresh=force_refresh,
+-                        )
+-                        for _, source_name, source_arguments in calls
+-                    )
+-                )
+-                live_failures: list[dict[str, str]] = []
+-                for (section, source_name, _), outcome in zip(calls, outcomes):
+-                    live_source = live_sections.get(section)
+-                    if live_source is None or source_name != live_source[0]:
+-                        continue
+-                    result = outcome.get("result")
+-                    error = str(outcome.get("error") or "")
+-                    if not error and isinstance(result, dict):
+-                        error = str(result.get("error") or "")
+-                    if error:
+-                        live_failures.append(
+-                            {
+-                                "section": section,
+-                                "source_tool": source_name,
+-                                "error": error,
+-                            }
+-                        )
+-                if selector:
+-                    outcomes = [
+-                        (
+-                            outcome
+-                            if section == "zfs"
+-                            else _apply_selector_to_outcome(section, outcome, selector)
+-                        )
+-                        for (section, _, _), outcome in zip(calls, outcomes)
+-                    ]
+-                return {
+-                    "requested_target": requested,
+-                    "canonical_host": canonical,
+-                    "platform": platform or "unknown",
+-                    "sections": {
+-                        section: outcome
+-                        for (section, _, _), outcome in zip(calls, outcomes)
+-                    },
+-                    "available_sections": requested_sections,
+-                    "topology_identity": topology,
+-                    "coverage": {
+-                        "complete": not live_failures,
+-                        "live_sections": sorted(live_sections),
+-                        "live_unavailable": live_failures,
+-                    },
+-                }
+-
+-            inspected = await asyncio.gather(
+-                *(inspect_one(item) for item in raw_targets)
+-            )
+-            return {
+-                "scope": "targets",
+-                "requested_sections": requested_sections,
+-                "records": inspected,
+-                "coverage": {
+-                    "complete": all(
+-                        bool(item.get("coverage", {}).get("complete", True))
+-                        for item in inspected
+-                    ),
+-                    "requested_targets": len(raw_targets),
+-                    "returned_targets": len(inspected),
+-                    "live_unavailable": [
+-                        failure
+-                        for item in inspected
+-                        for failure in item.get("coverage", {}).get("live_unavailable", [])
+-                    ],
+-                },
+-                "time_window": {
+-                    "kind": time_window,
+-                    "minutes": bounded_minutes,
+-                    "timezone": timezone_name or None,
+-                },
+-            }
+-
+-        return await _execute_tool(
+-            "inspect_infrastructure",
+-            arguments,
+-            operation,
+-            tool_logging,
+-            tool_result_encoding,
+-            cache_enabled=tool_cache.enabled,
+-            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+-            force_refresh=force_refresh,
+-        )
++    infrastructure_inspection_tools = register_infrastructure_inspection_tools(
++        internal_tools,
++        tool_logging=tool_logging,
++        tool_result_encoding=tool_result_encoding,
++        tool_cache=tool_cache,
++        topology_repository=topology_repository,
++        linux_proc=linux_proc,
++        nlp_router=nlp_router,
++    )
+ 
+     infrastructure_query_tools = register_infrastructure_query_tools(
+         topology,
+@@ -873,11 +273,7 @@
+         tool_result_encoding=tool_result_encoding,
+     )
+ 
+-    result.extend(
+-        [
+-            inspect_infrastructure,
+-        ]
+-    )
++    result.extend(infrastructure_inspection_tools)
+     result.extend(infrastructure_query_tools)
+     result.extend(topology_exploration_tools)
+     result.extend(network_diagnostics_tools)
+--- /dev/null	2026-09-03 03:14:25.258065594 +0000
++++ b/sources/nerdush/agent/infrastructure_inspection_tool.py	2026-09-14 01:32:50.025364319 +0000
+@@ -0,0 +1,651 @@
++"""The inspect_infrastructure tool -- the last of the eight tools the model
++can actually choose (see INTERNAL_RUNTIME_TOOL_NAMES in agent/tools.py and
++tests/test_agent_tool_visibility.py, the safety net this split must keep
++passing).
++
++The biggest and most consequential tool in the system: it dispatches to
++roughly half of the 39 already-extracted internal collectors by name,
++depending on which sections are requested and the target's platform family.
++Three module-level helpers move with it -- _zfs_view_from_selector,
++_required_inspection_sections, _apply_selector_to_outcome -- since nothing
++else in agent/tools.py used any of the three.
++
++Verbatim move, diffed line for line against the original. This module does
++NOT take the outer `topology: TopologyService` build_agent_tools parameter:
++every reference to `topology` inside this tool's body is a locally shadowed
++variable (the resolved topology-asset outcome from get_topology_asset), not
++the TopologyService itself.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++import math
++from datetime import UTC, datetime
++from typing import TYPE_CHECKING, Any, Literal
++from zoneinfo import ZoneInfo
++
++from langchain_core.tools import tool
++
++from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
++from nerdush.discovery.linux_proc_tools import LinuxProcService
++from nerdush.routing.evidence_topics import detect_evidence_topics_in_text
++from nerdush.tool_runtime import current_tool_state
++from nerdush.topology import TopologyRepository
++
++from .host_locator import resolve_host_locator
++from .tool_execution import execute_tool, invoke_internal_tool
++
++if TYPE_CHECKING:
++    from nerdush.routing.nlp_router import NlpRouter
++
++
++def _zfs_view_from_selector(selector: str) -> str:
++    """Map an inspection selector to a fixed ZFS view without exposing commands."""
++
++    raw = str(selector or "").strip()
++    if raw.startswith("{"):
++        try:
++            value = json.loads(raw)
++        except (TypeError, ValueError, json.JSONDecodeError):
++            value = None
++        if isinstance(value, dict):
++            selected = str(value.get("view") or "").strip().lower()
++            if selected in {"summary", "datasets", "properties", "pool_properties", "snapshots", "performance"}:
++                return selected
++    text = raw.casefold()
++    if any(word in text for word in ("snapshot", "снимк")):
++        return "snapshots"
++    if any(word in text for word in ("performance", "iostat", "arc", "производител")):
++        return "performance"
++    if any(word in text for word in ("zpool", "pool option", "pool setting", "параметр пула", "настройк пула")):
++        return "pool_properties"
++    if any(word in text for word in ("property", "option", "setting", "compression", "recordsize", "свойств", "компрес")):
++        return "properties"
++    if any(word in text for word in ("dataset", "filesystem", "datasets", "датасет", "файлов")):
++        return "datasets"
++    return "summary"
++
++
++# Data requirements, not tool hints for the model.  These ensure a high-level
++# inspection cannot answer "not available" from a static card without first
++# attempting the relevant bounded live provider.  The topic vocabulary itself
++# lives in routing/evidence_topics.py -- a single lemma-based source of truth
++# shared with the pre-flight context planner, covering all five supported
++# languages rather than a per-call-site literal keyword list.
++async def _required_inspection_sections(
++    requested_sections: list[str],
++    *,
++    selector: str,
++    nlp_router: NlpRouter | None,
++) -> list[str]:
++    """Add mandatory evidence sections inferred from the original request.
++
++    Runs inside the high-level tool, after the model has chosen the target but
++    before any result is returned.  Degrades to the model's own section choice
++    when the linguistic backend is unavailable: it can only ever add sections,
++    never remove one the model asked for.
++    """
++
++    state = current_tool_state()
++    text = " ".join((str(selector or ""), str(state.user_text if state else ""))).strip()
++    language = str(getattr(state, "detected_language", "xx") or "xx")
++    match = await detect_evidence_topics_in_text(nlp_router, language, text)
++    expanded = list(requested_sections)
++    for section in match.sections:
++        if section not in expanded:
++            expanded.append(section)
++    return expanded
++
++
++def _apply_selector_to_outcome(
++    section: str, outcome: dict[str, Any], value: str
++) -> dict[str, Any]:
++    """Filter a status/problems outcome to services matching `value`.
++
++    `selector` is forwarded as a live query argument for sections that
++    accept one natively (diagnostics, logs, hardware, configuration).
++    status and problems instead return a fixed Check_MK payload, so
++    without this step `selector` was silently ignored for exactly the
++    two sections most commonly paired with it: a service-name filter
++    such as "Memory" or "Filesystem /". The unfiltered status payload
++    can carry 30-90 service rows, and a service that is currently OK
++    never appears in the problems payload at all, so the caller had no
++    reliable way to isolate the one row it asked for.
++    """
++
++    if section not in {"status", "problems"}:
++        return outcome
++    needle = value.strip().lower()
++    if not needle:
++        return outcome
++    result = outcome.get("result")
++
++    if section == "status" and isinstance(result, dict):
++        services = result.get("services")
++        rows = services.get("rows") if isinstance(services, dict) else None
++        if isinstance(rows, list):
++            columns = services.get("columns") or []
++            description_index = (
++                columns.index("description") if "description" in columns else 1
++            )
++            matched = [
++                row
++                for row in rows
++                if isinstance(row, list)
++                and len(row) > description_index
++                and needle in str(row[description_index]).lower()
++            ]
++            filtered_services = dict(services)
++            filtered_services["rows"] = matched
++            filtered_result = dict(result)
++            filtered_result["services"] = filtered_services
++            return {
++                **outcome,
++                "result": filtered_result,
++                "selector_filter": {
++                    "selector": value,
++                    "matched": len(matched),
++                    "total": len(rows),
++                },
++            }
++        if isinstance(result, dict) and "message" in result:
++            # Deduplicated against evidence already visible to the
++            # model this request: no local payload to filter, so make
++            # the pointer itself carry the filter intent instead of a
++            # generic "reuse that evidence" instruction.
++            return {
++                **outcome,
++                "result": {
++                    **result,
++                    "message": (
++                        result["message"]
++                        + f" Within that evidence, look at the services "
++                        f"table for the row whose description matches "
++                        f"'{value}'; do not report it as unavailable "
++                        f"without checking that table."
++                    ),
++                },
++            }
++
++    if section == "problems":
++        if isinstance(result, list):
++            matched = [
++                item
++                for item in result
++                if isinstance(item, dict)
++                and needle in str(item.get("description", "")).lower()
++            ]
++            return {
++                **outcome,
++                "result": matched,
++                "selector_filter": {
++                    "selector": value,
++                    "matched": len(matched),
++                    "total": len(result),
++                },
++            }
++        if isinstance(result, dict) and "message" in result:
++            return {
++                **outcome,
++                "result": {
++                    **result,
++                    "message": (
++                        result["message"] + f" Within that evidence, check whether a "
++                        f"service matching '{value}' is present; a "
++                        f"service in OK state will not appear in the "
++                        f"problems list at all, which does not mean "
++                        f"its metric is unavailable."
++                    ),
++                },
++            }
++
++    return outcome
++
++
++def register_infrastructure_inspection_tools(
++    internal_tools: dict[str, Any],
++    *,
++    tool_logging: ToolLoggingSettings,
++    tool_result_encoding: ToolResultEncoding,
++    tool_cache: ToolCacheSettings,
++    topology_repository: TopologyRepository | None = None,
++    linux_proc: LinuxProcService | None = None,
++    nlp_router: NlpRouter | None = None,
++) -> list:
++    def _selected_sections(value: str) -> tuple[list[str], list[str]]:
++        requested = [
++            item.strip().lower()
++            for item in str(value or "summary").split(",")
++            if item.strip()
++        ]
++        if not requested:
++            requested = ["summary"]
++        expanded: list[str] = []
++        for item in requested:
++            if item == "summary":
++                expanded.extend(
++                    ["status", "problems", "changes", "downtime", "topology"]
++                )
++            else:
++                expanded.append(item)
++        known = {
++            "status",
++            "problems",
++            "changes",
++            "downtime",
++            "hardware",
++            "interfaces",
++            "storage",
++            "zfs",
++            "os",
++            "virtualization",
++            "diagnostics",
++            "logs",
++            "topology",
++            "configuration",
++        }
++        return list(dict.fromkeys(item for item in expanded if item in known)), [
++            item for item in requested if item != "summary" and item not in known
++        ]
++
++    @tool
++    async def inspect_infrastructure(
++        targets: str = "",
++        sections: str = "summary",
++        time_range_minutes: int = 60,
++        depth: int = 1,
++        selector: str = "",
++        detail: Literal["summary", "details"] = "summary",
++        time_window: Literal["rolling", "today"] = "rolling",
++        log_mode: Literal["anomalies", "all"] = "anomalies",
++        force_refresh: bool = False,
++    ) -> str:
++        """Inspect current infrastructure through one capability-oriented interface.
++
++        Targets accepts canonical names, aliases, DNS names, non-loopback IPs or
++        MAC addresses. Every target is resolved to its canonical identity before
++        source access. Sections is a comma-separated allow-list: status, problems,
++        changes, downtime, hardware, interfaces, storage, zfs, os, virtualization,
++        diagnostics, logs, topology, configuration; summary is the default
++        monitoring-and-topology baseline. The tool selects the suitable read-only
++        source internally (Check_MK, topology, stored discovery, Linux, Junos or
++        pfSense), returns source provenance per section, and never changes state.
++
++        selector narrows a specific section rather than the whole result: for
++        status and problems it is a case-insensitive substring match against the
++        Check_MK service description (e.g. "Memory", "Filesystem /"); a service
++        currently in OK state will not appear under problems at all regardless of
++        selector, so an empty problems match does not mean the metric is
++        unavailable, only that it is not currently a problem. For diagnostics it
++        selects the Linux/Junos diagnostic name; for logs it is a free-text log
++        query; for configuration it is a Junos hierarchy or pfSense config
++        section. For zfs it selects summary, datasets, properties, pool_properties,
++        snapshots or performance; ordinary words such as datasets, snapshots,
++        compression and zpool options map to the corresponding fixed read-only view.
++        It has no effect on changes, downtime, hardware, interfaces, storage, os,
++        virtualization or topology.
++        """
++        requested_sections, unknown_sections = _selected_sections(sections)
++        requested_sections = await _required_inspection_sections(
++            requested_sections,
++            selector=selector,
++            nlp_router=nlp_router,
++        )
++        bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
++        timezone_name = ""
++        if time_window == "today":
++            timezone_name = str(
++                getattr(
++                    getattr(linux_proc, "settings", None),
++                    "discovery_schedule_timezone",
++                    "Asia/Jerusalem",
++                )
++            )
++            try:
++                local_now = datetime.now(ZoneInfo(timezone_name))
++            except Exception:  # noqa: BLE001 - invalid runtime timezone fallback
++                timezone_name = "UTC"
++                local_now = datetime.now(UTC)
++            local_midnight = local_now.replace(
++                hour=0, minute=0, second=0, microsecond=0
++            )
++            bounded_minutes = max(
++                1,
++                min(
++                    math.ceil((local_now - local_midnight).total_seconds() / 60),
++                    10_080,
++                ),
++            )
++        bounded_depth = max(1, min(int(depth), 3))
++        arguments = {
++            "targets": targets,
++            "sections": ",".join(requested_sections),
++            "time_range_minutes": bounded_minutes,
++            "depth": bounded_depth,
++            "selector": selector,
++            "detail": detail,
++            "time_window": time_window,
++            "log_mode": log_mode,
++        }
++
++        async def operation() -> object:
++            if unknown_sections:
++                return {
++                    "error": "unsupported_inspection_sections",
++                    "unsupported": unknown_sections,
++                }
++            raw_targets = [
++                item.strip() for item in str(targets).split(",") if item.strip()
++            ]
++            if not raw_targets:
++                overview = await invoke_internal_tool(
++                    internal_tools, "get_monitoring_summary", {}
++                )
++                problems = await invoke_internal_tool(
++                    internal_tools, "get_problem_hosts", {"limit": 100}
++                )
++                return {
++                    "scope": "infrastructure",
++                    "sections": {
++                        "monitoring_overview": overview,
++                        "problem_hosts": problems,
++                    },
++                    "coverage": {"complete": True},
++                }
++
++            async def inspect_one(requested: str) -> dict[str, Any]:
++                topology = await invoke_internal_tool(
++                    internal_tools, "get_topology_asset", {"query": requested}
++                )
++                topology_result = topology.get("result")
++                platform = ""
++                if isinstance(topology_result, dict):
++                    platform = str(
++                        topology_result.get("platform", {}).get("family") or ""
++                    ).lower()
++                canonical, _, identity_error = await resolve_host_locator(
++                    topology_repository,
++                    requested,
++                    backend=(
++                        "checkmk"
++                        if {"status", "problems", "changes", "downtime"}
++                        & set(requested_sections)
++                        else "inventory"
++                    ),
++                )
++                if identity_error is not None:
++                    return {
++                        "requested_target": requested,
++                        "error": identity_error,
++                        "topology": topology,
++                    }
++                calls: list[tuple[str, str, dict[str, Any]]] = []
++                if "status" in requested_sections:
++                    calls.append(("status", "get_host_context", {"host": canonical}))
++                if "problems" in requested_sections:
++                    calls.append(
++                        (
++                            "problems",
++                            "get_problem_services",
++                            {
++                                "host": canonical,
++                                "hard_state_only": False,
++                                "unacknowledged_only": False,
++                                "exclude_downtime": False,
++                                "limit": 100,
++                            },
++                        )
++                    )
++                if "changes" in requested_sections:
++                    calls.append(
++                        (
++                            "changes",
++                            "get_recent_state_changes",
++                            {
++                                "host": canonical,
++                                "minutes": bounded_minutes,
++                                "problems_only": True,
++                                "limit": 100,
++                            },
++                        )
++                    )
++                if "downtime" in requested_sections:
++                    calls.append(
++                        (
++                            "downtime",
++                            "get_downtime_problems",
++                            {"host": canonical, "limit": 100},
++                        )
++                    )
++                if "topology" in requested_sections:
++                    calls.append(
++                        (
++                            "topology",
++                            "get_topology_subgraph",
++                            {"asset": canonical, "depth": bounded_depth},
++                        )
++                    )
++                inventory_sections = {
++                    "hardware": "summary",
++                    "interfaces": "network",
++                    "storage": "storage",
++                    "os": "os",
++                    "virtualization": "virtualization",
++                }
++                for section, inventory_section in inventory_sections.items():
++                    if section in requested_sections:
++                        output_section = (
++                            f"{section}_inventory"
++                            if (
++                                platform == "linux"
++                                and section in {"interfaces", "storage", "os", "virtualization"}
++                            )
++                            or (
++                                platform == "junos"
++                                and section in {"interfaces", "storage", "os"}
++                            )
++                            else section
++                        )
++                        calls.append(
++                            (
++                                output_section,
++                                "get_hardware_inventory",
++                                {"host": canonical, "section": inventory_section},
++                            )
++                        )
++                live_sections: dict[str, tuple[str, dict[str, Any]]] = {}
++                if platform == "linux":
++                    live_sections = {
++                        "os": ("get_linux_system", {"host": canonical}),
++                        "interfaces": ("get_linux_interfaces", {"host": canonical}),
++                        "storage": ("get_linux_storage", {"host": canonical}),
++                        "virtualization": (
++                            "get_linux_diagnostics",
++                            {"host": canonical, "diagnostic": "virtualization"},
++                        ),
++                        "zfs": (
++                            "get_linux_zfs",
++                            {
++                                "host": canonical,
++                                "view": _zfs_view_from_selector(selector),
++                            },
++                        ),
++                    }
++                elif platform == "junos":
++                    live_sections = {
++                        "os": ("get_junos_system", {"host": canonical}),
++                        "interfaces": ("get_junos_interfaces", {"host": canonical}),
++                        "storage": (
++                            "get_junos_diagnostics",
++                            {"host": canonical, "diagnostic": "storage", "selector": ""},
++                        ),
++                    }
++                for section in requested_sections:
++                    source = live_sections.get(section)
++                    if source is not None:
++                        source_name, source_arguments = source
++                        calls.append((section, source_name, source_arguments))
++                if "zfs" in requested_sections and platform != "linux":
++                    calls.append(
++                        (
++                            "zfs",
++                            "get_host_details",
++                            {"host": canonical, "section": "zfs"},
++                        )
++                    )
++                if "diagnostics" in requested_sections:
++                    if platform == "junos":
++                        calls.append(
++                            (
++                                "diagnostics",
++                                "get_junos_diagnostics",
++                                {
++                                    "host": canonical,
++                                    "diagnostic": selector or "environment",
++                                    "selector": "",
++                                },
++                            )
++                        )
++                    elif platform == "linux":
++                        calls.append(
++                            (
++                                "diagnostics",
++                                "get_linux_diagnostics",
++                                {
++                                    "host": canonical,
++                                    "diagnostic": selector or "pressure",
++                                },
++                            )
++                        )
++                if "logs" in requested_sections and platform == "linux":
++                    calls.append(
++                        (
++                            "logs",
++                            "search_linux_log_anomalies",
++                            {
++                                "host": canonical,
++                                "since_minutes": bounded_minutes,
++                                "query": selector,
++                                "max_events": 100 if detail == "details" else 50,
++                                "include_all": log_mode == "all",
++                            },
++                        )
++                    )
++                if "configuration" in requested_sections:
++                    if platform == "junos":
++                        calls.append(
++                            (
++                                "configuration",
++                                "get_junos_committed_config",
++                                {
++                                    "host": canonical,
++                                    "hierarchy": selector or "system",
++                                },
++                            )
++                        )
++                    elif platform == "pfsense":
++                        calls.append(
++                            (
++                                "configuration",
++                                "get_pfsense_config",
++                                {
++                                    "host": canonical,
++                                    "section": selector or "summary",
++                                },
++                            )
++                        )
++                outcomes = await asyncio.gather(
++                    *(
++                        invoke_internal_tool(
++                            internal_tools,
++                            source_name,
++                            source_arguments,
++                            force_refresh=force_refresh,
++                        )
++                        for _, source_name, source_arguments in calls
++                    )
++                )
++                live_failures: list[dict[str, str]] = []
++                for (section, source_name, _), outcome in zip(calls, outcomes):
++                    live_source = live_sections.get(section)
++                    if live_source is None or source_name != live_source[0]:
++                        continue
++                    result = outcome.get("result")
++                    error = str(outcome.get("error") or "")
++                    if not error and isinstance(result, dict):
++                        error = str(result.get("error") or "")
++                    if error:
++                        live_failures.append(
++                            {
++                                "section": section,
++                                "source_tool": source_name,
++                                "error": error,
++                            }
++                        )
++                if selector:
++                    outcomes = [
++                        (
++                            outcome
++                            if section == "zfs"
++                            else _apply_selector_to_outcome(section, outcome, selector)
++                        )
++                        for (section, _, _), outcome in zip(calls, outcomes)
++                    ]
++                return {
++                    "requested_target": requested,
++                    "canonical_host": canonical,
++                    "platform": platform or "unknown",
++                    "sections": {
++                        section: outcome
++                        for (section, _, _), outcome in zip(calls, outcomes)
++                    },
++                    "available_sections": requested_sections,
++                    "topology_identity": topology,
++                    "coverage": {
++                        "complete": not live_failures,
++                        "live_sections": sorted(live_sections),
++                        "live_unavailable": live_failures,
++                    },
++                }
++
++            inspected = await asyncio.gather(
++                *(inspect_one(item) for item in raw_targets)
++            )
++            return {
++                "scope": "targets",
++                "requested_sections": requested_sections,
++                "records": inspected,
++                "coverage": {
++                    "complete": all(
++                        bool(item.get("coverage", {}).get("complete", True))
++                        for item in inspected
++                    ),
++                    "requested_targets": len(raw_targets),
++                    "returned_targets": len(inspected),
++                    "live_unavailable": [
++                        failure
++                        for item in inspected
++                        for failure in item.get("coverage", {}).get("live_unavailable", [])
++                    ],
++                },
++                "time_window": {
++                    "kind": time_window,
++                    "minutes": bounded_minutes,
++                    "timezone": timezone_name or None,
++                },
++            }
++
++        return await execute_tool(
++            "inspect_infrastructure",
++            arguments,
++            operation,
++            tool_logging,
++            tool_result_encoding,
++            cache_enabled=tool_cache.enabled,
++            cache_freshness_seconds=tool_cache.live_freshness_seconds,
++            force_refresh=force_refresh,
++        )
++
++    return [inspect_infrastructure]
+--- a/sources/tests/test_inspect_infrastructure_selector.py	2026-09-14 11:00:50.312598825 +0000
++++ b/sources/tests/test_inspect_infrastructure_selector.py	2026-09-14 01:32:15.871038803 +0000
+@@ -10,7 +10,7 @@
+ 
+ from __future__ import annotations
+ 
+-from nerdush.agent.tools import _apply_selector_to_outcome
++from nerdush.agent.infrastructure_inspection_tool import _apply_selector_to_outcome
+ 
+ 
+ def _status_outcome(rows: list[list[object]]) -> dict[str, object]:
+--- /dev/null	2026-09-03 03:14:25.258065594 +0000
++++ b/sources/tests/test_infrastructure_inspection_tool.py	2026-09-14 10:56:17.121034854 +0000
+@@ -0,0 +1,163 @@
++"""register_infrastructure_inspection_tools no longer needs the whole tool
++factory built just to exercise it. tests/test_agent_tools.py already covers
++inspect_infrastructure end to end through the full container, and
++tests/test_inspect_infrastructure_selector.py covers _apply_selector_to_outcome
++directly. These tests cover the dispatch logic itself: no-targets fallback,
++identity errors, and platform-specific section routing.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from types import SimpleNamespace
++from unittest.mock import AsyncMock
++
++from nerdush.agent.infrastructure_inspection_tool import (
++    register_infrastructure_inspection_tools,
++)
++from nerdush.config import ToolCacheSettings, ToolLoggingSettings
++
++
++def _fake_tool(result="{}"):
++    tool = AsyncMock()
++    tool.ainvoke = AsyncMock(return_value=result)
++    return tool
++
++
++def _tools(*, topology_repository=None, linux_proc=None, **internal_tools):
++    tools = register_infrastructure_inspection_tools(
++        internal_tools,
++        tool_logging=ToolLoggingSettings(enabled=False),
++        tool_result_encoding="compact",
++        tool_cache=ToolCacheSettings(),
++        topology_repository=topology_repository,
++        linux_proc=linux_proc,
++        nlp_router=None,
++    )
++    return {tool.name: tool for tool in tools}
++
++
++def _invoke(tool, **kwargs):
++    return json.loads(asyncio.run(tool.ainvoke(kwargs)))
++
++
++def test_registers_the_one_tool() -> None:
++    tools = _tools()
++    assert set(tools) == {"inspect_infrastructure"}
++
++
++def test_unknown_section_is_rejected_before_any_dispatch() -> None:
++    tools = _tools()
++    result = _invoke(tools["inspect_infrastructure"], sections="not_a_real_section")
++    assert result == {
++        "error": "unsupported_inspection_sections",
++        "unsupported": ["not_a_real_section"],
++    }
++
++
++def test_no_targets_falls_back_to_fleet_overview() -> None:
++    summary = _fake_tool('{"hosts": 10}')
++    problems = _fake_tool('{"count": 2}')
++    tools = _tools(
++        get_monitoring_summary=summary,
++        get_problem_hosts=problems,
++    )
++
++    result = _invoke(tools["inspect_infrastructure"])
++
++    assert result["scope"] == "infrastructure"
++    assert result["sections"]["monitoring_overview"]["result"] == {"hosts": 10}
++    assert result["sections"]["problem_hosts"]["result"] == {"count": 2}
++    summary.ainvoke.assert_awaited_once_with({})
++    problems.ainvoke.assert_awaited_once_with({"limit": 100})
++
++
++def test_unverified_target_reports_the_identity_error() -> None:
++    topology_repository = SimpleNamespace(
++        resolve_host_identity=AsyncMock(
++            return_value={"status": "ambiguous", "error": "multiple_candidates"}
++        )
++    )
++    tools = _tools(
++        topology_repository=topology_repository,
++        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
++    )
++
++    result = _invoke(tools["inspect_infrastructure"], targets="node2")
++
++    record = result["records"][0]
++    assert record["error"] == {
++        "error": "multiple_candidates",
++        "query": "node2",
++    }
++    assert record["requested_target"] == "node2"
++
++
++def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
++    topology_repository = SimpleNamespace(
++        resolve_host_identity=AsyncMock(
++            return_value={
++                "status": "verified",
++                "canonical_name": "node2",
++                "locators": {"checkmk_host": "node2", "inventory_host": "node2"},
++            }
++        )
++    )
++    linux_system = _fake_tool('{"kernel": "5.10"}')
++    tools = _tools(
++        topology_repository=topology_repository,
++        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
++        get_linux_system=linux_system,
++    )
++
++    result = _invoke(
++        tools["inspect_infrastructure"], targets="node2", sections="os"
++    )
++
++    record = result["records"][0]
++    assert record["platform"] == "linux"
++    assert record["sections"]["os"]["result"] == {"kernel": "5.10"}
++    linux_system.ainvoke.assert_awaited_once_with({"host": "node2"})
++
++
++def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
++    topology_repository = SimpleNamespace(
++        resolve_host_identity=AsyncMock(
++            return_value={
++                "status": "verified",
++                "canonical_name": "junos-314",
++                "locators": {
++                    "checkmk_host": "junos-314",
++                    "inventory_host": "junos-314",
++                },
++            }
++        )
++    )
++    junos_system = _fake_tool('{"model": "ex4550"}')
++    tools = _tools(
++        topology_repository=topology_repository,
++        get_topology_asset=_fake_tool('{"platform": {"family": "junos"}}'),
++        get_junos_system=junos_system,
++    )
++
++    result = _invoke(
++        tools["inspect_infrastructure"], targets="junos-314", sections="os"
++    )
++
++    record = result["records"][0]
++    assert record["platform"] == "junos"
++    assert record["sections"]["os"]["result"] == {"model": "ex4550"}
++    junos_system.ainvoke.assert_awaited_once_with({"host": "junos-314"})
++
++
++def test_today_time_window_does_not_raise_without_targets() -> None:
++    tools = _tools(
++        get_monitoring_summary=_fake_tool("{}"),
++        get_problem_hosts=_fake_tool("[]"),
++    )
++    result = _invoke(tools["inspect_infrastructure"], time_window="today")
++    # No targets -> the fleet-overview branch, which doesn't itself include
++    # time_window metadata; the tool still resolves and bounds a timezone
++    # before reaching that branch, without raising.
++    assert result["scope"] == "infrastructure"
+--- /dev/null	2026-09-03 03:14:25.258065594 +0000
++++ b/sources/docs/releases/0.9.70.md	2026-09-14 11:00:39.947525714 +0000
+@@ -0,0 +1,73 @@
++## Eighth and final model-visible tool moved: inspect_infrastructure -- and the split is complete
++
++- Moves `inspect_infrastructure` -- the biggest, most-used, most
++  consequential tool in the system -- into
++  `nerdush/agent/infrastructure_inspection_tool.py` as
++  `register_infrastructure_inspection_tools(...)`. It dispatches to roughly
++  half of the 39 already-extracted internal collectors by name, depending on
++  which sections are requested and the target's platform family.
++- Three module-level helpers move with it, since nothing else in
++  `agent/tools.py` used any of them: `_zfs_view_from_selector`,
++  `_required_inspection_sections`, and `_apply_selector_to_outcome` -- the
++  selector-filtering logic behind the 2026-09-07 regression fix that made
++  `selector` actually filter the status/problems sections it is paired
++  with, rather than being silently ignored.
++- This tool does not take the outer `topology: TopologyService`
++  `build_agent_tools` parameter: every reference to `topology` inside its
++  body is a locally shadowed variable (the resolved topology-asset outcome
++  from `get_topology_asset`), never the service itself.
++- `build_agent_tools` shrinks from 617 to 185 lines. `agent/tools.py` itself
++  shrinks from 3319 lines (where this split started) to 289.
++- Verbatim move, verified by diffing the new file against the original --
++  exact match after normalizing whitespace mangled by the same automated
++  multi-site `_invoke_internal` substitution artifact seen in 0.9.68.
++- Fixed an existing test broken by the move: `tests/test_inspect_infrastructure_selector.py`
++  imported `_apply_selector_to_outcome` directly from `agent/tools.py`;
++  updated to import from the new module instead. All 8 of its regression
++  cases for the 2026-09-07 selector defect still pass.
++- Caught and fixed a second `ruff --fix` regression, the same class as
++  0.9.69's: with `inspect_infrastructure` gone, nothing inside
++  `agent/tools.py` called `_execute_tool` anymore, so ruff stripped the
++  import as unused -- but three tests in `tests/test_progress_streaming.py`
++  reference `agent_tools._execute_tool` as a module attribute directly.
++  Restored with an explicit `# noqa: F401` re-export marker. Also removed
++  now-genuinely-dead code while investigating: the local `_invoke_internal`
++  wrapper inside `build_agent_tools` had no remaining callers once
++  `consult_model` and `inspect_infrastructure` (its last two consumers)
++  started calling `invoke_internal_tool` directly in their own modules.
++- Adds `tests/test_infrastructure_inspection_tool.py`: seven tests against
++  `register_infrastructure_inspection_tools` directly, covering the
++  unknown-section guard, the no-targets fleet-overview fallback, the
++  identity-error path, platform-specific dispatch (Linux vs Junos
++  collectors for the same `os` section), and the `time_window="today"`
++  timezone resolution not raising.
++
++This completes the `build_agent_tools` split. Summary of the whole effort,
++across patches 0056-0070:
++
++| Cluster | Tools | Module |
++|---|---|---|
++| Junos | 5 | `junos_tools.py` |
++| Linux | 7 | `linux_tools.py` |
++| pfSense | 1 | `pfsense_tools.py` |
++| Check_MK summaries | 11 | `checkmk_tools.py` |
++| Topology & inventory | 13 | `topology_tools.py` |
++| Network discovery | 1 | `network_discovery_tools.py` |
++| Network probe | 1 | `network_probe_tool.py` |
++| Operational knowledge | 1 (visible) | `operational_knowledge_tool.py` |
++| Web search | 1 (visible) | `web_search_tool.py` |
++| Network diagnostics | 1 (visible) | `network_diagnostics_tool.py` |
++| Topology exploration | 1 (visible) | `topology_exploration_tool.py` |
++| Evidence reading | 1 (visible) | `evidence_reading_tool.py` |
++| Infrastructure query | 1 (visible) | `infrastructure_query_tool.py` |
++| Model consultation | 1 (visible) | `model_consultation_tool.py` |
++| Infrastructure inspection | 1 (visible) | `infrastructure_inspection_tool.py` |
++
++Plus three shared-infrastructure modules extracted as prerequisites:
++`host_locator.py`, `tool_execution.py`, and the safety net itself,
++`tests/test_agent_tool_visibility.py`, which pinned the exact model-visible/
++internal split before any code moved and has passed unchanged through every
++single one of these fifteen patches.
++
++`build_agent_tools`: 2645 -> 185 lines (-2460, -93%). The model-visible tool
++set is byte-for-byte identical to what it was before this split started.

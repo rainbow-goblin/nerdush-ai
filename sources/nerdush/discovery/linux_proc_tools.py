@@ -805,19 +805,39 @@ def _probe_script(
     if operation == "log_anomalies":
         options = _parse_log_selector(selector)
         since = shlex.quote(f"-{options['since_minutes']} minutes")
+        # P0.2: the previous gate probed journalctl liveness over a fixed,
+        # unrelated 5-minute window, then committed to either the journal
+        # path or the log-file fallback before the real, user-requested
+        # query ever ran. A quiet host (nothing logged in the last 5
+        # minutes) could fail that probe and fall back even though
+        # journalctl held the exact event the request asked about further
+        # back; conversely, a host with unrelated recent chatter could
+        # pass the probe and then return nothing for the real window
+        # (clock drift, log rotation, an empty facility) with no fallback
+        # ever attempted -- source_mode still reported "journalctl" for a
+        # request that silently found nothing. Capture the real queries'
+        # output first; fall back only when they are genuinely empty, or
+        # journalctl is not present at all.
         journal = (
-            "if command -v journalctl >/dev/null 2>&1 "
-            "&& journalctl --no-pager --reverse --lines=1 --since '-5 minutes' "
-            "--output=short-iso-precise >/dev/null 2>&1; then "
-            f"run journal_priority journalctl --no-pager --reverse --lines=1000 "
-            f"--since {since} --output=short-iso-precise --priority=0..4; "
-            f"run journal_kernel journalctl --no-pager --reverse --lines=1000 "
-            f"--since {since} --output=short-iso-precise --dmesg; "
-            f"run journal_all journalctl --no-pager --reverse --lines=1500 "
-            f"--since {since} --output=short-iso-precise; "
-            "else "
+            "__nerdush_need_fallback=1; "
+            "if command -v journalctl >/dev/null 2>&1; then "
+            "__j1=$(journalctl --no-pager --reverse --lines=1000 "
+            f"--since {since} --output=short-iso-precise --priority=0..4 2>&1); "
+            "__j2=$(journalctl --no-pager --reverse --lines=1000 "
+            f"--since {since} --output=short-iso-precise --dmesg 2>&1); "
+            "__j3=$(journalctl --no-pager --reverse --lines=1500 "
+            f"--since {since} --output=short-iso-precise 2>&1); "
+            "printf '@@NERDUSH_COMMAND:journal_priority@@\\n'; "
+            f"printf '%s' \"$__j1\" | head -c {limit}; printf '\\n'; "
+            "printf '@@NERDUSH_COMMAND:journal_kernel@@\\n'; "
+            f"printf '%s' \"$__j2\" | head -c {limit}; printf '\\n'; "
+            "printf '@@NERDUSH_COMMAND:journal_all@@\\n'; "
+            f"printf '%s' \"$__j3\" | head -c {limit}; printf '\\n'; "
+            'if [ -n "$__j1$__j2$__j3" ]; then __nerdush_need_fallback=0; fi; '
+            "fi; "
         )
         fallback = (
+            'if [ "$__nerdush_need_fallback" = 1 ]; then '
             "printf '@@NERDUSH_COMMAND:fallback_logfiles@@\\n'; "
             "for p in /var/log/syslog /var/log/messages /var/adm/messages "
             "/var/log/kern.log /var/log/auth.log /var/log/daemon.log; do "

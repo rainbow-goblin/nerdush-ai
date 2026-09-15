@@ -30,11 +30,39 @@ from langchain_core.tools import tool
 
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.discovery.linux_proc_tools import LinuxProcService
+from nerdush.routing.evidence_topics import log_domain_anchor_terms
 from nerdush.tool_runtime import current_tool_state
 from nerdush.topology import TopologyRepository
 
 from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool, invoke_internal_tool
+
+_LOG_DOMAIN_TERMS = log_domain_anchor_terms()
+
+
+def _effective_selector(selector: str, requested_sections: list[str]) -> str:
+    """Suppress a selector that only restates the logs domain, not a filter.
+
+    P0.1 (confirmed live): a request like "Check syslog on node2" led the
+    caller to pass selector="syslog" alongside sections including "logs".
+    That word classifies the request's topic -- it is not a promise that
+    the evidence being asked for contains it literally. Real Check_MK log
+    services are named after the file they watch ("Log /var/log/kern.log",
+    "Log /var/log/messages"), so using the domain word as a literal filter
+    silently excluded active CRIT services that were exactly what the
+    request was asking about.
+
+    Scoped narrowly to the logs domain: a word like "raid" is *also* the
+    literal, distinguishing part of real Check_MK service names ("RAID
+    Status"), so a blanket rule across every domain would trade one
+    confirmed defect for an unconfirmed one. Only suppressed when "logs"
+    is actually among the requested sections -- outside that context the
+    same word is much more likely a deliberate, real filter.
+    """
+    if "logs" in requested_sections and selector.strip().casefold() in _LOG_DOMAIN_TERMS:
+        return ""
+    return selector
+
 
 def _zfs_view_from_selector(selector: str) -> str:
     """Map an inspection selector to a fixed ZFS view without exposing commands."""
@@ -269,6 +297,7 @@ def register_infrastructure_inspection_tools(
         """
         requested_sections, unknown_sections = _selected_sections(sections)
         requested_sections = _required_inspection_sections(requested_sections)
+        effective_selector = _effective_selector(selector, requested_sections)
         bounded_minutes = max(1, min(int(time_range_minutes), 10_080))
         timezone_name = ""
         if time_window == "today":
@@ -503,7 +532,7 @@ def register_infrastructure_inspection_tools(
                             {
                                 "host": canonical,
                                 "since_minutes": bounded_minutes,
-                                "query": selector,
+                                "query": effective_selector,
                                 "max_events": 100 if detail == "details" else 50,
                                 "include_all": log_mode == "all",
                             },
@@ -560,12 +589,12 @@ def register_infrastructure_inspection_tools(
                                 "error": error,
                             }
                         )
-                if selector:
+                if effective_selector:
                     outcomes = [
                         (
                             outcome
                             if section == "zfs"
-                            else _apply_selector_to_outcome(section, outcome, selector)
+                            else _apply_selector_to_outcome(section, outcome, effective_selector)
                         )
                         for (section, _, _), outcome in zip(calls, outcomes)
                     ]
