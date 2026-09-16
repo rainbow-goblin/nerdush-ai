@@ -656,6 +656,36 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
             )
         return branches
 
+    if family == "freebsd":
+        # FreeBSD's OpenZFS shares the same zfs/zpool CLI, column flags, and
+        # output format as Linux's -- _zfs_probe_script and _normalise_zfs in
+        # linux_proc_tools.py are already cross-platform for these five views,
+        # verified by inspection: summary/datasets/properties/pool_properties/
+        # snapshots all shell out to plain `zfs`/`zpool` commands with no
+        # Linux-only path or tool.
+        #
+        # "performance" is the one exception: it reads ARC stats from
+        # /proc/spl/kstat/zfs/arcstats, a Linux SPL kstat procfs path that
+        # does not exist on FreeBSD. FreeBSD exposes the same counters via
+        # `sysctl kstat.zfs.misc.arcstats.*` in a different text format that
+        # _normalise_zfs does not parse. Left not_implemented, not silently
+        # wrong or empty, until that source and its parser exist.
+        for view in _ZFS_VIEWS:
+            if view == "performance":
+                branches["zfs_performance"] = not_implemented_branch(
+                    "ARC performance stats need a FreeBSD sysctl source; "
+                    "/proc/spl/kstat/zfs/arcstats is linux-only"
+                )
+                continue
+            add(
+                f"zfs_{view}",
+                f"zfs.{view}",
+                "linux_ssh",
+                "get_linux_zfs",
+                {"host": host, "view": view},
+            )
+        return branches
+
     if family == "junos":
         add("system_summary", "system.summary", "junos_netconf", "get_junos_system", {"host": host})
         add("hardware_live", "hardware.live", "junos_netconf", "get_junos_chassis", {"host": host})

@@ -145,7 +145,46 @@ def test_a_branch_we_have_no_collector_for_says_so() -> None:
     logs = card["volatile"]["logs"]
     assert logs["state"] == "not_implemented"
     assert "freebsd" in logs["reason"]
-    assert card["volatile"]["zfs_datasets"]["state"] == "not_implemented"
+
+
+def test_freebsd_passport_declares_five_live_zfs_views_and_flags_performance() -> None:
+    """FreeBSD's OpenZFS CLI is portable for five of the six views; ARC
+    stats (the sixth) still need a FreeBSD-specific sysctl source and
+    parser, so that one stays an explicit not_implemented, not a silently
+    wrong live-collection candidate."""
+    volatile = build_host_passport(_node(family="freebsd"), facts={})["volatile"]
+    zfs_branches = {
+        key: branch
+        for key, branch in volatile.items()
+        if isinstance(branch, dict)
+        and (
+            str(branch.get("data_path", "")).startswith("zfs.")
+            or key == "zfs_performance"
+        )
+    }
+    assert set(zfs_branches) == {
+        "zfs_summary",
+        "zfs_datasets",
+        "zfs_properties",
+        "zfs_pool_properties",
+        "zfs_snapshots",
+        "zfs_performance",
+    }
+    for view in ("summary", "datasets", "properties", "pool_properties", "snapshots"):
+        branch = zfs_branches[f"zfs_{view}"]
+        assert branch["state"] == "fetch"
+        assert branch["data_path"] == f"zfs.{view}"
+        assert branch["candidates"] == [
+            {
+                "source": "linux_ssh",
+                "tool": "get_linux_zfs",
+                "arguments": {"host": "node1", "view": view},
+                "freshness_seconds": 0,
+            }
+        ]
+    performance = zfs_branches["zfs_performance"]
+    assert performance["state"] == "not_implemented"
+    assert "sysctl" in performance["reason"]
 
 
 def test_missing_service_document_is_a_gap_not_a_thinner_card() -> None:
