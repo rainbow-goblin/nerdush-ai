@@ -708,6 +708,10 @@ class NlpRoutingSettings(BaseModel):
     stanza_use_gpu: bool = False
     stanza_auto_download: bool = True
     stanza_preload_on_startup: bool = True
+    # Short CPU-only UD parses have lower and more predictable tail latency
+    # with bounded PyTorch intra-op work and one inter-op scheduler.
+    stanza_torch_num_threads: int = Field(default=4, ge=1, le=64)
+    stanza_torch_num_interop_threads: int = Field(default=1, ge=1, le=16)
     require_linguistic_backend: bool = True
     source_priorities: dict[str, int] = Field(
         default_factory=lambda: {"manual": 1000, "curated": 500, "external": 100}

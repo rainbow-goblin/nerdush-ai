@@ -275,6 +275,8 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.stanza_model_dir == "/opt/nerdush/nlp/stanza"
     assert settings.agent.nlp_routing.stanza_resources_version == "1.14.0"
     assert settings.agent.nlp_routing.stanza_use_gpu is False
+    assert settings.agent.nlp_routing.stanza_torch_num_threads == 4
+    assert settings.agent.nlp_routing.stanza_torch_num_interop_threads == 1
     assert settings.agent.nlp_routing.source_priorities["manual"] > max(
         priority
         for source, priority in settings.agent.nlp_routing.source_priorities.items()

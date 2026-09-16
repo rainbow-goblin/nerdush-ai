@@ -90,6 +90,8 @@ def _backend_for(
             resources_version=settings.stanza_resources_version,
             use_gpu=settings.stanza_use_gpu,
             lemma_overrides=overrides,
+            torch_num_threads=settings.stanza_torch_num_threads,
+            torch_num_interop_threads=settings.stanza_torch_num_interop_threads,
         )
         backends[language] = backend
     return backend.analyze(text)
