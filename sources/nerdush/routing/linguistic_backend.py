@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import re
+import threading
 import unicodedata
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -32,6 +34,46 @@ _FORMAT_CONTROLS = re.compile(
     "\ufeff"              # BOM / zero width no-break space
     "]"
 )
+
+logger = logging.getLogger(__name__)
+_TORCH_THREAD_CONFIG: tuple[int, int] | None = None
+_TORCH_THREAD_CONFIG_LOCK = threading.Lock()
+
+
+def configure_stanza_torch_threads(
+    num_threads: int,
+    num_interop_threads: int,
+) -> None:
+    """Configure the process-wide CPU policy before any Stanza pipeline exists."""
+
+    if num_threads < 1 or num_interop_threads < 1:
+        raise ValueError("Stanza PyTorch thread counts must be positive")
+    requested = (num_threads, num_interop_threads)
+    global _TORCH_THREAD_CONFIG
+    with _TORCH_THREAD_CONFIG_LOCK:
+        if _TORCH_THREAD_CONFIG is not None:
+            if _TORCH_THREAD_CONFIG != requested:
+                raise RuntimeError(
+                    "Stanza PyTorch thread policy is process-global and is already "
+                    f"configured as {_TORCH_THREAD_CONFIG}"
+                )
+            return
+        import torch
+
+        try:
+            torch.set_num_threads(num_threads)
+            torch.set_num_interop_threads(num_interop_threads)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                "Stanza PyTorch thread policy must be configured before "
+                "any PyTorch parallel work"
+            ) from exc
+        _TORCH_THREAD_CONFIG = requested
+    logger.info(
+        "STANZA_TORCH_THREAD_POLICY num_threads=%s num_interop_threads=%s",
+        num_threads,
+        num_interop_threads,
+    )
 
 
 def strip_format_controls(text: str) -> str:
@@ -122,7 +164,14 @@ class StanzaBackend:
         resources_version: str,
         use_gpu: bool = False,
         lemma_overrides: dict[str, str] | None = None,
+        torch_num_threads: int = 4,
+        torch_num_interop_threads: int = 1,
     ) -> None:
+        if not use_gpu:
+            configure_stanza_torch_threads(
+                torch_num_threads,
+                torch_num_interop_threads,
+            )
         import stanza
 
         self.language = language
