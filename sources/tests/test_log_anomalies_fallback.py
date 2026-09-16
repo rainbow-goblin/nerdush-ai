@@ -20,7 +20,6 @@ real output rather than a proxy for it.
 
 from __future__ import annotations
 
-import stat
 import subprocess
 import sys
 from pathlib import Path
