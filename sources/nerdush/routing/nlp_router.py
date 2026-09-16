@@ -374,6 +374,10 @@ class NlpRouter:
                     lemma_overrides=dict(
                         self.settings.lemma_overrides.get(language) or {}
                     ),
+                    torch_num_threads=self.settings.stanza_torch_num_threads,
+                    torch_num_interop_threads=(
+                        self.settings.stanza_torch_num_interop_threads
+                    ),
                 )
             except Exception as exc:
                 raise LinguisticBackendUnavailable(
