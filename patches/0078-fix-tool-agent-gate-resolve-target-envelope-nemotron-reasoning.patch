@@ -1,0 +1,465 @@
+diff --git a/sources/config.yml b/sources/config.yml
+index b1fbe0a..8a7671d 100644
+--- a/sources/config.yml
++++ b/sources/config.yml
+@@ -266,9 +266,22 @@ llm:
+         temperature: 1.0
+         top_p: 0.95
+         extra_body:
+-          reasoning_effort: low
++          # reasoning_effort: "low" is silently ignored by some deployments of
++          # the nemotron_v3 reasoning parser (vLLM issue #39581) -- the model
++          # still runs full, unbounded chain-of-thought. Confirmed live:
++          # request-understanding calls burned the entire 2048-token budget on
++          # reasoning about the RequestUnderstanding JSON schema itself and
++          # never reached the answer, for a five-word greeting. Going straight
++          # at the native template kwarg sidesteps that translation layer.
++          # force_nonempty_content was removed deliberately: its documented
++          # behaviour is to backfill unfinished/would-be-empty content FROM
++          # the reasoning trace -- exactly the mechanism that surfaced the
++          # raw "Here's a thinking process..." text as `content` here. With
++          # thinking actually off there is nothing to backfill from, and
++          # keeping the flag only recreates the same failure mode if thinking
++          # ever gets re-enabled by mistake.
+           chat_template_kwargs:
+-            force_nonempty_content: true
++            enable_thinking: false
+ 
+     fireworks_nemotron_3_ultra_nvfp4:
+       capability: chat
+@@ -298,7 +311,18 @@ llm:
+         timeout: 120
+         max_retries: 0
+         extra_body:
+-          reasoning_effort: low
++          # "low" is silently promoted to "high" for the DeepSeek V4 family
++          # per Fireworks' own documented per-model reasoning_effort
++          # behaviour -- not a translation bug like Nemotron's, just a
++          # coarser semantic than the field's name suggests. "none" is
++          # documented to disable thinking correctly for this family.
++          # chat_template_kwargs set alongside it, not instead of it: per
++          # Fireworks docs an explicit chat_template_kwargs is preserved
++          # rather than overwritten, so this is redundancy against an
++          # unverified translation, not a substitute for reasoning_effort.
++          reasoning_effort: none
++          chat_template_kwargs:
++            enable_thinking: false
+ 
+     fireworks_deepseek-v4p1-flash_thinking:
+       capability: chat
+@@ -424,7 +448,17 @@ llm:
+         timeout: 360
+         max_retries: 0
+         extra_body:
+-          reasoning_effort: low
++          # Was "low", which the DeepSeek V4 family silently promotes to
++          # "high" (Fireworks' documented behaviour, not a bug) -- so actual
++          # behavior was always full thinking despite what the config said.
++          # This model is E3's deep-analysis candidate (max_output_tokens
++          # 6000, timeout 420s there) and the general consultation-tier
++          # fallback everywhere else it's listed: full thinking is genuinely
++          # wanted in both roles. Writing "high" explicitly means the
++          # config states the real, intended behavior instead of depending
++          # on a promotion quirk that could change on Fireworks' side without
++          # any change here to notice it by.
++          reasoning_effort: high
+ 
+     openai_gpt56_terra:
+       capability: chat
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 461ee28..5a35466 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.77"
++__version__ = "0.9.78"
+diff --git a/sources/nerdush/agent/service.py b/sources/nerdush/agent/service.py
+index b5c3b76..d9c00b5 100644
+--- a/sources/nerdush/agent/service.py
++++ b/sources/nerdush/agent/service.py
+@@ -1566,14 +1566,26 @@ class AgentService:
+                     "reason": "target_resolution_unavailable",
+                 }
+             }
+-        if payload.get("found") is not True:
++        # get_host_context's raw result goes through the generic
++        # tool_result_encoding compressor for any host with enough live data
++        # to exceed the size budget (essentially any real host with more than
++        # a handful of services) -- the payload arrives wrapped as
++        # {"format": "semantic-summary-v1"|"table-v1", "summary": {"found":
++        # ..., "host": ...}, "coverage": {...}, ...} rather than the flat
++        # {"found": ..., "host": ...} shape this node was written against.
++        # Fall back to the payload itself so a genuinely flat/uncompressed
++        # response (a tiny host, or a future encoding change) still works.
++        summary = payload.get("summary")
++        if not isinstance(summary, dict):
++            summary = payload
++        if summary.get("found") is not True:
+             return {
+                 "resolved_target": {
+                     "status": "not_found",
+                     "reason": "target_not_identified",
+                 }
+             }
+-        host_data = payload.get("host")
++        host_data = summary.get("host")
+         resolved_host = (
+             str(host_data.get("name", "")).strip()
+             if isinstance(host_data, dict)
+diff --git a/sources/nerdush/agent/validation.py b/sources/nerdush/agent/validation.py
+index ef8572c..c690034 100644
+--- a/sources/nerdush/agent/validation.py
++++ b/sources/nerdush/agent/validation.py
+@@ -122,10 +122,23 @@ def validate_final_answer(
+     policy = route.get("policy", {})
+     route_selected = route.get("decision_status") == "selected"
+     records = evidence_records or []
+-    if route_selected and (
+-        destination in {"infra_evidence", "explicit_escalation", "delegation"}
+-        or bool(policy.get("requires_live_evidence", False))
+-    ):
++    # _MANDATORY_MONITORING_TOOLS is the single-target host-passport contract:
++    # resolve_target -> collect_evidence resolves exactly one host and these
++    # four tools are its collection wave. It cannot be satisfied by "tool_agent"
++    # (plan_context's fleet-wide, multi-host wave uses a different, per-path
++    # collector set entirely) or by "conversation" -- gating it on
++    # requires_live_evidence alone, independent of destination, made every
++    # fleet-wide request unconditionally fail_closed once understand_request
++    # started reaching this path (confirmed live: "Now give me a review of
++    # infrastructure status" and "Ok, but hardware?" both fail_closed with
++    # mandatory_evidence_missing on every one of their 4 tools, every time).
++    # The completeness bar for tool_agent belongs on context_plan's own
++    # coverage fields, not this fixed tool set -- tracked separately.
++    if route_selected and destination in {
++        "infra_evidence",
++        "explicit_escalation",
++        "delegation",
++    }:
+         valid_records = [
+             record
+             for record in records
+diff --git a/sources/tests/test_config.py b/sources/tests/test_config.py
+index 3d84c7a..351d9aa 100644
+--- a/sources/tests/test_config.py
++++ b/sources/tests/test_config.py
+@@ -29,7 +29,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
+     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
+     assert [item.model for item in settings.llm.defaults.chat_models] == [
+         "openai_gpt56_luna",
+-        "fireworks_deepseek_v4_flash_0731",
++        "fireworks_deepseek-v4p1-flash",
+     ]
+     assert settings.llm.defaults.consultation_models == [
+         "openai_gpt56_luna_high",
+@@ -55,12 +55,15 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
+         "reasoning": {"effort": "low", "summary": "auto"},
+         "verbosity": "low",
+     }
+-    fallback = settings.llm.models["fireworks_deepseek_v4_flash_0731"]
+-    assert fallback.model == "accounts/fireworks/models/deepseek-v4-flash-0731"
++    fallback = settings.llm.models["fireworks_deepseek-v4p1-flash"]
++    assert fallback.model == "accounts/fireworks/models/deepseek-v4p1-flash"
+     assert fallback.priority == 20
+-    assert fallback.context_length == 131_072
++    assert fallback.context_length == 1_000_000
+     assert fallback.max_output_tokens == 16_384
+-    assert fallback.options["extra_body"] == {"reasoning_effort": "low"}
++    assert fallback.options["extra_body"] == {
++        "reasoning_effort": "none",
++        "chat_template_kwargs": {"enable_thinking": False},
++    }
+     embedding = settings.llm.models["embedding_qwen_fireworks"]
+     assert embedding.model == "fireworks/qwen3-embedding-8b"
+     assert embedding.options["dimensions"] == 1024
+@@ -179,7 +182,7 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
+         settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability
+         == "chat"
+     )
+-    assert settings.llm.models["fireworks_deepseek_v4_flash_0731"].capability == "chat"
++    assert settings.llm.models["fireworks_deepseek-v4p1-flash"].capability == "chat"
+     assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
+ 
+ 
+diff --git a/sources/tests/test_fallback_routing_contract.py b/sources/tests/test_fallback_routing_contract.py
+index a41de79..458b98c 100644
+--- a/sources/tests/test_fallback_routing_contract.py
++++ b/sources/tests/test_fallback_routing_contract.py
+@@ -11,6 +11,7 @@ made `understand_request` unreachable for every catalog miss.
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ from types import SimpleNamespace
+ 
+ from nerdush.agent.context_broker import (
+@@ -21,6 +22,8 @@ from nerdush.agent.context_broker import (
+     with_route_evidence_requirements,
+ )
+ from nerdush.agent.service import AgentService
++from nerdush.config import ResilienceSettings, RetrySettings
++from nerdush.tool_runtime import remember_entry, tool_request_scope
+ 
+ 
+ def _service() -> AgentService:
+@@ -355,3 +358,115 @@ def test_classifier_rebuild_preserves_the_explicit_delegation_contract() -> None
+         )
+         == "tool_agent"
+     )
++
++
++# --- get_host_context's compressed envelope must not defeat resolve_target ---
++
++
++def _resolve_target_service(host_context_result: str) -> AgentService:
++    async def identity(arguments):
++        payload = (
++            '{"status":"verified","canonical_name":"node3",'
++            '"asset_id":"host:node3"}'
++        )
++        remember_entry(
++            name="resolve_host_identity",
++            arguments=arguments,
++            payload=payload,
++            payload_chars=len(payload),
++            baseline_chars=len(payload),
++            encoding="json",
++            visible_to_model=False,
++        )
++        return payload
++
++    async def host_context(arguments):
++        remember_entry(
++            name="get_host_context",
++            arguments={"host": arguments["host"]},
++            payload=host_context_result,
++            payload_chars=len(host_context_result),
++            baseline_chars=len(host_context_result),
++            encoding="json",
++            visible_to_model=True,
++        )
++        return host_context_result
++
++    service = AgentService.__new__(AgentService)
++    service._tools_by_name = {
++        "resolve_host_identity": SimpleNamespace(ainvoke=identity),
++        "get_host_context": SimpleNamespace(ainvoke=host_context),
++    }
++    service.resilience = ResilienceSettings(
++        retries=RetrySettings(
++            tool_max_attempts=1,
++            node_max_attempts=1,
++            provider_max_attempts=1,
++            initial_delay_seconds=0,
++            max_delay_seconds=0,
++            jitter=False,
++        )
++    )
++    return service
++
++
++def test_resolve_target_reads_the_compressed_summary_envelope() -> None:
++    # Reproduces the live failure on "Hey, is node3 doing okay?": a real,
++    # fully-identified host with enough services to cross the
++    # tool_result_encoding size budget comes back wrapped as
++    # {"format": ..., "summary": {"found": ..., "host": ...}, ...} rather than
++    # the flat {"found": ..., "host": ...} shape this node checked.
++    service = _resolve_target_service(
++        '{"format":"semantic-summary-v1",'
++        '"coverage":{"complete":false,"reason":"model_result_budget"},'
++        '"summary":{"found":true,"host":{"name":"node3","state_name":"UP"}},'
++        '"guidance":"lossy safety summary"}'
++    )
++
++    async def exercise() -> dict:
++        with tool_request_scope("request-1"):
++            return await service._resolve_target_node(
++                {"user_text": "Hey, is node3 doing okay?"}
++            )
++
++    result = asyncio.run(exercise())
++
++    assert result["resolved_target"]["status"] == "verified"
++    assert result["resolved_target"]["target"] == "node3"
++
++
++def test_resolve_target_still_reads_a_flat_response() -> None:
++    # Backward compatibility: a small enough host_context result that never
++    # crosses the compression budget stays flat -- must keep working too.
++    service = _resolve_target_service('{"found":true,"host":{"name":"node3"}}')
++
++    async def exercise() -> dict:
++        with tool_request_scope("request-1"):
++            return await service._resolve_target_node(
++                {"user_text": "Hey, is node3 doing okay?"}
++            )
++
++    result = asyncio.run(exercise())
++
++    assert result["resolved_target"]["status"] == "verified"
++    assert result["resolved_target"]["target"] == "node3"
++
++
++def test_resolve_target_reports_not_found_when_the_envelope_says_so() -> None:
++    # A genuine miss inside the envelope must still report not_found, not be
++    # swallowed by the fallback-to-flat-payload logic.
++    service = _resolve_target_service(
++        '{"format":"semantic-summary-v1","summary":{"found":false},'
++        '"guidance":"lossy safety summary"}'
++    )
++
++    async def exercise() -> dict:
++        with tool_request_scope("request-1"):
++            return await service._resolve_target_node(
++                {"user_text": "Hey, is node3 doing okay?"}
++            )
++
++    result = asyncio.run(exercise())
++
++    assert result["resolved_target"]["status"] == "not_found"
++    assert result["resolved_target"]["reason"] == "target_not_identified"
+diff --git a/sources/tests/test_model_registry.py b/sources/tests/test_model_registry.py
+index a971401..6edb8ea 100644
+--- a/sources/tests/test_model_registry.py
++++ b/sources/tests/test_model_registry.py
+@@ -86,7 +86,7 @@ def test_default_candidates_use_luna_then_deepseek_fallback(monkeypatch) -> None
+     candidates = registry.resolve_chat_candidates([], append_defaults=True)
+     assert [candidate.label for candidate in candidates] == [
+         "openai_gpt56_luna@openai_primary",
+-        "fireworks_deepseek_v4_flash_0731@fireworks_primary"
++        "fireworks_deepseek-v4p1-flash@fireworks_primary"
+     ]
+ 
+ 
+@@ -114,8 +114,7 @@ def test_nemotron_chat_passes_fireworks_reasoning_and_sampling_options(
+     assert captured["temperature"] == 1.0
+     assert captured["top_p"] == 0.95
+     assert captured["extra_body"] == {
+-        "reasoning_effort": "low",
+-        "chat_template_kwargs": {"force_nonempty_content": True},
++        "chat_template_kwargs": {"enable_thinking": False},
+     }
+ 
+ 
+diff --git a/sources/tests/test_prompts.py b/sources/tests/test_prompts.py
+index 22653d1..f3726fd 100644
+--- a/sources/tests/test_prompts.py
++++ b/sources/tests/test_prompts.py
+@@ -69,7 +69,23 @@ def test_combined_prompt_requires_compact_default_response_formats(monkeypatch)
+     assert "**Services:** **OK 41**" in prompt
+ 
+ 
+-def test_fireworks_chat_candidates_use_low_reasoning(monkeypatch) -> None:
++def test_fireworks_reasoning_is_explicit_not_inferred(monkeypatch) -> None:
++    # Was named _use_low_reasoning and asserted "low" for both models. Both
++    # assumptions turned out wrong: Nemotron's "low" was silently ignored by
++    # the nemotron_v3 reasoning parser (full, unbounded chain-of-thought ran
++    # regardless -- confirmed live, it once burned an entire 2048-token
++    # budget narrating the RequestUnderstanding JSON schema back to itself
++    # for a five-word greeting and never reached an answer). DeepSeek V4's
++    # "low" is silently promoted to "high" by Fireworks' own documented
++    # per-model behavior (not a parser bug, just a coarser semantic than the
++    # field name suggests). Each fix targets its own failure mode rather
++    # than reusing the other's: Nemotron bypasses reasoning_effort entirely
++    # via the native chat_template_kwargs the buggy translation was supposed
++    # to produce; deepseek-v4p1-flash sets both, redundantly, since Fireworks
++    # documents that an explicit chat_template_kwargs is preserved rather
++    # than overwritten; deepseek_v4_pro_0813 (E3's deep-analysis candidate)
++    # keeps full thinking, just written as "high" instead of a "low" that
++    # only worked by accident.
+     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+     root = Path(__file__).parents[1]
+@@ -77,14 +93,19 @@ def test_fireworks_chat_candidates_use_low_reasoning(monkeypatch) -> None:
+     nemotron = settings.llm.models[
+         "fireworks_nemotron_lightning_3p5_30b_a3b"
+     ].options
+-    deepseek = settings.llm.models["fireworks_deepseek_v4_flash_0731"].options
++    deepseek_flash = settings.llm.models["fireworks_deepseek-v4p1-flash"].options
++    deepseek_pro = settings.llm.models["fireworks_deepseek_v4_pro_0813"].options
+ 
+     assert nemotron["extra_body"] == {
+-        "reasoning_effort": "low",
+-        "chat_template_kwargs": {"force_nonempty_content": True},
++        "chat_template_kwargs": {"enable_thinking": False},
+     }
+     assert nemotron["temperature"] == 1.0
+     assert nemotron["top_p"] == 0.95
+     assert nemotron["timeout"] == 120
+-    assert deepseek["extra_body"] == {"reasoning_effort": "low"}
+-    assert deepseek["timeout"] == 120
++    assert deepseek_flash["extra_body"] == {
++        "reasoning_effort": "none",
++        "chat_template_kwargs": {"enable_thinking": False},
++    }
++    assert deepseek_flash["timeout"] == 120
++    assert deepseek_pro["extra_body"] == {"reasoning_effort": "high"}
++    assert deepseek_pro["timeout"] == 360
+diff --git a/sources/tests/test_result_validation.py b/sources/tests/test_result_validation.py
+index e031736..e1015b9 100644
+--- a/sources/tests/test_result_validation.py
++++ b/sources/tests/test_result_validation.py
+@@ -177,3 +177,62 @@ def test_complete_evidence_contract_accepts_all_loaded_parts() -> None:
+     )
+ 
+     assert result.ok is True
++
++
++def test_tool_agent_is_not_held_to_the_single_target_evidence_contract() -> None:
++    # Reproduces the live failure once understand_request started reaching
++    # this path: "Now give me a review of infrastructure status" and "Ok,
++    # but hardware?" both got destination="tool_agent" with
++    # requires_live_evidence=True (a fleet-wide request has no single host to
++    # scope get_recent_state_changes/get_downtime_problems to, so this
++    # four-tool set can never be satisfied there) and both hard-failed with
++    # mandatory_evidence_missing every time. The single-target contract
++    # belongs to infra_evidence/explicit_escalation/delegation only.
++    result = validate_final_answer(
++        answer="92 hosts UP, 18 WARN, 5 CRIT.",
++        user_text="Now give me a review of infrastructure status",
++        route_decision={
++            "destination": "tool_agent",
++            "decision_status": "selected",
++            "policy": {"requires_live_evidence": True},
++        },
++        evidence_records=[],
++    )
++
++    assert result.ok is True
++
++
++def test_infra_evidence_still_requires_the_full_mandatory_set() -> None:
++    # Narrowing the gate to destination must not weaken the one path it was
++    # actually written for.
++    result = validate_final_answer(
++        answer="node3 is UP",
++        user_text="Show node3",
++        route_decision={
++            "destination": "infra_evidence",
++            "decision_status": "selected",
++            "policy": {},
++        },
++        evidence_records=[],
++    )
++
++    assert result.ok is False
++    assert result.error.startswith("mandatory_evidence_missing:")
++
++
++def test_explicit_delegation_still_requires_the_full_mandatory_set() -> None:
++    # requires_live_evidence remains meaningful for the destinations it was
++    # always paired with -- only the destination-agnostic OR is gone.
++    result = validate_final_answer(
++        answer="Analysis",
++        user_text="Run E3 for node3",
++        route_decision={
++            "destination": "explicit_escalation",
++            "decision_status": "selected",
++            "policy": {"requires_live_evidence": True},
++        },
++        evidence_records=[],
++    )
++
++    assert result.ok is False
++    assert result.error.startswith("mandatory_evidence_missing:")
