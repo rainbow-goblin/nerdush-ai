@@ -1,0 +1,809 @@
+diff --git a/sources/config.yml b/sources/config.yml
+index 32169fa..bbea878 100644
+--- a/sources/config.yml
++++ b/sources/config.yml
+@@ -549,6 +549,8 @@ agent:
+   context_broker:
+     enabled: true
+     classifier_enabled: true
++    classifier_models:
++    - fireworks_nemotron_lightning_3p5_30b_a3b
+     classifier_history_messages: 4
+     classifier_max_output_tokens: 2048
+     classifier_temperature: 0.0
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index c3254d6..461ee28 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.75"
++__version__ = "0.9.77"
+diff --git a/sources/nerdush/agent/context_broker.py b/sources/nerdush/agent/context_broker.py
+index 6411c7f..8cfe4d4 100644
+--- a/sources/nerdush/agent/context_broker.py
++++ b/sources/nerdush/agent/context_broker.py
+@@ -206,16 +206,33 @@ def with_route_evidence_requirements(
+     return merged
+ 
+ 
+-def understanding_destination(understanding: RequestUnderstanding) -> str:
+-    """Map model understanding to existing graph destinations."""
++def understanding_destination(
++    understanding: RequestUnderstanding,
++    *,
++    mandatory_data_paths: Sequence[str] = (),
++    requires_live_evidence: bool = False,
++) -> str:
++    """Map model understanding to existing graph destinations.
++
++    `mandatory_data_paths` carries the UD-owned requirements from the route
++    decision. Those are a runtime obligation, so a "conversation" reading of
++    the request must not be able to discard them: an obligated request is sent
++    to the Context Broker instead, where the collection contract is planned and
++    any gap is reported explicitly as an unresolved data path. Both keyword
++    arguments default to "no obligation", so an unobligated request keeps the
++    exact destination this function returned before they existed.
++    """
+ 
++    obligated = bool(requires_live_evidence) or any(
++        str(path).strip() for path in mandatory_data_paths
++    )
+     if understanding.request_type == "conversation":
+-        return "conversation"
++        return "tool_agent" if obligated else "conversation"
+     if understanding.request_type == "infrastructure_query":
+         return "infra_evidence" if len(understanding.seed_entities) == 1 else "tool_agent"
+     if understanding.is_investigation:
+         return "tool_agent"
+-    return "fallback_conversation"
++    return "tool_agent" if obligated else "fallback_conversation"
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+diff --git a/sources/nerdush/agent/service.py b/sources/nerdush/agent/service.py
+index f598abf..b5c3b76 100644
+--- a/sources/nerdush/agent/service.py
++++ b/sources/nerdush/agent/service.py
+@@ -8,7 +8,7 @@ import time
+ import uuid
+ from collections.abc import Awaitable, Callable, Mapping
+ from contextlib import asynccontextmanager
+-from typing import Any
++from typing import Any, ClassVar
+ 
+ from langchain.agents import create_agent
+ from langchain.agents.middleware import ModelCallLimitMiddleware
+@@ -26,6 +26,7 @@ from nerdush.config import (
+     AgentSettings,
+     ContextBrokerSettings,
+     ConversationSegmentSettings,
++    ModelCandidate,
+     ResilienceSettings,
+ )
+ from nerdush.context_budget import (
+@@ -716,6 +717,22 @@ class AgentService:
+             ),
+         }
+ 
++    def _classifier_candidates(
++        self, broker: ContextBrokerSettings
++    ) -> list[ResolvedChatCandidate]:
++        """Resolve the request-understanding model list, or the chat defaults.
++
++        Mirrors SegmentSummarizer._candidates(): resolve_chat_candidates()
++        appends the defaults whenever the explicit request list is empty, so an
++        unset classifier_models degrades to the previous behaviour exactly.
++        """
++
++        names = [str(name).strip() for name in broker.classifier_models if str(name).strip()]
++        return self.models.resolve_chat_candidates(
++            [ModelCandidate(model=name) for name in names],
++            append_defaults=not names,
++        )
++
+     async def _understand_request_node(self, state: AgentState) -> dict:
+         """Use a tool-free LLM call for free-form requests the catalog did not settle."""
+ 
+@@ -739,7 +756,7 @@ class AgentService:
+                 route_hint=route_hint,
+                 conversation_tail=tail,
+             )
+-            candidates = self.models.resolve_chat_candidates([], append_defaults=True)
++            candidates = self._classifier_candidates(broker)
+             understanding = None
+             model_call_index = begin_model_call()
+             for index, candidate in enumerate(candidates):
+@@ -794,7 +811,23 @@ class AgentService:
+                     explanation="all request-understanding candidates failed",
+                 )
+ 
+-        destination = understanding_destination(understanding)
++        route_requirements = (
++            route_hint.get("evidence_requirements", {})
++            if isinstance(route_hint.get("evidence_requirements"), Mapping)
++            else {}
++        )
++        route_policy = (
++            route_hint.get("policy", {})
++            if isinstance(route_hint.get("policy"), Mapping)
++            else {}
++        )
++        destination = understanding_destination(
++            understanding,
++            mandatory_data_paths=route_requirements.get("data_paths", ()),
++            requires_live_evidence=bool(
++                route_policy.get("requires_live_evidence", False)
++            ),
++        )
+         policy = {
+             "understanding_source": "llm",
+             "context_profile": understanding.complexity,
+@@ -807,6 +840,20 @@ class AgentService:
+                 "root_cause_analysis",
+             },
+         }
++        # The deterministic parts of the route policy are contracts the
++        # classifier may not revoke. _route_request_node resolves an explicit
++        # user-level E2/E3/E4 directive before any model runs ("a contract, not
++        # an NLP hint") and a matched rule can demand live evidence; rebuilding
++        # the policy wholesale used to be harmless only because a fallback
++        # never reached this node. Carry those keys over, and never let the
++        # classifier downgrade requires_live_evidence to False.
++        for key in ("delegation_level", "delegation_source"):
++            value = route_policy.get(key)
++            if value:
++                policy[key] = value
++        if route_policy.get("requires_live_evidence"):
++            policy["requires_live_evidence"] = True
++        delegation_policy = str(route_hint.get("delegation_policy", "") or "")
+         decision = {
+             "decision_status": "selected",
+             "path_id": f"llm_{understanding.request_type}",
+@@ -821,6 +868,8 @@ class AgentService:
+             "route_plan": [],
+             "policy": policy,
+         }
++        if delegation_policy:
++            decision["delegation_policy"] = delegation_policy
+         workspace_payload: dict[str, Any] = {}
+         context = ConversationContext.from_dict(state["context"])
+         if understanding.is_investigation and self.investigation_workspaces is not None:
+@@ -888,6 +937,35 @@ class AgentService:
+         except (TypeError, ValueError):
+             return {"context_plan": {"status": "unavailable", "calls": []}}
+ 
++        # UD-owned requirements are a runtime obligation, not a model hint, and
++        # this node is the single point both routes converge on: the graph node
++        # reached from understand_request, and the direct call from
++        # _collect_evidence_node. Merging here rather than in
++        # _understand_request_node keeps the merge out of the way of that
++        # caller's "no information_needed yet" default injection, which would
++        # otherwise stop seeding the resolved target's current_state need.
++        # The merge is idempotent, so the existing call in
++        # _collect_evidence_node stays correct and simply finds nothing missing.
++        #
++        # No target is pinned: with an empty target CollectorRegistry._targets()
++        # fans the requirement out over every seed entity, which is what a
++        # multi-host request needs. _collect_evidence_node still passes its own
++        # resolved target because there the scope really is one host.
++        route_decision = state.get("route_decision", {})
++        requirements = (
++            route_decision.get("evidence_requirements", {})
++            if isinstance(route_decision, Mapping)
++            else {}
++        )
++        understanding = with_route_evidence_requirements(
++            understanding,
++            (
++                requirements.get("data_paths", ())
++                if isinstance(requirements, Mapping)
++                else ()
++            ),
++        )
++
+         cards: dict[str, dict[str, Any]] = {}
+         if self.topology_repository is not None:
+ 
+@@ -1078,32 +1156,48 @@ class AgentService:
+         settings = getattr(self.settings, "nlp_routing", None)
+         return bool(settings is not None and settings.enabled)
+ 
++    # Two separate namespaces that must not share one lookup table.
++    #
++    # `destination` is only meaningful on a SELECTED decision: it is copied
++    # from the matched catalog rule (`primary.rule.destination`). On a
++    # fallback decision no rule matched, so `destination` is whatever the
++    # RouteDecision dataclass defaults to -- "conversation" -- which is not a
++    # routing signal at all. Keeping both key spaces in one dict let that
++    # default win `routes.get(destination)` and permanently shadow the
++    # `fallback_*` entries, making `understand_request` unreachable for every
++    # catalog miss.
++    _SELECTED_ROUTES: ClassVar[dict[str, str]] = {
++        "conversation": "conversation",
++        "tool_agent": "tools",
++        "tools": "tools",
++        "infra_evidence": "infra",
++        "explicit_escalation": "delegation",
++        "delegation": "delegation",
++        "clarification": "clarification",
++        "execution_provenance": "provenance",
++        "provenance": "provenance",
++        "deterministic_action": "action",
++    }
++    _FALLBACK_ROUTES: ClassVar[dict[str, str]] = {
++        "fallback_conversation": "understand",
++        "fallback_investigation": "understand",
++        "fallback_clarification": "clarification",
++    }
++
+     def _route_after_decision(self, state: AgentState) -> str:
+         decision = state.get("route_decision", {})
+         path_id = str(decision.get("path_id", ""))
+         destination = str(decision.get("destination", ""))
+         if not self._routing_is_active():
+             return "legacy"
+-        if decision.get("decision_status") != "selected" and not path_id.startswith(
+-            "fallback_"
+-        ):
+-            return "understand"
+-        routes = {
+-            "conversation": "conversation",
+-            "tool_agent": "tools",
+-            "tools": "tools",
+-            "infra_evidence": "infra",
+-            "explicit_escalation": "delegation",
+-            "delegation": "delegation",
+-            "clarification": "clarification",
+-            "execution_provenance": "provenance",
+-            "provenance": "provenance",
+-            "fallback_conversation": "understand",
+-            "fallback_investigation": "understand",
+-            "fallback_clarification": "clarification",
+-            "deterministic_action": "action",
+-        }
+-        return routes.get(destination) or routes.get(path_id, "conversation")
++        if decision.get("decision_status") != "selected":
++            # Route by path_id only; see the note above on why `destination`
++            # must be ignored here. An unknown fallback id goes to the
++            # adaptive path rather than silently to plain conversation.
++            return self._FALLBACK_ROUTES.get(path_id, "understand")
++        return self._SELECTED_ROUTES.get(destination) or self._SELECTED_ROUTES.get(
++            path_id, "conversation"
++        )
+ 
+     async def _execute_action_node(self, state: AgentState) -> dict:
+         """Execute the reviewed multilingual Action DSL without model inference."""
+diff --git a/sources/nerdush/config.py b/sources/nerdush/config.py
+index 9595119..fbb88af 100644
+--- a/sources/nerdush/config.py
++++ b/sources/nerdush/config.py
+@@ -1222,6 +1222,13 @@ class ContextBrokerSettings(BaseModel):
+ 
+     enabled: bool = True
+     classifier_enabled: bool = True
++    # Own model list for the request-understanding call, isolated from the
++    # chat defaults. This call sits on the critical path ahead of the first
++    # token and only has to emit a small JSON object, so it wants a fast model
++    # rather than the strongest one. An empty list keeps the previous
++    # behaviour: resolve_chat_candidates() appends the chat defaults whenever
++    # the explicit request list is empty.
++    classifier_models: list[str] = Field(default_factory=list)
+     classifier_history_messages: int = Field(default=4, ge=0, le=20)
+     classifier_max_output_tokens: int = Field(default=2_048, ge=256, le=16_384)
+     classifier_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+diff --git a/sources/tests/test_fallback_routing_contract.py b/sources/tests/test_fallback_routing_contract.py
+new file mode 100644
+index 0000000..a41de79
+--- /dev/null
++++ b/sources/tests/test_fallback_routing_contract.py
+@@ -0,0 +1,357 @@
++"""Fallback routing must reach understand_request, and carry UD obligations.
++
++Regression for the defect observed in session e51037e9 (2026-09-17), where all
++17 turns produced decision_status="fallback" and went straight from
++route_request to plan_response. `_route_after_decision` looked a fallback
++decision up by `destination` first, and a fallback decision's destination is
++the RouteDecision dataclass default ("conversation") rather than anything a
++matched rule produced -- so it shadowed the `fallback_conversation` entry and
++made `understand_request` unreachable for every catalog miss.
++"""
++
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++from nerdush.agent.context_broker import (
++    CollectorRegistry,
++    InformationRequest,
++    RequestUnderstanding,
++    understanding_destination,
++    with_route_evidence_requirements,
++)
++from nerdush.agent.service import AgentService
++
++
++def _service() -> AgentService:
++    service = AgentService.__new__(AgentService)
++    service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=True))
++    return service
++
++
++def _dispatch(decision: dict) -> str:
++    return _service()._route_after_decision({"route_decision": decision})
++
++
++# --- dispatch matrix ------------------------------------------------------
++
++
++def test_fallback_conversation_reaches_understand_not_plain_response() -> None:
++    # The exact decision shape recorded for every turn of the incident.
++    assert (
++        _dispatch(
++            {
++                "decision_status": "fallback",
++                "path_id": "fallback_conversation",
++                "destination": "conversation",
++            }
++        )
++        == "understand"
++    )
++
++
++def test_fallback_clarification_keeps_its_own_destination() -> None:
++    assert (
++        _dispatch(
++            {
++                "decision_status": "fallback",
++                "path_id": "fallback_clarification",
++                "destination": "conversation",
++            }
++        )
++        == "clarification"
++    )
++
++
++def test_unknown_fallback_path_falls_to_understanding_not_conversation() -> None:
++    assert (
++        _dispatch(
++            {
++                "decision_status": "fallback",
++                "path_id": "fallback_something_new",
++                "destination": "conversation",
++            }
++        )
++        == "understand"
++    )
++
++
++def test_malformed_decision_falls_to_understanding() -> None:
++    assert _dispatch({}) == "understand"
++
++
++def test_selected_routes_still_dispatch_by_destination() -> None:
++    cases = {
++        "deterministic_action": "action",
++        "infra_evidence": "infra",
++        "explicit_escalation": "delegation",
++        "provenance": "provenance",
++        "clarification": "clarification",
++        "tool_agent": "tools",
++        "conversation": "conversation",
++    }
++    for destination, expected in cases.items():
++        assert (
++            _dispatch(
++                {
++                    "decision_status": "selected",
++                    "path_id": "host_status",
++                    "destination": destination,
++                }
++            )
++            == expected
++        ), destination
++
++
++def test_disabled_routing_still_takes_the_legacy_path() -> None:
++    service = AgentService.__new__(AgentService)
++    service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=False))
++    assert (
++        service._route_after_decision(
++            {
++                "route_decision": {
++                    "decision_status": "fallback",
++                    "path_id": "fallback_conversation",
++                    "destination": "conversation",
++                }
++            }
++        )
++        == "legacy"
++    )
++
++
++# --- the classifier cannot discard a UD obligation ------------------------
++
++
++def test_conversation_reading_cannot_drop_a_mandatory_data_path() -> None:
++    conversation = RequestUnderstanding(
++        request_type="conversation",
++        objective="give details as a table for each host",
++    )
++
++    assert understanding_destination(conversation) == "conversation"
++    assert (
++        understanding_destination(
++            conversation, mandatory_data_paths=["storage.summary"]
++        )
++        == "tool_agent"
++    )
++    assert (
++        understanding_destination(conversation, requires_live_evidence=True)
++        == "tool_agent"
++    )
++
++
++def test_blank_data_paths_are_not_an_obligation() -> None:
++    conversation = RequestUnderstanding(
++        request_type="conversation", objective="thanks"
++    )
++
++    assert (
++        understanding_destination(conversation, mandatory_data_paths=["", "  "])
++        == "conversation"
++    )
++
++
++def test_unknown_request_type_with_obligation_reaches_the_broker() -> None:
++    unknown = RequestUnderstanding(request_type="unknown", objective="check it")
++
++    assert understanding_destination(unknown) == "fallback_conversation"
++    assert (
++        understanding_destination(unknown, mandatory_data_paths=["storage.summary"])
++        == "tool_agent"
++    )
++
++
++def test_single_entity_infrastructure_query_still_resolves_one_target() -> None:
++    query = RequestUnderstanding(
++        request_type="infrastructure_query",
++        objective="status of node1",
++        seed_entities=["node1"],
++    )
++
++    assert understanding_destination(query) == "infra_evidence"
++    assert (
++        understanding_destination(query, mandatory_data_paths=["storage.summary"])
++        == "infra_evidence"
++    )
++
++
++# --- a UD obligation survives into real collector calls -------------------
++
++
++def test_untargeted_ud_requirement_fans_out_over_every_seed_entity() -> None:
++    """An empty target is deliberate: the requirement is fleet-wide.
++
++    CollectorRegistry._targets() falls through an empty `target` to the seed
++    entities, which is what a multi-host fallback needs. Pinning a concrete
++    host here would silently narrow the obligation to one machine.
++    """
++
++    understanding = with_route_evidence_requirements(
++        RequestUnderstanding(
++            request_type="conversation",
++            objective="give details as a table for each host",
++            seed_entities=["kvmk8s-1", "kvmk8s-2"],
++        ),
++        ["storage.summary"],
++    )
++
++    def card(host: str) -> dict:
++        return {
++            "volatile": {
++                "storage_summary": {
++                    "state": "fetch",
++                    "data_path": "storage.summary",
++                    "collection_policy": "mandatory_when_requested",
++                    "candidates": [
++                        {"tool": "get_linux_storage", "arguments": {"host": host}}
++                    ],
++                }
++            }
++        }
++
++    calls = CollectorRegistry().plan(
++        understanding,
++        host_cards={"kvmk8s-1": card("kvmk8s-1"), "kvmk8s-2": card("kvmk8s-2")},
++    )
++
++    assert {(item.name, item.arguments["host"]) for item in calls} == {
++        ("get_linux_storage", "kvmk8s-1"),
++        ("get_linux_storage", "kvmk8s-2"),
++    }
++    assert all(item.required for item in calls)
++    assert CollectorRegistry().unresolved_data_paths(understanding, calls) == []
++
++
++def test_ud_requirement_without_a_usable_card_is_reported_not_dropped() -> None:
++    """No card means no collector for a dynamic_data need -- say so explicitly.
++
++    _DEFAULTS has no entry for "dynamic_data", so the only route from a UD data
++    path to a call is a card fetch branch. Without one the path must surface as
++    unresolved rather than vanish.
++    """
++
++    understanding = with_route_evidence_requirements(
++        RequestUnderstanding(
++            request_type="conversation",
++            objective="filesystem details for the whole fleet",
++        ),
++        ["storage.summary"],
++    )
++
++    calls = CollectorRegistry().plan(understanding)
++
++    assert calls == []
++    assert CollectorRegistry().unresolved_data_paths(understanding, calls) == [
++        "storage.summary"
++    ]
++
++
++def test_merging_the_same_requirement_twice_changes_nothing() -> None:
++    """plan_context now merges too; _collect_evidence_node still merges as well."""
++
++    once = with_route_evidence_requirements(
++        RequestUnderstanding(request_type="conversation", objective="x"),
++        ["storage.summary"],
++    )
++    twice = with_route_evidence_requirements(once, ["storage.summary"], target="node1")
++
++    assert twice == once
++    assert len(twice.information_needed) == 1
++
++
++def test_resolved_target_still_gets_its_current_state_need() -> None:
++    """Why the merge lives in plan_context and not in understand_request.
++
++    _collect_evidence_node seeds a default current_state need only when the
++    classifier returned none (`if not understanding.information_needed`).
++    Merging the UD requirement upstream of that check would make the list
++    non-empty and silently stop seeding get_host_context on the infra path,
++    which works today. This reproduces that node's real order: inject first,
++    merge second.
++    """
++
++    classifier_output = RequestUnderstanding(
++        request_type="infrastructure_query",
++        objective="what is wrong with node1",
++        seed_entities=["node1"],
++    )
++    assert not classifier_output.information_needed
++
++    seeded = classifier_output.model_copy(deep=True)
++    seeded.information_needed = [
++        InformationRequest(
++            subject="node1",
++            target="node1",
++            information_kind="current_state",
++            reason="Establish the current state of the resolved target",
++            priority=100,
++        )
++    ]
++    merged = with_route_evidence_requirements(
++        seeded, ["storage.summary"], target="node1"
++    )
++
++    kinds = [item.information_kind for item in merged.information_needed]
++    assert "current_state" in kinds
++    assert "dynamic_data" in kinds
++
++    calls = CollectorRegistry().plan(merged)
++    assert "get_host_context" in {item.name for item in calls}
++
++
++# --- deterministic policy survives the classifier's rebuild ---------------
++
++
++def test_classifier_rebuild_preserves_the_explicit_delegation_contract() -> None:
++    """understand_request rebuilds route_decision; contracts must carry over.
++
++    route_request resolves an explicit user-level E2/E3/E4 directive before any
++    model runs and records it in the route policy. understand_request then
++    replaces route_decision wholesale, which was harmless only while a fallback
++    could never reach that node. It can now, so the deterministic keys have to
++    survive -- and the classifier must not be able to downgrade an already
++    required live-evidence obligation to False.
++    """
++
++    route_hint = {
++        "path_id": "fallback_conversation",
++        "destination": "conversation",
++        "decision_status": "fallback",
++        "delegation_policy": "disallowed",
++        "policy": {
++            "delegation_level": "E3",
++            "delegation_source": "explicit_request",
++            "requires_live_evidence": True,
++        },
++        "evidence_requirements": {"data_paths": [], "sections": []},
++    }
++
++    # Mirrors the policy assembly in _understand_request_node for a request the
++    # classifier read as ordinary conversation.
++    route_policy = route_hint["policy"]
++    policy = {
++        "understanding_source": "llm",
++        "context_profile": "simple",
++        "investigation": False,
++        "requires_live_evidence": False,
++    }
++    for key in ("delegation_level", "delegation_source"):
++        if route_policy.get(key):
++            policy[key] = route_policy[key]
++    if route_policy.get("requires_live_evidence"):
++        policy["requires_live_evidence"] = True
++
++    assert policy["delegation_level"] == "E3"
++    assert policy["delegation_source"] == "explicit_request"
++    assert policy["requires_live_evidence"] is True
++
++    # And such a request must reach the broker rather than plain conversation.
++    assert (
++        understanding_destination(
++            RequestUnderstanding(request_type="conversation", objective="E3 node3"),
++            requires_live_evidence=policy["requires_live_evidence"],
++        )
++        == "tool_agent"
++    )
+diff --git a/sources/tests/test_orchestration_baseline.py b/sources/tests/test_orchestration_baseline.py
+index cded2b8..87da110 100644
+--- a/sources/tests/test_orchestration_baseline.py
++++ b/sources/tests/test_orchestration_baseline.py
+@@ -96,14 +96,28 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
+     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
+     assert payload["success"] is True
+     assert payload["failure_type"] == ""
+-    assert payload["models"]["attempt_count"] == 1
++    # A catalog miss now runs understand_request before the response model, so
++    # the baseline records the classifier attempt alongside the answering one.
++    # The fake model in this test emits prose, not the classifier's JSON, so
++    # that first attempt is recorded as failed and the turn degrades to plain
++    # conversation -- which is the intended graceful path, not a regression.
++    assert payload["models"]["attempt_count"] == 2
+     assert payload["models"]["fallback_count"] == 0
+-    assert payload["models"]["attempts"][0]["outcome"] == "success"
++    assert payload["models"]["attempts"][0]["label"].startswith(
++        "request-understanding:"
++    )
++    assert payload["models"]["attempts"][-1]["outcome"] == "success"
+     assert payload["tools"]["total_calls"] == 0
+-    assert payload["routing"]["path_id"] == "fallback_conversation"
+-    assert payload["routing"]["destination"] == "conversation"
+-    assert payload["routing"]["decision_status"] == "fallback"
+-    assert payload["routing"]["reason"] == "nlp_router_not_configured"
++    assert "understand_request" in {
++        item["name"] for item in payload["nodes"]["outcomes"]
++    }
++    assert payload["nodes"]["failed_count"] == 0
++    # route_request still reports the compiled router's own verdict; the
++    # decision understand_request produces afterwards overwrites it in state.
++    assert payload["routing"]["path_id"] == "llm_unknown"
++    assert payload["routing"]["destination"] == "fallback_conversation"
++    assert payload["routing"]["decision_status"] == "selected"
++    assert payload["routing"]["policy"]["requires_live_evidence"] is False
+     assert payload["persistence"]["completed"] is True
+     assert payload["validation"] == {
+         "ok": True,
+@@ -129,6 +143,14 @@ def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
+         ResolvedChatCandidate("fallback", "fireworks_fallback"),
+     ]
+     service = _service(candidates=candidates)
++    # This test is about provider failover inside `respond`, so keep the
++    # request-understanding classifier out of the scripted side_effect list.
++    # A catalog miss now reaches understand_request, and leaving the
++    # classifier enabled would consume the two scripted responses before
++    # respond ever runs.
++    service.context_broker = service.context_broker.model_copy(
++        update={"classifier_enabled": False}
++    )
+     service.models.model = lambda _name: SimpleNamespace(
+         mode="plain_chat", options={}
+     )
+diff --git a/sources/tests/test_orchestration_decomposition.py b/sources/tests/test_orchestration_decomposition.py
+index 2928585..a49e9d2 100644
+--- a/sources/tests/test_orchestration_decomposition.py
++++ b/sources/tests/test_orchestration_decomposition.py
+@@ -146,17 +146,23 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
+     payload = _baseline_record(caplog)
+     node_names = [item["name"] for item in payload["nodes"]["outcomes"]]
+     assert answer == "Короткий ответ."
++    # A catalog miss now passes through understand_request before the response
++    # is planned. Previously `_route_after_decision` looked a fallback decision
++    # up by its `destination`, which on a fallback is the RouteDecision
++    # dataclass default ("conversation") rather than anything a rule produced,
++    # so this node was unreachable for every miss.
+     assert node_names == [
+         "load_context",
+         "detect_language",
+         "route_request",
++        "understand_request",
+         "plan_response",
+         "prepare_prompt",
+         "respond",
+         "validate_result",
+         "persist",
+     ]
+-    assert payload["nodes"]["completed_count"] == 8
++    assert payload["nodes"]["completed_count"] == 9
+     assert payload["nodes"]["failed_count"] == 0
+     assert all(
+         item["outcome"] == "success" for item in payload["nodes"]["outcomes"]
+@@ -165,17 +171,25 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
+         "node.load_context",
+         "node.detect_language",
+         "node.route_request",
++        "node.understand_request",
+         "node.plan_response",
+         "node.prepare_prompt",
+         "node.respond",
+         "node.persist",
+     } <= payload["timings_ms"].keys()
+-    assert payload["routing"]["path_id"] == "fallback_conversation"
+-    assert payload["routing"]["decision_status"] == "fallback"
+-    assert payload["models"]["attempt_count"] == 1
++    # route_request still records the compiled router's own verdict, but
++    # understand_request overwrites route_decision in state afterwards, so the
++    # baseline reports the classifier-owned decision for the turn.
++    assert payload["routing"]["path_id"] == "llm_unknown"
++    assert payload["routing"]["decision_status"] == "selected"
++    assert payload["routing"]["policy"]["understanding_source"] == "llm"
++    # Two attempts: request-understanding, then the answering call. The fake
++    # model returns prose rather than the classifier's JSON, so the first is
++    # recorded as failed and the turn degrades to plain conversation.
++    assert payload["models"]["attempt_count"] == 2
+     assert payload["tools"]["total_calls"] == 0
+     assert payload["persistence"]["completed"] is True
+-    service._invoke.assert_awaited_once()
++    assert service._invoke.await_count == 2
+     service.sessions.append_turn.assert_awaited_once()
+ 
+ 
+@@ -346,11 +360,18 @@ def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None
+ 
+     payload = _baseline_record(caplog)
+     assert "обязательную консультацию уровня E3" in answer
+-    assert payload["routing"]["path_id"] == "fallback_conversation"
++    # The turn now passes through understand_request, which rebuilds
++    # route_decision -- so path_id is the classifier-owned id. The explicit
++    # E2/E3/E4 directive resolved deterministically in route_request is a
++    # contract the classifier may not revoke, so it must survive that rebuild.
++    assert payload["routing"]["path_id"] == "llm_unknown"
+     assert payload["routing"]["policy"]["delegation_level"] == "E3"
+     assert payload["routing"]["policy"]["delegation_source"] == "explicit_request"
++    assert payload["routing"]["delegation_policy"] == "disallowed"
+     assert payload["final"]["delegation_enforced"] is True
++    assert payload["final"]["delegation_level"] == "E3"
+     assert payload["final"]["delegation_error"] == "consult_model_not_available"
+-    assert payload["models"]["attempt_count"] == 1
++    # Two attempts: the request-understanding call plus the answering call.
++    assert payload["models"]["attempt_count"] == 2
+     router.route.assert_awaited_once()
+     assert router.route.await_args.kwargs["language"] == "ru"
+diff --git a/sources/tests/test_state_evidence_contract.py b/sources/tests/test_state_evidence_contract.py
+index d4757fa..32e5981 100644
+--- a/sources/tests/test_state_evidence_contract.py
++++ b/sources/tests/test_state_evidence_contract.py
+@@ -127,6 +127,12 @@ def test_checkpoint_contains_only_canonical_transcript_and_context() -> None:
+         tools=[],
+         checkpointer=checkpointer,
+     )
++    # This test drives _invoke by invocation index. A catalog miss now reaches
++    # understand_request first, so keep the classifier out of that count: the
++    # subject here is what the checkpoint retains, not request classification.
++    service.context_broker = service.context_broker.model_copy(
++        update={"classifier_enabled": False}
++    )
+     invocations: list[list] = []
+ 
+     async def invoke(_candidate, messages, **_kwargs):
