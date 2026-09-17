@@ -285,14 +285,14 @@ llm:
         extra_body:
           reasoning_effort: high
             
-    fireworks_deepseek_v4_flash_0731:
+    fireworks_deepseek-v4p1-flash:
       capability: chat
-      model: accounts/fireworks/models/deepseek-v4-flash-0731
+      model: accounts/fireworks/models/deepseek-v4p1-flash
       connections:
       - fireworks_primary
       priority: 20
       mode: tool_agent
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 120
@@ -300,14 +300,14 @@ llm:
         extra_body:
           reasoning_effort: low
 
-    fireworks_deepseek_v4_flash_thinking:
+    fireworks_deepseek-v4p1-flash_thinking:
       capability: chat
-      model: accounts/fireworks/models/deepseek-v4-flash-0731
+      model: accounts/fireworks/models/deepseek-v4p1-flash
       connections:
       - fireworks_primary
       priority: 40
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 300
@@ -358,7 +358,7 @@ llm:
       - fireworks_primary
       priority: 50
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 240
@@ -373,7 +373,7 @@ llm:
       - fireworks_primary
       priority: 30
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 300
@@ -388,7 +388,7 @@ llm:
       - fireworks_primary
       priority: 40
       mode: plain_chat
-      context_length: 131072
+      context_length: 500000
       max_output_tokens: 16384
       options:
         timeout: 300
@@ -403,7 +403,7 @@ llm:
       - fireworks_primary
       priority: 55
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 420
@@ -418,7 +418,7 @@ llm:
       - fireworks_primary
       priority: 55
       mode: plain_chat
-      context_length: 131072
+      context_length: 1000000
       max_output_tokens: 16384
       options:
         timeout: 360
@@ -504,7 +504,7 @@ llm:
   defaults:
     chat_models:
     - openai_gpt56_luna
-    - fireworks_deepseek_v4_flash_0731
+    - fireworks_deepseek-v4p1-flash
     consultation_models:
     - openai_gpt56_luna_high
     - gemini_37_flash
@@ -881,7 +881,7 @@ logging:
   level: INFO
   llm:
     enabled: true
-    content: false
+    content: true
     max_content_chars: 4000
   tools:
     enabled: true
