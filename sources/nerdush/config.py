@@ -1222,6 +1222,13 @@ class ContextBrokerSettings(BaseModel):
 
     enabled: bool = True
     classifier_enabled: bool = True
+    # Own model list for the request-understanding call, isolated from the
+    # chat defaults. This call sits on the critical path ahead of the first
+    # token and only has to emit a small JSON object, so it wants a fast model
+    # rather than the strongest one. An empty list keeps the previous
+    # behaviour: resolve_chat_candidates() appends the chat defaults whenever
+    # the explicit request list is empty.
+    classifier_models: list[str] = Field(default_factory=list)
     classifier_history_messages: int = Field(default=4, ge=0, le=20)
     classifier_max_output_tokens: int = Field(default=2_048, ge=256, le=16_384)
     classifier_temperature: float = Field(default=0.0, ge=0.0, le=2.0)

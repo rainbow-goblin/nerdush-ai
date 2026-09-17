@@ -146,17 +146,23 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     payload = _baseline_record(caplog)
     node_names = [item["name"] for item in payload["nodes"]["outcomes"]]
     assert answer == "Короткий ответ."
+    # A catalog miss now passes through understand_request before the response
+    # is planned. Previously `_route_after_decision` looked a fallback decision
+    # up by its `destination`, which on a fallback is the RouteDecision
+    # dataclass default ("conversation") rather than anything a rule produced,
+    # so this node was unreachable for every miss.
     assert node_names == [
         "load_context",
         "detect_language",
         "route_request",
+        "understand_request",
         "plan_response",
         "prepare_prompt",
         "respond",
         "validate_result",
         "persist",
     ]
-    assert payload["nodes"]["completed_count"] == 8
+    assert payload["nodes"]["completed_count"] == 9
     assert payload["nodes"]["failed_count"] == 0
     assert all(
         item["outcome"] == "success" for item in payload["nodes"]["outcomes"]
@@ -165,17 +171,25 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "node.load_context",
         "node.detect_language",
         "node.route_request",
+        "node.understand_request",
         "node.plan_response",
         "node.prepare_prompt",
         "node.respond",
         "node.persist",
     } <= payload["timings_ms"].keys()
-    assert payload["routing"]["path_id"] == "fallback_conversation"
-    assert payload["routing"]["decision_status"] == "fallback"
-    assert payload["models"]["attempt_count"] == 1
+    # route_request still records the compiled router's own verdict, but
+    # understand_request overwrites route_decision in state afterwards, so the
+    # baseline reports the classifier-owned decision for the turn.
+    assert payload["routing"]["path_id"] == "llm_unknown"
+    assert payload["routing"]["decision_status"] == "selected"
+    assert payload["routing"]["policy"]["understanding_source"] == "llm"
+    # Two attempts: request-understanding, then the answering call. The fake
+    # model returns prose rather than the classifier's JSON, so the first is
+    # recorded as failed and the turn degrades to plain conversation.
+    assert payload["models"]["attempt_count"] == 2
     assert payload["tools"]["total_calls"] == 0
     assert payload["persistence"]["completed"] is True
-    service._invoke.assert_awaited_once()
+    assert service._invoke.await_count == 2
     service.sessions.append_turn.assert_awaited_once()
 
 
@@ -346,11 +360,18 @@ def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None
 
     payload = _baseline_record(caplog)
     assert "обязательную консультацию уровня E3" in answer
-    assert payload["routing"]["path_id"] == "fallback_conversation"
+    # The turn now passes through understand_request, which rebuilds
+    # route_decision -- so path_id is the classifier-owned id. The explicit
+    # E2/E3/E4 directive resolved deterministically in route_request is a
+    # contract the classifier may not revoke, so it must survive that rebuild.
+    assert payload["routing"]["path_id"] == "llm_unknown"
     assert payload["routing"]["policy"]["delegation_level"] == "E3"
     assert payload["routing"]["policy"]["delegation_source"] == "explicit_request"
+    assert payload["routing"]["delegation_policy"] == "disallowed"
     assert payload["final"]["delegation_enforced"] is True
+    assert payload["final"]["delegation_level"] == "E3"
     assert payload["final"]["delegation_error"] == "consult_model_not_available"
-    assert payload["models"]["attempt_count"] == 1
+    # Two attempts: the request-understanding call plus the answering call.
+    assert payload["models"]["attempt_count"] == 2
     router.route.assert_awaited_once()
     assert router.route.await_args.kwargs["language"] == "ru"

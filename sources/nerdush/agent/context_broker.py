@@ -206,16 +206,33 @@ def with_route_evidence_requirements(
     return merged
 
 
-def understanding_destination(understanding: RequestUnderstanding) -> str:
-    """Map model understanding to existing graph destinations."""
+def understanding_destination(
+    understanding: RequestUnderstanding,
+    *,
+    mandatory_data_paths: Sequence[str] = (),
+    requires_live_evidence: bool = False,
+) -> str:
+    """Map model understanding to existing graph destinations.
 
+    `mandatory_data_paths` carries the UD-owned requirements from the route
+    decision. Those are a runtime obligation, so a "conversation" reading of
+    the request must not be able to discard them: an obligated request is sent
+    to the Context Broker instead, where the collection contract is planned and
+    any gap is reported explicitly as an unresolved data path. Both keyword
+    arguments default to "no obligation", so an unobligated request keeps the
+    exact destination this function returned before they existed.
+    """
+
+    obligated = bool(requires_live_evidence) or any(
+        str(path).strip() for path in mandatory_data_paths
+    )
     if understanding.request_type == "conversation":
-        return "conversation"
+        return "tool_agent" if obligated else "conversation"
     if understanding.request_type == "infrastructure_query":
         return "infra_evidence" if len(understanding.seed_entities) == 1 else "tool_agent"
     if understanding.is_investigation:
         return "tool_agent"
-    return "fallback_conversation"
+    return "tool_agent" if obligated else "fallback_conversation"
 
 
 @dataclass(frozen=True, slots=True)

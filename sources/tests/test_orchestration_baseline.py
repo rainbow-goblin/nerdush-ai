@@ -96,14 +96,28 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
     assert payload["success"] is True
     assert payload["failure_type"] == ""
-    assert payload["models"]["attempt_count"] == 1
+    # A catalog miss now runs understand_request before the response model, so
+    # the baseline records the classifier attempt alongside the answering one.
+    # The fake model in this test emits prose, not the classifier's JSON, so
+    # that first attempt is recorded as failed and the turn degrades to plain
+    # conversation -- which is the intended graceful path, not a regression.
+    assert payload["models"]["attempt_count"] == 2
     assert payload["models"]["fallback_count"] == 0
-    assert payload["models"]["attempts"][0]["outcome"] == "success"
+    assert payload["models"]["attempts"][0]["label"].startswith(
+        "request-understanding:"
+    )
+    assert payload["models"]["attempts"][-1]["outcome"] == "success"
     assert payload["tools"]["total_calls"] == 0
-    assert payload["routing"]["path_id"] == "fallback_conversation"
-    assert payload["routing"]["destination"] == "conversation"
-    assert payload["routing"]["decision_status"] == "fallback"
-    assert payload["routing"]["reason"] == "nlp_router_not_configured"
+    assert "understand_request" in {
+        item["name"] for item in payload["nodes"]["outcomes"]
+    }
+    assert payload["nodes"]["failed_count"] == 0
+    # route_request still reports the compiled router's own verdict; the
+    # decision understand_request produces afterwards overwrites it in state.
+    assert payload["routing"]["path_id"] == "llm_unknown"
+    assert payload["routing"]["destination"] == "fallback_conversation"
+    assert payload["routing"]["decision_status"] == "selected"
+    assert payload["routing"]["policy"]["requires_live_evidence"] is False
     assert payload["persistence"]["completed"] is True
     assert payload["validation"] == {
         "ok": True,
@@ -129,6 +143,14 @@ def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
         ResolvedChatCandidate("fallback", "fireworks_fallback"),
     ]
     service = _service(candidates=candidates)
+    # This test is about provider failover inside `respond`, so keep the
+    # request-understanding classifier out of the scripted side_effect list.
+    # A catalog miss now reaches understand_request, and leaving the
+    # classifier enabled would consume the two scripted responses before
+    # respond ever runs.
+    service.context_broker = service.context_broker.model_copy(
+        update={"classifier_enabled": False}
+    )
     service.models.model = lambda _name: SimpleNamespace(
         mode="plain_chat", options={}
     )

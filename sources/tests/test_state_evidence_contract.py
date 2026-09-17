@@ -127,6 +127,12 @@ def test_checkpoint_contains_only_canonical_transcript_and_context() -> None:
         tools=[],
         checkpointer=checkpointer,
     )
+    # This test drives _invoke by invocation index. A catalog miss now reaches
+    # understand_request first, so keep the classifier out of that count: the
+    # subject here is what the checkpoint retains, not request classification.
+    service.context_broker = service.context_broker.model_copy(
+        update={"classifier_enabled": False}
+    )
     invocations: list[list] = []
 
     async def invoke(_candidate, messages, **_kwargs):

@@ -8,7 +8,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, ClassVar
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
@@ -26,6 +26,7 @@ from nerdush.config import (
     AgentSettings,
     ContextBrokerSettings,
     ConversationSegmentSettings,
+    ModelCandidate,
     ResilienceSettings,
 )
 from nerdush.context_budget import (
@@ -716,6 +717,22 @@ class AgentService:
             ),
         }
 
+    def _classifier_candidates(
+        self, broker: ContextBrokerSettings
+    ) -> list[ResolvedChatCandidate]:
+        """Resolve the request-understanding model list, or the chat defaults.
+
+        Mirrors SegmentSummarizer._candidates(): resolve_chat_candidates()
+        appends the defaults whenever the explicit request list is empty, so an
+        unset classifier_models degrades to the previous behaviour exactly.
+        """
+
+        names = [str(name).strip() for name in broker.classifier_models if str(name).strip()]
+        return self.models.resolve_chat_candidates(
+            [ModelCandidate(model=name) for name in names],
+            append_defaults=not names,
+        )
+
     async def _understand_request_node(self, state: AgentState) -> dict:
         """Use a tool-free LLM call for free-form requests the catalog did not settle."""
 
@@ -739,7 +756,7 @@ class AgentService:
                 route_hint=route_hint,
                 conversation_tail=tail,
             )
-            candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+            candidates = self._classifier_candidates(broker)
             understanding = None
             model_call_index = begin_model_call()
             for index, candidate in enumerate(candidates):
@@ -794,7 +811,23 @@ class AgentService:
                     explanation="all request-understanding candidates failed",
                 )
 
-        destination = understanding_destination(understanding)
+        route_requirements = (
+            route_hint.get("evidence_requirements", {})
+            if isinstance(route_hint.get("evidence_requirements"), Mapping)
+            else {}
+        )
+        route_policy = (
+            route_hint.get("policy", {})
+            if isinstance(route_hint.get("policy"), Mapping)
+            else {}
+        )
+        destination = understanding_destination(
+            understanding,
+            mandatory_data_paths=route_requirements.get("data_paths", ()),
+            requires_live_evidence=bool(
+                route_policy.get("requires_live_evidence", False)
+            ),
+        )
         policy = {
             "understanding_source": "llm",
             "context_profile": understanding.complexity,
@@ -807,6 +840,20 @@ class AgentService:
                 "root_cause_analysis",
             },
         }
+        # The deterministic parts of the route policy are contracts the
+        # classifier may not revoke. _route_request_node resolves an explicit
+        # user-level E2/E3/E4 directive before any model runs ("a contract, not
+        # an NLP hint") and a matched rule can demand live evidence; rebuilding
+        # the policy wholesale used to be harmless only because a fallback
+        # never reached this node. Carry those keys over, and never let the
+        # classifier downgrade requires_live_evidence to False.
+        for key in ("delegation_level", "delegation_source"):
+            value = route_policy.get(key)
+            if value:
+                policy[key] = value
+        if route_policy.get("requires_live_evidence"):
+            policy["requires_live_evidence"] = True
+        delegation_policy = str(route_hint.get("delegation_policy", "") or "")
         decision = {
             "decision_status": "selected",
             "path_id": f"llm_{understanding.request_type}",
@@ -821,6 +868,8 @@ class AgentService:
             "route_plan": [],
             "policy": policy,
         }
+        if delegation_policy:
+            decision["delegation_policy"] = delegation_policy
         workspace_payload: dict[str, Any] = {}
         context = ConversationContext.from_dict(state["context"])
         if understanding.is_investigation and self.investigation_workspaces is not None:
@@ -887,6 +936,35 @@ class AgentService:
             )
         except (TypeError, ValueError):
             return {"context_plan": {"status": "unavailable", "calls": []}}
+
+        # UD-owned requirements are a runtime obligation, not a model hint, and
+        # this node is the single point both routes converge on: the graph node
+        # reached from understand_request, and the direct call from
+        # _collect_evidence_node. Merging here rather than in
+        # _understand_request_node keeps the merge out of the way of that
+        # caller's "no information_needed yet" default injection, which would
+        # otherwise stop seeding the resolved target's current_state need.
+        # The merge is idempotent, so the existing call in
+        # _collect_evidence_node stays correct and simply finds nothing missing.
+        #
+        # No target is pinned: with an empty target CollectorRegistry._targets()
+        # fans the requirement out over every seed entity, which is what a
+        # multi-host request needs. _collect_evidence_node still passes its own
+        # resolved target because there the scope really is one host.
+        route_decision = state.get("route_decision", {})
+        requirements = (
+            route_decision.get("evidence_requirements", {})
+            if isinstance(route_decision, Mapping)
+            else {}
+        )
+        understanding = with_route_evidence_requirements(
+            understanding,
+            (
+                requirements.get("data_paths", ())
+                if isinstance(requirements, Mapping)
+                else ()
+            ),
+        )
 
         cards: dict[str, dict[str, Any]] = {}
         if self.topology_repository is not None:
@@ -1078,32 +1156,48 @@ class AgentService:
         settings = getattr(self.settings, "nlp_routing", None)
         return bool(settings is not None and settings.enabled)
 
+    # Two separate namespaces that must not share one lookup table.
+    #
+    # `destination` is only meaningful on a SELECTED decision: it is copied
+    # from the matched catalog rule (`primary.rule.destination`). On a
+    # fallback decision no rule matched, so `destination` is whatever the
+    # RouteDecision dataclass defaults to -- "conversation" -- which is not a
+    # routing signal at all. Keeping both key spaces in one dict let that
+    # default win `routes.get(destination)` and permanently shadow the
+    # `fallback_*` entries, making `understand_request` unreachable for every
+    # catalog miss.
+    _SELECTED_ROUTES: ClassVar[dict[str, str]] = {
+        "conversation": "conversation",
+        "tool_agent": "tools",
+        "tools": "tools",
+        "infra_evidence": "infra",
+        "explicit_escalation": "delegation",
+        "delegation": "delegation",
+        "clarification": "clarification",
+        "execution_provenance": "provenance",
+        "provenance": "provenance",
+        "deterministic_action": "action",
+    }
+    _FALLBACK_ROUTES: ClassVar[dict[str, str]] = {
+        "fallback_conversation": "understand",
+        "fallback_investigation": "understand",
+        "fallback_clarification": "clarification",
+    }
+
     def _route_after_decision(self, state: AgentState) -> str:
         decision = state.get("route_decision", {})
         path_id = str(decision.get("path_id", ""))
         destination = str(decision.get("destination", ""))
         if not self._routing_is_active():
             return "legacy"
-        if decision.get("decision_status") != "selected" and not path_id.startswith(
-            "fallback_"
-        ):
-            return "understand"
-        routes = {
-            "conversation": "conversation",
-            "tool_agent": "tools",
-            "tools": "tools",
-            "infra_evidence": "infra",
-            "explicit_escalation": "delegation",
-            "delegation": "delegation",
-            "clarification": "clarification",
-            "execution_provenance": "provenance",
-            "provenance": "provenance",
-            "fallback_conversation": "understand",
-            "fallback_investigation": "understand",
-            "fallback_clarification": "clarification",
-            "deterministic_action": "action",
-        }
-        return routes.get(destination) or routes.get(path_id, "conversation")
+        if decision.get("decision_status") != "selected":
+            # Route by path_id only; see the note above on why `destination`
+            # must be ignored here. An unknown fallback id goes to the
+            # adaptive path rather than silently to plain conversation.
+            return self._FALLBACK_ROUTES.get(path_id, "understand")
+        return self._SELECTED_ROUTES.get(destination) or self._SELECTED_ROUTES.get(
+            path_id, "conversation"
+        )
 
     async def _execute_action_node(self, state: AgentState) -> dict:
         """Execute the reviewed multilingual Action DSL without model inference."""

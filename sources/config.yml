@@ -549,6 +549,8 @@ agent:
   context_broker:
     enabled: true
     classifier_enabled: true
+    classifier_models:
+    - fireworks_nemotron_lightning_3p5_30b_a3b
     classifier_history_messages: 4
     classifier_max_output_tokens: 2048
     classifier_temperature: 0.0
