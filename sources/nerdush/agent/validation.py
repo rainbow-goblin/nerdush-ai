@@ -122,10 +122,23 @@ def validate_final_answer(
     policy = route.get("policy", {})
     route_selected = route.get("decision_status") == "selected"
     records = evidence_records or []
-    if route_selected and (
-        destination in {"infra_evidence", "explicit_escalation", "delegation"}
-        or bool(policy.get("requires_live_evidence", False))
-    ):
+    # _MANDATORY_MONITORING_TOOLS is the single-target host-passport contract:
+    # resolve_target -> collect_evidence resolves exactly one host and these
+    # four tools are its collection wave. It cannot be satisfied by "tool_agent"
+    # (plan_context's fleet-wide, multi-host wave uses a different, per-path
+    # collector set entirely) or by "conversation" -- gating it on
+    # requires_live_evidence alone, independent of destination, made every
+    # fleet-wide request unconditionally fail_closed once understand_request
+    # started reaching this path (confirmed live: "Now give me a review of
+    # infrastructure status" and "Ok, but hardware?" both fail_closed with
+    # mandatory_evidence_missing on every one of their 4 tools, every time).
+    # The completeness bar for tool_agent belongs on context_plan's own
+    # coverage fields, not this fixed tool set -- tracked separately.
+    if route_selected and destination in {
+        "infra_evidence",
+        "explicit_escalation",
+        "delegation",
+    }:
         valid_records = [
             record
             for record in records

@@ -1566,14 +1566,26 @@ class AgentService:
                     "reason": "target_resolution_unavailable",
                 }
             }
-        if payload.get("found") is not True:
+        # get_host_context's raw result goes through the generic
+        # tool_result_encoding compressor for any host with enough live data
+        # to exceed the size budget (essentially any real host with more than
+        # a handful of services) -- the payload arrives wrapped as
+        # {"format": "semantic-summary-v1"|"table-v1", "summary": {"found":
+        # ..., "host": ...}, "coverage": {...}, ...} rather than the flat
+        # {"found": ..., "host": ...} shape this node was written against.
+        # Fall back to the payload itself so a genuinely flat/uncompressed
+        # response (a tiny host, or a future encoding change) still works.
+        summary = payload.get("summary")
+        if not isinstance(summary, dict):
+            summary = payload
+        if summary.get("found") is not True:
             return {
                 "resolved_target": {
                     "status": "not_found",
                     "reason": "target_not_identified",
                 }
             }
-        host_data = payload.get("host")
+        host_data = summary.get("host")
         resolved_host = (
             str(host_data.get("name", "")).strip()
             if isinstance(host_data, dict)

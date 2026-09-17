@@ -11,6 +11,7 @@ made `understand_request` unreachable for every catalog miss.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 from nerdush.agent.context_broker import (
@@ -21,6 +22,8 @@ from nerdush.agent.context_broker import (
     with_route_evidence_requirements,
 )
 from nerdush.agent.service import AgentService
+from nerdush.config import ResilienceSettings, RetrySettings
+from nerdush.tool_runtime import remember_entry, tool_request_scope
 
 
 def _service() -> AgentService:
@@ -355,3 +358,115 @@ def test_classifier_rebuild_preserves_the_explicit_delegation_contract() -> None
         )
         == "tool_agent"
     )
+
+
+# --- get_host_context's compressed envelope must not defeat resolve_target ---
+
+
+def _resolve_target_service(host_context_result: str) -> AgentService:
+    async def identity(arguments):
+        payload = (
+            '{"status":"verified","canonical_name":"node3",'
+            '"asset_id":"host:node3"}'
+        )
+        remember_entry(
+            name="resolve_host_identity",
+            arguments=arguments,
+            payload=payload,
+            payload_chars=len(payload),
+            baseline_chars=len(payload),
+            encoding="json",
+            visible_to_model=False,
+        )
+        return payload
+
+    async def host_context(arguments):
+        remember_entry(
+            name="get_host_context",
+            arguments={"host": arguments["host"]},
+            payload=host_context_result,
+            payload_chars=len(host_context_result),
+            baseline_chars=len(host_context_result),
+            encoding="json",
+            visible_to_model=True,
+        )
+        return host_context_result
+
+    service = AgentService.__new__(AgentService)
+    service._tools_by_name = {
+        "resolve_host_identity": SimpleNamespace(ainvoke=identity),
+        "get_host_context": SimpleNamespace(ainvoke=host_context),
+    }
+    service.resilience = ResilienceSettings(
+        retries=RetrySettings(
+            tool_max_attempts=1,
+            node_max_attempts=1,
+            provider_max_attempts=1,
+            initial_delay_seconds=0,
+            max_delay_seconds=0,
+            jitter=False,
+        )
+    )
+    return service
+
+
+def test_resolve_target_reads_the_compressed_summary_envelope() -> None:
+    # Reproduces the live failure on "Hey, is node3 doing okay?": a real,
+    # fully-identified host with enough services to cross the
+    # tool_result_encoding size budget comes back wrapped as
+    # {"format": ..., "summary": {"found": ..., "host": ...}, ...} rather than
+    # the flat {"found": ..., "host": ...} shape this node checked.
+    service = _resolve_target_service(
+        '{"format":"semantic-summary-v1",'
+        '"coverage":{"complete":false,"reason":"model_result_budget"},'
+        '"summary":{"found":true,"host":{"name":"node3","state_name":"UP"}},'
+        '"guidance":"lossy safety summary"}'
+    )
+
+    async def exercise() -> dict:
+        with tool_request_scope("request-1"):
+            return await service._resolve_target_node(
+                {"user_text": "Hey, is node3 doing okay?"}
+            )
+
+    result = asyncio.run(exercise())
+
+    assert result["resolved_target"]["status"] == "verified"
+    assert result["resolved_target"]["target"] == "node3"
+
+
+def test_resolve_target_still_reads_a_flat_response() -> None:
+    # Backward compatibility: a small enough host_context result that never
+    # crosses the compression budget stays flat -- must keep working too.
+    service = _resolve_target_service('{"found":true,"host":{"name":"node3"}}')
+
+    async def exercise() -> dict:
+        with tool_request_scope("request-1"):
+            return await service._resolve_target_node(
+                {"user_text": "Hey, is node3 doing okay?"}
+            )
+
+    result = asyncio.run(exercise())
+
+    assert result["resolved_target"]["status"] == "verified"
+    assert result["resolved_target"]["target"] == "node3"
+
+
+def test_resolve_target_reports_not_found_when_the_envelope_says_so() -> None:
+    # A genuine miss inside the envelope must still report not_found, not be
+    # swallowed by the fallback-to-flat-payload logic.
+    service = _resolve_target_service(
+        '{"format":"semantic-summary-v1","summary":{"found":false},'
+        '"guidance":"lossy safety summary"}'
+    )
+
+    async def exercise() -> dict:
+        with tool_request_scope("request-1"):
+            return await service._resolve_target_node(
+                {"user_text": "Hey, is node3 doing okay?"}
+            )
+
+    result = asyncio.run(exercise())
+
+    assert result["resolved_target"]["status"] == "not_found"
+    assert result["resolved_target"]["reason"] == "target_not_identified"

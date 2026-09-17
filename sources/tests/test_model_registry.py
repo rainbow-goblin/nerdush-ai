@@ -86,7 +86,7 @@ def test_default_candidates_use_luna_then_deepseek_fallback(monkeypatch) -> None
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
     assert [candidate.label for candidate in candidates] == [
         "openai_gpt56_luna@openai_primary",
-        "fireworks_deepseek_v4_flash_0731@fireworks_primary"
+        "fireworks_deepseek-v4p1-flash@fireworks_primary"
     ]
 
 
@@ -114,8 +114,7 @@ def test_nemotron_chat_passes_fireworks_reasoning_and_sampling_options(
     assert captured["temperature"] == 1.0
     assert captured["top_p"] == 0.95
     assert captured["extra_body"] == {
-        "reasoning_effort": "low",
-        "chat_template_kwargs": {"force_nonempty_content": True},
+        "chat_template_kwargs": {"enable_thinking": False},
     }
 
 

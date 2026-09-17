@@ -29,7 +29,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
         "openai_gpt56_luna",
-        "fireworks_deepseek_v4_flash_0731",
+        "fireworks_deepseek-v4p1-flash",
     ]
     assert settings.llm.defaults.consultation_models == [
         "openai_gpt56_luna_high",
@@ -55,12 +55,15 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "reasoning": {"effort": "low", "summary": "auto"},
         "verbosity": "low",
     }
-    fallback = settings.llm.models["fireworks_deepseek_v4_flash_0731"]
-    assert fallback.model == "accounts/fireworks/models/deepseek-v4-flash-0731"
+    fallback = settings.llm.models["fireworks_deepseek-v4p1-flash"]
+    assert fallback.model == "accounts/fireworks/models/deepseek-v4p1-flash"
     assert fallback.priority == 20
-    assert fallback.context_length == 131_072
+    assert fallback.context_length == 1_000_000
     assert fallback.max_output_tokens == 16_384
-    assert fallback.options["extra_body"] == {"reasoning_effort": "low"}
+    assert fallback.options["extra_body"] == {
+        "reasoning_effort": "none",
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
     embedding = settings.llm.models["embedding_qwen_fireworks"]
     assert embedding.model == "fireworks/qwen3-embedding-8b"
     assert embedding.options["dimensions"] == 1024
@@ -179,7 +182,7 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
         settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability
         == "chat"
     )
-    assert settings.llm.models["fireworks_deepseek_v4_flash_0731"].capability == "chat"
+    assert settings.llm.models["fireworks_deepseek-v4p1-flash"].capability == "chat"
     assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
 
 

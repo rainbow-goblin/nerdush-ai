@@ -177,3 +177,62 @@ def test_complete_evidence_contract_accepts_all_loaded_parts() -> None:
     )
 
     assert result.ok is True
+
+
+def test_tool_agent_is_not_held_to_the_single_target_evidence_contract() -> None:
+    # Reproduces the live failure once understand_request started reaching
+    # this path: "Now give me a review of infrastructure status" and "Ok,
+    # but hardware?" both got destination="tool_agent" with
+    # requires_live_evidence=True (a fleet-wide request has no single host to
+    # scope get_recent_state_changes/get_downtime_problems to, so this
+    # four-tool set can never be satisfied there) and both hard-failed with
+    # mandatory_evidence_missing every time. The single-target contract
+    # belongs to infra_evidence/explicit_escalation/delegation only.
+    result = validate_final_answer(
+        answer="92 hosts UP, 18 WARN, 5 CRIT.",
+        user_text="Now give me a review of infrastructure status",
+        route_decision={
+            "destination": "tool_agent",
+            "decision_status": "selected",
+            "policy": {"requires_live_evidence": True},
+        },
+        evidence_records=[],
+    )
+
+    assert result.ok is True
+
+
+def test_infra_evidence_still_requires_the_full_mandatory_set() -> None:
+    # Narrowing the gate to destination must not weaken the one path it was
+    # actually written for.
+    result = validate_final_answer(
+        answer="node3 is UP",
+        user_text="Show node3",
+        route_decision={
+            "destination": "infra_evidence",
+            "decision_status": "selected",
+            "policy": {},
+        },
+        evidence_records=[],
+    )
+
+    assert result.ok is False
+    assert result.error.startswith("mandatory_evidence_missing:")
+
+
+def test_explicit_delegation_still_requires_the_full_mandatory_set() -> None:
+    # requires_live_evidence remains meaningful for the destinations it was
+    # always paired with -- only the destination-agnostic OR is gone.
+    result = validate_final_answer(
+        answer="Analysis",
+        user_text="Run E3 for node3",
+        route_decision={
+            "destination": "explicit_escalation",
+            "decision_status": "selected",
+            "policy": {"requires_live_evidence": True},
+        },
+        evidence_records=[],
+    )
+
+    assert result.ok is False
+    assert result.error.startswith("mandatory_evidence_missing:")

@@ -266,9 +266,22 @@ llm:
         temperature: 1.0
         top_p: 0.95
         extra_body:
-          reasoning_effort: low
+          # reasoning_effort: "low" is silently ignored by some deployments of
+          # the nemotron_v3 reasoning parser (vLLM issue #39581) -- the model
+          # still runs full, unbounded chain-of-thought. Confirmed live:
+          # request-understanding calls burned the entire 2048-token budget on
+          # reasoning about the RequestUnderstanding JSON schema itself and
+          # never reached the answer, for a five-word greeting. Going straight
+          # at the native template kwarg sidesteps that translation layer.
+          # force_nonempty_content was removed deliberately: its documented
+          # behaviour is to backfill unfinished/would-be-empty content FROM
+          # the reasoning trace -- exactly the mechanism that surfaced the
+          # raw "Here's a thinking process..." text as `content` here. With
+          # thinking actually off there is nothing to backfill from, and
+          # keeping the flag only recreates the same failure mode if thinking
+          # ever gets re-enabled by mistake.
           chat_template_kwargs:
-            force_nonempty_content: true
+            enable_thinking: false
 
     fireworks_nemotron_3_ultra_nvfp4:
       capability: chat
@@ -298,7 +311,18 @@ llm:
         timeout: 120
         max_retries: 0
         extra_body:
-          reasoning_effort: low
+          # "low" is silently promoted to "high" for the DeepSeek V4 family
+          # per Fireworks' own documented per-model reasoning_effort
+          # behaviour -- not a translation bug like Nemotron's, just a
+          # coarser semantic than the field's name suggests. "none" is
+          # documented to disable thinking correctly for this family.
+          # chat_template_kwargs set alongside it, not instead of it: per
+          # Fireworks docs an explicit chat_template_kwargs is preserved
+          # rather than overwritten, so this is redundancy against an
+          # unverified translation, not a substitute for reasoning_effort.
+          reasoning_effort: none
+          chat_template_kwargs:
+            enable_thinking: false
 
     fireworks_deepseek-v4p1-flash_thinking:
       capability: chat
@@ -424,7 +448,17 @@ llm:
         timeout: 360
         max_retries: 0
         extra_body:
-          reasoning_effort: low
+          # Was "low", which the DeepSeek V4 family silently promotes to
+          # "high" (Fireworks' documented behaviour, not a bug) -- so actual
+          # behavior was always full thinking despite what the config said.
+          # This model is E3's deep-analysis candidate (max_output_tokens
+          # 6000, timeout 420s there) and the general consultation-tier
+          # fallback everywhere else it's listed: full thinking is genuinely
+          # wanted in both roles. Writing "high" explicitly means the
+          # config states the real, intended behavior instead of depending
+          # on a promotion quirk that could change on Fireworks' side without
+          # any change here to notice it by.
+          reasoning_effort: high
 
     openai_gpt56_terra:
       capability: chat
