@@ -11,6 +11,7 @@ from nerdush.agent.context_broker import (
     context_window_notice,
     parse_understanding,
     understanding_destination,
+    understanding_prompt,
     with_route_evidence_requirements,
 )
 
@@ -291,3 +292,51 @@ def test_wildcard_paths_expand_and_unresolved_paths_fail_closed() -> None:
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == [
         "zfs.performance"
     ]
+
+
+def test_understanding_prompt_tells_the_model_to_ignore_an_unrelated_tail() -> None:
+    # Reproduces the live incident: five unrelated follow-ups ("Chery chery
+    # lady", "Oy wey!", "OMG", ...) after a 17-host problem table each got
+    # classified as an infrastructure_query carrying all 17 stale hosts as
+    # seed_entities, which blew plan_context's 30s node deadline five times in
+    # a row. The old prompt handed the model a "Recent conversation tail" and
+    # a "Current user request" with no instruction distinguishing them.
+    prompt = understanding_prompt(
+        "Chery chery lady",
+        conversation_tail=[
+            "Host          Current problem services\nevobmc        Check_MK"
+        ],
+    )
+
+    assert "do not treat it as what the current request is about" in prompt
+    assert "seed_entities and information_needed must be empty" in prompt
+    assert 'request_type must be "conversation"' in prompt
+    assert "regardless of which entities or hosts appear in the tail" in prompt
+
+
+def test_understanding_prompt_no_longer_demands_every_path() -> None:
+    # "Request every relevant path" actively encouraged dumping the full
+    # data_path catalog regardless of relevance -- observed live as identical
+    # exhaustive data_paths lists (including junos.*/pfsense.* for Linux
+    # hosts) attached to unrelated requests.
+    prompt = understanding_prompt("How are you doing today?")
+
+    assert "request every relevant path" not in prompt.lower()
+    assert "only the paths that the current request actually needs" in prompt
+    assert "do not request junos.* or pfsense.* paths for linux hosts" in prompt.lower()
+
+
+def test_understanding_prompt_still_carries_the_required_sections() -> None:
+    # The fix must not drop anything the runtime depends on downstream.
+    prompt = understanding_prompt(
+        "node3 status",
+        language="en",
+        route_hint={"destination": "conversation"},
+        conversation_tail=["previous turn"],
+    )
+
+    assert "Detected language: en" in prompt
+    assert '"destination": "conversation"' in prompt
+    assert '["previous turn"]' in prompt
+    assert "Current user request:\nnode3 status" in prompt
+    assert "JSON schema:" in prompt

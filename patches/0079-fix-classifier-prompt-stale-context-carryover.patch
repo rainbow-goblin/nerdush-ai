@@ -1,0 +1,108 @@
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 5a35466..3ad2619 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "0.9.78"
++__version__ = "0.9.79"
+diff --git a/sources/nerdush/agent/context_broker.py b/sources/nerdush/agent/context_broker.py
+index 8cfe4d4..f7c7768 100644
+--- a/sources/nerdush/agent/context_broker.py
++++ b/sources/nerdush/agent/context_broker.py
+@@ -126,15 +126,27 @@ def understanding_prompt(
+         "network.interfaces, logs.system.*, diagnostics.*, zfs.*, "
+         "topology.subgraph, network.path_probe, junos.diagnostics.*, "
+         "junos.configuration.*, and pfsense.configuration.*. "
+-        "Request every relevant path; the runtime validates it against the target "
+-        "passport and executes it mandatorily. "
++        "Request only the paths that the current request actually needs, scoped to "
++        "the platforms and hosts genuinely involved (for example, do not request "
++        "junos.* or pfsense.* paths for Linux hosts); the runtime validates each one "
++        "against the target passport and executes it mandatorily, so an inflated list "
++        "means real collection work against real infrastructure, not a free preview. "
+         "Return one JSON object matching the supplied schema, without markdown.\n\n"
+         f"Detected language: {language}\n"
+         "Deterministic routing hint (advisory only):\n"
+         f"{json.dumps(dict(route_hint or {}), ensure_ascii=False, default=str)}\n\n"
+-        "Recent conversation tail:\n"
++        "Recent conversation tail (context only -- do not treat it as what the "
++        "current request is about):\n"
+         f"{json.dumps(list(conversation_tail)[-4:], ensure_ascii=False)}\n\n"
+         f"Current user request:\n{user_text}\n\n"
++        "The tail exists only to resolve pronouns and references the current request "
++        "makes explicitly (\"it\", \"that host\", \"the same one\") and to see whether "
++        "the current request is a direct follow-up repeating the same ask. If the "
++        "current request does not itself refer back to the tail -- a greeting, an "
++        "acknowledgement, a change of subject, or anything else not asking about the "
++        "tail's content -- then seed_entities and information_needed must be empty "
++        "and request_type must be \"conversation\", regardless of which entities or "
++        "hosts appear in the tail.\n\n"
+         "JSON schema:\n"
+         f"{json.dumps(schema, ensure_ascii=False, default=str)}"
+     )
+diff --git a/sources/tests/test_context_broker.py b/sources/tests/test_context_broker.py
+index 2099e4a..ffad255 100644
+--- a/sources/tests/test_context_broker.py
++++ b/sources/tests/test_context_broker.py
+@@ -11,6 +11,7 @@ from nerdush.agent.context_broker import (
+     context_window_notice,
+     parse_understanding,
+     understanding_destination,
++    understanding_prompt,
+     with_route_evidence_requirements,
+ )
+ 
+@@ -291,3 +292,51 @@ def test_wildcard_paths_expand_and_unresolved_paths_fail_closed() -> None:
+     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == [
+         "zfs.performance"
+     ]
++
++
++def test_understanding_prompt_tells_the_model_to_ignore_an_unrelated_tail() -> None:
++    # Reproduces the live incident: five unrelated follow-ups ("Chery chery
++    # lady", "Oy wey!", "OMG", ...) after a 17-host problem table each got
++    # classified as an infrastructure_query carrying all 17 stale hosts as
++    # seed_entities, which blew plan_context's 30s node deadline five times in
++    # a row. The old prompt handed the model a "Recent conversation tail" and
++    # a "Current user request" with no instruction distinguishing them.
++    prompt = understanding_prompt(
++        "Chery chery lady",
++        conversation_tail=[
++            "Host          Current problem services\nevobmc        Check_MK"
++        ],
++    )
++
++    assert "do not treat it as what the current request is about" in prompt
++    assert "seed_entities and information_needed must be empty" in prompt
++    assert 'request_type must be "conversation"' in prompt
++    assert "regardless of which entities or hosts appear in the tail" in prompt
++
++
++def test_understanding_prompt_no_longer_demands_every_path() -> None:
++    # "Request every relevant path" actively encouraged dumping the full
++    # data_path catalog regardless of relevance -- observed live as identical
++    # exhaustive data_paths lists (including junos.*/pfsense.* for Linux
++    # hosts) attached to unrelated requests.
++    prompt = understanding_prompt("How are you doing today?")
++
++    assert "request every relevant path" not in prompt.lower()
++    assert "only the paths that the current request actually needs" in prompt
++    assert "do not request junos.* or pfsense.* paths for linux hosts" in prompt.lower()
++
++
++def test_understanding_prompt_still_carries_the_required_sections() -> None:
++    # The fix must not drop anything the runtime depends on downstream.
++    prompt = understanding_prompt(
++        "node3 status",
++        language="en",
++        route_hint={"destination": "conversation"},
++        conversation_tail=["previous turn"],
++    )
++
++    assert "Detected language: en" in prompt
++    assert '"destination": "conversation"' in prompt
++    assert '["previous turn"]' in prompt
++    assert "Current user request:\nnode3 status" in prompt
++    assert "JSON schema:" in prompt
