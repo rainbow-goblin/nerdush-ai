@@ -1,0 +1,6 @@
+{
+  "schema_id": "nerdush.engine-policy/v1",
+  "revision": "v2-engines-1",
+  "refresh_transient_failures": true,
+  "refresh_expired_evidence": true
+}

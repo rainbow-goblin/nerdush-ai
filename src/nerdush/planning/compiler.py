@@ -14,7 +14,7 @@ from nerdush.contracts.planning import (
     RetrievalRequest, ValidationPolicy,
 )
 from nerdush.contracts.policy import KnowledgePolicy, ModelPolicy
-from nerdush.contracts.understanding import SlotSemantics
+from nerdush.contracts.target_bindings import bound_targets
 
 from .bindings import acquisition_arguments
 from .metadata import Metadata, PlanningConfigurationError
@@ -244,15 +244,9 @@ class PlanCompiler:
     def _action_targets(self, action, values, targets):
         found = {}
         for name, prop in self._metadata.schema(action.input_schema).get("properties", {}).items():
-            annotation = prop.get("x-nerdush-slot")
-            if annotation is None:
+            matches = bound_targets(prop, values.get(name), targets)
+            if matches is None:
                 continue
-            semantics = SlotSemantics.model_validate(annotation, strict=True)
-            if semantics.kind == "text" or values.get(name) is None:
-                continue
-            kind = "collection" if semantics.kind == "asset_selector" else "entity"
-            matches = [t for t in targets if t.kind == kind and t.canonical_name == values[name]
-                       and (semantics.entity_type is None or t.entity_type == semantics.entity_type)]
             if len(matches) != 1:
                 raise _Blocked("action_target_not_canonical", (action.action_id, name))
             found[matches[0].target_id] = matches[0]

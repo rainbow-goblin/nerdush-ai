@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 6; not a running V2 system.
+Status: canonical contracts through Stage 7; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -24,6 +24,8 @@ Stage 5 adds typed `PlanningPolicy`, trusted `PlanningAuthority`, and
 fingerprints unchanged. The V1 plan contract remains explicitly decodable.
 Stage 6 adds nine lifecycle roots (35 total) without changing any of the previous
 26 schema fingerprints. LangGraph types remain private to the `turn` owner.
+Stage 7 adds nine engine/acquisition/action roots (44 total), preserving all
+35 earlier schema fingerprints. No graph or SDK types enter those contracts.
 The protocol bodies have no implementation.
 No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
 
@@ -116,6 +118,15 @@ Later additions:
 | `nerdush.approval-request/v1` | `ApprovalRequest`, `lifecycle.py` | Challenge bound to request, actor, scope and immutable plan. |
 | `nerdush.turn-resume/v1` | `TurnResume`, `lifecycle.py` | Exact challenge response with an authenticated approval grant; no arbitrary graph state update. |
 | `nerdush.turn-state/v1` | `TurnState`, `lifecycle.py` | Typed checkpoint, phase results, loop counters, usage, trace and terminal status. |
+| `nerdush.engine-policy/v1` | `EnginePolicy`, `engines.py` | Explicit investigation refresh proposal policy. |
+| `nerdush.acquisition-request/v1` | `AcquisitionRequest`, `engines.py` | Exact planned tool-step and retrieval scope for the acquisition owner. |
+| `nerdush.acquisition-result/v1` | `AcquisitionResult`, `engines.py` | Step outcomes, exact observations and separately typed knowledge/style. |
+| `nerdush.artifact-write/v1` | `ArtifactWrite`, `engines.py` | Scoped idempotent full-payload retention request. |
+| `nerdush.action-run-request/v1` | `ActionRunRequest`, `engines.py` | One root action in the initial approved execution round. |
+| `nerdush.action-tool-request/v1` | `ActionToolRequest`, `engines.py` | Nested DSL path, exact tool invocation, targets and obligations. |
+| `nerdush.action-tool-result/v1` | `ActionToolResult`, `engines.py` | Typed retained tool value, envelope and provenance-bound observations. |
+| `nerdush.action-receipt/v1` | `ActionReceipt`, `engines.py` | Root action result and complete nested step records. |
+| `nerdush.action-run-result/v1` | `ActionRunResult`, `engines.py` | Exact action request, step outcome, observations and retained receipt binding. |
 
 Helper values in `identity.py` define scope, canonical targets, artifact
 references, time windows and structured problems. In `policy.py`, model
@@ -152,9 +163,10 @@ authority or execution steps. A knowledge policy can still explicitly request
 RAG; knowledge retrieval is not synonymous with giving the model tools.
 
 Plan steps are a topologically ordered dependency list with registered binding
-IDs. Action bodies, pagination, fan-out, reducers and detailed permission
-validation are future implementations. The presence of a step descriptor does
-not mean it ran or that a full action DSL has been compiled.
+IDs. Stage 7 executes registered action bodies and reducer/renderer bindings.
+Pagination, fan-out scheduling and live permission adapters remain later owners.
+The presence of a descriptor alone is not execution proof; retained receipts
+and checked observations report what happened.
 
 ## 5. Evidence semantics and full-data collection
 
@@ -313,8 +325,11 @@ unchanged. See [planning.md](planning.md) for these semantics and the new wire r
 Stage 6 adds `TurnUnderstandingPort`, `RoundExecutionPort`, and `CompositionPort`
 in `lifecycle_ports.py`. The first preserves the UD analysis alongside intent;
 the second carries continuation and approval explicitly. The earlier single-shot
-`ExecutionPort` remains a contract, but is not the Stage 6 round port. No engine
-adapter is supplied. See [lifecycle.md](lifecycle.md) for actual boundary checks,
-failure behavior, checkpoint rules and limitations. Runtime startup, executors,
-provider adapters, durable storage and deployment remain outside this checkpoint.
-The current stop is before Stage 7.
+`ExecutionPort` remains a contract, but is not the round port used by the graph.
+Stage 7 supplies `EngineRuntime` for that port, with new acquisition, action-tool
+and artifact seams in `engine_ports.py`. `engine_checks.py` checks exact scope
+and raw provenance; `target_bindings.py` shares declared identity resolution
+between planning and Action DSL. See [engines.md](engines.md) for guarantees
+and [lifecycle.md](lifecycle.md) for checkpoint/transition behavior.
+Runtime startup, live/provider adapters, final composition, durable storage and
+deployment remain outside this checkpoint. The current stop is before Stage 8.

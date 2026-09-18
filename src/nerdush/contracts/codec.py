@@ -6,6 +6,8 @@ from .base import FrozenValue, canonical_json, digest, strict_json
 from .catalog import RuntimeCatalogSnapshot
 from .context import ContextBundle
 from .evidence import EvidenceBundle
+from .engines import (AcquisitionRequest, AcquisitionResult, ActionReceipt, ActionRunRequest,
+                      ActionRunResult, ActionToolRequest, ActionToolResult, ArtifactWrite, EnginePolicy)
 from .execution import ExecutionResult, ToolInvocation, ToolResult
 from .input import TurnInput
 from .intent import IntentResolution
@@ -31,6 +33,8 @@ CONTRACT_TYPES = (
     CompiledTurnPlan, PlanningAuthority, PlanningPolicy,
     LifecyclePolicy, TurnRequest, ExecutionRoundRequest, ExecutionRoundResult,
     CompositionRequest, CompositionResult, ApprovalRequest, TurnResume, TurnState,
+    EnginePolicy, AcquisitionRequest, AcquisitionResult, ArtifactWrite, ActionRunRequest,
+    ActionToolRequest, ActionToolResult, ActionReceipt, ActionRunResult,
 )
 
 

@@ -1,7 +1,8 @@
 # Nerdush AI V2 — executable turn lifecycle
 
-Status: Stage 6 on `v2-rebuild`. This document describes implemented transitions,
-not a running bot or implemented execution engines. No V1 runtime code is imported.
+Status: common graph implemented in Stage 6; Stage 7 execution port connected on
+`v2-rebuild`. This document describes implemented transitions, not a running bot.
+No V1 runtime code is imported.
 
 ## 1. Ownership and entry points
 
@@ -25,15 +26,17 @@ The seven node names are fixed:
 | 1 | `intake` | Memory load port; authenticated `TurnRequest` → checked `MemorySnapshot`. |
 | 2 | `understand_turn` | Stage 4 `UnderstandingService` / `TurnUnderstandingPort`; input + memory + explicit directives + optional parent → `UnderstandingResult` (UD analysis + intent). |
 | 3 | `compile_plan` | Stage 5 `PlanCompiler` / `PlanCompilerPort`; intent + frozen inputs + authority → `CompiledTurnPlan`. |
-| 4 | `execute_plan` | Injected `RoundExecutionPort`; `ExecutionRoundRequest` → `ExecutionRoundResult`. |
+| 4 | `execute_plan` | Stage 7 `EngineRuntime` / `RoundExecutionPort`; `ExecutionRoundRequest` → `ExecutionRoundResult`. |
 | 5 | `compose_answer` | Injected `CompositionPort`; `CompositionRequest` → `CompositionResult`. |
 | 6 | `validate_outcome` | Injected common `ValidationPort`; plan + result + draft + attempt → `ValidationResult`, optionally sealed `ValidatedOutcome`. |
 | 7 | `persist_turn` | Injected `MemoryPort.commit`; `TurnCommit` → checked `PersistedTurn`. |
 
 Stage 6 implements scheduling, cross-phase guards, checkpointing and trace.
-The execution, composition, semantic-validation and persistence implementations
-are deliberately not supplied. Tests use clearly named synthetic doubles. Actual
-Stage 4 understanding and Stage 5 planning are also exercised together with the graph.
+Stage 7 supplies execution engines and Action DSL without changing graph edges.
+Composition, semantic validation, persistence and live acquisition/storage are
+still injected ports. Stage 6 tests retain their clearly named phase doubles;
+`tests/engines/test_lifecycle.py` connects the real engines and Action DSL.
+Actual Stage 4 understanding and Stage 5 planning are also exercised with the graph.
 
 ## 2. Exact graph transitions
 
@@ -250,8 +253,9 @@ thread stopped. Adapters must honor deadlines and idempotency themselves.
 | `src/nerdush/app/lifecycle.py` | Explicit config load and dependency injection. |
 | `config/v2/lifecycle.json` | Reviewed lifecycle policy. |
 | `requirements-v2-graph.txt` | Pinned LangGraph dependency closure. |
-| `tests/turn/fixtures.py` | Synthetic phase doubles; no delivered runtime engines. |
+| `tests/turn/fixtures.py` | Synthetic phase doubles for isolated lifecycle checks. |
 | `tests/turn/test_lifecycle.py`, `test_boundaries.py` | Real graph tests, cross-phase integration and negative cases. |
+| `tests/engines/test_lifecycle.py` | Real Stage 7 execution strategies and Action DSL in this graph; controlled source/storage ports. |
 
 The development checkpointer is explicitly in memory, with pickle fallback
 disabled and no custom Python-object deserialization allowed. The graph's one
@@ -271,9 +275,9 @@ that exact version; arbitrary future framework versions are not assumed compatib
 
 ## 10. Current boundary
 
-This stage establishes one tested lifecycle and its extension ports. It does not
-implement Stage 7 engines, collectors, reducers, model-provider adapters, semantic
-answer validation, durable memory, RAG, transport delivery or application startup.
+The lifecycle and Stage 7 engines are implemented; see [engines.md](engines.md).
+Live collectors/storage, final model composition, semantic answer validation,
+durable memory, RAG retrieval, transport delivery and startup remain later stages.
 No V1 files, runtime entry points, main branch, Docker image, credentials, Redis
-or running development data are changed. Stop after the Stage 6 report and await
-explicit permission before Stage 7.
+or running development data are changed. Stop after the Stage 7 report and await
+explicit permission before Stage 8.

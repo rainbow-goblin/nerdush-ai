@@ -70,9 +70,9 @@ class CompilerTests(unittest.TestCase):
         cases = (
             ("host_status", {"target": "A"}, f.f.targets[:1], "monitoring.host_state"),
             ("host_logs_today", {"target": "A"}, f.f.targets[:1], "monitoring.logs"),
-            ("fleet_resources", {"target": f.fleet.canonical_name}, (f.fleet,), "monitoring.fleet_state"),
-            ("host_group_report", {"target": f.fleet.canonical_name}, (f.fleet,), "monitoring.fleet_state"),
-            ("monitoring_summary", {"target": f.fleet.canonical_name}, (f.fleet,), "monitoring.fleet_state"),
+            ("fleet_resources", {"target": f.fleet.target_id}, (f.fleet,), "monitoring.fleet_state"),
+            ("host_group_report", {"target": f.fleet.target_id}, (f.fleet,), "monitoring.fleet_state"),
+            ("monitoring_summary", {"target": f.fleet.target_id}, (f.fleet,), "monitoring.fleet_state"),
             ("compare_hosts", {"left": "A", "right": "B"}, f.f.targets, "monitoring.host_state"),
         )
         for name, args, targets, path in cases:
@@ -85,6 +85,13 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual({r.key.data_path for r in plan.evidence}, {path})
                 self.assertTrue(all(a.provider_kind == "action" for a in plan.assignments))
         self.assertTrue(all(s.calls == 0 for s in f.cap.spies))
+
+    def test_explicit_action_identity_binding_rejects_alias_and_outside_target(self):
+        # This schema explicitly says target_id, not canonical_name. Planning
+        # and DSL execution must interpret that field identically.
+        for target in (self.f.fleet.canonical_name, "fleet:not-authorized"):
+            plan = self.compile(action_intent(self.f, "fleet_resources", {"target": target}, (self.f.fleet,)))
+            self.blocked(plan, "action_target_not_canonical")
 
     def test_unsettled_meaning_cannot_execute_or_cancel_obligations(self):
         requirement = self.requirement()

@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 6; not a running V2 application.
+Status: normative component boundaries, updated through Stage 7; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -16,6 +16,7 @@ The agreed implementation sequence separates:
 - Stage 4: one UD understanding pass, canonical targets/evidence and tool-free adaptive fallback.
 - Stage 5: pure PlanCompiler, typed operator/actor authority, evidence assignments and execution policy.
 - Stage 6: one LangGraph lifecycle, typed boundaries, bounded evidence/repair loops and guarded HITL resume.
+- Stage 7: plan-bound execution engines, deterministic Action DSL, complete raw-reference flow and graph integration.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -25,13 +26,15 @@ Plane and its provider-neutral structured-classifier port, not an executor,
 graph, provider-specific SDK or storage adapter. Stage 5 implements planning
 against the immutable catalog and trusted authority snapshot. Stage 6 connects
 phase ports through the common graph and checks their bindings at every transition.
-Remaining component packages still reserve ownership; no engine, durable memory
-or provider adapter is supplied by this stage.
+Stage 7 supplies seven execution strategies and the generic Action DSL through
+the existing graph port. Acquisition/storage adapters, final model composition,
+semantic validation and durable memory remain separately staged owners.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
 See [PlanCompiler](planning.md) for exact engine selection, scope, permissions and acquisition contracts.
 See [Turn lifecycle](lifecycle.md) for exact edges, loops, interruption and persistence conditions.
+See [Execution engines](engines.md) for real strategy/DSL behavior and the remaining adapter seams.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -52,6 +55,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `requirements-v2-nlp.txt`, `config/v2/linguistics.json` | Optional pinned CPU Stanza layer and explicit linguistic configuration. |
 | `config/v2/planning.json` | Explicit initial engine policies; domain baseline and provider selection are added with domain registration. |
 | `requirements-v2-graph.txt`, `config/v2/lifecycle.json` | Pinned LangGraph dependency closure, investigation rounds and port timeout policy. |
+| `config/v2/engines.json` | Explicit investigation refresh proposal policy; no model or collection-size limit. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
@@ -249,9 +253,10 @@ Resource subfolders above are conventions, not empty feature implementations.
 Stage 3 implements explicit registration and catalog compilation in
 `capabilities/{registration,compiler,runtime,publication}.py`, portable metadata
 in `contracts/{catalog_resources,runtime_catalog}.py` and a composition seam in
-`app/catalog.py`. Stage 4 adds a separate NLP preparation seam; no live domain
-adapters or action executor are registered yet. Synthetic registrations in `tests/catalog/fixtures.py` exercise
-the actual compiler without contacting services.
+`app/catalog.py`. Stage 4 adds a separate NLP preparation seam. Stage 7 supplies
+the generic action executor and engine wiring in `app/engines.py`; live domain
+adapters are not registered yet. Synthetic registrations exercise the actual
+catalog/compiler/engine/DSL stack without contacting services.
 
 Adding a capability must not require a new top-level graph node. If an extension
 needs a new cross-component dependency, update the boundary policy explicitly
@@ -333,11 +338,12 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stages 4–6 provide canonical understanding, deterministic plan compilation and a
-common LangGraph lifecycle. Understanding and planning are connected to the graph;
-execution, composition, semantic validation and persistent memory remain injected ports.
-No execution engine, live domain adapter, persistent store, model-provider adapter
-or bot runtime switch is included. Passing component tests is not V1/V2 parity.
+Stages 4–7 provide canonical understanding, deterministic plan compilation, a
+common LangGraph lifecycle and seven real execution strategies. Generic Action
+DSL execution, retained receipts and scoped evidence flow are implemented.
+Acquisition/storage, final composition, semantic validation and persistent memory
+still require their later owner implementations. No live domain adapter, model
+provider or bot runtime switch is included. Passing component tests is not V1/V2 parity.
 
-See [Stage 6 report](stage-6-report.md). Stop here and wait for explicit
-permission before Stage 7 (execution engines).
+See [Stage 7 report](stage-7-report.md). Stop here and wait for explicit
+permission before Stage 8 (Context Broker and evidence).

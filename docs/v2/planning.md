@@ -95,6 +95,9 @@ approval to perform a mutation.
    still contains action requests.
 5. Validate each requested action ID and its concrete argument schema. Resolve
    identity-bearing action slots against the intent's canonical targets.
+   Stage 7 shares this resolution with the DSL: explicit identity bindings
+   (`target_id`, `canonical_name`, `selector`) are honored, with canonical-name
+   matching as the default for identity slots without an explicit binding.
    Collect nested action/tool/function/schema/handler ownership and permissions.
    Add the action's declared data-path obligations for its scoped targets.
 6. Apply matching policy baseline rules by engine, entity type and target kind.
@@ -303,9 +306,9 @@ live monitoring execution or V1 feature parity. The comparison recipe in the
 fixture is metadata for two roles, not a delivered comparison renderer.
 
 Stage 5 did not include a graph. Stage 6 now connects this compiler to the
-[common lifecycle](lifecycle.md). No engine, collector execution, provider binding,
-memory transaction, RAG adapter or runtime switch is included. Their implementations must
-consume the plan and enforce its authority/evidence/validation policies. Current
+[common lifecycle](lifecycle.md). Stage 7 connects real [engines and Action DSL](engines.md).
+Live collectors, provider bindings, memory transactions, RAG adapters and runtime
+switching remain later stages. They must consume the plan and enforce its policies. Current
 V1 tests and the development container remain independent.
 
 Run the fast checks from the repository root:
@@ -318,4 +321,4 @@ python3 -m compileall -q src scripts tests
 ```
 
 See [stage-5-report.md](stage-5-report.md) for the historical planning verification;
-[stage-6-report.md](stage-6-report.md) records the current stop before Stage 7.
+[stage-7-report.md](stage-7-report.md) records the current stop before Stage 8.
