@@ -6,7 +6,7 @@
     "contracts": {
       "owner": "Provider-neutral, versioned values and ports shared across V2 phases.",
       "depends_on": [],
-      "external_imports": []
+      "external_imports": ["pydantic"]
     },
     "observability": {
       "owner": "Structured diagnostics and traces; never routing or execution authority.",

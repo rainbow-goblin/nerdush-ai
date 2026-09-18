@@ -1,0 +1,275 @@
+# Nerdush AI V2 — canonical contracts
+
+Status: implemented Stage 2 boundary contracts, not a running V2 system.
+Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
+V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
+
+## 1. What this stage establishes
+
+Stages exchange provider-neutral, immutable values rather than mutable graph
+state dictionaries. Understanding describes meaning. A plan grants execution
+authority. Execution reports observations. Validation accepts an exact draft.
+Persistence commits a canonical pair. Delivery reports its own acknowledged,
+failed or unknown state. None of these facts is inferred from a route name.
+
+There are 20 versioned root contracts, nested value types, nine `Protocol`
+ports and pure cross-phase checks. The protocol bodies have no implementation.
+No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
+
+These contracts encode the approved architecture; they do not implement the
+PlanCompiler, `understand_request`, Stanza integration, model selection, tool
+execution, semantic answer checking, persistence transactions or retries.
+
+## 2. Value and wire rules
+
+Implementation: [`base.py`](../../src/nerdush/contracts/base.py),
+[`codec.py`](../../src/nerdush/contracts/codec.py).
+
+- Fields are frozen. Collections are tuples; nested values are frozen models.
+  Strict validation rejects unknown fields, numeric strings, booleans used as
+  integer budgets, non-finite numbers, blank required text and naive timestamps.
+- User text is preserved, not silently stripped. Timestamps normalize to UTC.
+- `model_copy(update=...)` reconstructs and revalidates the entire value;
+  unvalidated `model_construct` is forbidden.
+- Extensible domain arguments use `JsonObject(schema_ref, encoded)`. The
+  payload is immutable canonical JSON **text** on the wire, not a mutable map.
+  `unpack()` returns a detached object. This keeps domain slots extensible
+  without introducing an untyped control-plane dictionary.
+- `encode` and `decode` are the supported wire boundary. An explicit root
+  `schema_id` is required; unknown versions, duplicate JSON keys and non-finite
+  JSON numbers fail closed. Dispatch is a closed type registry, not imports
+  derived from input strings.
+- Canonical JSON sorts object keys, preserves array order and Unicode, and
+  excludes insignificant whitespace. Fingerprints are SHA-256 over UTF-8
+  canonical JSON, including the root schema identifier. They are equality and
+  integrity bindings, **not signatures or authorization credentials**.
+- `/v1` means the first revision of this V2 contract, not the legacy application.
+  Unsupported versions do not silently fall back to older schemas.
+
+Domain payload contents are not validated merely because their `schema_ref`
+exists. Future catalog/adapters must resolve that schema and validate the actual
+arguments. Operator policy is likewise a versioned `JsonObject` snapshot here;
+the checks bind its digest but do not implement its full semantics.
+
+Python is not a security sandbox: reflective mutation, hostile subclasses or
+direct `object.__setattr__` are not supported interfaces. Wire encoding
+revalidates values. The future lifecycle must call the cross-phase checks;
+constructing an object alone cannot prove that an adapter obeyed the plan.
+
+## 3. Root contract inventory
+
+Every schema below uses the prefix `nerdush.` and suffix `/v1`.
+
+| Schema | Python value / module | Meaning |
+|---|---|---|
+| `turn-input` | `TurnInput`, `input.py` | Normalized current user input, separate untrusted quotations, actor/channel/scope, idempotency key and intake snapshot digests. |
+| `ud-analysis` | `UDAnalysis`, `linguistics.py` | One normalized UD document with input/analyzed-text bindings, parser revision and grammar schema. |
+| `intent-resolution` | `IntentResolution`, `intent.py` | UD/adaptive/explicit meaning, resolution status, canonical targets, unresolved mentions, action slots, evidence obligations, follow-up parent, output and consultation request. |
+| `runtime-catalog` | `RuntimeCatalogSnapshot`, `catalog.py` | Serializable capability declarations and linguistic catalog fingerprint, never live Python callables. |
+| `turn-plan` | `TurnPlan`, `plan.py` | Engine, ordered steps/dependencies, exact scope and obligations, tool/model/knowledge permissions, output and operational limits. |
+| `evidence-bundle` | `EvidenceBundle`, `evidence.py` | Exact requirement-to-observation bindings; completeness computed from data, never a writable success flag. |
+| `memory-snapshot` | `MemorySnapshot`, `memory.py` | Canonical L1 transcript, frozen segment/L2 catalog identity, dynamic state and retrieved archive references. |
+| `context-bundle` | `ContextBundle`, `context.py` | Separate live evidence, knowledge, memory and style channels. |
+| `execution-result` | `ExecutionResult`, `execution.py` | Plan-bound step outcomes and context; failed/partial/clarification/cancelled outcomes are explicit. |
+| `prompt-assembly` | `PromptAssembly`, `prompting.py` | Logical A–F layout, canonical history, authorized tool surface, candidate cache lineage and token budgets. |
+| `answer-draft` | `AnswerDraft`, `outcome.py` | Candidate answer, outcome kind, language, evidence and attachment references. |
+| `validation-result` | `ValidationResult`, `outcome.py` | Accepted/repair-required/rejected verdict bound to the exact plan, result and draft. |
+| `validated-outcome` | `ValidatedOutcome`, `outcome.py` | An accepted draft plus its matching validation verdict. |
+| `turn-commit` | `TurnCommit`, `persistence.py` | Current input and accepted outcome, with expected intake-memory fingerprint. |
+| `persisted-turn` | `PersistedTurn`, `persistence.py` | Commit receipt, exact canonical pair, sequence number and derived/outbound outbox job IDs. |
+| `delivery-state` | `DeliveryState`, `persistence.py` | Independent delivery identity, destination and per-part attempt/acknowledgement states. |
+| `approval-grant` | `ApprovalGrant`, `persistence.py` | Actor/scope/plan-bound decision and validity interval; not a runtime single-use claim. |
+| `tool-invocation` | `ToolInvocation`, `execution.py` | Plan-bound call, origin (`internal` or `model`), domain arguments and optional approval reference. |
+| `tool-result` | `ToolResult`, `execution.py` | Invocation-bound outcome with distinct retained raw and model-projection references. |
+| `model-output` | `ModelOutput`, `models.py` | Candidate text/structured data/tool proposals plus nullable usage metrics; proposals are not execution authority. |
+
+Helper values in `identity.py` define scope, canonical targets, artifact
+references, time windows and structured problems. In `policy.py`, model
+permissions, knowledge acquisition, output shape and execution limits remain
+separate policies. A model profile does not imply permission to call tools.
+
+## 4. Boundary checks and required future call sites
+
+Implementation: [`invariants.py`](../../src/nerdush/contracts/invariants.py).
+These are synchronous, side-effect-free checks, not orchestration.
+
+| Future boundary owner | Check | Rejects |
+|---|---|---|
+| `turn`: after understanding | `check_intent(input, intent, analysis)` | Wrong input/turn/scope, wrong UD reference or silently discarded supplied analysis. |
+| `turn`: after planning | `check_plan(input, intent, catalog, policy_snapshot, plan)` | Changed snapshots, incompatible engine, unresolved execution, changed targets/output/action slots, removed/weakened obligations, unknown capability/tool/path/function/schema or undeclared mutations. |
+| `turn` / engine result boundary | `check_execution(plan, result)` | Wrong plan/scope, changed intake memory or evidence obligations, omitted/failed mandatory step reported complete, unplanned RAG, missing required authoritative knowledge or disallowed partial result. |
+| `prompting` / model request boundary | `check_prompt(input, memory, plan, prompt)` | Model forbidden, wrong snapshot/lineage, C content drift, rewritten D/E, extra or reordered model tools, output budget above policy. |
+| `models`: response boundary | `check_model_output(prompt, plan, output)` | Wrong turn/provider/model, unauthorized tool proposals or per-response tool proposals over budget. |
+| `tools`: invocation boundary | `check_tool_call(plan, invocation)` | Wrong binding, origin-specific unauthorized tool, mutation without approval reference. |
+| `tools`: result boundary | `check_tool_result(invocation, result)` | Wrong invocation, turn or scope. |
+| `tools` / approval gate | `check_approval(input, plan, grant, now)` | Wrong actor/scope/plan, rejected decision, future/expired approval or missing approval policy. |
+| `turn`: before commit | `check_outcome(plan, result, outcome)` | Wrong exact draft/result/plan, language mismatch, repair budget excess or complete answer to incomplete execution. |
+| `memory`: commit result boundary | `check_persisted(commit, receipt)` | Different commit, wrong canonical user/assistant pair, validation digest or attachments. |
+| `transport`: delivery boundary | `check_delivery(input, receipt, state)` | Wrong committed turn, receipt fingerprint, scope, request key, channel or destination. |
+| `memory`: active-segment updates | `check_memory_append(previous, current)` | Segment/scope switch, stable L2 mutation, rewritten or removed L1 prefix. |
+
+The plan accepts seven engine identifiers: `conversation`, `action`,
+`evidence_query`, `investigation`, `consultation`, `provenance`, `clarification`.
+Unknown/failed understanding is not coerced to a conversation. A clarification
+plan may pause obligations but cannot execute them or claim their completion.
+
+Conversation, clarification and provenance plans have no infrastructure tool
+authority or execution steps. A knowledge policy can still explicitly request
+RAG; knowledge retrieval is not synonymous with giving the model tools.
+
+Plan steps are a topologically ordered dependency list with registered binding
+IDs. Action bodies, pagination, fan-out, reducers and detailed permission
+validation are future implementations. The presence of a step descriptor does
+not mean it ran or that a full action DSL has been compiled.
+
+## 5. Evidence semantics and full-data collection
+
+Coverage identity is `(target_id, data_path, time_window)`, with freshness and
+accepted statuses on the requirement. An observation must match its requirement
+ID and exact key; relabelling host A's data as host B is rejected. A source
+failure, stale or truncated result cannot satisfy a mandatory requirement.
+`absent_by_state` and `not_applicable` need provenance and must be explicitly
+acceptable to the plan. Optional missing requirements are not mandatory gaps.
+
+Completeness is evaluated at the bundle's explicit `as_of` time; the future
+executor must supply a trustworthy clock/current completion timestamp. The
+contract does not continuously re-evaluate a stored result against wall time.
+An observation reported as present needs an observation time and retained raw
+reference; live obligations require an explicit maximum age.
+
+Single entities, fixed multiple entities and typed collection selectors are
+representable. A collection-level aggregate is not evidence of per-member
+coverage. The future planner/acquirer must resolve membership and produce
+explicit per-target requirements/coverage where the requested output needs
+every host. No hidden limit or sampled-subset success claim is introduced here.
+
+Internal collectors are governed by permissions, deadlines, cancellation and
+resource concurrency, not the model's tool-call or token budget. `ToolResult`
+keeps raw and projection references distinct; a projection cannot be supplied
+without a retained raw reference. Artifact storage and proof that those bytes
+were retained before packing are later adapter/integration responsibilities.
+
+`ArtifactRef` identifies data by a typed schema, content fingerprint and access
+scope. The scope is the authorized audience of the reference. A future adapter
+can create a scoped view of permitted shared/historical data; this stage does
+not authorize arbitrary cross-tenant or cross-session reference reuse.
+
+## 6. L1/L2/L3 and cache boundaries
+
+Memory storage and provider prompt caching are different mechanisms.
+
+| Block | Contract representation | Stability |
+|---|---|---|
+| A | `PromptAssembly.system_text` + lineage system version | Stable until policy/version changes. |
+| B | Ordered `tools` + tool-surface version | Exact authorized schemas and order; no profile-derived tools. |
+| C | `stable_catalog_text` + frozen memory catalog reference | Frozen during one active segment; its canonical-JSON string digest must match the artifact digest. |
+| D | Tuple of `CanonicalTurn` user/validated-assistant pairs | Append-only; no raw tool messages, failed attempts or repair drafts. |
+| E | `current_user_text` | Exact current input, not already present in D. |
+| F | Typed dynamic suffix blocks | Current evidence, retrieved knowledge/history, dynamic memory and request-local context. |
+
+After validation and commit, the current user message and accepted answer form
+one new canonical D pair. The next request becomes E. F is not copied into D.
+`check_memory_append` protects the unchanged prefix and stable L2 snapshot;
+rollover is a separate operation, not an excuse to mutate an active segment.
+
+The logical prefix fingerprint uses A/B/C/D plus provider/model and segment
+lineage, and excludes E/F. This is a diagnostic identity, **not a provider cache
+key or a cache-hit guarantee**. D naturally changes when a new pair is appended;
+the earlier message prefix can remain reusable. Provider serialization, tool
+placement, token counting, attachment representation and actual cached-token
+measurement remain model-adapter work. E/F ordering may also limit how much of
+a previous full request matches the next provider request.
+
+Every candidate has its own context/input/output budgets. Failover changes
+provider/model cache lineage and must rebuild/check the candidate prompt; it
+cannot inherit a predecessor's cache-hit claim. Missing usage metrics are `None`,
+not fabricated zeroes. No provider SDK type appears in these contracts.
+
+## 7. Optional RAG and extensions
+
+Live evidence, RAG knowledge, conversation memory and style are different
+types. Knowledge items declare `documentation`, `historical_record` or
+`unverified` authority and always `untrusted_data` trust. They cannot be passed
+as live evidence observations. Trust labels are a data contract; they do not
+prove that a future model will resist prompt injection.
+
+Knowledge policy is `disabled`, `optional` or `required`, with explicit source
+IDs. Required knowledge cannot be reported complete with no authoritative
+retrieval item. Full retrieval quality, ACL checks, ranking and source-specific
+freshness remain future knowledge-adapter responsibilities.
+
+Catalog descriptors declare capabilities, engines, tool/action/function IDs,
+data paths, schemas, knowledge sources and mutations. Duplicate global binding
+ownership fails. New domains can add declared schemas and bindings without a
+new top-level lifecycle or route-specific exception fields. Executable registry
+construction, schema resolution and domain resource discovery are not part of
+this stage. New NLP resources must still use the shared UD pipeline.
+
+## 8. Validation, commit and delivery
+
+A `ValidatedOutcome` accepts only an `accepted` verdict whose plan, execution
+and draft fingerprints match exactly. Editing the draft invalidates that
+binding. This prevents accidental draft/verdict mix-ups; it is not a substitute
+for semantic checking of factual claims, citations or table completeness.
+
+`TurnCommit` carries the expected intake memory fingerprint for a future
+optimistic concurrency check. A persistence implementation must atomically
+combine canonical append, idempotency record and outbox work. Neither a
+`Protocol` nor a digest implements a database transaction.
+
+Delivery remains separate. Each planned part is pending, sent, failed or
+unknown; sent needs an attempt and remote acknowledgement. The aggregate state
+must agree with all parts. A timeout with unknown remote outcome stays unknown.
+Commit success is not delivery success, and a request key alone does not
+provide exactly-once external delivery. Approval single-use claiming and replay
+protection also belong to later durable runtime implementations.
+
+## 9. Representability and regression coverage
+
+Tests are under [`tests/contracts/`](../../tests/contracts/). They use synthetic
+data only; no credentials, service instances, model calls or live targets.
+
+| Behavior family | Contract-level coverage |
+|---|---|
+| Conversation, provenance, clarification | Tool-free plan shapes; no silent escalation. |
+| Deterministic baseline DSL | `compare_hosts`, `fleet_resources`, `host_group_report`, `host_logs_today`, `host_status`, `monitoring_summary`; explicit action IDs/slots preserved. |
+| Query / investigation | Single, multiple and collection targets; output text/table/report/structured shapes. |
+| Consultation | E2/E3/E4 survive planning; downgrade rejected. |
+| UD / adaptive / explicit interpretation | One intent schema; shared UD reference cannot disappear. |
+| Follow-up | Explicit parent + retained canonical target IDs. |
+| en/es/he/pt/ru | Language metadata and UD structure are representable; this does not execute Stanza or establish linguistic recall. |
+| Evidence failures | Host-specific gaps, exact path/window, stale/absent/failed/truncated statuses, scope/freshness and no writable completeness flag. |
+| Cache / memory | Frozen C, append-only D, E-to-D canonical commit, dynamic suffix separation, candidate lineage/budget. |
+| Tool / model policies | Internal vs model authority, catalog declarations, mutation gates and tool proposals. |
+| RAG | Optional vs required, source/scope isolation, no live-authority substitution. |
+| Validation / persistence / delivery | Exact digest chain, repair budgets, canonical pair consistency, pending/partial/unknown/sent distinctions. |
+
+These are representability and invariant fixtures, **not V1 feature parity or
+end-to-end route tests**. The Stage 0 runtime findings and five-language compiled
+catalog acceptance gap remain tasks for later implementation stages.
+
+## 10. Verification and schema evolution
+
+```sh
+python3 -m pip install -r requirements-v2.txt
+python3 scripts/check_architecture.py
+PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONPATH=src python3 scripts/contract_schemas.py --check
+PYTHONPATH=src python3 scripts/contract_schemas.py --schema nerdush.turn-plan/v1
+python3 -m compileall -q src scripts tests
+```
+
+The export command emits a complete Draft 2020-12 JSON Schema, including nested
+definitions. `schemas/v2/contract-fingerprints.json` snapshots the canonical
+schema fingerprints, not the full generated documents. Drift fails tests/CI.
+Pydantic is pinned so schema generation does not silently change underneath
+the gate. Constructor/cross-field invariants still require Python validation;
+JSON Schema cannot express all semantic predicates in this module.
+
+Review incompatible wire changes as schema revisions; add an explicit codec
+version and conversion policy when needed. Do not update a hash merely to make
+CI green. Semantic changes also need invariant tests because schema hashes
+alone cannot detect changes to Python validation logic.
+
+Stage 2 ends here. Runtime wiring, provider adapters, actual planners/executors,
+storage, deployment and Stage 3 require separate approval.

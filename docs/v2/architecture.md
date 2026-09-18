@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative Stage 1 boundary specification, not a running V2 application.
+Status: normative component boundaries, updated through Stage 2; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -13,14 +13,14 @@ The agreed implementation sequence separates:
 - **Stage 1: one source tree, component ownership, dependency rules, executable architecture gates.**
 - Stage 2: versioned immutable canonical contracts and their schema/invariant tests.
 
-This change implements Stage 1 only. The Stage 0 report used “contracts” broadly
-when handing off design responsibilities; it does not move contract implementation
-into Stage 1. No TurnPlan, executor, classifier, new graph or storage adapter is
-implemented here. Empty component packages reserve ownership; they are not
-claims of feature completion.
+Stage 1 implemented source boundaries only. Stage 2, separately authorized,
+adds canonical values and ports in `contracts`, pure consistency checks and
+hermetic tests. It does not implement an executor, classifier, graph, model
+adapter or storage adapter. Other component packages still reserve ownership.
+See [the contract specification](contracts.md) for exact delivered guarantees.
 
-Stop after this stage, report the result, and obtain explicit user permission
-before Stage 2. The branch is not a release, merge request or deployment request.
+Stop after each stage, report the result, and obtain explicit user permission
+for the next. This branch is not a release, merge request or deployment request.
 
 ## 2. One target source tree
 
@@ -30,12 +30,14 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | Repository location | Responsibility now |
 |---|---|
 | `src/nerdush/` | The only V2 application source root. |
-| `tests/` | V2 tests, starting with `tests/architecture/`. |
+| `tests/` | V2 architecture and canonical contract tests. |
 | `architecture/v2-boundaries.json` | Machine-readable owner and direct-import policy. |
 | `scripts/check_architecture.py` | Standard-library-only static boundary checker. |
+| `scripts/contract_schemas.py`, `schemas/v2/` | Reproducible JSON Schema export and fingerprint drift gate. |
+| `requirements-v2.txt` | Pinned contract dependencies only; not final runtime packaging. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
-| `.github/workflows/v2-architecture.yml` | Fast V2 architecture CI, separate from V1 integration CI. |
+| `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
 | `sources/nerdush/`, `sources/tests/`, `sources/routing/` | Frozen V1 reference in this branch. Not a V2 dependency. |
 | Existing Dockerfile, bootstrap and container files | Unchanged, still point to V1. |
 
@@ -88,10 +90,11 @@ Shared control-plane values/ports belong to `contracts`, not SDK classes,
 graph state dictionaries or a generic “utils” folder. Local implementation
 details stay with their owner.
 
-All third-party import allowlists are initially empty because Stage 1 needs
-only Python. Add a dependency to its actual owner when that implementation
-stage requires it, alongside dependency configuration and tests. This does
-not authorize a framework throughout the control plane.
+Stage 1 third-party allowlists were empty. Stage 2 allows `pydantic` only in
+`contracts`, with pinned dependencies and tests. All other third-party
+allowlists remain empty. Add future dependencies to their actual owners,
+alongside dependency configuration and tests; this is not permission to use
+a provider SDK or graph framework throughout the control plane.
 
 Examples of future ownership (not implemented in this stage):
 
@@ -191,8 +194,8 @@ before understanding. Conversation archive retrieval stays in `memory`.
 
 Retrieved content is untrusted data. It does not become control instructions
 or authorization. Historical knowledge cannot satisfy an obligation for fresh
-live data. These semantics require Stage 2 contracts and later behavior tests;
-folder boundaries alone do not enforce them.
+live data. Stage 2 has separate types and consistency tests for these semantics;
+actual retrievers, prompt packing and behavior tests remain later work.
 
 ### Persistence, delivery and compatibility
 
@@ -220,8 +223,8 @@ The generic owners remain stable; new domains contribute registered resources.
 | Provider | `models` adapter + budget/cache/failover mapping; no provider types in shared contracts. |
 
 Resource subfolders above are conventions for later stages, **not empty feature
-implementations added now**. Runtime Catalog compilation/registration will
-materialize these contributions; Stage 1 does not implement a registry.
+implementations added now**. Stage 2 describes a serializable catalog snapshot;
+catalog compilation, executable registration and adapters are not implemented.
 
 Adding a capability must not require a new top-level graph node. If an extension
 needs a new cross-component dependency, update the boundary policy explicitly
@@ -247,21 +250,24 @@ This identifies candidate inputs to later work, not imports or copied code.
 Baseline defects to preserve as regression requirements: per-target coverage;
 plan-aware validation; tool-free conversation policy; canonical follow-up
 targets; frozen segment catalog; raw/projection separation; independent
-persistence/delivery state. They are not fixed by this structural stage.
+persistence/delivery state. Stage 2 tests their contract-level invariants, not
+V1 fixes or working V2 end-to-end behavior.
 
 ## 7. Executable gates
 
 From the repository root, with Python 3.12+ (CI uses the V1 baseline's 3.13):
 
 ```sh
+python3 -m pip install -r requirements-v2.txt
 python3 scripts/check_architecture.py
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONPATH=src python3 scripts/contract_schemas.py --check
 python3 -m compileall -q src scripts tests
 ```
 
-No pip installation, LLM, Stanza model download, Redis, credentials or
-infrastructure access is needed. V1 integration tests remain a separate command
-run from `sources`; this stage does not rerun or replace their acceptance suite.
+After dependency installation, no network, LLM, Stanza model download, Redis,
+credentials or infrastructure access is needed. V1 integration tests remain a
+separate command run from `sources`; this stage does not replace that suite.
 
 The checker validates:
 
@@ -286,13 +292,13 @@ plan, that a callback is pure, or that a provider honors a cache prefix.
 Reflection/obfuscation is not a supported extension mechanism. Integration and
 contract tests must prove the later behavioral invariants.
 
-## 8. Next authorized checkpoint
+## 8. Current stop gate
 
-Stage 2 will implement the canonical, immutable/versioned values and ports in
+Stage 2 implements the canonical, immutable/versioned values and ports in
 `contracts`: input, intent, plan, context/evidence, execution, validation,
-memory/prompt identity, persistence and delivery. Their exact schemas are
-deliberately not frozen by placeholder code in Stage 1.
+memory/prompt identity, persistence and delivery. Baseline route families and
+all six Action DSL names have representability fixtures, not runtime parity
+claims. Provider/graph types are absent from the control plane.
 
-Each V1 route must be representable without route-specific exception fields,
-and provider/graph types must not leak into the control plane. Stage 2 starts
-only after explicit user permission.
+See [Stage 2 report](stage-2-report.md). Stop here and wait for explicit
+permission before Stage 3; no runtime wiring is authorized by this checkpoint.

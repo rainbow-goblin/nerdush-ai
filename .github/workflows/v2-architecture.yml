@@ -1,4 +1,4 @@
-name: V2 architecture
+name: V2 architecture and contracts
 
 on:
   push:
@@ -10,8 +10,10 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - 'architecture/**'
+      - 'schemas/**'
       - 'docs/v2/**'
       - 'pyproject.toml'
+      - 'requirements-v2.txt'
       - '.github/workflows/v2-architecture.yml'
   pull_request:
     paths:
@@ -19,8 +21,10 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - 'architecture/**'
+      - 'schemas/**'
       - 'docs/v2/**'
       - 'pyproject.toml'
+      - 'requirements-v2.txt'
       - '.github/workflows/v2-architecture.yml'
 
 permissions:
@@ -30,14 +34,20 @@ jobs:
   architecture:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      PYTHONPATH: src
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Install pinned contract dependencies only
+        run: python -m pip install -r requirements-v2.txt
       - name: Check source boundaries and dependency cycles
         run: python scripts/check_architecture.py
-      - name: Test architecture gates
-        run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Test architecture and contract invariants
+        run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Check versioned schema fingerprints
+        run: python scripts/contract_schemas.py --check
       - name: Compile V2 source and development checks
         run: python -m compileall -q src scripts tests

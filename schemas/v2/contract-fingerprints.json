@@ -1,0 +1,22 @@
+{
+  "nerdush.answer-draft/v1": "336387b9def0ee12a82632ebf284983fe8ae43696cdebc3788c30f9ecb839561",
+  "nerdush.approval-grant/v1": "35b97eaded4916f39a3958a74f39e57704a020cea750a6053965fe12ebc6b454",
+  "nerdush.context-bundle/v1": "d8fe0f0457d9a873d223041c67d3cd823871c646de3b39680fe128a03cf6aadf",
+  "nerdush.delivery-state/v1": "41b3ea18ea30d9aad02d2f0cd1441a982d8a47d9008c08e02fa8076209e992a6",
+  "nerdush.evidence-bundle/v1": "9dfdf91e034c5c8ab4f2ee66606d390a52f1a363cd8ff251116b6bdaddd9dd64",
+  "nerdush.execution-result/v1": "89eb19562e8fcc372cdbd69242dffb31e41366dbc782b476198bfe511edf933a",
+  "nerdush.intent-resolution/v1": "515831a130cdc30f116ff72f9bc9d2afeffde7abf38fd6ba58d3867f51e0c94b",
+  "nerdush.memory-snapshot/v1": "9e0189537eb5eb37a7e0eaef88a5ef4394bc4c281aa320abf810e6c3e5c790e0",
+  "nerdush.model-output/v1": "237fa086c96aa1f2836791d7a156a94b1e2e1160e16d37a86144ca90216b3c33",
+  "nerdush.persisted-turn/v1": "1a0dc0f3526cc6f0333006cee11188bb595608b7dbd282163c21070373bedf03",
+  "nerdush.prompt-assembly/v1": "72d5a32155908b36199ff3413bb6fc687e0e590fc3b1f30adc364f9145f73c5a",
+  "nerdush.runtime-catalog/v1": "2ab3f76cf867c598c0bc024149957829d1dc59339d8f0bd97a9193423f3f2226",
+  "nerdush.tool-invocation/v1": "32fa66563e61d5226379d4070f8301e9b72ef27e67f58f6451f3af088e3feb81",
+  "nerdush.tool-result/v1": "21627cdb81d22505141fb2eb4a21f0a24ac92f5a5e03d1a17519ae37a90b2d2d",
+  "nerdush.turn-commit/v1": "807dc7900ee36ce433fbeb66924ab58ae904b702597b639923d2da5c5feecb1e",
+  "nerdush.turn-input/v1": "b9d031d26ec63b69e420b4e21d3deb9ba4b8b44de10f06741ee553cf14d37af3",
+  "nerdush.turn-plan/v1": "f3b17961ad54f54c3300c596a205c77a743203cfbb569f52e4626ad1051e593c",
+  "nerdush.ud-analysis/v1": "0a118d6be4042de806d97b793b6f415b187cffa9d9140e86b836edb899808391",
+  "nerdush.validated-outcome/v1": "e69a3171e75b7e06054c2813434ee29fce255c32caf9d42df8213ded2313db46",
+  "nerdush.validation-result/v1": "4a19527865158fa680756a0beb113ac2ec681054ddfb5e2e6642ab453800dc58"
+}
