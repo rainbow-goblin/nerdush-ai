@@ -190,6 +190,15 @@ verified fixed binding. Generic text placeholders are validated by the input
 model; arbitrary strings are not implicitly coerced into numbers or dates.
 Adaptive output can supply other types only through the same strict schema.
 
+Stage 7 aligns identity argument serialization with planning and Action DSL.
+When a string identity field explicitly declares `x-nerdush-bind.source` as
+`target_id`, a verified UD target is serialized as that target ID. With
+`canonical_name` or no explicit identity binding, its canonical name is used.
+The adaptive path checks the identical schema-declared form against its already
+allowed canonical targets. This happens after the shared UD match and adds no
+text/lemma detector or second parse. Object selector bindings remain outside
+the NLP string identity-slot contract.
+
 Slot names are dataset-qualified inside the combined matcher. An unrelated
 dataset's slot cannot borrow another dataset's identity binding by sharing a
 short name such as `host`.

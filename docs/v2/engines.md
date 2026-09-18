@@ -117,9 +117,15 @@ thread. They must be pure: cancellation cannot forcibly stop Python thread
 code, so effectful operations belong behind the tool port.
 
 Identity-bearing arguments are constrained to the root plan step's canonical
-target set. Planning and execution now share `contracts/target_bindings.py`:
+target set. Understanding, planning and execution share `contracts/target_bindings.py`:
 explicit `x-nerdush-bind` identity sources (`target_id`, `canonical_name`,
 `selector`) are authoritative; otherwise identity slots use canonical names.
+After its one UD match, understanding serializes the verified target in the
+declared argument form. Adaptive action validation applies the same exact binding;
+it cannot substitute a display alias for a field declared as `target_id`.
+NLP identity slots retain their existing string-schema requirement: canonical
+names and target IDs are supported there; object selectors are explicit typed
+planning/DSL bindings, not a new NLP parser mode.
 `x-nerdush-slot` still restricts entity/collection kind and entity type. Text slots
 are not interpreted as target names. Unknown or ambiguous identities fail.
 
@@ -208,6 +214,7 @@ lock or atomic side effect.
 | `tests/engines/test_execution.py` | Seven families, completeness, volume, knowledge and negative boundaries. |
 | `tests/engines/test_actions.py` | Actual DSL execution, full payloads, nested roles and failures. |
 | `tests/engines/test_lifecycle.py` | Real engines in the common LangGraph, HITL, bounded refresh and replay. |
+| `tests/engines/test_understanding.py` | Real understanding service, planner, DSL and graph together; one UD parse and consistent explicit identity forms. |
 
 ## 9. Acceptance limits and next stage
 

@@ -22,10 +22,14 @@ V1/main baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`.
   work after an unknown outcome. Dependency failures block downstream recipes.
 - Nine new versioned contracts bring the total to 44; the previous 35 schema
   fingerprints are unchanged. No new dependency or graph node was added.
-- Planning and Action DSL now use the same schema-declared target binding.
+- Understanding, planning and Action DSL now use the same schema-declared target binding.
   The fleet/group regression exposed an earlier planner assumption that every
   identity field contained a canonical name despite an explicit `target_id`
   annotation. The fix honors the declared form and retains exact target grants.
+  A subsequent full-chain regression also exposed canonical-name emission from
+  UD/adaptive understanding for those explicit ID schemas. Verified UD identities
+  now serialize to their declared form, and adaptive candidates are checked
+  against that same form. One UD parse and the shared matcher remain unchanged.
 
 ## Verification
 
@@ -35,8 +39,8 @@ credentials, Redis, live sources or model providers.
 
 | Check | Result |
 |---|---|
-| Complete hermetic suite, warnings treated as errors | 500 tests passed (Stage 6: 440). |
-| New engine/DSL/real-graph cases | 59 passed; one additional planner identity regression also passed. |
+| Complete hermetic suite, warnings treated as errors | 503 tests passed (Stage 6: 440). |
+| New engine/DSL/real-graph cases | 62 passed; one additional planner identity regression also passed. |
 | Architecture/import boundaries | 74 V2 modules passed; no dependency cycles. |
 | Versioned schema gate | 44 roots passed; all previous 35 unchanged. |
 | Bytecode compilation | Passed for `src`, `scripts`, `tests`. |

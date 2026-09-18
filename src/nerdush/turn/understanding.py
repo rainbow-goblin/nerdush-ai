@@ -15,6 +15,7 @@ from nerdush.contracts.linguistics import UDAnalysis
 from nerdush.contracts.memory import MemorySnapshot
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.runtime_catalog import RuntimeCatalogManifest
+from nerdush.contracts.target_bindings import bound_targets, target_value
 from nerdush.contracts.understanding import (
     AdaptiveMeaning, AdaptiveUnderstandingPort, CompiledUnderstandingCatalog, EntitySnapshot,
     ExplicitUnderstanding, LinguisticSettings, UnderstandingRequest, UnderstandingResult,
@@ -144,7 +145,7 @@ class UnderstandingService:
             slots = self._inputs.slots[dataset.dataset_id]
             values = {name: match.slots[dataset.dataset_id + "/" + name] for name in slots
                       if dataset.dataset_id + "/" + name in match.slots}
-            selected = {}
+            selected, selected_fields = {}, {}
             valid = True
             for name, (policy, _) in slots.items():
                 if policy.kind == "text" or name not in values:
@@ -156,11 +157,15 @@ class UnderstandingService:
                     valid = False
                     break
                 selected[found[0].target_id] = found[0]
+                selected_fields[name] = found[0]
             if not valid:
                 continue
             if dataset.kind == "action":
                 action = self._inputs.actions[dataset.action_id]
                 try:
+                    properties = self._inputs.schemas[action.input_schema].get("properties", {})
+                    values.update((name, target_value(properties[name], target))
+                                  for name, target in selected_fields.items())
                     args = JsonObject.from_value(action.input_schema, values)
                     validated = self._validate_payload(args)
                     args = JsonObject.from_value(action.input_schema, validated.model_dump(mode="json"))
@@ -267,17 +272,12 @@ class UnderstandingService:
                 schema = self._inputs.schemas[action.input_schema]
                 action_targets = {}
                 for name, prop in schema.get("properties", {}).items():
-                    semantics = prop.get("x-nerdush-slot", {})
-                    if semantics.get("kind") in {"asset_ref", "asset_selector"}:
-                        value = validated.model_dump(mode="json").get(name)
-                        required_kind = "collection" if semantics["kind"] == "asset_selector" else "entity"
-                        compatible = {t.target_id: t for t in selected_targets.values()
-                                      if t.kind == required_kind and t.canonical_name == value
-                                      and (semantics.get("entity_type") is None
-                                           or t.entity_type == semantics["entity_type"])}
-                        if value is not None and len(compatible) != 1:
+                    compatible = bound_targets(prop, validated.model_dump(mode="json").get(name),
+                                               tuple(selected_targets.values()))
+                    if compatible is not None:
+                        if len(compatible) != 1:
                             raise ValueError("adaptive_action_asset_not_canonical")
-                        action_targets.update(compatible)
+                        action_targets.update((t.target_id, t) for t in compatible)
                 if not action_targets:
                     action_targets = {key: value for key, value in selected_targets.items() if value.kind == "collection"}
                 if action.data_paths and not action_targets:
