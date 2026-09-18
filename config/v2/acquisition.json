@@ -1,0 +1,14 @@
+{
+  "schema_id": "nerdush.acquisition-policy/v1",
+  "revision": "v2-acquisition-1",
+  "concurrency": 16,
+  "default_lane_concurrency": 4,
+  "per_target_concurrency": 1,
+  "lanes": [
+    {"lane": "monitoring", "concurrency": 8},
+    {"lane": "network", "concurrency": 4},
+    {"lane": "storage", "concurrency": 4},
+    {"lane": "retrieval", "concurrency": 4}
+  ],
+  "sqlite_busy_timeout_ms": 5000
+}

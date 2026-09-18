@@ -1,4 +1,4 @@
-"""Explicit Stage 7 wiring. Does not start a bot or supply live acquisition/storage."""
+"""Explicit engine wiring. Inject acquisition services; never start a bot implicitly."""
 
 from pathlib import Path
 

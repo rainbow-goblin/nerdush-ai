@@ -14,8 +14,9 @@ raw references, runs deterministic Action DSL recipes and proposes bounded,
 already-planned evidence refreshes for investigations. It returns one
 `ExecutionRoundResult` to the graph.
 
-Acquisition scheduling, live service adapters and durable raw storage remain
-injected ports for Stage 8. Final answer composition and semantic validation
+Acquisition scheduling and durable raw storage now have Stage 8 implementations
+behind these injected ports; see [acquisition.md](acquisition.md). Live domain
+service clients still require explicit registration. Final answer composition and semantic validation
 remain the common Stage 9 phase. Consequently, a completed execution here is
 not a delivered user answer, and E2/E3/E4 preservation is not a claim that real
 consultation models have run. Memory and transport remain later stages.
@@ -47,7 +48,8 @@ provider selection or a reviewer committee ahead of Stage 9.
    allowance against the plan.
 2. For approval-required work, check the grant's actor, scope, plan digest,
    approved decision and validity interval. An unexpected grant is rejected.
-   Adapter-level atomic claiming remains separate from this check.
+   Adapter-level atomic claiming is separate from this check; Stage 8 supplies
+   the SQLite operation/approval journal.
 3. Accept only compiler-emitted tool/action operations. Actions belong to the
    action engine. Continuations belong only to non-mutating investigations and
    only to existing collector-owned, idempotent read steps whose dependencies
@@ -230,8 +232,9 @@ memory rollover, vector storage, Telegram delivery or an application entry point
 No container restart, Docker build, main-branch update, credentials, Redis or
 development data change is part of this checkpoint.
 
-The next separately authorized stage is **Stage 8: Context Broker and evidence**.
-It must implement complete raw retention and collection scheduling behind these
-ports, with scoped authority, resource lanes, deduplication, per-target coverage
-and explicit failures. Model-facing packing remains a separate boundary.
-Stop after the Stage 7 report and wait for permission.
+Stage 8 now implements complete raw retention and collection scheduling behind
+these ports, with scoped authority, resource lanes, deduplication, per-target
+coverage and explicit failures. See [acquisition.md](acquisition.md) and the
+[Stage 8 report](stage-8-report.md). The preceding Stage 7 report remains a
+historical acceptance record. Model-facing packing remains a separate boundary.
+The current stop is before Stage 9, composition and answer validation.

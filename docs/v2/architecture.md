@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 7; not a running V2 application.
+Status: normative component boundaries, updated through Stage 8; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -17,6 +17,7 @@ The agreed implementation sequence separates:
 - Stage 5: pure PlanCompiler, typed operator/actor authority, evidence assignments and execution policy.
 - Stage 6: one LangGraph lifecycle, typed boundaries, bounded evidence/repair loops and guarded HITL resume.
 - Stage 7: plan-bound execution engines, deterministic Action DSL, complete raw-reference flow and graph integration.
+- Stage 8: Context Broker, full paginated acquisition, current authorization and durable evidence/operation stores.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -27,14 +28,17 @@ graph, provider-specific SDK or storage adapter. Stage 5 implements planning
 against the immutable catalog and trusted authority snapshot. Stage 6 connects
 phase ports through the common graph and checks their bindings at every transition.
 Stage 7 supplies seven execution strategies and the generic Action DSL through
-the existing graph port. Acquisition/storage adapters, final model composition,
-semantic validation and durable memory remain separately staged owners.
+the existing graph port. Stage 8 implements the generic acquisition runtime,
+Context Broker and SQLite evidence/operation adapters. Live domain service clients,
+final model composition, semantic validation and durable conversation memory
+remain separately staged implementations.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
 See [PlanCompiler](planning.md) for exact engine selection, scope, permissions and acquisition contracts.
 See [Turn lifecycle](lifecycle.md) for exact edges, loops, interruption and persistence conditions.
 See [Execution engines](engines.md) for real strategy/DSL behavior and the remaining adapter seams.
+See [Acquisition and evidence](acquisition.md) for adapter ABI, retention, scheduling and authorization.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -56,6 +60,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `config/v2/planning.json` | Explicit initial engine policies; domain baseline and provider selection are added with domain registration. |
 | `requirements-v2-graph.txt`, `config/v2/lifecycle.json` | Pinned LangGraph dependency closure, investigation rounds and port timeout policy. |
 | `config/v2/engines.json` | Explicit investigation refresh proposal policy; no model or collection-size limit. |
+| `config/v2/acquisition.json` | Resource concurrency, SQLite timeout and explicit page-merger bindings; no collection-size cap. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
@@ -222,7 +227,8 @@ before understanding. Conversation archive retrieval stays in `memory`.
 Retrieved content is untrusted data. It does not become control instructions
 or authorization. Historical knowledge cannot satisfy an obligation for fresh
 live data. Stage 2 has separate types and consistency tests for these semantics;
-actual retrievers, prompt packing and behavior tests remain later work.
+Stage 8 validates explicit retrieval results and retained references at this seam;
+source retrieval/ranking and prompt packing remain later work.
 
 ### Persistence, delivery and compatibility
 
@@ -338,12 +344,13 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stages 4–7 provide canonical understanding, deterministic plan compilation, a
+Stages 4–8 provide canonical understanding, deterministic plan compilation, a
 common LangGraph lifecycle and seven real execution strategies. Generic Action
-DSL execution, retained receipts and scoped evidence flow are implemented.
-Acquisition/storage, final composition, semantic validation and persistent memory
+DSL execution, Context Broker acquisition, full raw retention, typed projections,
+current authorization and durable operation claims are implemented.
+Final composition, semantic validation and persistent conversation memory
 still require their later owner implementations. No live domain adapter, model
 provider or bot runtime switch is included. Passing component tests is not V1/V2 parity.
 
-See [Stage 7 report](stage-7-report.md). Stop here and wait for explicit
-permission before Stage 8 (Context Broker and evidence).
+See [Stage 8 report](stage-8-report.md). Stop here and wait for explicit
+permission before Stage 9 (composition and answer validation).

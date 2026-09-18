@@ -11,8 +11,10 @@ one-pass UD understanding and tool-free adaptive classification. Stage 5 adds
 the pure PlanCompiler with scoped authority and complete evidence planning. Stage 6 adds
 the domain-independent LangGraph lifecycle, bounded evidence/repair loops and guarded HITL.
 Stage 7 adds seven plan-bound execution strategies and the deterministic Action DSL,
-with real graph integration and checked raw-evidence/acquisition ports. Live acquisition,
-storage, final composition and persistent memory still require their later implementations. This is still
+with real graph integration and checked raw-evidence/acquisition ports.
+Stage 8 implements the Context Broker, authorized paginated tool runtime and durable
+SQLite evidence/operation stores behind those ports. Domain service clients, final
+composition and persistent conversation memory still require their later implementations. This is still
 **not a running V2 application**.
 
 - [V2 architecture, ownership and dependency rules](docs/v2/architecture.md)
@@ -28,7 +30,9 @@ storage, final composition and persistent memory still require their later imple
 - [Turn lifecycle and exact transitions](docs/v2/lifecycle.md)
 - [Stage 6 report](docs/v2/stage-6-report.md)
 - [Execution engines and Action DSL](docs/v2/engines.md)
-- [Stage 7 report and current stop gate](docs/v2/stage-7-report.md)
+- [Stage 7 report](docs/v2/stage-7-report.md)
+- [Context Broker, evidence and durable acquisition](docs/v2/acquisition.md)
+- [Stage 8 report and current stop gate](docs/v2/stage-8-report.md)
 - [Machine-readable boundaries](architecture/v2-boundaries.json)
 
 Install the pinned contract and graph dependencies in a development environment, then

@@ -1,4 +1,4 @@
 """Generic tool execution, permissions, execution policy and typed result envelopes.
 
-Stage 1 reserves this owner. Behavioral implementations belong to later stages.
+Stage 8 implements authorized internal calls, pagination, scheduling and durable claims.
 """

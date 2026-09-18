@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 7; not a running V2 system.
+Status: canonical contracts through Stage 8; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -26,6 +26,9 @@ Stage 6 adds nine lifecycle roots (35 total) without changing any of the previou
 26 schema fingerprints. LangGraph types remain private to the `turn` owner.
 Stage 7 adds nine engine/acquisition/action roots (44 total), preserving all
 35 earlier schema fingerprints. No graph or SDK types enter those contracts.
+Stage 8 adds eight acquisition/storage roots (52 total) and preserves all 44
+earlier schema fingerprints. See [acquisition.md](acquisition.md) for these
+contracts and their concrete adapter implementations.
 The protocol bodies have no implementation.
 No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
 
@@ -164,7 +167,8 @@ RAG; knowledge retrieval is not synonymous with giving the model tools.
 
 Plan steps are a topologically ordered dependency list with registered binding
 IDs. Stage 7 executes registered action bodies and reducer/renderer bindings.
-Pagination, fan-out scheduling and live permission adapters remain later owners.
+Stage 8 implements pagination, fan-out scheduling and current permission checks
+through an injected authority provider; real service/client configuration stays external.
 The presence of a descriptor alone is not execution proof; retained receipts
 and checked observations report what happened.
 
@@ -192,8 +196,9 @@ every host. No hidden limit or sampled-subset success claim is introduced here.
 Internal collectors are governed by permissions, deadlines, cancellation and
 resource concurrency, not the model's tool-call or token budget. `ToolResult`
 keeps raw and projection references distinct; a projection cannot be supplied
-without a retained raw reference. Artifact storage and proof that those bytes
-were retained before packing are later adapter/integration responsibilities.
+without a retained raw reference. Stage 8 supplies scoped SQLite retention,
+full reads/chunk reads, collection receipts and a projection index. Prompt packing
+remains a later boundary and does not rewrite these retained values.
 
 `ArtifactRef` identifies data by a typed schema, content fingerprint and access
 scope. The scope is the authorized audience of the reference. A future adapter
@@ -267,8 +272,9 @@ Delivery remains separate. Each planned part is pending, sent, failed or
 unknown; sent needs an attempt and remote acknowledgement. The aggregate state
 must agree with all parts. A timeout with unknown remote outcome stays unknown.
 Commit success is not delivery success, and a request key alone does not
-provide exactly-once external delivery. Approval single-use claiming and replay
-protection also belong to later durable runtime implementations.
+provide exactly-once external delivery. Stage 8 implements durable operation
+claims and binds an approval to one execution (including its nested invocations).
+Unknown effects require reconciliation; this is not external exactly-once delivery.
 
 ## 9. Representability and regression coverage
 
@@ -331,5 +337,7 @@ and artifact seams in `engine_ports.py`. `engine_checks.py` checks exact scope
 and raw provenance; `target_bindings.py` shares declared identity resolution
 between planning and Action DSL. See [engines.md](engines.md) for guarantees
 and [lifecycle.md](lifecycle.md) for checkpoint/transition behavior.
-Runtime startup, live/provider adapters, final composition, durable storage and
-deployment remain outside this checkpoint. The current stop is before Stage 8.
+Stage 8 supplies acquisition contracts in `acquisition.py`, the Context Broker,
+tool runtime, durable evidence storage and operation claims. Runtime startup,
+live/provider adapters, final composition, durable conversation memory and
+deployment remain outside this checkpoint. The current stop is before Stage 9.

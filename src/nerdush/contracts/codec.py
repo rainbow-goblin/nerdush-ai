@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from .base import FrozenValue, canonical_json, digest, strict_json
+from .acquisition import (AcquisitionPolicy, CollectionReceipt, EvidenceIndex, EvidenceProjection, SourcePage,
+                          SourcePageRequest, ToolExecutionRequest, ToolExecutionResult)
 from .catalog import RuntimeCatalogSnapshot
 from .context import ContextBundle
 from .evidence import EvidenceBundle
@@ -35,6 +37,8 @@ CONTRACT_TYPES = (
     CompositionRequest, CompositionResult, ApprovalRequest, TurnResume, TurnState,
     EnginePolicy, AcquisitionRequest, AcquisitionResult, ArtifactWrite, ActionRunRequest,
     ActionToolRequest, ActionToolResult, ActionReceipt, ActionRunResult,
+    AcquisitionPolicy, CollectionReceipt, EvidenceIndex, EvidenceProjection, SourcePage,
+    SourcePageRequest, ToolExecutionRequest, ToolExecutionResult,
 )
 
 
