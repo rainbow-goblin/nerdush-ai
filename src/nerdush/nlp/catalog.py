@@ -85,12 +85,15 @@ def compile_catalog(manifest: RuntimeCatalogManifest, parser) -> CompiledUnderst
             rule_id = dataset.dataset_id + ":phrase:" + str(number)
             fixed = {qualified[name]: {i: marker for i, token in enumerate(tokens) if token.text == marker}
                      for name, marker in markers.items()}
+            diagnostics = {}
             if not GrammarFrameMatcher({rule_id: frame}, expected_schema=manifest.policy.grammar_schema)(
-                    tokens, fixed_slots=fixed, require_fixed_asset_slots=True):
-                raise ValueError(f"compiled_rule_self_match_failed:{rule_id}")
+                    tokens, fixed_slots=fixed, require_fixed_asset_slots=True, diagnostics=diagnostics):
+                raise ValueError(f"compiled_rule_self_match_failed:{rule_id}:{diagnostics['rule_reasons']}")
             rules.append(CompiledRule(rule_id=rule_id, dataset_id=dataset.dataset_id, language=dataset.language,
                 source_text=phrase, protected_text=protected,
                 grammar_frame=JsonObject.from_value("nerdush-ud-grammar-frame/v5", frame)))
+        logger.info("V2_NLP_DATASET_COMPILED dataset_id=%s language=%s rules=%s",
+                    dataset.dataset_id, dataset.language, len(dataset.phrases))
     compiled = CompiledUnderstandingCatalog(input_fingerprint=fingerprint, parser_revision=parser.revision,
         languages=tuple(sorted(manifest.policy.required_languages)), rules=tuple(rules))
     verify_catalog(compiled, manifest, parser)

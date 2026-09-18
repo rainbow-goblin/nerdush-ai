@@ -21,6 +21,14 @@ class SlotSemantics(FrozenValue):
     entity_type: Identifier | None = None
     max_tokens: Positive = 1
 
+    @model_validator(mode="after")
+    def protected_identity_is_atomic(self) -> Self:
+        if self.kind != "text" and self.max_tokens != 1:
+            raise ValueError("canonical identity slots consume exactly one protected marker")
+        if self.kind == "text" and self.entity_type is not None:
+            raise ValueError("entity type belongs only to guarded identity slots")
+        return self
+
 
 class LemmaOverride(FrozenValue):
     surface: Text

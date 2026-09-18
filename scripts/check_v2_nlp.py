@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import math
 from pathlib import Path
 import statistics
@@ -76,7 +77,7 @@ async def check(args, report):
     f = fixture()
     first = TargetRef(target_id="host:A", entity_type="host", canonical_name="node1", identity_source="test")
     second = first.model_copy(update={"target_id": "host:B", "canonical_name": "node2"})
-    fleet = TargetRef(target_id="fleet:all", entity_type="fleet", kind="collection", canonical_name="all hosts",
+    fleet = TargetRef(target_id="fleet:all", entity_type="fleet", kind="collection", canonical_name="monitoring.host_state",
         identity_source="test", selector=JsonObject.from_value("monitoring.selector/v1", {"path": "monitoring.host_state"}))
     snapshot = EntitySnapshot(scope=f.scope, revision="integration-test", aliases=(
         EntityAlias(alias="node1", target=first), EntityAlias(alias="intkvm1", target=first),
@@ -97,7 +98,7 @@ async def check(args, report):
                "What is known about node1?", "What is going on with node1?", "Tell me about node1"),
         "es": ("Muestra el estado de node1", "Cómo está node1"),
         "he": ("ספר לי על node1", "ספר לי על המצב של node1"),
-        "pt": ("Mostre o status de node1", "Como está node1"),
+        "pt": ("Mostre o estado de node1", "Como está node1"),
         "ru": ("Покажи мне состояние intkvm1", "Покажи состояние intkvm1", "Покажи мне intkvm1",
                "Что по intkvm1?", "Покажи что ты знаешь о intkvm1", "Покажи всё о intkvm1",
                "Что известно о intkvm1", "Что там с intkvm1?", "Что с intkvm1?", "Расскажи про intkvm1"),
@@ -156,6 +157,7 @@ async def check(args, report):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--settings", type=Path, default=Path("config/v2/linguistics.json"))
     parser.add_argument("--model-dir", type=Path, required=True)

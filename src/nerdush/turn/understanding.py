@@ -70,12 +70,16 @@ class UnderstandingService:
             if prior_intent.scope != turn.scope or not memory.turns or memory.turns[-1].turn_id != prior_intent.turn_id:
                 raise ValueError("follow_up_parent_not_in_current_memory")
         output = explicit.output or OutputPolicy(shape="text", language=turn.language)
-        targets = {m.candidates[0].target_id: m.candidates[0] for m in prepared.mentions if len(m.candidates) == 1}
+        mentioned_targets = {m.candidates[0].target_id: m.candidates[0]
+                             for m in prepared.mentions if len(m.candidates) == 1}
+        targets = {}
         for target in explicit.targets:
             if index.target(target.target_id) != target:
                 raise ValueError("explicit_target_not_canonical")
             targets[target.target_id] = target
         obligations = list(explicit.obligations)
+        for requirement in obligations:
+            targets.setdefault(requirement.key.target_id, index.target(requirement.key.target_id))
         if any(r.key.target_id not in targets or r.key.data_path not in self._inputs.paths
                or targets[r.key.target_id].kind != self._inputs.paths[r.key.data_path].scope for r in obligations):
             raise ValueError("explicit_obligation_not_registered_or_targeted")
@@ -203,10 +207,14 @@ class UnderstandingService:
             return finish("ambiguous" if candidates or pending else "unsupported", "clarification",
                           "adaptive_understanding_unavailable", actions=tuple(candidates.values()))
 
-        allowed = dict(targets)
+        allowed = {**mentioned_targets, **targets}
         if prior_intent is not None:
             for target in prior_intent.targets:
-                if index.target(target.target_id) == target:
+                try:
+                    current = index.target(target.target_id)
+                except ValueError:
+                    continue  # A removed parent asset is not renewed authority.
+                if current == target:
                     allowed[target.target_id] = target
         if self._default_collection_id is not None:
             target = index.target(self._default_collection_id)
@@ -245,7 +253,7 @@ class UnderstandingService:
                                      parent_intent_digest=prior_intent.fingerprint())
             else:
                 follow_up = FollowUp(mode="standalone")
-                if set(meaning.target_ids) - targets.keys() - {self._default_collection_id}:
+                if set(meaning.target_ids) - targets.keys() - mentioned_targets.keys() - {self._default_collection_id}:
                     raise ValueError("standalone_cannot_inherit_prior_targets")
             additions = list(obligations)
             resolved_actions = []

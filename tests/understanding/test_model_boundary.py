@@ -1,5 +1,4 @@
 import asyncio
-import json
 import unittest
 
 from nerdush.contracts.base import canonical_json

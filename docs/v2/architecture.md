@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 3; not a running V2 application.
+Status: normative component boundaries, updated through Stage 4; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -13,15 +13,18 @@ The agreed implementation sequence separates:
 - **Stage 1: one source tree, component ownership, dependency rules, executable architecture gates.**
 - Stage 2: versioned immutable canonical contracts and their schema/invariant tests.
 - Stage 3: explicit capability registration, Runtime Catalog compilation and atomic publication.
+- Stage 4: one UD understanding pass, canonical targets/evidence and tool-free adaptive fallback.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
 hermetic tests. Stage 3 implements catalog declarations/bindings, compile-time
-checks and a process-local publication store. Neither stage implements an
-executor, classifier, graph, model adapter or storage adapter. Remaining
-component packages still reserve ownership.
+checks and a process-local publication store. Stage 4 adds the Understanding
+Plane and its provider-neutral structured-classifier port, not an executor,
+graph, provider-specific SDK or storage adapter. Remaining component packages
+still reserve ownership.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
+See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -34,14 +37,16 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | Repository location | Responsibility now |
 |---|---|
 | `src/nerdush/` | The only V2 application source root. |
-| `tests/` | V2 architecture, canonical contract and runtime catalog tests. |
+| `tests/` | V2 architecture, contract, catalog and understanding tests; isolated reviewed NLP corpus. |
 | `architecture/v2-boundaries.json` | Machine-readable owner and direct-import policy. |
 | `scripts/check_architecture.py` | Standard-library-only static boundary checker. |
 | `scripts/contract_schemas.py`, `schemas/v2/` | Reproducible JSON Schema export and fingerprint drift gate. |
 | `requirements-v2.txt` | Pinned contract dependencies only; not final runtime packaging. |
+| `requirements-v2-nlp.txt`, `config/v2/linguistics.json` | Optional pinned CPU Stanza layer and explicit linguistic configuration. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
+| `.github/workflows/v2-nlp.yml` | Mandatory five-language real Stanza compilation, routing and latency CI. |
 | `sources/nerdush/`, `sources/tests/`, `sources/routing/` | Frozen V1 reference in this branch. Not a V2 dependency. |
 | Existing Dockerfile, bootstrap and container files | Unchanged, still point to V1. |
 
@@ -95,14 +100,15 @@ graph state dictionaries or a generic “utils” folder. Local implementation
 details stay with their owner.
 
 Stage 1 third-party allowlists were empty. Stage 2 allows `pydantic` only in
-`contracts`, with pinned dependencies and tests. All other third-party
-allowlists remain empty. Add future dependencies to their actual owners,
+`contracts`; Stage 4 allows `stanza` and `torch` only in `nlp`, with pinned
+dependencies and tests. All other third-party allowlists remain empty.
+Add future dependencies to their actual owners,
 alongside dependency configuration and tests; this is not permission to use
 a provider SDK or graph framework throughout the control plane.
 
-Examples of future ownership (not implemented in this stage):
+Examples of ownership:
 
-- Stanza/torch integration belongs to `nlp`.
+- Stanza/torch integration belongs to `nlp` (implemented in Stage 4).
 - Telegram SDK integration belongs to `transport`.
 - LLM SDK/message adaptation belongs to `models`.
 - A graph framework, if retained, is an internal implementation of `turn`;
@@ -125,7 +131,7 @@ understanding when deterministic UD interpretation is insufficient. It is
 not a separate route that chooses tools, collectors, provider, executor or
 validation rules.
 
-UD and adaptive understanding must later produce the same intent contract.
+UD and adaptive understanding produce the same intent contract in Stage 4.
 Explicit user directives and UD evidence obligations cannot silently disappear.
 Resolved follow-up entities must be carried forward, not re-extracted from a
 pronoun at a later graph node.
@@ -230,8 +236,8 @@ Resource subfolders above are conventions, not empty feature implementations.
 Stage 3 implements explicit registration and catalog compilation in
 `capabilities/{registration,compiler,runtime,publication}.py`, portable metadata
 in `contracts/{catalog_resources,runtime_catalog}.py` and a composition seam in
-`app/catalog.py`. No live domain adapters, NLP parser or action executor is
-registered yet. Synthetic registrations in `tests/catalog/fixtures.py` exercise
+`app/catalog.py`. Stage 4 adds a separate NLP preparation seam; no live domain
+adapters or action executor are registered yet. Synthetic registrations in `tests/catalog/fixtures.py` exercise
 the actual compiler without contacting services.
 
 Adding a capability must not require a new top-level graph node. If an extension
@@ -241,11 +247,12 @@ runtime module lookup.
 
 ## 6. V1 reuse map
 
-This identifies candidate inputs to later work, not imports or copied code.
+This identifies reuse ownership. Stage 4 has adapted the linguistic backend
+and grammar matcher; the remaining rows identify later work, not V1 imports.
 
 | V1 source | V2 owner / treatment |
 |---|---|
-| `routing/linguistic_backend.py`, `routing/nlp_router.py`, grammar/compiler helpers | Adapt parser and matcher mechanisms into `nlp`; remove execution-destination authority. |
+| `routing/linguistic_backend.py`, `routing/grammar_frames.py` | Adapted into `nlp` in Stage 4; the old NlpRouter and destination authority are not copied. |
 | `routing/action_dsl.py`, `sources/routing/nlp/actions/` and datasets | Generic code to `actions`/`nlp`; domain resources to capability packages. Preserve UD schema semantics. |
 | `agent/context_broker.py` | Split planning inputs from `context` acquisition; coverage to `evidence`. Do not copy target-collapsing behavior. |
 | `evidence/`, `agent/tool_execution.py` | Adapt evidence primitives and tool runtime; separate full raw payload from model projection. |
@@ -277,6 +284,17 @@ After dependency installation, no network, LLM, Stanza model download, Redis,
 credentials or infrastructure access is needed. V1 integration tests remain a
 separate command run from `sources`; this stage does not replace that suite.
 
+The separate real-model gate requires explicitly provisioned Stanza models:
+
+```sh
+python3 -m pip install -r requirements-v2-nlp.txt
+PYTHONPATH=src python3 -m scripts.prepare_v2_nlp_models --model-dir /explicit/development/model-directory
+PYTHONPATH=src python3 -m scripts.check_v2_nlp --model-dir /explicit/development/model-directory --report-file /explicit/report-directory/v2-nlp-check.json
+```
+
+These illustrative paths must point to an isolated development workspace,
+not be copied over a running container's directories.
+
 The checker validates:
 
 1. A nonempty, versioned manifest with owners and valid direct dependencies.
@@ -302,12 +320,12 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stage 3 implements Runtime Catalog registration and publication on top of the
-Stage 2 contracts. Registrations are explicit monorepo objects; duplicate IDs,
-unresolved dependencies and invalid policies are rejected before publication.
-The immutable full manifest derives the existing planning projection. No
-top-level graph, engine, live collector, NLP inference or model runtime exists
-in this V2 checkpoint. Passing catalog tests is not runtime parity.
+Stage 4 adds the Understanding Plane on top of the immutable Stage 2 contracts
+and Stage 3 catalog. UD inference and compiled matching produce canonical
+meaning; an optional structured, tool-free classifier resolves insufficient
+meaning through an injected port. No PlanCompiler, top-level graph, engine,
+live collector or provider-specific model adapter exists in this checkpoint.
+Passing understanding tests is not V1/V2 runtime parity.
 
-See [Stage 3 report](stage-3-report.md). Stop here and wait for explicit
-permission before Stage 4; do not start its implementation or preparation.
+See [Stage 4 report](stage-4-report.md). Stop here and wait for explicit
+permission before Stage 5; do not start its implementation or preparation.

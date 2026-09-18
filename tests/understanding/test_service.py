@@ -8,7 +8,7 @@ from nerdush.contracts.identity import TargetRef
 from nerdush.contracts.intent import ActionRequest, FollowUp
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import AdaptiveMeaning, EntityAlias, ExplicitUnderstanding, InformationNeed
-from tests.understanding.fixtures import AdaptiveSpy, COMPARE, LANGUAGES, LOGS, SHOW, fixture
+from tests.understanding.fixtures import AdaptiveSpy, COMPARE, LANGUAGES, SHOW, fixture
 
 
 class UnderstandingTests(unittest.TestCase):
@@ -127,6 +127,24 @@ class UnderstandingTests(unittest.TestCase):
         self.assertEqual((result.intent.source, result.intent.kind, result.adaptive_used), ("adaptive", "conversation", True))
         self.assertEqual(len(adaptive.calls), 1)
         self.assertEqual(len(f.parser.calls), 1)
+
+    def test_mention_is_not_automatically_requested_execution_scope(self):
+        f = fixture(AdaptiveSpy())
+        result = self.resolve(f, "I work with node1")
+        self.assertEqual(result.intent.kind, "conversation")
+        self.assertEqual(result.intent.targets, ())
+
+    def test_classifier_may_select_one_mentioned_target_without_inheriting_incidental_other(self):
+        f = fixture(AdaptiveSpy(self.meaning()))
+        result = self.resolve(f, "Explain node1 versus node2")
+        self.assertEqual(result.intent.status, "resolved")
+        self.assertEqual(result.intent.targets, (f.first,))
+
+    def test_classifier_cannot_drop_target_of_normative_evidence(self):
+        f = fixture(AdaptiveSpy(self.meaning(target_ids=(), information_needs=())))
+        result = self.resolve(f, "Logs node1")
+        self.assertEqual(result.intent.status, "resolved")
+        self.assertEqual(result.intent.targets, (f.first,))
 
     def test_evidence_from_ud_is_preserved_when_classifier_returns_none(self):
         adaptive = AdaptiveSpy(self.meaning(information_needs=()))
@@ -248,6 +266,20 @@ class UnderstandingTests(unittest.TestCase):
             self.assertEqual(len(adaptive.calls), 1)
             self.assertTrue(all(spy.calls == 0 for spy in f.spies))
 
+    def test_real_timeout_cancels_waiting_classification(self):
+        class Waiting:
+            cancelled = False
+            async def understand_request(self, request):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    self.cancelled = True
+        adaptive = Waiting()
+        f = fixture(adaptive)
+        result = self.resolve(f, "Hello")
+        self.assertEqual(result.intent.problems[0].code, "adaptive_understanding_timeout")
+        self.assertTrue(adaptive.cancelled)
+
     def test_cancellation_propagates(self):
         class Cancelled:
             async def understand_request(self, request):
@@ -278,6 +310,14 @@ class UnderstandingTests(unittest.TestCase):
         prior = f.f.intent.model_copy(update={"turn_id": "turn-0", "targets": (f.first,), "obligations": ()})
         result = self.resolve(f, "New question", prior_intent=prior)
         self.assertEqual(result.intent.status, "failed")
+
+    def test_removed_parent_asset_does_not_break_unrelated_standalone_request(self):
+        f = fixture(AdaptiveSpy())
+        stale = f.first.model_copy(update={"target_id": "host:removed"})
+        prior = f.f.intent.model_copy(update={"turn_id": "turn-0", "targets": (stale,), "obligations": ()})
+        result = self.resolve(f, "Hello", prior_intent=prior)
+        self.assertEqual(result.intent.kind, "conversation")
+        self.assertEqual(result.intent.targets, ())
 
     def test_quoted_context_is_not_nlp_input(self):
         f = fixture(AdaptiveSpy())

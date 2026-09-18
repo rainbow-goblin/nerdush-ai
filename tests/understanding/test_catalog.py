@@ -3,8 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from nerdush.capabilities.runtime import RuntimeCatalog
-from nerdush.contracts.base import canonical_json, digest
+from nerdush.contracts.base import canonical_json
 from nerdush.nlp.catalog import compile_catalog, ensure_catalog, verify_catalog
 from nerdush.nlp.entities import EntityIndex, normalized
 from nerdush.nlp.grammar_frames import GrammarFrameMatcher
@@ -12,6 +11,13 @@ from tests.understanding.fixtures import FakeParser, LANGUAGES, fixture, runtime
 
 
 class CompilationTests(unittest.TestCase):
+    def test_identity_slot_cannot_consume_extra_words_or_disguise_text_as_entity(self):
+        from nerdush.contracts.understanding import SlotSemantics
+        for values in ({"kind": "asset_ref", "max_tokens": 3},
+                       {"kind": "text", "entity_type": "host"}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                SlotSemantics(**values)
+
     def setUp(self):
         self.catalog, _ = runtime()
         self.parser = FakeParser()

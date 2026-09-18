@@ -10,6 +10,7 @@ from nerdush.capabilities.runtime import RuntimeCatalog
 from nerdush.contracts.base import FrozenValue, Identifier, JsonObject
 from nerdush.contracts.catalog_resources import ActionArgument, ActionStepSpec, NlpDatasetSpec
 from nerdush.contracts.identity import TargetRef
+from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import (
     AdaptiveMeaning, EntityAlias, EntitySnapshot, LanguageModel, LinguisticSettings,
 )
@@ -120,9 +121,10 @@ class AdaptiveSpy:
             raise self.meaning
         if callable(self.meaning):
             return self.meaning(request)
+        output = request.explicit.output or (request.prior_intent.output if request.prior_intent
+                                            else OutputPolicy(language=request.turn.language))
         return self.meaning or AdaptiveMeaning(status="resolved", kind="conversation", objective="Greeting",
-            confidence=1.0, output=request.explicit.output or request.prior_intent.output if request.prior_intent
-            else contract_fixture().output.model_copy(update={"shape": "text", "columns": ()}))
+                                               confidence=1.0, output=output)
 
 
 def fixture(adaptive=None, aliases=()):
