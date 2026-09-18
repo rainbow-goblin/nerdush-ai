@@ -260,7 +260,8 @@ Stage 3 implements explicit registration and catalog compilation in
 `capabilities/{registration,compiler,runtime,publication}.py`, portable metadata
 in `contracts/{catalog_resources,runtime_catalog}.py` and a composition seam in
 `app/catalog.py`. Stage 4 adds a separate NLP preparation seam. Stage 7 supplies
-the generic action executor and engine wiring in `app/engines.py`; live domain
+the generic action executor and engine wiring in `app/engines.py`. Stage 8
+adds acquisition/store wiring in `app/acquisition.py`; live domain
 adapters are not registered yet. Synthetic registrations exercise the actual
 catalog/compiler/engine/DSL stack without contacting services.
 
@@ -272,7 +273,9 @@ runtime module lookup.
 ## 6. V1 reuse map
 
 This identifies reuse ownership. Stage 4 has adapted the linguistic backend
-and grammar matcher; the remaining rows identify later work, not V1 imports.
+and grammar matcher. Stages 7–8 supply the generic action, tool, broker and
+evidence owners. Domain migration and the remaining owners are later work;
+none of these rows authorize importing the V1 runtime.
 
 | V1 source | V2 owner / treatment |
 |---|---|

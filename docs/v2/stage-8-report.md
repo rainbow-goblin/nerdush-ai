@@ -4,9 +4,10 @@ Branch: `v2-rebuild`.
 Starting checkpoint: `726971ec3beb3725fc0780e8c2537c6e9ef96af2` (closed Stage 7).
 Frozen V1/main baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
-Implementation and local checks are complete. Remote CI acceptance is pending
-on the source commit containing this report; this wording must be updated with
-actual run links before Stage 8 is declared closed.
+Stage 8 is complete within the component boundary described below.
+Implementation commit: [0bdbc9b](https://github.com/rainbow-goblin/nerdush-ai/commit/0bdbc9b248bfcc8ab7e91cb4f04e26b30a7d0aac).
+Both remote gates below verified that exact source commit. This closing report
+update changes documentation only.
 
 ## Stage 7 completion recheck
 
@@ -78,8 +79,24 @@ Redis, live monitoring sources or model providers.
 | Architecture and direct-import boundaries | 83 V2 modules; no dependency cycles. |
 | Versioned schema gate | 52 roots; all prior 44 fingerprints unchanged. |
 | Compile source/development checks | Passed for `src`, `scripts`, `tests`. |
-| GitHub Python 3.13 fast gate | Pending source commit. |
-| GitHub real Stanza, en/es/he/pt/ru | Pending source commit. |
+| GitHub Python 3.13 fast gate | [Passed](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35399321811): 560 tests in 85.159 s, architecture, schemas and compilation on `0bdbc9b248bfcc8ab7e91cb4f04e26b30a7d0aac`. |
+| GitHub real Stanza, en/es/he/pt/ru | [Passed](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35399322053): 1,956 rules, no dead rules, 54 positive and 12 negative routes, verified catalog cache hit on the same source commit. |
+
+Real-Stanza measurements from the isolated GitHub runner:
+
+| Language | Independent rule self-matches | Warm median | Warm p95 | Warm maximum |
+|---|---:|---:|---:|---:|
+| en | 416 | 128.2 ms | 160.2 ms | 161.9 ms |
+| es | 392 | Not sampled | Not sampled | Not sampled |
+| he | 403 | Not sampled | Not sampled | Not sampled |
+| pt | 394 | Not sampled | Not sampled | Not sampled |
+| ru | 351 | 105.6 ms | 137.3 ms | 141.8 ms |
+
+There were 60 warmed samples for each timed language. The existing median
+<250 ms and p95 <350 ms thresholds are unchanged. Preparation took 11.069 s,
+cold compilation 239.861 s, and the full NLP check 515.257 s across 4,116
+parser calls. These are runner measurements, not measurements of the user's
+development container or of acquisition throughput.
 
 The new regressions cover:
 
@@ -124,6 +141,6 @@ main branch, runtime entry points and container remain unchanged.
 
 ## Stop gate
 
-After both remote gates pass and this report records their exact source commit,
-Stage 8 is complete within the boundary above. Stop before **Stage 9:
-composition and answer validation** and wait for the user's permission.
+Both remote code gates passed and their exact source commit is recorded above.
+Stop before **Stage 9: composition and answer validation** and wait for the
+user's permission. Stage 9 has not started.

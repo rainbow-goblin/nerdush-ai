@@ -297,8 +297,9 @@ data only; no credentials, service instances, model calls or live targets.
 | Validation / persistence / delivery | Exact digest chain, repair budgets, canonical pair consistency, pending/partial/unknown/sent distinctions. |
 
 These are representability and invariant fixtures, **not V1 feature parity or
-end-to-end route tests**. The Stage 0 runtime findings and five-language compiled
-catalog acceptance gap remain tasks for later implementation stages.
+end-to-end route tests**. Real five-language compiled-catalog acceptance is
+tested separately by the Stage 4 NLP gate. Stage 0 runtime findings and full
+V1 feature parity still need their domain/integration acceptance work.
 
 ## 10. Verification and schema evolution
 

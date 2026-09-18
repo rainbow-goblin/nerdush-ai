@@ -87,8 +87,9 @@ it is not converted to a successful or retryable response.
 
 Collection targets stay typed selectors. They are not silently converted into
 one guessed host. A collection aggregate also does not prove individual member
-coverage. Expansion, pagination and explicit member coverage belong to the
-acquisition implementation and its plan contract in Stage 8.
+coverage. Stage 8 implements complete pagination and exact requested coverage.
+Member-level claims require explicit member identities/requirements from the
+planning/domain integration; the broker does not invent them from an aggregate.
 
 ## 5. Deterministic Action DSL
 
