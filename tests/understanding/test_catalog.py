@@ -146,6 +146,10 @@ class IdentityTests(unittest.TestCase):
         self.assertFalse(self.index.prepare("node11 node1.example mynode1", "en").mentions)
         self.assertEqual(len(self.index.prepare("Show NODE1", "en").mentions), 1)
 
+    def test_sentence_final_dot_does_not_hide_an_exact_identity(self):
+        self.assertEqual(self.index.prepare("Show node1.", "en").text, "Show srv001.")
+        self.assertFalse(self.index.prepare("Show node1.example.", "en").mentions)
+
     def test_multiple_mentions_use_distinct_stable_markers(self):
         prepared = self.index.prepare("Compare node2 node1", "en")
         self.assertEqual(prepared.text, "Compare srv001 srv002")

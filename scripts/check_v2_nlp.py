@@ -94,12 +94,12 @@ async def check(args, report):
         return result
 
     positives = {
-        "en": ("Show me node1", "Show the status of node1", "Show me what you know about node1",
+        "en": ("Show me node1", "Show me node1.", "Show the status of node1", "Show me what you know about node1",
                "What is known about node1?", "What is going on with node1?", "Tell me about node1"),
         "es": ("Muestra el estado de node1", "Cómo está node1"),
         "he": ("ספר לי על node1", "ספר לי על המצב של node1"),
         "pt": ("Mostre o estado de node1", "Como está node1"),
-        "ru": ("Покажи мне состояние intkvm1", "Покажи состояние intkvm1", "Покажи мне intkvm1",
+        "ru": ("Покажи мне состояние intkvm1", "Покажи состояние intkvm1", "Покажи мне intkvm1", "Покажи мне intkvm1.",
                "Что по intkvm1?", "Покажи что ты знаешь о intkvm1", "Покажи всё о intkvm1",
                "Что известно о intkvm1", "Что там с intkvm1?", "Что с intkvm1?", "Расскажи про intkvm1"),
     }

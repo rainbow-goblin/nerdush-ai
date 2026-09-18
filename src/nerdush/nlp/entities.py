@@ -51,7 +51,9 @@ class EntityIndex:
         for alias, targets in aliases.items():
             if not alias:
                 continue
-            pattern = r"(?<![\w.-])" + re.escape(alias) + r"(?![\w.-])"
+            # A sentence-final dot is punctuation, but ".example" continues
+            # an identifier. Never bind "node1" inside "node1.example".
+            pattern = r"(?<![\w.-])" + re.escape(alias) + r"(?![\w-]|\.[\w-])"
             for match in re.finditer(pattern, text, re.IGNORECASE):
                 spans.append((match.start(), match.end(), tuple(targets[k] for k in sorted(targets))))
         selected = []
