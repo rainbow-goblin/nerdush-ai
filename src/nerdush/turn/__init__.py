@@ -1,4 +1,5 @@
 """The sole turn lifecycle: intake, understanding, planning, execution, composition, validation and commit.
 
-Stage 1 reserves this owner. Behavioral implementations belong to later stages.
+Stage 4 implements understanding; Stage 6 implements the injected LangGraph lifecycle.
+Importing this package does not construct a graph, load NLP or boot an application.
 """

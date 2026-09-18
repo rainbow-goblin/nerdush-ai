@@ -1,0 +1,6 @@
+{
+  "schema_id": "nerdush.lifecycle-policy/v1",
+  "revision": "v2-stage6",
+  "max_investigation_rounds": 3,
+  "io_timeout_seconds": 30
+}

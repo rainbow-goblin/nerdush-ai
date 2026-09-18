@@ -8,7 +8,9 @@ Stage 1 established structure and dependency rules. Stage 2 added immutable
 canonical contracts, their invariants and schema gates. Stage 3 adds explicit
 capability registration, catalog validation and atomic publication. Stage 4 adds
 one-pass UD understanding and tool-free adaptive classification. Stage 5 adds
-the pure PlanCompiler with scoped authority and complete evidence planning. This is still
+the pure PlanCompiler with scoped authority and complete evidence planning. Stage 6 adds
+the domain-independent LangGraph lifecycle, bounded evidence/repair loops and guarded HITL.
+Execution engines and persistent memory remain injected ports. This is still
 **not a running V2 application**.
 
 - [V2 architecture, ownership and dependency rules](docs/v2/architecture.md)
@@ -20,21 +22,23 @@ the pure PlanCompiler with scoped authority and complete evidence planning. This
 - [Understanding Plane](docs/v2/understanding.md)
 - [Stage 4 report](docs/v2/stage-4-report.md)
 - [PlanCompiler and exact planning behavior](docs/v2/planning.md)
-- [Stage 5 report and current stop gate](docs/v2/stage-5-report.md)
+- [Stage 5 report](docs/v2/stage-5-report.md)
+- [Turn lifecycle and exact transitions](docs/v2/lifecycle.md)
+- [Stage 6 report and current stop gate](docs/v2/stage-6-report.md)
 - [Machine-readable boundaries](architecture/v2-boundaries.json)
 
-Install the pinned contract dependencies in a development environment, then
+Install the pinned contract and graph dependencies in a development environment, then
 run the hermetic V2 checks from the repository root:
 
 ```sh
-python3 -m pip install -r requirements-v2.txt
+python3 -m pip install -r requirements-v2-graph.txt
 python3 scripts/check_architecture.py
 PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
 PYTHONPATH=src python3 scripts/contract_schemas.py --check
 python3 -m compileall -q src scripts tests
 ```
 
-Only Pydantic and its pinned dependencies are needed; no service credentials,
+Pydantic, LangGraph and their pinned dependencies are needed; no service credentials,
 Stanza models, LLM, Redis or infrastructure calls. CI uses Python 3.13.
 Existing V1 code, tests and runtime entry points remain under `sources/` and
 are unchanged. Run V1 tests separately from that directory. Never mix the V1

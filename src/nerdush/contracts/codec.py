@@ -10,6 +10,8 @@ from .execution import ExecutionResult, ToolInvocation, ToolResult
 from .input import TurnInput
 from .intent import IntentResolution
 from .linguistics import UDAnalysis
+from .lifecycle import (ApprovalRequest, CompositionRequest, CompositionResult, ExecutionRoundRequest,
+                        ExecutionRoundResult, LifecyclePolicy, TurnRequest, TurnResume, TurnState)
 from .memory import MemorySnapshot
 from .models import ModelOutput
 from .outcome import AnswerDraft, ValidatedOutcome, ValidationResult
@@ -27,6 +29,8 @@ CONTRACT_TYPES = (
     DeliveryState, ApprovalGrant, ToolInvocation, ToolResult, ModelOutput, RuntimeCatalogManifest,
     AdaptiveMeaning, CompiledUnderstandingCatalog,
     CompiledTurnPlan, PlanningAuthority, PlanningPolicy,
+    LifecyclePolicy, TurnRequest, ExecutionRoundRequest, ExecutionRoundResult,
+    CompositionRequest, CompositionResult, ApprovalRequest, TurnResume, TurnState,
 )
 
 

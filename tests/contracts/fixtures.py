@@ -151,7 +151,8 @@ def roots(f):
     from tests.planning.fixtures import fixture as planning_fixture
     planning = planning_fixture()
     compiled_plan = planning.compiler.compile(planning.turn, planning.intent, planning.f.memory, planning.authority)
+    from tests.turn.fixtures import lifecycle_roots
     return (f.turn, f.analysis, f.intent, f.catalog, f.plan, f.evidence, f.memory, f.context, f.execution,
             f.prompt, f.draft, f.validation, f.outcome, f.commit, f.persisted, f.delivery, f.approval,
             f.invocation, f.tool_result, f.model_output, manifest, meaning, compiled,
-            compiled_plan, planning.authority, planning.policy)
+            compiled_plan, planning.authority, planning.policy, *lifecycle_roots())

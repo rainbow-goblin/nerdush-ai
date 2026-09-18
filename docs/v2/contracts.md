@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 5; not a running V2 system.
+Status: canonical contracts through Stage 6; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -22,6 +22,8 @@ Stage 4 adds `AdaptiveMeaning` and `CompiledUnderstandingCatalog` (23 roots).
 Stage 5 adds typed `PlanningPolicy`, trusted `PlanningAuthority`, and
 `CompiledTurnPlan` (`nerdush.turn-plan/v2`): 26 roots, with all prior 23 schema
 fingerprints unchanged. The V1 plan contract remains explicitly decodable.
+Stage 6 adds nine lifecycle roots (35 total) without changing any of the previous
+26 schema fingerprints. LangGraph types remain private to the `turn` owner.
 The protocol bodies have no implementation.
 No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
 
@@ -65,7 +67,7 @@ accept the earlier `JsonObject` policy snapshot for unchanged V1 plan fixtures.
 
 Python is not a security sandbox: reflective mutation, hostile subclasses or
 direct `object.__setattr__` are not supported interfaces. Wire encoding
-revalidates values. The future lifecycle must call the cross-phase checks;
+revalidates values. The Stage 6 lifecycle calls the cross-phase checks;
 constructing an object alone cannot prove that an adapter obeyed the plan.
 
 ## 3. Root contract inventory
@@ -105,13 +107,22 @@ Later additions:
 | `nerdush.planning-policy/v1` | `PlanningPolicy`, `planning.py` | Explicit engine variants, domain baselines, collector preference and model/RAG/partial policies. |
 | `nerdush.planning-authority/v1` | `PlanningAuthority`, `planning.py` | Actor/scope/catalog-bound trusted grant, including canonical targets and validity; not mutation approval. |
 | `nerdush.turn-plan/v2` | `CompiledTurnPlan`, `planning.py` | Authoritative plan plus assignments, optional gaps, waves, retrievals, denial/clarification state and validation/persistence policy. |
+| `nerdush.lifecycle-policy/v1` | `LifecyclePolicy`, `lifecycle.py` | Investigation round bound and asynchronous port timeout. |
+| `nerdush.turn-request/v1` | `TurnRequest`, `lifecycle.py` | Trusted normalized input, authority, explicit directives and optional canonical parent intent. |
+| `nerdush.execution-round-request/v1` | `ExecutionRoundRequest`, `lifecycle.py` | Immutable plan, deadline, stable operation key, remaining model budget and optional authorized evidence continuation. |
+| `nerdush.execution-round-result/v1` | `ExecutionRoundResult`, `lifecycle.py` | Request-bound result, reported model usage and proposed additional planned acquisitions. |
+| `nerdush.composition-request/v1` | `CompositionRequest`, `lifecycle.py` | Exact execution/input, repair attempt, remaining model budget and prior validation feedback. |
+| `nerdush.composition-result/v1` | `CompositionResult`, `lifecycle.py` | Request-bound answer draft and model-call accounting. |
+| `nerdush.approval-request/v1` | `ApprovalRequest`, `lifecycle.py` | Challenge bound to request, actor, scope and immutable plan. |
+| `nerdush.turn-resume/v1` | `TurnResume`, `lifecycle.py` | Exact challenge response with an authenticated approval grant; no arbitrary graph state update. |
+| `nerdush.turn-state/v1` | `TurnState`, `lifecycle.py` | Typed checkpoint, phase results, loop counters, usage, trace and terminal status. |
 
 Helper values in `identity.py` define scope, canonical targets, artifact
 references, time windows and structured problems. In `policy.py`, model
 permissions, knowledge acquisition, output shape and execution limits remain
 separate policies. A model profile does not imply permission to call tools.
 
-## 4. Boundary checks and required future call sites
+## 4. Boundary checks and owner call sites
 
 Implementation: [`invariants.py`](../../src/nerdush/contracts/invariants.py).
 These are synchronous, side-effect-free checks, not orchestration.
@@ -299,5 +310,11 @@ Historical stage stops remain in their reports. Stage 5 changes the implemented
 the compiler instance is bound to catalog and operator policy. V2 plan obligation
 checks permit strengthening without weakening; the V1 exact-equality rule stays
 unchanged. See [planning.md](planning.md) for these semantics and the new wire roots.
-Graph/runtime wiring, executors, provider adapters, storage and deployment remain
-outside this checkpoint. The current stop is before Stage 6.
+Stage 6 adds `TurnUnderstandingPort`, `RoundExecutionPort`, and `CompositionPort`
+in `lifecycle_ports.py`. The first preserves the UD analysis alongside intent;
+the second carries continuation and approval explicitly. The earlier single-shot
+`ExecutionPort` remains a contract, but is not the Stage 6 round port. No engine
+adapter is supplied. See [lifecycle.md](lifecycle.md) for actual boundary checks,
+failure behavior, checkpoint rules and limitations. Runtime startup, executors,
+provider adapters, durable storage and deployment remain outside this checkpoint.
+The current stop is before Stage 7.

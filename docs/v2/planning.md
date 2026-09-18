@@ -302,8 +302,9 @@ prove generic planning behavior, scope and assignment; they do not establish
 live monitoring execution or V1 feature parity. The comparison recipe in the
 fixture is metadata for two roles, not a delivered comparison renderer.
 
-No graph, engine, collector execution, provider binding, memory transaction,
-RAG adapter or runtime switch is included. Their eventual implementations must
+Stage 5 did not include a graph. Stage 6 now connects this compiler to the
+[common lifecycle](lifecycle.md). No engine, collector execution, provider binding,
+memory transaction, RAG adapter or runtime switch is included. Their implementations must
 consume the plan and enforce its authority/evidence/validation policies. Current
 V1 tests and the development container remain independent.
 
@@ -316,5 +317,5 @@ PYTHONPATH=src python3 scripts/contract_schemas.py --check
 python3 -m compileall -q src scripts tests
 ```
 
-See [stage-5-report.md](stage-5-report.md) for the verified revision, CI results
-and required stop before Stage 6.
+See [stage-5-report.md](stage-5-report.md) for the historical planning verification;
+[stage-6-report.md](stage-6-report.md) records the current stop before Stage 7.

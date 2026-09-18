@@ -137,7 +137,7 @@
         "evidence",
         "observability"
       ],
-      "external_imports": []
+      "external_imports": ["langgraph"]
     },
     "transport": {
       "owner": "Channel authorization, normalized intake and outbound delivery with independent delivery state.",

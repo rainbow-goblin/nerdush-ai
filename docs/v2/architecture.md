@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 5; not a running V2 application.
+Status: normative component boundaries, updated through Stage 6; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -15,6 +15,7 @@ The agreed implementation sequence separates:
 - Stage 3: explicit capability registration, Runtime Catalog compilation and atomic publication.
 - Stage 4: one UD understanding pass, canonical targets/evidence and tool-free adaptive fallback.
 - Stage 5: pure PlanCompiler, typed operator/actor authority, evidence assignments and execution policy.
+- Stage 6: one LangGraph lifecycle, typed boundaries, bounded evidence/repair loops and guarded HITL resume.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -22,12 +23,15 @@ hermetic tests. Stage 3 implements catalog declarations/bindings, compile-time
 checks and a process-local publication store. Stage 4 adds the Understanding
 Plane and its provider-neutral structured-classifier port, not an executor,
 graph, provider-specific SDK or storage adapter. Stage 5 implements planning
-against the immutable catalog and trusted authority snapshot. Remaining component
-packages still reserve ownership; there is no executor or graph yet.
+against the immutable catalog and trusted authority snapshot. Stage 6 connects
+phase ports through the common graph and checks their bindings at every transition.
+Remaining component packages still reserve ownership; no engine, durable memory
+or provider adapter is supplied by this stage.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
 See [PlanCompiler](planning.md) for exact engine selection, scope, permissions and acquisition contracts.
+See [Turn lifecycle](lifecycle.md) for exact edges, loops, interruption and persistence conditions.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -40,13 +44,14 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | Repository location | Responsibility now |
 |---|---|
 | `src/nerdush/` | The only V2 application source root. |
-| `tests/` | V2 architecture, contract, catalog, understanding and planning tests; isolated reviewed NLP corpus. |
+| `tests/` | V2 architecture, contract, catalog, understanding, planning and lifecycle tests; isolated reviewed NLP corpus. |
 | `architecture/v2-boundaries.json` | Machine-readable owner and direct-import policy. |
 | `scripts/check_architecture.py` | Standard-library-only static boundary checker. |
 | `scripts/contract_schemas.py`, `schemas/v2/` | Reproducible JSON Schema export and fingerprint drift gate. |
 | `requirements-v2.txt` | Pinned contract dependencies only; not final runtime packaging. |
 | `requirements-v2-nlp.txt`, `config/v2/linguistics.json` | Optional pinned CPU Stanza layer and explicit linguistic configuration. |
 | `config/v2/planning.json` | Explicit initial engine policies; domain baseline and provider selection are added with domain registration. |
+| `requirements-v2-graph.txt`, `config/v2/lifecycle.json` | Pinned LangGraph dependency closure, investigation rounds and port timeout policy. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
@@ -105,7 +110,8 @@ details stay with their owner.
 
 Stage 1 third-party allowlists were empty. Stage 2 allows `pydantic` only in
 `contracts`; Stage 4 allows `stanza` and `torch` only in `nlp`, with pinned
-dependencies and tests. All other third-party allowlists remain empty.
+dependencies and tests. Stage 6 permits `langgraph` only in `turn`.
+All other third-party allowlists remain empty.
 Add future dependencies to their actual owners,
 alongside dependency configuration and tests; this is not permission to use
 a provider SDK or graph framework throughout the control plane.
@@ -115,8 +121,8 @@ Examples of ownership:
 - Stanza/torch integration belongs to `nlp` (implemented in Stage 4).
 - Telegram SDK integration belongs to `transport`.
 - LLM SDK/message adaptation belongs to `models`.
-- A graph framework, if retained, is an internal implementation of `turn`;
-  its state is not the canonical domain contract.
+- LangGraph is an internal implementation of `turn`; SDK commands and checkpoint
+  objects do not cross phase ports. Its one internal payload is a canonical JSON contract.
 - Persistence/index adapters belong to the memory, evidence or knowledge
   service whose data they own.
 - Domain source adapters belong to their capability package and receive
@@ -280,7 +286,7 @@ V1 fixes or working V2 end-to-end behavior.
 From the repository root, with Python 3.12+ (CI uses the V1 baseline's 3.13):
 
 ```sh
-python3 -m pip install -r requirements-v2.txt
+python3 -m pip install -r requirements-v2-graph.txt
 python3 scripts/check_architecture.py
 PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
 PYTHONPATH=src python3 scripts/contract_schemas.py --check
@@ -327,11 +333,11 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stages 4 and 5 provide canonical understanding and deterministic plan compilation
-on top of the contracts and catalog. Planning does not repeat NLP or call a model,
-tool, collector or retriever. No top-level graph, engine execution, live domain
-adapter, persistent memory or provider-specific model adapter exists yet.
-Passing component tests is not V1/V2 runtime parity.
+Stages 4–6 provide canonical understanding, deterministic plan compilation and a
+common LangGraph lifecycle. Understanding and planning are connected to the graph;
+execution, composition, semantic validation and persistent memory remain injected ports.
+No execution engine, live domain adapter, persistent store, model-provider adapter
+or bot runtime switch is included. Passing component tests is not V1/V2 parity.
 
-See [Stage 5 report](stage-5-report.md). Stop here and wait for explicit
-permission before Stage 6; do not start its implementation or preparation.
+See [Stage 6 report](stage-6-report.md). Stop here and wait for explicit
+permission before Stage 7 (execution engines).
