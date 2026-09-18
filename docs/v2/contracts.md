@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 8; not a running V2 system.
+Status: canonical contracts through Stage 9; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -29,6 +29,13 @@ Stage 7 adds nine engine/acquisition/action roots (44 total), preserving all
 Stage 8 adds eight acquisition/storage roots (52 total) and preserves all 44
 earlier schema fingerprints. See [acquisition.md](acquisition.md) for these
 contracts and their concrete adapter implementations.
+Stage 9 adds nine composition/model/validation roots (61 total) and preserves
+all 52 earlier schema fingerprints. `composition.py` defines `CompositionPolicy`,
+`AnswerMaterial`, `AnswerDocument`, `SemanticReview`, `ModelTask`, `ModelRun`,
+`CompositionReceipt`, `OutcomeValidationRequest` and `OutcomeValidationResponse`.
+The graph's `ValidationPort` is now asynchronous and reports model usage. This is
+a deliberate pre-release Python port replacement, not a changed existing wire schema.
+See [composition.md](composition.md) for behavior and extension points.
 The protocol bodies have no implementation.
 No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
 
@@ -339,6 +346,7 @@ and raw provenance; `target_bindings.py` shares declared identity resolution
 between planning and Action DSL. See [engines.md](engines.md) for guarantees
 and [lifecycle.md](lifecycle.md) for checkpoint/transition behavior.
 Stage 8 supplies acquisition contracts in `acquisition.py`, the Context Broker,
-tool runtime, durable evidence storage and operation claims. Runtime startup,
-live/provider adapters, final composition, durable conversation memory and
-deployment remain outside this checkpoint. The current stop is before Stage 9.
+tool runtime, durable evidence storage and operation claims. Stage 9 implements
+common composition and outcome validation. Runtime startup, live/provider adapters,
+durable conversation memory and deployment remain outside this checkpoint.
+The current stop is before Stage 10.

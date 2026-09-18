@@ -182,7 +182,8 @@ def check_prompt(turn: TurnInput, memory: MemorySnapshot,
     if memory.stable_catalog is None:
         if prompt.stable_catalog_text:
             raise ValueError("prompt invented a stable catalog outside its snapshot")
-    elif digest(prompt.stable_catalog_text) != memory.stable_catalog.content_digest:
+    elif JsonObject(schema_ref=memory.stable_catalog.schema_ref,
+                    encoded=prompt.stable_catalog_text).fingerprint() != memory.stable_catalog.content_digest:
         raise ValueError("prompt C differs from frozen stable catalog content")
     if tuple(tool.name for tool in prompt.tools) != plan.model.allowed_tools:
         raise ValueError("prompt tool surface does not match plan policy/order")

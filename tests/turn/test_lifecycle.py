@@ -291,7 +291,10 @@ class LifecycleTests(GraphTestCase):
         for field, value in (("draft_digest", "0" * 64), ("attempt", 1)):
             h = harness()
             validate = h.validator.validate
-            h.validator.validate = lambda *args: validate(*args).model_copy(update={field: value})
+            async def corrupt(request):
+                response = await validate(request)
+                return response.model_copy(update={"verdict": response.verdict.model_copy(update={field: value})})
+            h.validator.validate = corrupt
             state = await self.graph(h).run(h.request)
             self.assertEqual(state.problem.code, "validation_binding_mismatch")
             self.assertFalse(h.memory.commits)

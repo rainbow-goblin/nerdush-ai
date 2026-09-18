@@ -7,6 +7,8 @@ from .acquisition import (AcquisitionPolicy, CollectionReceipt, EvidenceIndex, E
                           SourcePageRequest, ToolExecutionRequest, ToolExecutionResult)
 from .catalog import RuntimeCatalogSnapshot
 from .context import ContextBundle
+from .composition import (CompositionPolicy, AnswerMaterial, AnswerDocument, SemanticReview, ModelTask,
+                          ModelRun, CompositionReceipt, OutcomeValidationRequest, OutcomeValidationResponse)
 from .evidence import EvidenceBundle
 from .engines import (AcquisitionRequest, AcquisitionResult, ActionReceipt, ActionRunRequest,
                       ActionRunResult, ActionToolRequest, ActionToolResult, ArtifactWrite, EnginePolicy)
@@ -39,6 +41,8 @@ CONTRACT_TYPES = (
     ActionToolRequest, ActionToolResult, ActionReceipt, ActionRunResult,
     AcquisitionPolicy, CollectionReceipt, EvidenceIndex, EvidenceProjection, SourcePage,
     SourcePageRequest, ToolExecutionRequest, ToolExecutionResult,
+    CompositionPolicy, AnswerMaterial, AnswerDocument, SemanticReview, ModelTask, ModelRun,
+    CompositionReceipt, OutcomeValidationRequest, OutcomeValidationResponse,
 )
 
 

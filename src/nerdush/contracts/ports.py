@@ -12,6 +12,7 @@ from .linguistics import UDAnalysis
 from .memory import MemorySnapshot
 from .models import ModelOutput
 from .outcome import AnswerDraft, ValidationResult
+from .composition import OutcomeValidationRequest, OutcomeValidationResponse
 from .persistence import DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan
 from .planning import CompiledTurnPlan, PlanningAuthority
@@ -44,8 +45,7 @@ class ModelPort(Protocol):
 
 
 class ValidationPort(Protocol):
-    def validate(self, plan: TurnPlan, result: ExecutionResult,
-                 draft: AnswerDraft, attempt: int) -> ValidationResult: ...
+    async def validate(self, request: OutcomeValidationRequest) -> OutcomeValidationResponse: ...
 
 
 class MemoryPort(Protocol):

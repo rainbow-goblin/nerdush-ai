@@ -21,6 +21,7 @@ from langgraph.types import Command, interrupt
 
 from nerdush.contracts.base import digest
 from nerdush.contracts.catalog import RuntimeCatalogSnapshot
+from nerdush.contracts.composition import OutcomeValidationRequest, OutcomeValidationResponse
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.invariants import check_approval, check_execution, check_outcome, check_persisted
 from nerdush.contracts.lifecycle import (
@@ -335,9 +336,19 @@ class TurnLifecycle:
 
     async def _validate(self, state):
         timeout = self._seconds_left(state.deadline_at)
-        value = ValidationResult.model_validate(await asyncio.wait_for(asyncio.to_thread(
-            self._ports.validator.validate, state.plan, state.execution, state.draft, state.repair_attempt),
-            timeout=timeout))
+        allowance = remaining(state)
+        request = OutcomeValidationRequest(input=state.request.input, plan=state.plan,
+            execution=state.execution, draft=state.draft, attempt=state.repair_attempt,
+            model_remaining=allowance, operation_key="validate:" + digest([
+                state.request.fingerprint(), state.draft.fingerprint(), state.repair_attempt]))
+        response = OutcomeValidationResponse.model_validate(await asyncio.wait_for(
+            self._ports.validator.validate(request), timeout=timeout))
+        if response.request_digest != request.fingerprint():
+            raise LifecycleViolation("validation_binding_mismatch")
+        if response.audit is not None and response.audit.scope != state.plan.scope:
+            raise LifecycleViolation("validation_audit_scope_mismatch")
+        value = response.verdict
+        used = account(state, response.used, allowance)
         if (value.turn_id, value.plan_digest, value.execution_digest, value.draft_digest, value.attempt) != (
             state.plan.turn_id, state.plan.fingerprint(), state.execution.fingerprint(),
             state.draft.fingerprint(), state.repair_attempt
@@ -346,11 +357,11 @@ class TurnLifecycle:
         if value.status == "accepted":
             outcome = ValidatedOutcome(draft=state.draft, validation=value)
             check_outcome(state.plan, state.execution, outcome)
-            return self._event(state, "validate_outcome", output=outcome, validation=value, outcome=outcome)
+            return self._event(state, "validate_outcome", output=response, validation=value, outcome=outcome, model_used=used)
         if value.status == "repair_required" and state.repair_attempt < state.plan.limits.max_repair_attempts:
             return self._event(state, "validate_outcome", "repair_required", value,
-                               validation=value, repair_attempt=state.repair_attempt + 1)
-        return self._event(state, "validate_outcome", "rejected", value, validation=value, status="rejected",
+                               validation=value, repair_attempt=state.repair_attempt + 1, model_used=used)
+        return self._event(state, "validate_outcome", "rejected", response, validation=value, status="rejected", model_used=used,
             problem=Problem(code="validation_rejected" if value.status == "rejected" else "repair_budget_exhausted",
                             message="No validated answer is available for canonical history."))
 

@@ -1,6 +1,6 @@
 # Nerdush AI V2 — executable turn lifecycle
 
-Status: common graph implemented in Stage 6; Stage 7 execution port connected on
+Status: common graph implemented in Stage 6; execution, acquisition and Stage 9 answer ports connected on
 `v2-rebuild`. This document describes implemented transitions, not a running bot.
 No V1 runtime code is imported.
 
@@ -27,14 +27,14 @@ The seven node names are fixed:
 | 2 | `understand_turn` | Stage 4 `UnderstandingService` / `TurnUnderstandingPort`; input + memory + explicit directives + optional parent → `UnderstandingResult` (UD analysis + intent). |
 | 3 | `compile_plan` | Stage 5 `PlanCompiler` / `PlanCompilerPort`; intent + frozen inputs + authority → `CompiledTurnPlan`. |
 | 4 | `execute_plan` | Stage 7 `EngineRuntime` / `RoundExecutionPort`; `ExecutionRoundRequest` → `ExecutionRoundResult`. |
-| 5 | `compose_answer` | Injected `CompositionPort`; `CompositionRequest` → `CompositionResult`. |
-| 6 | `validate_outcome` | Injected common `ValidationPort`; plan + result + draft + attempt → `ValidationResult`, optionally sealed `ValidatedOutcome`. |
+| 5 | `compose_answer` | Stage 9 `AnswerComposer` / `CompositionPort`; `CompositionRequest` → `CompositionResult`. |
+| 6 | `validate_outcome` | Stage 9 async `OutcomeValidator` / `ValidationPort`; `OutcomeValidationRequest` → `OutcomeValidationResponse` (verdict, usage and audit reference), optionally sealed `ValidatedOutcome`. |
 | 7 | `persist_turn` | Injected `MemoryPort.commit`; `TurnCommit` → checked `PersistedTurn`. |
 
 Stage 6 implements scheduling, cross-phase guards, checkpointing and trace.
 Stage 7 supplies execution engines and Action DSL without changing graph edges.
-Composition, semantic validation, persistence and live acquisition/storage are
-still injected ports. Stage 6 tests retain their clearly named phase doubles;
+Stage 8 supplies acquisition/storage and Stage 9 supplies composition and validation.
+Persistence and live provider/domain clients remain injected ports. Stage 6 tests retain their clearly named phase doubles;
 `tests/engines/test_lifecycle.py` connects the real engines and Action DSL.
 Actual Stage 4 understanding and Stage 5 planning are also exercised with the graph.
 
@@ -139,13 +139,16 @@ Attachment creation and semantic
 output checking remain future owner implementations.
 
 Reported model calls/tool calls are accumulated across execution rounds and
-composition attempts. An owner gets the remaining allowance and must enforce it
+composition and semantic-review attempts. An owner gets the remaining allowance and must enforce it
 before making requests; the graph rejects over-budget reports. A deterministic
 plan has zero allowance. When mandatory evidence is incomplete and the plan
 requires complete coverage, composition gets zero model allowance; a truthful,
 deterministic failure draft can still pass through validation.
 
-One common validator receives the plan, execution, draft and attempt. There is
+One common async validator receives the input, plan, execution, draft, attempt,
+remaining model allowance and operation key. Its response binds the exact request,
+includes model usage and a scoped audit reference. The graph accounts review calls
+before either acceptance or repair. There is
 no route-label-specific validator selection. Its verdict must bind the exact
 draft/result/plan and expected attempt. Accepted output is sealed and checked
 again by `check_outcome`; a validator cannot turn failed execution into a complete
@@ -154,8 +157,9 @@ answer by setting `status="accepted"` alone.
 Repair returns only to composition. It never repeats NLP, planning, execution,
 approval or acquisition. The initial attempt is zero; `max_repair_attempts` is
 the number of additional compositions. Exhaustion or rejection prevents commit.
-Semantic factuality, table/attachment completeness and business rules still
-need the real validation implementation. The graph's checks are not that engine.
+Stage 9 supplies structural checks, deterministic table rendering and a separate
+model review invocation; see [composition.md](composition.md). Model review is
+fallible and does not prove factual correctness. It never authorizes collection.
 
 ## 6. Approval, checkpoint and replay rules
 
@@ -275,9 +279,9 @@ that exact version; arbitrary future framework versions are not assumed compatib
 
 ## 10. Current boundary
 
-The lifecycle and Stage 7 engines are implemented; see [engines.md](engines.md).
-Live collectors/storage, final model composition, semantic answer validation,
-durable memory, RAG retrieval, transport delivery and startup remain later stages.
+The lifecycle, engines, generic acquisition/storage and common composition/validation
+are implemented. Provider/domain clients, durable memory, RAG retrieval, transport
+delivery and startup remain later stages.
 No V1 files, runtime entry points, main branch, Docker image, credentials, Redis
-or running development data are changed. Stop after the Stage 7 report and await
-explicit permission before Stage 8.
+or running development data are changed. Stop after the Stage 9 report and await
+explicit permission before Stage 10.

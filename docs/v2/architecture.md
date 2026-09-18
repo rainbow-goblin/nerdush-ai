@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 8; not a running V2 application.
+Status: normative component boundaries, updated through Stage 9; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -18,6 +18,7 @@ The agreed implementation sequence separates:
 - Stage 6: one LangGraph lifecycle, typed boundaries, bounded evidence/repair loops and guarded HITL resume.
 - Stage 7: plan-bound execution engines, deterministic Action DSL, complete raw-reference flow and graph integration.
 - Stage 8: Context Broker, full paginated acquisition, current authorization and durable evidence/operation stores.
+- Stage 9: common composition, plan-bound model candidates, retained answer receipts and common outcome validation.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -29,9 +30,9 @@ against the immutable catalog and trusted authority snapshot. Stage 6 connects
 phase ports through the common graph and checks their bindings at every transition.
 Stage 7 supplies seven execution strategies and the generic Action DSL through
 the existing graph port. Stage 8 implements the generic acquisition runtime,
-Context Broker and SQLite evidence/operation adapters. Live domain service clients,
-final model composition, semantic validation and durable conversation memory
-remain separately staged implementations.
+Context Broker and SQLite evidence/operation adapters. Stage 9 adds final composition,
+provider-neutral model execution, a single prompt assembler and common outcome validation.
+Live domain/provider clients and durable conversation memory remain separately staged implementations.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
@@ -39,6 +40,7 @@ See [PlanCompiler](planning.md) for exact engine selection, scope, permissions a
 See [Turn lifecycle](lifecycle.md) for exact edges, loops, interruption and persistence conditions.
 See [Execution engines](engines.md) for real strategy/DSL behavior and the remaining adapter seams.
 See [Acquisition and evidence](acquisition.md) for adapter ABI, retention, scheduling and authorization.
+See [Composition and validation](composition.md) for exact answer, model and review behavior.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -61,6 +63,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `requirements-v2-graph.txt`, `config/v2/lifecycle.json` | Pinned LangGraph dependency closure, investigation rounds and port timeout policy. |
 | `config/v2/engines.json` | Explicit investigation refresh proposal policy; no model or collection-size limit. |
 | `config/v2/acquisition.json` | Resource concurrency, SQLite timeout and explicit page-merger bindings; no collection-size cap. |
+| `config/v2/composition.json` | Answer policy, locales, explicit renderer bindings and candidate profile declarations. No credentials or default live provider. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |

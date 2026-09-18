@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from nerdush.contracts.base import digest
 from nerdush.contracts.context import ContextBundle, KnowledgeBundle
+from nerdush.contracts.composition import OutcomeValidationResponse
 from nerdush.contracts.evidence import EvidenceBundle, EvidenceObservation
 from nerdush.contracts.execution import ExecutionResult, StepOutcome
 from nerdush.contracts.lifecycle import (ApprovalRequest, CompositionRequest, CompositionResult,
@@ -90,12 +91,14 @@ class Validator:
     def __init__(self):
         self.calls, self.statuses = [], ["accepted"]
 
-    def validate(self, plan, result, draft, attempt):
+    async def validate(self, request):
+        plan, result, draft, attempt = request.plan, request.execution, request.draft, request.attempt
         self.calls.append((plan, result, draft, attempt))
         status = self.statuses[min(attempt, len(self.statuses) - 1)]
-        return ValidationResult(turn_id=plan.turn_id, plan_digest=plan.fingerprint(), execution_digest=result.fingerprint(),
+        verdict = ValidationResult(turn_id=plan.turn_id, plan_digest=plan.fingerprint(), execution_digest=result.fingerprint(),
             draft_digest=draft.fingerprint(), status=status, attempt=attempt,
             problems=() if status == "accepted" else (issue("wrong_answer"),))
+        return OutcomeValidationResponse(request_digest=request.fingerprint(), verdict=verdict)
 
 
 def harness(engine="evidence_query", level=None):
