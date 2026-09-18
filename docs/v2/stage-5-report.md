@@ -7,9 +7,11 @@ explicit continuation after Stage 4. Branch: `v2-rebuild`.
 Stage 4 base: `78d84602c3d6f168469ca35b859ffdaaf40f7c42`.
 Main/V1 baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`, version 0.9.79.
 
-Implementation and local gates are complete. GitHub verification is pending;
-this report will record the tested source revision and results before the stage
-is declared complete. Stage 6 is not authorized.
+Stage 5 is complete. Implementation, local gates, fast GitHub CI and real-model
+GitHub verification passed on source commit
+`9a5eccce5331a64c4ca8ee48d3ed0feede1bfb8b`. The subsequent report-only commit
+does not change the source, tests, policy, dependencies or gates verified here.
+Stage 6 is not authorized.
 
 ## Delivered behavior
 
@@ -51,11 +53,53 @@ registrations and failing handler spies; no live infrastructure/provider calls.
 | Versioned schema gate | PASS: 26 roots; all original 23 fingerprints unchanged. |
 | Bytecode compilation | PASS: src, scripts and tests. |
 | Local Stanza execution | Not run: models/PyTorch are unavailable locally. The existing mandatory real-model GitHub gate is retained. |
-| GitHub fast CI / real Stanza CI | Pending source publication; results to be recorded below. |
+| GitHub fast CI | PASS on Python 3.13: 385 tests, 60-module architecture check, 26-root schema gate and bytecode compilation. |
+| GitHub real Stanza CI | PASS on the same source revision: 1,956 rules, all independent self-matches, 54 positive / 12 negative route cases, cache-hit and latency gates. |
 
 The fast workflow also watches `config/v2/planning.json`; changing operator
 policy alone cannot bypass its regression suite. No NLP thresholds, corpus
 coverage or real-model workflow gates were relaxed.
+
+[Fast CI run 35306002562](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35306002562)
+passed on `9a5eccce5331a64c4ca8ee48d3ed0feede1bfb8b`; the full test suite took
+6.410 seconds on that runner. An additional local cross-phase smoke check fed
+Stage 4 UnderstandingService output directly into Stage 5: ten action requests
+across en/es/he/pt/ru and an unknown-asset clarification all preserved scope,
+avoided duplicate collection and performed no extra parse or handler invocation.
+This smoke check used the controlled test parser, not real Stanza.
+
+Before publishing the source commit, all 115 local V2 overlay files were checked
+against the resulting GitHub blob hashes. The tree changed only 23 explicitly
+reviewed V2 code/test/configuration/schema/workflow/documentation files relative
+to the Stage 4 base. No other existing file changed or was deleted. All original
+23 contract fingerprints were compared individually and are unchanged.
+
+### Real-model CI evidence
+
+[Real Stanza run 35306002565](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35306002565)
+passed on the same source commit. Its uploaded `v2-nlp-understanding-report`
+artifact contains the machine-readable report.
+
+| Check | Verified result |
+|---|---|
+| Compiled rules | 1,956. |
+| Independent self-match | EN 416 / ES 392 / HE 403 / PT 394 / RU 351; zero dead rules. |
+| Route matrix | 54 positive and 12 negative cases passed. |
+| Compilation cache | Verified cache hit. |
+| Request analysis | 4,116 parses including compilation and independent reparse; single-pass request assertions passed. |
+| Preparation / compilation | 10.35 s / 272.52 s on this GitHub runner. |
+| Complete model gate | 582.65 s, excluding dependency/model provisioning. |
+
+| Language | Samples | Median | Nearest-rank p95 | Maximum |
+|---|---:|---:|---:|---:|
+| English | 60 | 145.09 ms | 180.10 ms | 188.52 ms |
+| Russian | 60 | 120.28 ms | 156.32 ms | 169.97 ms |
+
+The unchanged limits are median < 250 ms and p95 < 350 ms after preparation
+and representative warm-up. These are runner measurements, not deployed V2
+bot performance. The NLP implementation, datasets, Stanza settings and model
+gate were unchanged in Stage 5. GitHub action-runtime deprecation notices did
+not cause failed or skipped checks.
 
 ## Decisions and limits
 
