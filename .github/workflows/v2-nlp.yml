@@ -59,7 +59,7 @@ jobs:
           key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
       - name: Check compile, independent self-match, routing, warm cache and latency
         run: >-
-          python scripts/check_v2_nlp.py
+          python -m scripts.check_v2_nlp
           --model-dir /opt/nerdush/nlp/stanza
           --report-file reports/v2-nlp-check.json
       - uses: actions/upload-artifact@v4

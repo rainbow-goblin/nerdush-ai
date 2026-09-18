@@ -2,7 +2,9 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
-import threading
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import unittest
@@ -14,6 +16,13 @@ from tests.understanding.fixtures import settings, fixture
 
 
 class StartupTests(unittest.TestCase):
+    def test_real_model_gate_cli_imports_with_exact_ci_module_invocation(self):
+        root = Path(__file__).resolve().parents[2]
+        result = subprocess.run([sys.executable, "-m", "scripts.check_v2_nlp", "--help"],
+            cwd=root, env={**os.environ, "PYTHONPATH": "src"}, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--model-dir", result.stdout)
+
     def test_checked_in_settings_keep_five_languages_reviewed_overrides_and_4_1_policy(self):
         root = Path(__file__).resolve().parents[2]
         config = linguistic_settings(root / "config/v2/linguistics.json")
