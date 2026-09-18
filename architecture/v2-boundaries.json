@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "source_root": "src/nerdush",
+  "namespace": "nerdush",
+  "components": {
+    "contracts": {
+      "owner": "Provider-neutral, versioned values and ports shared across V2 phases.",
+      "depends_on": [],
+      "external_imports": []
+    },
+    "observability": {
+      "owner": "Structured diagnostics and traces; never routing or execution authority.",
+      "depends_on": [
+        "contracts"
+      ],
+      "external_imports": []
+    },
+    "nlp": {
+      "owner": "Stanza UD analysis, compiled grammar matching and linguistic catalog preparation.",
+      "depends_on": [
+        "contracts",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "planning": {
+      "owner": "Pure deterministic compilation of intent plus catalog and policy snapshots into a turn plan.",
+      "depends_on": [
+        "contracts"
+      ],
+      "external_imports": []
+    },
+    "evidence": {
+      "owner": "Raw evidence references, typed projections, provenance and target-by-requirement coverage.",
+      "depends_on": [
+        "contracts",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "models": {
+      "owner": "Provider adapters, structured model calls, usage accounting, candidate budgets and failover.",
+      "depends_on": [
+        "contracts",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "memory": {
+      "owner": "Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence.",
+      "depends_on": [
+        "contracts",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "knowledge": {
+      "owner": "Optional scoped RAG sources, retrieval, ranking and knowledge provenance.",
+      "depends_on": [
+        "contracts",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "tools": {
+      "owner": "Generic tool execution, permissions, execution policy and typed result envelopes.",
+      "depends_on": [
+        "contracts",
+        "evidence",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "actions": {
+      "owner": "Action DSL validation and execution, deterministic reducers and renderer invocation.",
+      "depends_on": [
+        "contracts",
+        "tools",
+        "evidence",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "context": {
+      "owner": "Plan-driven acquisition, internal fan-out, deduplication and context bundle assembly.",
+      "depends_on": [
+        "contracts",
+        "tools",
+        "evidence",
+        "memory",
+        "knowledge",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "prompting": {
+      "owner": "Single prompt assembler, stable prefix representation, dynamic suffix and packing.",
+      "depends_on": [
+        "contracts",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "capabilities": {
+      "owner": "Explicit domain contributions: descriptors, adapters, data paths, datasets, actions and renderers.",
+      "depends_on": [
+        "contracts",
+        "evidence",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "engines": {
+      "owner": "Plan-constrained conversation, action, query, investigation and consultation execution strategies.",
+      "depends_on": [
+        "contracts",
+        "actions",
+        "context",
+        "tools",
+        "models",
+        "prompting",
+        "evidence",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "turn": {
+      "owner": "The sole turn lifecycle: intake, understanding, planning, execution, composition, validation and commit.",
+      "depends_on": [
+        "contracts",
+        "nlp",
+        "planning",
+        "engines",
+        "memory",
+        "prompting",
+        "models",
+        "evidence",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "transport": {
+      "owner": "Channel authorization, normalized intake and outbound delivery with independent delivery state.",
+      "depends_on": [
+        "contracts",
+        "turn",
+        "observability"
+      ],
+      "external_imports": []
+    },
+    "compatibility": {
+      "owner": "Explicit persisted-format conversion only; no legacy runtime or parallel orchestration.",
+      "depends_on": [
+        "contracts"
+      ],
+      "external_imports": []
+    },
+    "app": {
+      "owner": "Composition root, configuration, readiness, explicit registration and process startup/shutdown.",
+      "depends_on": [
+        "contracts",
+        "observability",
+        "nlp",
+        "planning",
+        "evidence",
+        "models",
+        "memory",
+        "knowledge",
+        "tools",
+        "actions",
+        "context",
+        "prompting",
+        "capabilities",
+        "engines",
+        "turn",
+        "transport",
+        "compatibility"
+      ],
+      "external_imports": []
+    }
+  }
+}

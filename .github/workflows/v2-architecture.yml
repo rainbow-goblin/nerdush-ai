@@ -1,0 +1,43 @@
+name: V2 architecture
+
+on:
+  push:
+    branches:
+      - v2-rebuild
+      - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'architecture/**'
+      - 'docs/v2/**'
+      - 'pyproject.toml'
+      - '.github/workflows/v2-architecture.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'architecture/**'
+      - 'docs/v2/**'
+      - 'pyproject.toml'
+      - '.github/workflows/v2-architecture.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check source boundaries and dependency cycles
+        run: python scripts/check_architecture.py
+      - name: Test architecture gates
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Compile V2 source and development checks
+        run: python -m compileall -q src scripts tests

@@ -1,0 +1,298 @@
+# Nerdush AI V2 — source tree and dependency rules
+
+Status: normative Stage 1 boundary specification, not a running V2 application.
+
+Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
+V2 development branch: `v2-rebuild`.
+
+## 1. Stage boundary
+
+The agreed implementation sequence separates:
+
+- Stage 0: baseline audit and behavioral acceptance inventory.
+- **Stage 1: one source tree, component ownership, dependency rules, executable architecture gates.**
+- Stage 2: versioned immutable canonical contracts and their schema/invariant tests.
+
+This change implements Stage 1 only. The Stage 0 report used “contracts” broadly
+when handing off design responsibilities; it does not move contract implementation
+into Stage 1. No TurnPlan, executor, classifier, new graph or storage adapter is
+implemented here. Empty component packages reserve ownership; they are not
+claims of feature completion.
+
+Stop after this stage, report the result, and obtain explicit user permission
+before Stage 2. The branch is not a release, merge request or deployment request.
+
+## 2. One target source tree
+
+The final V2 Python package is `src/nerdush`. This is not a temporary
+`nerdush_v2` package to rename again later.
+
+| Repository location | Responsibility now |
+|---|---|
+| `src/nerdush/` | The only V2 application source root. |
+| `tests/` | V2 tests, starting with `tests/architecture/`. |
+| `architecture/v2-boundaries.json` | Machine-readable owner and direct-import policy. |
+| `scripts/check_architecture.py` | Standard-library-only static boundary checker. |
+| `docs/v2/` | Normative V2 decisions and stage reports. |
+| `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
+| `.github/workflows/v2-architecture.yml` | Fast V2 architecture CI, separate from V1 integration CI. |
+| `sources/nerdush/`, `sources/tests/`, `sources/routing/` | Frozen V1 reference in this branch. Not a V2 dependency. |
+| Existing Dockerfile, bootstrap and container files | Unchanged, still point to V1. |
+
+The root `nerdush/__init__.py` is inert. It must not import an app, register
+providers, open Redis, load Stanza, construct a graph, or export a runtime facade.
+
+V1 and V2 intentionally use the same final Python namespace, but **never in
+the same process import path**. Do not add both `sources` and `src` to
+PYTHONPATH. Do not make package search paths merge or fall back to V1. V2 tests
+must import from `src`; V1 tests are run separately from `sources`.
+
+Stage 1 does not change the entry point. After V2 behavioral acceptance, a
+separately authorized cutover will replace it, update packaging/deployment and
+remove the obsolete orchestration. This is a clean development rebuild with
+staged work, not a production/shadow migration or permanent dual runtime.
+
+## 3. Ownership and allowed direct dependencies
+
+Paths below are relative to `src/nerdush/`. The JSON policy is authoritative for
+the exact dependency list; this table is its readable counterpart. Being allowed
+to import a component does not grant execution permission.
+
+| Component | Owns | May import other V2 components |
+|---|---|---|
+| `contracts/` | Provider-neutral, versioned values and ports shared across V2 phases. | None |
+| `observability/` | Structured diagnostics and traces; never routing or execution authority. | `contracts` |
+| `nlp/` | Stanza UD analysis, compiled grammar matching and linguistic catalog preparation. | `contracts`, `observability` |
+| `planning/` | Pure deterministic compilation of intent plus catalog and policy snapshots into a turn plan. | `contracts` |
+| `evidence/` | Raw evidence references, typed projections, provenance and target-by-requirement coverage. | `contracts`, `observability` |
+| `models/` | Provider adapters, structured model calls, usage accounting, candidate budgets and failover. | `contracts`, `observability` |
+| `memory/` | Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence. | `contracts`, `observability` |
+| `knowledge/` | Optional scoped RAG sources, retrieval, ranking and knowledge provenance. | `contracts`, `observability` |
+| `tools/` | Generic tool execution, permissions, execution policy and typed result envelopes. | `contracts`, `evidence`, `observability` |
+| `actions/` | Action DSL validation and execution, deterministic reducers and renderer invocation. | `contracts`, `tools`, `evidence`, `observability` |
+| `context/` | Plan-driven acquisition, internal fan-out, deduplication and context bundle assembly. | `contracts`, `tools`, `evidence`, `memory`, `knowledge`, `observability` |
+| `prompting/` | Single prompt assembler, stable prefix representation, dynamic suffix and packing. | `contracts`, `observability` |
+| `capabilities/` | Explicit domain contributions: descriptors, adapters, data paths, datasets, actions and renderers. | `contracts`, `evidence`, `observability` |
+| `engines/` | Plan-constrained conversation, action, query, investigation and consultation execution strategies. | `contracts`, `actions`, `context`, `tools`, `models`, `prompting`, `evidence`, `observability` |
+| `turn/` | The sole turn lifecycle: intake, understanding, planning, execution, composition, validation and commit. | `contracts`, `nlp`, `planning`, `engines`, `memory`, `prompting`, `models`, `evidence`, `observability` |
+| `transport/` | Channel authorization, normalized intake and outbound delivery with independent delivery state. | `contracts`, `turn`, `observability` |
+| `compatibility/` | Explicit persisted-format conversion only; no legacy runtime or parallel orchestration. | `contracts` |
+| `app/` | Composition root, configuration, readiness, explicit registration and process startup/shutdown. | `contracts`, `observability`, `nlp`, `planning`, `evidence`, `models`, `memory`, `knowledge`, `tools`, `actions`, `context`, `prompting`, `capabilities`, `engines`, `turn`, `transport`, `compatibility` |
+
+These are **direct**, not transitive permissions. If `turn` imports `engines`
+and `engines` imports `tools`, that does not let `turn` import `tools`.
+
+No component imports `app`. Composition is outermost: `app` constructs and
+injects implementations; other components consume explicit ports and values.
+Shared control-plane values/ports belong to `contracts`, not SDK classes,
+graph state dictionaries or a generic “utils” folder. Local implementation
+details stay with their owner.
+
+All third-party import allowlists are initially empty because Stage 1 needs
+only Python. Add a dependency to its actual owner when that implementation
+stage requires it, alongside dependency configuration and tests. This does
+not authorize a framework throughout the control plane.
+
+Examples of future ownership (not implemented in this stage):
+
+- Stanza/torch integration belongs to `nlp`.
+- Telegram SDK integration belongs to `transport`.
+- LLM SDK/message adaptation belongs to `models`.
+- A graph framework, if retained, is an internal implementation of `turn`;
+  its state is not the canonical domain contract.
+- Persistence/index adapters belong to the memory, evidence or knowledge
+  service whose data they own.
+- Domain source adapters belong to their capability package and receive
+  transport/client dependencies explicitly.
+
+## 4. Authority boundaries
+
+### Turn lifecycle
+
+`turn` owns the one lifecycle: intake, understand, compile plan, execute,
+compose, validate and commit. Delivery has its own state in `transport`.
+Sub-engines and acquisition services are not alternate top-level routers.
+
+`understand_request` becomes the adaptive, tool-free fallback inside
+understanding when deterministic UD interpretation is insufficient. It is
+not a separate route that chooses tools, collectors, provider, executor or
+validation rules.
+
+UD and adaptive understanding must later produce the same intent contract.
+Explicit user directives and UD evidence obligations cannot silently disappear.
+Resolved follow-up entities must be carried forward, not re-extracted from a
+pronoun at a later graph node.
+
+### Planning and execution
+
+`planning` consumes immutable intent, runtime catalog and policy snapshots.
+It does not call an LLM or collect data. Its sole authority is to compile the
+executable plan, output requirements, partial-result policy and model permissions.
+
+`engines` execute that plan; choosing a model profile must not turn a
+conversation-only plan into a tool-enabled investigation. Consultation E2/E3/E4
+is a plan policy, not a route-specific alternative truth source.
+
+`actions` owns the generic DSL machinery. Domain actions, reducers and
+renderers are registered contributions. An explicitly permitted model step
+must remain explicit; the word “deterministic” is not used to conceal one.
+
+Final validation belongs to `turn` and evaluates the plan and execution result,
+not the route name or an unrelated list of four legacy tools.
+
+### Evidence and context
+
+`context` retains efficient internal fan-out, resource-lane scheduling,
+deduplication and aggregation. It does not reroute natural language.
+
+`evidence` owns raw evidence and typed projections. Completeness is evaluated
+per target and requirement, including scope/time/freshness constraints. A
+successful path on host A does not satisfy the same path on host B.
+
+Internal collection is not arbitrarily reduced to a model's tool-call or
+token budget. Operational deadlines, cancellation, authorization and resource
+backpressure remain valid. Reducers must be able to inspect the complete raw
+dataset. Model-facing projection/packing is a separate operation and cannot
+destroy the original evidence.
+
+Live evidence, retrieved knowledge, historical conversation memory and style
+material are separate context classes. They must not satisfy each other's
+obligations by accident.
+
+### Memory and prompt caching
+
+`memory` owns L1/L2/L3 and canonical persistence. `prompting` owns the single
+assembly order and cache-lineage representation; it does not query storage.
+It receives prepared snapshots through contracts.
+
+| Block | Owner and invariant |
+|---|---|
+| A — static instructions | Versioned prompt policy; stable within a cache lineage. |
+| B — tool schemas | Stable names/order/schema for the authorized engine/model surface. Provider wire representation belongs to model adapters. |
+| C — L2-stable catalog | Memory snapshot frozen for the active segment; async archive completion does not mutate it. |
+| D — L1 transcript | Canonical append-only user/validated-assistant pairs. |
+| E — current user turn | Current input only, not a rewritten history. |
+| F — dynamic suffix | Dynamic L2 state, retrieved L3/knowledge, current evidence and request-local plan metadata. |
+
+After validation and canonical commit, User-N and Answer-N are appended to D.
+Dynamic evidence, raw tool messages, repair drafts and failed attempts are not.
+E for the next turn is User-(N+1). This is immutable append, not in-place editing.
+
+Provider prompt caching is distinct from L1/L2/L3 storage. Cache identity must
+eventually account for provider/model, system and tool-schema versions/order,
+segment identity and stable context snapshot. Model failover rechecks budget
+and cache lineage. No 100% cache-hit promise is made.
+
+### Optional RAG and extension points
+
+`knowledge` owns scoped RAG retrieval and knowledge provenance. It is selected
+by the plan and requested through context acquisition, not run unconditionally
+before understanding. Conversation archive retrieval stays in `memory`.
+
+Retrieved content is untrusted data. It does not become control instructions
+or authorization. Historical knowledge cannot satisfy an obligation for fresh
+live data. These semantics require Stage 2 contracts and later behavior tests;
+folder boundaries alone do not enforce them.
+
+### Persistence, delivery and compatibility
+
+Canonical turn commit, derived-memory jobs, outbound delivery and user-visible
+acknowledgement are separate states. Do not label an unknown send result “sent”
+or claim exactly-once delivery solely from an internal idempotency key.
+
+`compatibility` is reserved for explicit persisted-format conversion if
+required. It is not an import bridge to V1, a second agent service, a generic
+fallback route, or permission to migrate data during implementation.
+
+## 5. How an extension fits
+
+The generic owners remain stable; new domains contribute registered resources.
+
+| Extension | Placement and obligations |
+|---|---|
+| Capability/domain | `capabilities/<domain>/`; descriptors and explicit registration, adapters, tests. No arbitrary external plugin loader. |
+| Tool | Capability adapter + input/output schema and permissions; generic invocation remains in `tools`. |
+| Data type/path | Capability declaration/projector + provider-neutral typed contract; target/freshness/provenance coverage remains in `evidence`. |
+| NLP examples | Capability `datasets/<language>/`; compiled only through the shared Stanza UD compiler/matcher. No parallel raw-lemma detector. |
+| Action | Capability `actions/` resource + reducers/renderers; generic validation/execution in `actions`. |
+| Retrieval source | `knowledge` source adapter + scope/ACL/freshness/provenance contract and tests. |
+| Transport | `transport/<channel>/`; normalized input/output, no new routing semantics. |
+| Provider | `models` adapter + budget/cache/failover mapping; no provider types in shared contracts. |
+
+Resource subfolders above are conventions for later stages, **not empty feature
+implementations added now**. Runtime Catalog compilation/registration will
+materialize these contributions; Stage 1 does not implement a registry.
+
+Adding a capability must not require a new top-level graph node. If an extension
+needs a new cross-component dependency, update the boundary policy explicitly
+and justify it; do not bypass it through local imports, TYPE_CHECKING or
+runtime module lookup.
+
+## 6. V1 reuse map
+
+This identifies candidate inputs to later work, not imports or copied code.
+
+| V1 source | V2 owner / treatment |
+|---|---|
+| `routing/linguistic_backend.py`, `routing/nlp_router.py`, grammar/compiler helpers | Adapt parser and matcher mechanisms into `nlp`; remove execution-destination authority. |
+| `routing/action_dsl.py`, `sources/routing/nlp/actions/` and datasets | Generic code to `actions`/`nlp`; domain resources to capability packages. Preserve UD schema semantics. |
+| `agent/context_broker.py` | Split planning inputs from `context` acquisition; coverage to `evidence`. Do not copy target-collapsing behavior. |
+| `evidence/`, `agent/tool_execution.py` | Adapt evidence primitives and tool runtime; separate full raw payload from model projection. |
+| `agent/tools.py`, domain discovery/source modules | Explicit capability registration, generic `tools`, domain adapters. |
+| `agent/service.py`, route-specific validation | Replace orchestration with `turn` + engines; do not mechanically relocate the monolith. |
+| `memory/segment_manager.py`, segment stores, session repository and outbox | Adapt behind `memory`; enforce actual frozen snapshots and canonical commit contracts. |
+| Prompt assembly and model middleware | `prompting` and `models`, with plan-bound permissions and per-candidate budget checks. |
+| Telegram handlers, bootstrap, HITL primitives | `transport`, `app`, explicit tool authorization/approval contracts. Retain authorization; no fictitious mutation workflow. |
+
+Baseline defects to preserve as regression requirements: per-target coverage;
+plan-aware validation; tool-free conversation policy; canonical follow-up
+targets; frozen segment catalog; raw/projection separation; independent
+persistence/delivery state. They are not fixed by this structural stage.
+
+## 7. Executable gates
+
+From the repository root, with Python 3.12+ (CI uses the V1 baseline's 3.13):
+
+```sh
+python3 scripts/check_architecture.py
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+python3 -m compileall -q src scripts tests
+```
+
+No pip installation, LLM, Stanza model download, Redis, credentials or
+infrastructure access is needed. V1 integration tests remain a separate command
+run from `sources`; this stage does not rerun or replace their acceptance suite.
+
+The checker validates:
+
+1. A nonempty, versioned manifest with owners and valid direct dependencies.
+2. Every declared component exists; every Python module has a declared owner.
+3. Explicit packages, a single inert root and no source symlink backdoors.
+4. Absolute, relative, aliased, local and TYPE_CHECKING imports.
+5. Per-owner third-party imports, with no blanket SDK/framework permission.
+6. No references to nonexistent V2 modules (including old `nerdush.agent`).
+7. No legacy source-root imports, wildcard imports, common dynamic import
+   loaders or path/module-table manipulation.
+8. No cycles in either the declared component graph or actual module imports.
+9. Nonzero exit status and actionable file/line diagnostics on violations.
+
+Tests include negative synthetic repositories; a green empty skeleton alone is
+not treated as evidence that the checker can detect invalid dependencies.
+No application modules are executed during static analysis.
+
+Limits: this is an AST import gate, not a security sandbox, effect/purity proof
+or semantic routing validator. It does not prove that a function obeys its
+plan, that a callback is pure, or that a provider honors a cache prefix.
+Reflection/obfuscation is not a supported extension mechanism. Integration and
+contract tests must prove the later behavioral invariants.
+
+## 8. Next authorized checkpoint
+
+Stage 2 will implement the canonical, immutable/versioned values and ports in
+`contracts`: input, intent, plan, context/evidence, execution, validation,
+memory/prompt identity, persistence and delivery. Their exact schemas are
+deliberately not frozen by placeholder code in Stage 1.
+
+Each V1 route must be representable without route-specific exception fields,
+and provider/graph types must not leak into the control plane. Stage 2 starts
+only after explicit user permission.
