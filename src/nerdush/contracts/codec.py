@@ -15,6 +15,7 @@ from .models import ModelOutput
 from .outcome import AnswerDraft, ValidatedOutcome, ValidationResult
 from .persistence import ApprovalGrant, DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan
+from .planning import CompiledTurnPlan, PlanningAuthority, PlanningPolicy
 from .prompting import PromptAssembly
 from .runtime_catalog import RuntimeCatalogManifest
 from .understanding import AdaptiveMeaning, CompiledUnderstandingCatalog
@@ -25,6 +26,7 @@ CONTRACT_TYPES = (
     AnswerDraft, ValidationResult, ValidatedOutcome, TurnCommit, PersistedTurn,
     DeliveryState, ApprovalGrant, ToolInvocation, ToolResult, ModelOutput, RuntimeCatalogManifest,
     AdaptiveMeaning, CompiledUnderstandingCatalog,
+    CompiledTurnPlan, PlanningAuthority, PlanningPolicy,
 )
 
 

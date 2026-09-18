@@ -1,0 +1,82 @@
+{
+  "schema_id": "nerdush.planning-policy/v1",
+  "revision": "v2-planning-1",
+  "allow_mutations": false,
+  "supported_output_languages": ["en", "es", "he", "pt", "ru"],
+  "baselines": [],
+  "collector_preferences": [],
+  "engines": [
+    {
+      "engine": "conversation",
+      "model": {"mode": "plain", "profile_class": "conversation", "max_calls": 2, "max_output_tokens": 4096},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 180000, "max_concurrency": 16, "max_repair_attempts": 1},
+      "allow_partial": false,
+      "baseline": "none"
+    },
+    {
+      "engine": "action",
+      "model": {"mode": "forbidden"},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 300000, "max_concurrency": 16, "max_repair_attempts": 0},
+      "allow_partial": false,
+      "baseline": "none"
+    },
+    {
+      "engine": "evidence_query",
+      "model": {"mode": "plain", "profile_class": "evidence_answer", "max_calls": 2, "max_output_tokens": 4096},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 300000, "max_concurrency": 16, "max_repair_attempts": 1},
+      "allow_partial": false,
+      "baseline": "per_target"
+    },
+    {
+      "engine": "investigation",
+      "model": {"mode": "plain", "profile_class": "investigation", "max_calls": 4, "max_output_tokens": 8192},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 600000, "max_concurrency": 16, "max_repair_attempts": 2},
+      "allow_partial": false,
+      "baseline": "per_target"
+    },
+    {
+      "engine": "consultation",
+      "model": {"mode": "plain", "profile_class": "consultation.E2", "consultation_level": "E2", "max_calls": 2, "max_output_tokens": 2048},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 300000, "max_concurrency": 16, "max_repair_attempts": 1},
+      "allow_partial": false,
+      "baseline": "per_target"
+    },
+    {
+      "engine": "consultation",
+      "model": {"mode": "plain", "profile_class": "consultation.E3", "consultation_level": "E3", "max_calls": 3, "max_output_tokens": 4096},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 600000, "max_concurrency": 16, "max_repair_attempts": 1},
+      "allow_partial": false,
+      "baseline": "per_target"
+    },
+    {
+      "engine": "consultation",
+      "model": {"mode": "plain", "profile_class": "consultation.E4", "consultation_level": "E4", "max_calls": 4, "max_output_tokens": 16384},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 900000, "max_concurrency": 16, "max_repair_attempts": 2},
+      "allow_partial": false,
+      "baseline": "per_target"
+    },
+    {
+      "engine": "provenance",
+      "model": {"mode": "forbidden"},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 30000, "max_concurrency": 1, "max_repair_attempts": 0},
+      "allow_partial": false,
+      "baseline": "none"
+    },
+    {
+      "engine": "clarification",
+      "model": {"mode": "forbidden"},
+      "knowledge": {"mode": "disabled"},
+      "limits": {"deadline_ms": 30000, "max_concurrency": 1, "max_repair_attempts": 0},
+      "allow_partial": false,
+      "baseline": "none"
+    }
+  ]
+}

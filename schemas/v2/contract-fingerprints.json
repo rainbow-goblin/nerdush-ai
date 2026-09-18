@@ -11,6 +11,8 @@
   "nerdush.memory-snapshot/v1": "9e0189537eb5eb37a7e0eaef88a5ef4394bc4c281aa320abf810e6c3e5c790e0",
   "nerdush.model-output/v1": "237fa086c96aa1f2836791d7a156a94b1e2e1160e16d37a86144ca90216b3c33",
   "nerdush.persisted-turn/v1": "1a0dc0f3526cc6f0333006cee11188bb595608b7dbd282163c21070373bedf03",
+  "nerdush.planning-authority/v1": "b0808d6a77dc5c74c6e445bca5e93d71b8c688ac93839bcbe30ac7b059ac0cb2",
+  "nerdush.planning-policy/v1": "fed0d080ef2a0f3d780237ecf483bbe04060e41b95da8b5e0ba543ecbf3b05d0",
   "nerdush.prompt-assembly/v1": "72d5a32155908b36199ff3413bb6fc687e0e590fc3b1f30adc364f9145f73c5a",
   "nerdush.runtime-catalog/v1": "2ab3f76cf867c598c0bc024149957829d1dc59339d8f0bd97a9193423f3f2226",
   "nerdush.runtime-catalog/v2": "4b7be8db7dfe7f375a5729390130b13e111e572e24e875f49f99c2bb1aec2e19",
@@ -19,6 +21,7 @@
   "nerdush.turn-commit/v1": "807dc7900ee36ce433fbeb66924ab58ae904b702597b639923d2da5c5feecb1e",
   "nerdush.turn-input/v1": "b9d031d26ec63b69e420b4e21d3deb9ba4b8b44de10f06741ee553cf14d37af3",
   "nerdush.turn-plan/v1": "f3b17961ad54f54c3300c596a205c77a743203cfbb569f52e4626ad1051e593c",
+  "nerdush.turn-plan/v2": "21e50719d4f47069c6d2e06055fdc18e30d70efaebab965ac42fa99e71d5486d",
   "nerdush.ud-analysis/v1": "0a118d6be4042de806d97b793b6f415b187cffa9d9140e86b836edb899808391",
   "nerdush.validated-outcome/v1": "e69a3171e75b7e06054c2813434ee29fce255c32caf9d42df8213ded2313db46",
   "nerdush.validation-result/v1": "4a19527865158fa680756a0beb113ac2ec681054ddfb5e2e6642ab453800dc58"

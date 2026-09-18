@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 4; not a running V2 application.
+Status: normative component boundaries, updated through Stage 5; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -14,17 +14,20 @@ The agreed implementation sequence separates:
 - Stage 2: versioned immutable canonical contracts and their schema/invariant tests.
 - Stage 3: explicit capability registration, Runtime Catalog compilation and atomic publication.
 - Stage 4: one UD understanding pass, canonical targets/evidence and tool-free adaptive fallback.
+- Stage 5: pure PlanCompiler, typed operator/actor authority, evidence assignments and execution policy.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
 hermetic tests. Stage 3 implements catalog declarations/bindings, compile-time
 checks and a process-local publication store. Stage 4 adds the Understanding
 Plane and its provider-neutral structured-classifier port, not an executor,
-graph, provider-specific SDK or storage adapter. Remaining component packages
-still reserve ownership.
+graph, provider-specific SDK or storage adapter. Stage 5 implements planning
+against the immutable catalog and trusted authority snapshot. Remaining component
+packages still reserve ownership; there is no executor or graph yet.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
+See [PlanCompiler](planning.md) for exact engine selection, scope, permissions and acquisition contracts.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -37,12 +40,13 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | Repository location | Responsibility now |
 |---|---|
 | `src/nerdush/` | The only V2 application source root. |
-| `tests/` | V2 architecture, contract, catalog and understanding tests; isolated reviewed NLP corpus. |
+| `tests/` | V2 architecture, contract, catalog, understanding and planning tests; isolated reviewed NLP corpus. |
 | `architecture/v2-boundaries.json` | Machine-readable owner and direct-import policy. |
 | `scripts/check_architecture.py` | Standard-library-only static boundary checker. |
 | `scripts/contract_schemas.py`, `schemas/v2/` | Reproducible JSON Schema export and fingerprint drift gate. |
 | `requirements-v2.txt` | Pinned contract dependencies only; not final runtime packaging. |
 | `requirements-v2-nlp.txt`, `config/v2/linguistics.json` | Optional pinned CPU Stanza layer and explicit linguistic configuration. |
+| `config/v2/planning.json` | Explicit initial engine policies; domain baseline and provider selection are added with domain registration. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
@@ -138,9 +142,12 @@ pronoun at a later graph node.
 
 ### Planning and execution
 
-`planning` consumes immutable intent, runtime catalog and policy snapshots.
+`planning` consumes immutable intent, runtime catalog, policy and actor-grant snapshots.
 It does not call an LLM or collect data. Its sole authority is to compile the
 executable plan, output requirements, partial-result policy and model permissions.
+Stage 5 implements that boundary. It retains complete canonical target scope,
+assigns exact evidence responsibilities and separates internal collector authority
+from the model-visible tool surface. Acquisition assignments are not coverage claims.
 
 `engines` execute that plan; choosing a model profile must not turn a
 conversation-only plan into a tool-enabled investigation. Consultation E2/E3/E4
@@ -320,12 +327,11 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stage 4 adds the Understanding Plane on top of the immutable Stage 2 contracts
-and Stage 3 catalog. UD inference and compiled matching produce canonical
-meaning; an optional structured, tool-free classifier resolves insufficient
-meaning through an injected port. No PlanCompiler, top-level graph, engine,
-live collector or provider-specific model adapter exists in this checkpoint.
-Passing understanding tests is not V1/V2 runtime parity.
+Stages 4 and 5 provide canonical understanding and deterministic plan compilation
+on top of the contracts and catalog. Planning does not repeat NLP or call a model,
+tool, collector or retriever. No top-level graph, engine execution, live domain
+adapter, persistent memory or provider-specific model adapter exists yet.
+Passing component tests is not V1/V2 runtime parity.
 
-See [Stage 4 report](stage-4-report.md). Stop here and wait for explicit
-permission before Stage 5; do not start its implementation or preparation.
+See [Stage 5 report](stage-5-report.md). Stop here and wait for explicit
+permission before Stage 6; do not start its implementation or preparation.

@@ -15,6 +15,7 @@ from .models import ModelOutput
 from .outcome import ValidatedOutcome
 from .persistence import ApprovalGrant, DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan
+from .planning import CompiledTurnPlan, PlanningPolicy, retains_requirement
 from .prompting import PromptAssembly
 
 
@@ -33,7 +34,7 @@ def check_intent(turn: TurnInput, intent: IntentResolution, analysis: UDAnalysis
 
 
 def check_plan(turn: TurnInput, intent: IntentResolution,
-               catalog: RuntimeCatalogSnapshot, policy_snapshot: JsonObject,
+               catalog: RuntimeCatalogSnapshot, policy_snapshot: JsonObject | PlanningPolicy,
                plan: TurnPlan) -> None:
     if (plan.turn_id, plan.scope, plan.input_digest, plan.intent_digest) != (
         turn.turn_id, turn.scope, turn.fingerprint(), intent.fingerprint()
@@ -67,7 +68,12 @@ def check_plan(turn: TurnInput, intent: IntentResolution,
     # Clarification pauses obligations; it does not execute or cancel them.
     if plan.engine != "clarification":
         actual = {r.requirement_id: r for r in plan.evidence}
-        if any(actual.get(r.requirement_id) != r for r in intent.obligations):
+        if isinstance(plan, CompiledTurnPlan):
+            retained = all(r.requirement_id in actual and retains_requirement(actual[r.requirement_id], r)
+                           for r in intent.obligations)
+        else:
+            retained = all(actual.get(r.requirement_id) == r for r in intent.obligations)
+        if not retained:
             raise ValueError("UD/user evidence obligation was removed or weakened")
         if plan.model.consultation_level != intent.requested_consultation:
             raise ValueError("explicit consultation level must be preserved")

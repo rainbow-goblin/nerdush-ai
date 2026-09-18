@@ -1,4 +1,4 @@
 """Pure deterministic compilation of intent plus catalog and policy snapshots into a turn plan.
 
-Stage 1 reserves this owner. Behavioral implementations belong to later stages.
+Stage 5 implements the pure PlanCompiler. Execution belongs to other owners.
 """

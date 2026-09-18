@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: Stage 2 boundary contracts with the Stage 3 catalog addition; not a running V2 system.
+Status: canonical contracts through Stage 5; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -18,12 +18,18 @@ Stage 2 established 20 versioned root contracts, nested value types, nine
 to 21 without changing the original 20 schema fingerprints. The original
 `RuntimeCatalogSnapshot` remains its derived planning projection; it is not
 a second executable registry. See [runtime-catalog.md](runtime-catalog.md).
+Stage 4 adds `AdaptiveMeaning` and `CompiledUnderstandingCatalog` (23 roots).
+Stage 5 adds typed `PlanningPolicy`, trusted `PlanningAuthority`, and
+`CompiledTurnPlan` (`nerdush.turn-plan/v2`): 26 roots, with all prior 23 schema
+fingerprints unchanged. The V1 plan contract remains explicitly decodable.
 The protocol bodies have no implementation.
 No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
 
-These contracts encode the approved architecture; they do not implement the
-PlanCompiler, `understand_request`, Stanza integration, model selection, tool
-execution, semantic answer checking, persistence transactions or retries.
+These contracts encode the approved architecture. Stanza understanding and the
+pure PlanCompiler are implemented in their separate owners, described in
+[understanding.md](understanding.md) and [planning.md](planning.md). Model/provider
+selection, tool execution, semantic answer checking, persistence transactions
+and retries are not implemented by these values.
 
 ## 2. Value and wire rules
 
@@ -52,9 +58,10 @@ Implementation: [`base.py`](../../src/nerdush/contracts/base.py),
   Unsupported versions do not silently fall back to older schemas.
 
 Domain payload contents are not validated merely because their `schema_ref`
-exists. Future catalog/adapters must resolve that schema and validate the actual
-arguments. Operator policy is likewise a versioned `JsonObject` snapshot here;
-the checks bind its digest but do not implement its full semantics.
+exists. The Runtime Catalog resolves and validates concrete registered schemas;
+the PlanCompiler uses that validation for action and acquisition arguments.
+Stage 5 operator policy is the typed `PlanningPolicy`; cross-phase checks still
+accept the earlier `JsonObject` policy snapshot for unchanged V1 plan fixtures.
 
 Python is not a security sandbox: reflective mutation, hostile subclasses or
 direct `object.__setattr__` are not supported interfaces. Wire encoding
@@ -63,7 +70,7 @@ constructing an object alone cannot prove that an adapter obeyed the plan.
 
 ## 3. Root contract inventory
 
-Every schema below uses the prefix `nerdush.` and suffix `/v1`.
+The original 20 schemas below use the prefix `nerdush.` and suffix `/v1`.
 
 | Schema | Python value / module | Meaning |
 |---|---|---|
@@ -87,6 +94,17 @@ Every schema below uses the prefix `nerdush.` and suffix `/v1`.
 | `tool-invocation` | `ToolInvocation`, `execution.py` | Plan-bound call, origin (`internal` or `model`), domain arguments and optional approval reference. |
 | `tool-result` | `ToolResult`, `execution.py` | Invocation-bound outcome with distinct retained raw and model-projection references. |
 | `model-output` | `ModelOutput`, `models.py` | Candidate text/structured data/tool proposals plus nullable usage metrics; proposals are not execution authority. |
+
+Later additions:
+
+| Schema ID | Python value / module | Meaning |
+|---|---|---|
+| `nerdush.runtime-catalog/v2` | `RuntimeCatalogManifest`, `runtime_catalog.py` | Full immutable resource metadata and its checked planning projection. |
+| `nerdush.adaptive-meaning/v1` | `AdaptiveMeaning`, `understanding.py` | Tool-free structured understanding candidate. |
+| `nerdush.compiled-understanding/v1` | `CompiledUnderstandingCatalog`, `understanding.py` | Versioned compiled UD action/evidence rules with input/model bindings. |
+| `nerdush.planning-policy/v1` | `PlanningPolicy`, `planning.py` | Explicit engine variants, domain baselines, collector preference and model/RAG/partial policies. |
+| `nerdush.planning-authority/v1` | `PlanningAuthority`, `planning.py` | Actor/scope/catalog-bound trusted grant, including canonical targets and validity; not mutation approval. |
+| `nerdush.turn-plan/v2` | `CompiledTurnPlan`, `planning.py` | Authoritative plan plus assignments, optional gaps, waves, retrievals, denial/clarification state and validation/persistence policy. |
 
 Helper values in `identity.py` define scope, canonical targets, artifact
 references, time windows and structured problems. In `policy.py`, model
@@ -276,7 +294,10 @@ version and conversion policy when needed. Do not update a hash merely to make
 CI green. Semantic changes also need invariant tests because schema hashes
 alone cannot detect changes to Python validation logic.
 
-The original Stage 2 stop is recorded in its historical report. Stage 3 adds
-catalog registration and validation, not implementations of these nine ports.
-Runtime wiring, provider adapters, actual planners/executors, storage and
-deployment remain outside this checkpoint and require separate approval.
+Historical stage stops remain in their reports. Stage 5 changes the implemented
+`PlanCompilerPort` to consume the exact memory and trusted authority snapshot;
+the compiler instance is bound to catalog and operator policy. V2 plan obligation
+checks permit strengthening without weakening; the V1 exact-equality rule stays
+unchanged. See [planning.md](planning.md) for these semantics and the new wire roots.
+Graph/runtime wiring, executors, provider adapters, storage and deployment remain
+outside this checkpoint. The current stop is before Stage 6.

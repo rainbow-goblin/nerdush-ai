@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from .base import JsonObject
-from .catalog import RuntimeCatalogSnapshot
 from .execution import ExecutionResult, ToolInvocation, ToolResult
 from .identity import Scope
 from .input import TurnInput
@@ -16,6 +14,7 @@ from .models import ModelOutput
 from .outcome import AnswerDraft, ValidationResult
 from .persistence import DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan
+from .planning import CompiledTurnPlan, PlanningAuthority
 from .policy import ModelPolicy
 from .prompting import PromptAssembly
 
@@ -31,8 +30,8 @@ class UnderstandingPort(Protocol):
 
 class PlanCompilerPort(Protocol):
     def compile(self, turn: TurnInput, intent: IntentResolution,
-                catalog: RuntimeCatalogSnapshot, policy_snapshot: JsonObject) -> TurnPlan: ...
-    # policy_snapshot is immutable config validated against its registered schema.
+                memory: MemorySnapshot, authority: PlanningAuthority) -> CompiledTurnPlan: ...
+    # A compiler instance is bound to one immutable catalog and operator policy.
     # No provider SDK, tools or I/O are part of this interface.
 
 

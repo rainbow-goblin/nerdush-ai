@@ -6,7 +6,9 @@ The `v2-rebuild` branch starts a clean replacement architecture from
 `main@2a56669` (V1 0.9.79). The new source root is `src/nerdush`.
 Stage 1 established structure and dependency rules. Stage 2 added immutable
 canonical contracts, their invariants and schema gates. Stage 3 adds explicit
-capability registration, catalog validation and atomic publication. This is still
+capability registration, catalog validation and atomic publication. Stage 4 adds
+one-pass UD understanding and tool-free adaptive classification. Stage 5 adds
+the pure PlanCompiler with scoped authority and complete evidence planning. This is still
 **not a running V2 application**.
 
 - [V2 architecture, ownership and dependency rules](docs/v2/architecture.md)
@@ -14,7 +16,11 @@ capability registration, catalog validation and atomic publication. This is stil
 - [Canonical contracts and boundary guarantees](docs/v2/contracts.md)
 - [Stage 2 report and stop gate](docs/v2/stage-2-report.md)
 - [Runtime Catalog and extension registration](docs/v2/runtime-catalog.md)
-- [Stage 3 report and current stop gate](docs/v2/stage-3-report.md)
+- [Stage 3 report](docs/v2/stage-3-report.md)
+- [Understanding Plane](docs/v2/understanding.md)
+- [Stage 4 report](docs/v2/stage-4-report.md)
+- [PlanCompiler and exact planning behavior](docs/v2/planning.md)
+- [Stage 5 report and current stop gate](docs/v2/stage-5-report.md)
 - [Machine-readable boundaries](architecture/v2-boundaries.json)
 
 Install the pinned contract dependencies in a development environment, then
