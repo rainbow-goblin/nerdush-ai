@@ -2,7 +2,9 @@
 
 Date: 18 September 2026 (UTC).
 Scope: Understanding Plane only.
+Status: **completed and verified; stopped before Stage 5**.
 Parent: Stage 3, `a931dc6d7d029eaadd5d591fff2a8563517cc338` on `v2-rebuild`.
+Verified source: `5fe5f70abd202e8a8b01fb68cdbacec3f86cbfed`.
 Unchanged V1 baseline: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
 ## Outcome and delivered scope
@@ -65,8 +67,8 @@ locally; real-model validation runs separately on the GitHub runner.
 
 | Gate | Result |
 |---|---|
-| Full isolated V2 suite, warnings as errors | PASS: 316 tests; no skips. |
-| Stage 4 hermetic tests | PASS: 71 tests, including multilingual service behavior, exact one-pass/matcher, evidence scope, fallback rejection, follow-ups, real timeout, cache and warm-up. |
+| Full isolated V2 suite, warnings as errors | PASS: 317 tests; no skips. |
+| Stage 4 hermetic tests | PASS: 72 tests, including multilingual service behavior, exact one-pass/matcher, evidence scope, fallback rejection, follow-ups, real timeout, cache and warm-up. |
 | Existing stages | PASS: all 245 Stage 1–3 tests retained. |
 | Architecture/import/cycle gate | PASS: 55 V2 modules; no cycles or V1 imports. |
 | Schema fingerprint gate | PASS: 23 roots; original 21 unchanged. |
@@ -91,9 +93,52 @@ locally; real-model validation runs separately on the GitHub runner.
 - The additional PT positive is drawn from the reviewed phrase corpus, not an
   unauthored synonym. No dataset coverage or self-match test was removed.
 - Subsequent review added regressions for incidental mentions, removed parent
-  identities and atomic guarded slots. A final complete real-model run on the
-  resulting source revision is required before closing Stage 4. This report
-  does not predeclare that run's result.
+  identities, atomic guarded slots and sentence-final punctuation without
+  accepting a hostname prefix inside a different FQDN.
+- [Run 35299374820](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35299374820)
+  at `f419b0b6c1d087884516228c069aee7dc6a05227` passed the full real-model gate:
+  1,956 independent self-matches, 52 positive / 12 negative route checks,
+  EN p95 189.16 ms and RU p95 170.61 ms. The final punctuation regressions
+  were added afterward and checked again on their own source revision below.
+- [Fast CI 35299776924](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35299776924)
+  at `5fe5f70abd202e8a8b01fb68cdbacec3f86cbfed` passed all 317 tests,
+  the 55-module architecture gate and the 23-root schema gate on Python 3.13.
+
+### Final real-model result
+
+[Run 35299776821](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35299776821)
+passed on `5fe5f70abd202e8a8b01fb68cdbacec3f86cbfed`, including the final
+punctuation changes. The subsequent report-only commit does not change the
+source, tests, dependencies or CI configuration verified by these two runs.
+
+| Check | Verified result |
+|---|---|
+| Real Stanza compilation | 1,956 rules; every rule matches its source analysis. |
+| Independent reparse/self-match | EN 416 / ES 392 / HE 403 / PT 394 / RU 351; zero dead rules. |
+| Route matrix | 54 positive cases across five languages; 12 negative EN/RU cases; all passed. |
+| Compilation cache | Verified hit with zero additional compilation parses. |
+| Request analysis | Exactly one parse per service request; 4,116 total parses including compilation and independent reparse. |
+| Warm pipeline identity | Repeated preparation retained the same five backend objects. |
+| Preparation / compilation | 14.72 s / 323.17 s on this runner. |
+| Complete NLP gate | 692.36 s, excluding dependency/model provisioning. |
+
+| Language | Samples | Median | Nearest-rank p95 | Maximum |
+|---|---:|---:|---:|---:|
+| English | 60 | 170.93 ms | 205.43 ms | 205.71 ms |
+| Russian | 60 | 149.46 ms | 185.51 ms | 192.09 ms |
+
+The unchanged gates are median < 250 ms and p95 < 350 ms after explicit
+preparation and representative warm-up. These measurements establish this
+runner's behavior, not the latency of a deployed V2 bot. The workflow's
+`v2-nlp-understanding-report` artifact contains the machine-readable results.
+GitHub emitted action-runtime deprecation notices; the checks themselves
+passed, without skipped NLP/model validation.
+
+The final tree was compared with the Stage 3 baseline: only 31 V2 source,
+test, configuration, schema, documentation and workflow files changed; no
+files were deleted and every V1 file remained byte-identical. Local V2 file
+hashes were verified against GitHub's committed blobs. The original 21
+schema fingerprints were also compared individually and are unchanged.
 
 ## Reproduction
 
@@ -115,7 +160,8 @@ It uploads a JSON report containing self-match, route and latency results.
 
 - No V1 files, main branch, release/version, PR or merge.
 - No Docker build, deploy, restart or runtime entry-point switch.
-- No credentials, Redis, development runtime data or external source access.
+- No credentials, Redis or development-runtime data changes; no live
+  infrastructure-source queries.
 - No PlanCompiler, graph, engine, collector execution or monitoring migration.
 - No memory persistence, prompt-prefix/cache implementation, RAG execution,
   transport wiring, approvals or delivery.
@@ -127,6 +173,6 @@ not general semantic correctness or end-to-end infrastructure parity.
 
 ## Stop gate
 
-Complete the current Stage 4 verification and report, then **stop and wait
-for explicit permission before Stage 5 (PlanCompiler)**. Do not implement
-or prepare Stage 5, switch the container, merge main or extend the scope.
+Stage 4 is complete. **Stop and wait for explicit permission before Stage 5
+(PlanCompiler)**. No Stage 5 implementation or preparation has begun. Do not
+switch the container, merge main or extend the scope.
