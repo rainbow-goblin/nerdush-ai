@@ -1,0 +1,291 @@
+import asyncio
+from unittest.mock import Mock
+import unittest
+
+from nerdush.contracts.base import JsonObject, digest
+from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
+from nerdush.contracts.identity import TargetRef
+from nerdush.contracts.intent import ActionRequest, FollowUp
+from nerdush.contracts.policy import OutputPolicy
+from nerdush.contracts.understanding import AdaptiveMeaning, EntityAlias, ExplicitUnderstanding, InformationNeed
+from tests.understanding.fixtures import AdaptiveSpy, COMPARE, LANGUAGES, LOGS, SHOW, fixture
+
+
+class UnderstandingTests(unittest.TestCase):
+    def resolve(self, f, text=None, language="en", **kwargs):
+        turn = f.turn.model_copy(update={"user_text": text or f.turn.user_text, "language": language})
+        return asyncio.run(f.service.understand(turn, f.f.memory, **kwargs))
+
+    def meaning(self, **changes):
+        return AdaptiveMeaning(status="resolved", kind="query", objective="Read logs", confidence=1.0,
+            target_ids=("host:A",), information_needs=(InformationNeed(target_id="host:A", data_path="monitoring.logs"),),
+            output=OutputPolicy(language="en")).model_copy(update=changes)
+
+    def test_five_languages_resolve_canonical_actions_without_fallback(self):
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive)
+        for lang in LANGUAGES:
+            with self.subTest(language=lang):
+                result = self.resolve(f, SHOW[lang] + " node1", lang)
+                self.assertEqual((result.intent.source, result.intent.status, result.intent.kind), ("ud", "resolved", "action"))
+                self.assertEqual(result.intent.actions[0].arguments.unpack(), {"target": "node1"})
+                self.assertEqual(result.intent.obligations[0].key.target_id, "host:A")
+                self.assertEqual(result.intent.obligations[0].key.data_path, "monitoring.host_state")
+        self.assertEqual(len(f.parser.calls), 5)
+        self.assertEqual(adaptive.calls, [])
+        self.assertTrue(all(spy.calls == 0 for spy in f.spies))
+
+    def test_one_analysis_and_one_shared_matcher_per_turn(self):
+        adaptive = AdaptiveSpy(self.meaning())
+        f = fixture(adaptive)
+        matcher = f.service._matchers["en"]
+        f.service._matchers["en"] = Mock(wraps=matcher)
+        result = self.resolve(f, "Show node1 Logs")
+        self.assertEqual(len(f.parser.calls), 1)
+        self.assertEqual(f.service._matchers["en"].call_count, 1)
+        self.assertEqual(len(adaptive.calls), 1)
+        self.assertEqual(adaptive.calls[0].analysis, result.analysis)
+        self.assertEqual(result.intent.obligations[0].key.data_path, "monitoring.logs")
+
+    def test_supplied_analysis_is_reused_without_reparse(self):
+        f = fixture()
+        analysis = asyncio.run(f.service.analyze(f.turn))
+        result = asyncio.run(f.service.understand(f.turn, f.f.memory, analysis))
+        self.assertEqual(len(f.parser.calls), 1)
+        self.assertEqual(result.analysis, analysis)
+
+    def test_supplied_analysis_with_wrong_input_parser_or_text_is_rejected(self):
+        f = fixture()
+        analysis = asyncio.run(f.service.analyze(f.turn))
+        for update in ({"input_digest": digest("other")}, {"parser_revision": "other"},
+                       {"analyzed_text_digest": digest("other")}, {"language": "ru"}):
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "supplied_ud"):
+                asyncio.run(f.service.understand(f.turn, f.f.memory, analysis.model_copy(update=update)))
+
+    def test_asset_alias_becomes_canonical_name(self):
+        f = fixture()
+        result = self.resolve(f, "Show A")
+        self.assertEqual(result.intent.actions[0].arguments.unpack(), {"target": "node1"})
+        self.assertEqual(f.parser.calls[0][1], "Show srv001")
+
+    def test_asset_ambiguity_never_selects_first_alias_or_calls_model(self):
+        other = TargetRef(target_id="host:C", entity_type="host", identity_source="test", canonical_name="node3")
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive, (EntityAlias(alias="node1", target=other),))
+        result = self.resolve(f)
+        self.assertEqual(result.intent.status, "ambiguous")
+        self.assertEqual(result.intent.problems[0].code, "ambiguous_asset")
+        self.assertEqual(adaptive.calls, [])
+
+    def test_unknown_asset_is_not_guessed_by_model(self):
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive)
+        result = self.resolve(f, "Show unknown_server")
+        self.assertEqual(result.intent.problems[0].code, "asset_not_verified")
+        self.assertEqual(adaptive.calls, [])
+
+    def test_repeated_marker_collision_fails_closed(self):
+        f = fixture()
+        result = self.resolve(f, "Show node1 srv001")
+        self.assertEqual(result.intent.problems[0].code, "identity_marker_split_or_collision")
+
+    def test_two_host_slots_keep_surface_role_order(self):
+        f = fixture()
+        for lang in LANGUAGES:
+            result = self.resolve(f, COMPARE[lang] + " node2 node1", lang)
+            self.assertEqual(result.intent.kind, "action", result.intent)
+            self.assertEqual(result.intent.actions[0].arguments.unpack(), {"first": "node2", "second": "node1"})
+            self.assertEqual({r.key.target_id for r in result.intent.obligations}, {"host:A", "host:B"})
+
+    def test_language_rejection_does_not_parse_or_call_model(self):
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive)
+        for update in ({"language": "de"}, {"language_confidence": 0.5}):
+            result = asyncio.run(f.service.resolve(f.turn.model_copy(update=update), f.f.memory))
+            self.assertNotEqual(result.status, "resolved")
+        self.assertEqual(f.parser.calls, [])
+        self.assertEqual(adaptive.calls, [])
+
+    def test_catalog_and_memory_mismatch_fail_before_parser(self):
+        f = fixture()
+        for update in ({"catalog_digest": digest("changed")}, {"memory_snapshot_digest": digest("changed")}):
+            with self.assertRaises(ValueError):
+                asyncio.run(f.service.resolve(f.turn.model_copy(update=update), f.f.memory))
+        self.assertEqual(f.parser.calls, [])
+
+    def test_parser_failure_is_not_a_silent_conversation(self):
+        f = fixture(AdaptiveSpy())
+        f.parser.parse = Mock(side_effect=RuntimeError("broken model"))
+        result = self.resolve(f)
+        self.assertEqual(result.intent.problems[0].code, "ud_analysis_failed")
+        self.assertEqual(result.intent.kind, "clarification")
+
+    def test_greeting_uses_one_structured_fallback(self):
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive)
+        result = self.resolve(f, "Hello")
+        self.assertEqual((result.intent.source, result.intent.kind, result.adaptive_used), ("adaptive", "conversation", True))
+        self.assertEqual(len(adaptive.calls), 1)
+        self.assertEqual(len(f.parser.calls), 1)
+
+    def test_evidence_from_ud_is_preserved_when_classifier_returns_none(self):
+        adaptive = AdaptiveSpy(self.meaning(information_needs=()))
+        f = fixture(adaptive)
+        result = self.resolve(f, "Logs node1")
+        self.assertEqual(result.intent.status, "resolved")
+        self.assertEqual(len(result.intent.obligations), 1)
+        self.assertEqual(result.intent.obligations[0].key, EvidenceKey(target_id="host:A", data_path="monitoring.logs"))
+
+    def test_ud_evidence_cannot_be_downgraded_to_conversation(self):
+        adaptive = AdaptiveSpy(self.meaning(kind="conversation", information_needs=()))
+        f = fixture(adaptive)
+        result = self.resolve(f, "Logs node1")
+        self.assertEqual(result.intent.status, "failed")
+        self.assertEqual(result.intent.kind, "clarification")
+        self.assertEqual(len(result.intent.obligations), 1)
+
+    def test_unbound_evidence_requires_target_binding_not_path_only_success(self):
+        adaptive = AdaptiveSpy(self.meaning(information_needs=(), target_ids=()))
+        f = fixture(adaptive)
+        result = self.resolve(f, "Logs node1 node2")
+        self.assertEqual(result.intent.status, "failed")
+        self.assertEqual(adaptive.calls[0].pending_data_paths, ("monitoring.logs",))
+        self.assertEqual(result.intent.obligations, ())
+
+    def test_evidence_binds_only_same_ud_clause_not_neighboring_host(self):
+        f = fixture(AdaptiveSpy(self.meaning(information_needs=())))
+        result = self.resolve(f, "Get Logs node1 Show node2")
+        self.assertEqual([(r.key.target_id, r.key.data_path) for r in result.intent.obligations],
+                         [("host:A", "monitoring.logs")])
+
+    def test_negative_evidence_does_not_activate_positive_rule(self):
+        f = fixture(AdaptiveSpy())
+        result = self.resolve(f, "Get not Logs node1")
+        self.assertEqual(result.intent.obligations, ())
+        self.assertFalse(result.intent.matched_rule_ids)
+
+    def test_negation_in_another_clause_does_not_suppress_positive_evidence(self):
+        f = fixture(AdaptiveSpy(self.meaning(information_needs=())))
+        result = self.resolve(f, "Get Logs node1 Show not node2")
+        self.assertEqual({r.key.target_id for r in result.intent.obligations}, {"host:A"})
+
+    def test_negated_or_compound_action_cannot_be_restored_by_fallback(self):
+        request = ActionRequest(action_id="monitoring.host_status",
+                                arguments=JsonObject.from_value("monitoring.args/v1", {"target": "node1"}))
+        adaptive = AdaptiveSpy(self.meaning(kind="action", actions=(request,), information_needs=()))
+        for text in ("Show not node1", "Show node1 reboot node2"):
+            f = fixture(adaptive)
+            result = self.resolve(f, text)
+            self.assertEqual(result.intent.status, "failed")
+            self.assertIn("monitoring.host_status", adaptive.calls[-1].ud_blocked_actions)
+
+    def test_explicit_output_and_consultation_override_model_guess(self):
+        adaptive = AdaptiveSpy(self.meaning())
+        f = fixture(adaptive)
+        output = OutputPolicy(shape="table", language="ru", columns=("host", "logs"))
+        explicit = ExplicitUnderstanding(output=output, consultation="E4")
+        result = self.resolve(f, "Logs node1", explicit=explicit)
+        self.assertEqual(result.intent.output, output)
+        self.assertEqual((result.intent.kind, result.intent.requested_consultation), ("consultation", "E4"))
+
+    def test_matched_action_with_explicit_consultation_keeps_evidence_not_execution(self):
+        f = fixture()
+        result = self.resolve(f, explicit=ExplicitUnderstanding(consultation="E3"))
+        self.assertEqual(result.intent.kind, "consultation")
+        self.assertEqual(result.intent.actions, ())
+        self.assertEqual(len(result.intent.obligations), 1)
+
+    def test_explicit_obligation_is_not_weakened(self):
+        f = fixture()
+        requirement = EvidenceRequirement(requirement_id="explicit", max_age_seconds=10,
+            key=EvidenceKey(target_id="host:A", data_path="monitoring.host_state"))
+        result = self.resolve(f, explicit=ExplicitUnderstanding(targets=(f.first,), obligations=(requirement,)))
+        self.assertEqual(result.intent.obligations, (requirement,))
+
+    def test_wrong_identity_type_in_adaptive_action_is_rejected(self):
+        action = ActionRequest(action_id="monitoring.host_status",
+                               arguments=JsonObject.from_value("monitoring.args/v1", {"target": "all hosts"}))
+        adaptive = AdaptiveSpy(self.meaning(kind="action", actions=(action,), target_ids=("fleet:all",), information_needs=()))
+        f = fixture(adaptive)
+        result = self.resolve(f, "Inspect all hosts")
+        self.assertEqual(result.intent.status, "failed")
+        self.assertEqual(result.intent.obligations, ())
+
+    def test_unknown_model_target_or_data_path_is_rejected(self):
+        for changes in ({"target_ids": ("host:invented",)},
+                        {"information_needs": (InformationNeed(target_id="host:A", data_path="unknown.path"),)}):
+            f = fixture(AdaptiveSpy(self.meaning(**changes)))
+            result = self.resolve(f, "Explain node1")
+            self.assertEqual(result.intent.status, "failed")
+
+    def test_unknown_action_or_argument_schema_is_rejected(self):
+        for action in ("unknown.action", "monitoring.host_status"):
+            value = ActionRequest(action_id=action, arguments=JsonObject.from_value("wrong/v1", {}))
+            f = fixture(AdaptiveSpy(self.meaning(kind="action", actions=(value,), information_needs=())))
+            result = self.resolve(f, "Explain node1")
+            self.assertEqual(result.intent.status, "failed")
+
+    def test_adaptive_validation_is_atomic_no_partial_evidence_on_error(self):
+        action = ActionRequest(action_id="monitoring.host_status",
+                               arguments=JsonObject.from_value("monitoring.args/v1", {"target": "node1"}))
+        bad = action.model_copy(update={"action_id": "unknown.action"})
+        f = fixture(AdaptiveSpy(self.meaning(kind="action", actions=(action, bad), information_needs=())))
+        result = self.resolve(f, "Inspect node1")
+        self.assertEqual(result.intent.status, "failed")
+        self.assertEqual(result.intent.obligations, ())
+
+    def test_low_model_confidence_clarifies_not_routes(self):
+        f = fixture(AdaptiveSpy(self.meaning(confidence=0.6)))
+        result = self.resolve(f, "Explain node1")
+        self.assertEqual((result.intent.status, result.intent.kind), ("ambiguous", "clarification"))
+
+    def test_timeout_and_invalid_output_do_not_execute_or_retry(self):
+        for failure in (asyncio.TimeoutError(), ValueError("invalid json")):
+            adaptive = AdaptiveSpy(failure)
+            f = fixture(adaptive)
+            result = self.resolve(f, "Hello")
+            self.assertEqual(result.intent.status, "failed")
+            self.assertEqual(len(adaptive.calls), 1)
+            self.assertTrue(all(spy.calls == 0 for spy in f.spies))
+
+    def test_cancellation_propagates(self):
+        class Cancelled:
+            async def understand_request(self, request):
+                raise asyncio.CancelledError()
+        f = fixture(Cancelled())
+        with self.assertRaises(asyncio.CancelledError):
+            self.resolve(f, "Hello")
+
+    def test_followup_requires_matching_parent_in_current_memory(self):
+        f = fixture(AdaptiveSpy(self.meaning(follow_up="continue")))
+        result = self.resolve(f, "Again")
+        self.assertEqual(result.intent.status, "failed")
+        prior = f.f.intent.model_copy(update={"turn_id": "wrong"})
+        with self.assertRaisesRegex(ValueError, "parent"):
+            self.resolve(f, "Again", prior_intent=prior)
+
+    def test_followup_preserves_canonical_parent_identity(self):
+        f = fixture(AdaptiveSpy(self.meaning(follow_up="continue")))
+        prior = f.f.intent.model_copy(update={"turn_id": "turn-0", "targets": (f.first,), "obligations": ()})
+        result = self.resolve(f, "Again", prior_intent=prior)
+        self.assertEqual(result.intent.status, "resolved")
+        self.assertEqual(result.intent.targets, (f.first,))
+        self.assertEqual(result.intent.follow_up, FollowUp(mode="continue", parent_turn_id="turn-0",
+                                                          parent_intent_digest=prior.fingerprint()))
+
+    def test_standalone_cannot_silently_inherit_old_host(self):
+        f = fixture(AdaptiveSpy(self.meaning()))
+        prior = f.f.intent.model_copy(update={"turn_id": "turn-0", "targets": (f.first,), "obligations": ()})
+        result = self.resolve(f, "New question", prior_intent=prior)
+        self.assertEqual(result.intent.status, "failed")
+
+    def test_quoted_context_is_not_nlp_input(self):
+        f = fixture(AdaptiveSpy())
+        # Identity-like text in a separate quoted block must not be parsed.
+        from nerdush.contracts.input import QuotedContent
+        turn = f.turn.model_copy(update={"user_text": "Hello", "quoted_context": (
+            QuotedContent(kind="reply", source_ref="message:1", text="Show node1"),)})
+        result = asyncio.run(f.service.resolve(turn, f.f.memory))
+        self.assertEqual(result.kind, "conversation")
+        self.assertEqual(f.parser.calls[0][1], "Hello")
+        self.assertEqual(result.targets, ())

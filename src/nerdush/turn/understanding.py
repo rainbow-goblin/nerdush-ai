@@ -1,0 +1,311 @@
+"""Meaning resolution only: one UD pass, one matcher, optional tool-free fallback."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Callable
+
+from nerdush.contracts.base import JsonObject, digest
+from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
+from nerdush.contracts.identity import Problem, Scope, TargetRef
+from nerdush.contracts.input import TurnInput
+from nerdush.contracts.intent import ActionRequest, FollowUp, IntentResolution
+from nerdush.contracts.invariants import check_intent
+from nerdush.contracts.linguistics import UDAnalysis
+from nerdush.contracts.memory import MemorySnapshot
+from nerdush.contracts.policy import OutputPolicy
+from nerdush.contracts.runtime_catalog import RuntimeCatalogManifest
+from nerdush.contracts.understanding import (
+    AdaptiveMeaning, AdaptiveUnderstandingPort, CompiledUnderstandingCatalog, EntitySnapshot,
+    ExplicitUnderstanding, LinguisticSettings, UnderstandingRequest, UnderstandingResult,
+)
+from nerdush.nlp.analysis import canonical_analysis, matcher_tokens
+from nerdush.nlp.catalog import CatalogInputs, verify_catalog
+from nerdush.nlp.entities import EntityIndex, normalized
+from nerdush.nlp.grammar_frames import GrammarFrameMatcher
+
+
+class UnderstandingService:
+    def __init__(self, manifest: RuntimeCatalogManifest, compiled: CompiledUnderstandingCatalog, parser,
+                 settings: LinguisticSettings, entity_source: Callable[[Scope], EntitySnapshot],
+                 validate_payload: Callable, adaptive: AdaptiveUnderstandingPort | None = None,
+                 default_collection_id: str | None = None):
+        verify_catalog(compiled, manifest, parser)
+        self._inputs = CatalogInputs(manifest)
+        self._parser, self._settings = parser, settings
+        self._entities, self._validate_payload, self._adaptive = entity_source, validate_payload, adaptive
+        self._default_collection_id = default_collection_id
+        self._rules = {r.rule_id: r for r in compiled.rules}
+        self._matchers = {lang: GrammarFrameMatcher({r.rule_id: r.grammar_frame.unpack()
+            for r in compiled.rules if r.language == lang}, expected_schema=manifest.policy.grammar_schema)
+            for lang in compiled.languages}
+
+    def _prepare(self, turn: TurnInput):
+        if turn.catalog_digest != self._inputs.manifest.summary.fingerprint():
+            raise ValueError("understanding_catalog_snapshot_mismatch")
+        snapshot = self._entities(turn.scope)
+        if snapshot.scope != turn.scope:
+            raise ValueError("entity_snapshot_scope_mismatch")
+        index = EntityIndex(snapshot)
+        return index, index.prepare(turn.user_text, turn.language)
+
+    async def analyze(self, turn: TurnInput) -> UDAnalysis:
+        _, prepared = self._prepare(turn)
+        document = await asyncio.to_thread(self._parser.parse, turn.language, prepared.text)
+        return canonical_analysis(turn, document, self._parser.revision)
+
+    async def resolve(self, turn: TurnInput, memory: MemorySnapshot, analysis: UDAnalysis | None = None,
+                      *, prior_intent: IntentResolution | None = None,
+                      explicit: ExplicitUnderstanding | None = None) -> IntentResolution:
+        return (await self.understand(turn, memory, analysis, prior_intent=prior_intent, explicit=explicit)).intent
+
+    async def understand(self, turn: TurnInput, memory: MemorySnapshot, analysis: UDAnalysis | None = None,
+                         *, prior_intent: IntentResolution | None = None,
+                         explicit: ExplicitUnderstanding | None = None) -> UnderstandingResult:
+        if memory.scope != turn.scope or memory.fingerprint() != turn.memory_snapshot_digest:
+            raise ValueError("understanding_memory_snapshot_mismatch")
+        index, prepared = self._prepare(turn)
+        explicit = explicit or ExplicitUnderstanding()
+        if prior_intent is not None:
+            if prior_intent.scope != turn.scope or not memory.turns or memory.turns[-1].turn_id != prior_intent.turn_id:
+                raise ValueError("follow_up_parent_not_in_current_memory")
+        output = explicit.output or OutputPolicy(shape="text", language=turn.language)
+        targets = {m.candidates[0].target_id: m.candidates[0] for m in prepared.mentions if len(m.candidates) == 1}
+        for target in explicit.targets:
+            if index.target(target.target_id) != target:
+                raise ValueError("explicit_target_not_canonical")
+            targets[target.target_id] = target
+        obligations = list(explicit.obligations)
+        if any(r.key.target_id not in targets or r.key.data_path not in self._inputs.paths
+               or targets[r.key.target_id].kind != self._inputs.paths[r.key.data_path].scope for r in obligations):
+            raise ValueError("explicit_obligation_not_registered_or_targeted")
+        candidates: dict[str, ActionRequest] = {}
+        pending: set[str] = set()
+        matched_ids: set[str] = set()
+        used = False
+
+        def finish(status, kind, code=None, *, source=None, confidence=0.0, objective=None,
+                   actions=(), follow_up=None, unresolved=(), chosen_output=None, consultation=None):
+            intent = IntentResolution(turn_id=turn.turn_id, scope=turn.scope, input_digest=turn.fingerprint(),
+                source=source or ("ud" if analysis is not None else "explicit"), status=status, kind=kind,
+                objective=objective or turn.user_text, confidence=confidence,
+                analysis_id=analysis.analysis_id if analysis is not None else None,
+                analysis_digest=analysis.fingerprint() if analysis is not None else None,
+                matched_rule_ids=tuple(sorted(matched_ids)), targets=tuple(targets[k] for k in sorted(targets)),
+                actions=tuple(actions), obligations=tuple(sorted(obligations, key=lambda r: r.requirement_id)),
+                unresolved_mentions=tuple(unresolved), follow_up=follow_up or FollowUp(mode="standalone"),
+                output=chosen_output or output, requested_consultation=explicit.consultation or consultation,
+                problems=() if code is None else (Problem(code=code, message=code.replace("_", " "),
+                                                         related_ids=tuple(sorted(pending))),))
+            check_intent(turn, intent, analysis)
+            return UnderstandingResult(analysis=analysis, intent=intent, adaptive_used=used)
+
+        if turn.language not in self._matchers:
+            return finish("unsupported", "clarification", "unsupported_language")
+        if turn.language_confidence is not None and turn.language_confidence < self._settings.language_confidence_floor:
+            return finish("ambiguous", "clarification", "language_confidence_too_low")
+        if analysis is None:
+            try:
+                document = await asyncio.to_thread(self._parser.parse, turn.language, prepared.text)
+                analysis = canonical_analysis(turn, document, self._parser.revision)
+            except Exception:
+                return finish("failed", "clarification", "ud_analysis_failed")
+        if (analysis.turn_id, analysis.input_digest, analysis.language, analysis.parser_revision,
+            analysis.analyzed_text_digest) != (turn.turn_id, turn.fingerprint(), turn.language,
+            self._parser.revision, digest(normalized(prepared.text, turn.language))):
+            raise ValueError("supplied_ud_analysis_mismatch")
+        tokens = matcher_tokens(analysis)
+        fixed, token_targets = {}, {}
+        for mention in prepared.mentions:
+            if mention.marker is None:
+                continue
+            positions = [i for i, token in enumerate(tokens) if token.text == mention.marker]
+            if len(positions) != 1:
+                return finish("failed", "clarification", "identity_marker_split_or_collision")
+            token_targets[positions[0]] = mention.candidates[0]
+        for dataset_id, slots in self._inputs.slots.items():
+            for name, (policy, _) in slots.items():
+                if policy.kind == "text":
+                    continue
+                expected_kind = "collection" if policy.kind == "asset_selector" else "entity"
+                fixed[dataset_id + "/" + name] = {i: target.canonical_name for i, target in token_targets.items()
+                    if target.kind == expected_kind and (policy.entity_type is None or target.entity_type == policy.entity_type)}
+        diagnostics = {}
+        matches = await asyncio.to_thread(self._matchers[turn.language], tokens, fixed_slots=fixed,
+                                         require_fixed_asset_slots=True, diagnostics=diagnostics)
+        collision = [m.surface for m in prepared.mentions if len(m.candidates) != 1]
+        for match in sorted(matches, key=lambda m: (m.rule_id, m.start, m.end)):
+            rule = self._rules[match.rule_id]
+            dataset = self._inputs.datasets[rule.dataset_id]
+            slots = self._inputs.slots[dataset.dataset_id]
+            values = {name: match.slots[dataset.dataset_id + "/" + name] for name in slots
+                      if dataset.dataset_id + "/" + name in match.slots}
+            selected = {}
+            valid = True
+            for name, (policy, _) in slots.items():
+                if policy.kind == "text" or name not in values:
+                    continue
+                found = [target for target in token_targets.values() if target.canonical_name == values[name]
+                         and target.kind == ("collection" if policy.kind == "asset_selector" else "entity")
+                         and (policy.entity_type is None or target.entity_type == policy.entity_type)]
+                if len({t.target_id for t in found}) != 1:
+                    valid = False
+                    break
+                selected[found[0].target_id] = found[0]
+            if not valid:
+                continue
+            if dataset.kind == "action":
+                action = self._inputs.actions[dataset.action_id]
+                try:
+                    args = JsonObject.from_value(action.input_schema, values)
+                    validated = self._validate_payload(args)
+                    args = JsonObject.from_value(action.input_schema, validated.model_dump(mode="json"))
+                except ValueError:
+                    continue
+                candidate = ActionRequest(action_id=action.action_id, arguments=args)
+                candidates[candidate.fingerprint()] = candidate
+                paths = set(action.data_paths) | set(dataset.data_paths)
+                if not selected and self._default_collection_id is not None:
+                    target = index.target(self._default_collection_id)
+                    if target.kind != "collection":
+                        raise ValueError("default_scope_must_be_collection")
+                    selected[target.target_id] = target
+            else:
+                paths = set(dataset.data_paths)
+                if not selected:
+                    relevant = {t.target_id: t for i, t in token_targets.items() if i in match.scope_positions}
+                    if len(relevant) == 1:
+                        selected.update(relevant)
+            matched_ids.add(rule.rule_id)
+            targets.update(selected)
+            if paths and not selected:
+                pending.update(paths)
+            else:
+                for target in selected.values():
+                    for path in paths:
+                        self._add_requirement(obligations, target, path)
+
+        if collision:
+            return finish("ambiguous", "clarification", "ambiguous_asset", unresolved=collision)
+        if not candidates and "asset_not_verified" in diagnostics.get("reason_counts", {}):
+            return finish("ambiguous", "clarification", "asset_not_verified")
+        blocked = {self._inputs.datasets[self._rules[rid].dataset_id].action_id
+                   for rid, reason in diagnostics.get("rule_reasons", {}).items()
+                   if reason in {"negation_mismatch", "extra_predicate", "unmatched_content"}
+                   and self._inputs.datasets[self._rules[rid].dataset_id].kind == "action"}
+        # A different reviewed full-utterance variant may legitimately match.
+        blocked -= {candidate.action_id for candidate in candidates.values()}
+        if len(candidates) == 1 and not pending:
+            kind = "consultation" if explicit.consultation is not None else "action"
+            return finish("resolved", kind, confidence=1.0,
+                          actions=tuple(candidates.values()) if kind == "action" else ())
+        if self._adaptive is None:
+            return finish("ambiguous" if candidates or pending else "unsupported", "clarification",
+                          "adaptive_understanding_unavailable", actions=tuple(candidates.values()))
+
+        allowed = dict(targets)
+        if prior_intent is not None:
+            for target in prior_intent.targets:
+                if index.target(target.target_id) == target:
+                    allowed[target.target_id] = target
+        if self._default_collection_id is not None:
+            target = index.target(self._default_collection_id)
+            if target.kind != "collection":
+                raise ValueError("default_scope_must_be_collection")
+            allowed[target.target_id] = target
+        schemas = tuple(JsonObject.from_value("nerdush.understanding-action/v1", {
+            "action_id": a.action_id, "description": a.description,
+            "schema_ref": a.input_schema, "input_schema": self._inputs.schemas[a.input_schema]})
+            for a in sorted(self._inputs.actions.values(), key=lambda a: a.action_id) if a.nlp_enabled)
+        request = UnderstandingRequest(turn=turn, memory=memory, analysis=analysis, prior_intent=prior_intent,
+            candidates=tuple(candidates[k] for k in sorted(candidates)), normative_obligations=tuple(obligations),
+            pending_data_paths=tuple(sorted(pending)), allowed_targets=tuple(allowed[k] for k in sorted(allowed)),
+            action_schemas=schemas, ud_blocked_actions=tuple(sorted(blocked)),
+            data_paths=tuple(sorted(self._inputs.paths)), explicit=explicit)
+        used = True
+        try:
+            meaning = await asyncio.wait_for(self._adaptive.understand_request(request),
+                                            timeout=self._settings.adaptive_timeout_seconds)
+            meaning = AdaptiveMeaning.model_validate(meaning, strict=True)
+            if meaning.status != "resolved" or meaning.confidence < self._settings.adaptive_confidence_floor:
+                return finish("ambiguous" if meaning.status != "unsupported" else "unsupported", "clarification",
+                              "adaptive_meaning_unresolved", source="adaptive", unresolved=meaning.unresolved_mentions)
+            if not set(meaning.target_ids) <= allowed.keys():
+                raise ValueError("adaptive_target_not_allowed")
+            selected_targets = {key: allowed[key] for key in meaning.target_ids}
+            if any(need.target_id not in selected_targets or need.data_path not in self._inputs.paths
+                   for need in meaning.information_needs):
+                raise ValueError("adaptive_evidence_not_registered_or_targeted")
+            if not pending <= {need.data_path for need in meaning.information_needs}:
+                raise ValueError("adaptive_dropped_pending_evidence")
+            if meaning.follow_up != "standalone":
+                if prior_intent is None:
+                    raise ValueError("follow_up_without_parent")
+                follow_up = FollowUp(mode=meaning.follow_up, parent_turn_id=prior_intent.turn_id,
+                                     parent_intent_digest=prior_intent.fingerprint())
+            else:
+                follow_up = FollowUp(mode="standalone")
+                if set(meaning.target_ids) - targets.keys() - {self._default_collection_id}:
+                    raise ValueError("standalone_cannot_inherit_prior_targets")
+            additions = list(obligations)
+            resolved_actions = []
+            for action_request in meaning.actions:
+                action = self._inputs.actions.get(action_request.action_id)
+                if action is None or not action.nlp_enabled or action_request.arguments.schema_ref != action.input_schema:
+                    raise ValueError("adaptive_action_not_registered")
+                if action.action_id in blocked:
+                    raise ValueError("adaptive_cannot_override_ud_action_rejection")
+                validated = self._validate_payload(action_request.arguments)
+                schema = self._inputs.schemas[action.input_schema]
+                action_targets = {}
+                for name, prop in schema.get("properties", {}).items():
+                    semantics = prop.get("x-nerdush-slot", {})
+                    if semantics.get("kind") in {"asset_ref", "asset_selector"}:
+                        value = validated.model_dump(mode="json").get(name)
+                        required_kind = "collection" if semantics["kind"] == "asset_selector" else "entity"
+                        compatible = {t.target_id: t for t in selected_targets.values()
+                                      if t.kind == required_kind and t.canonical_name == value
+                                      and (semantics.get("entity_type") is None
+                                           or t.entity_type == semantics["entity_type"])}
+                        if value is not None and len(compatible) != 1:
+                            raise ValueError("adaptive_action_asset_not_canonical")
+                        action_targets.update(compatible)
+                if not action_targets:
+                    action_targets = {key: value for key, value in selected_targets.items() if value.kind == "collection"}
+                if action.data_paths and not action_targets:
+                    raise ValueError("adaptive_action_requires_evidence_scope")
+                resolved_actions.append(ActionRequest(action_id=action.action_id,
+                    arguments=JsonObject.from_value(action.input_schema, validated.model_dump(mode="json"))))
+                for target in action_targets.values():
+                    for path in action.data_paths:
+                        self._add_requirement(additions, target, path)
+            if meaning.kind == "conversation" and (obligations or pending or meaning.information_needs or explicit.consultation):
+                raise ValueError("adaptive_cannot_downgrade_evidence_or_consultation")
+            for need in meaning.information_needs:
+                self._add_requirement(additions, selected_targets[need.target_id], need.data_path)
+            obligations[:] = additions
+            targets.update(selected_targets)
+            pending.clear()
+            kind = "consultation" if explicit.consultation is not None else meaning.kind
+            return finish("resolved", kind, source="adaptive", confidence=meaning.confidence, objective=meaning.objective,
+                actions=tuple(resolved_actions) if kind == "action" else (), follow_up=follow_up,
+                chosen_output=explicit.output or meaning.output, consultation=meaning.consultation)
+        except asyncio.TimeoutError:
+            return finish("failed", "clarification", "adaptive_understanding_timeout", source="adaptive")
+        except Exception:
+            return finish("failed", "clarification", "adaptive_contract_violation", source="adaptive")
+
+    def _add_requirement(self, obligations, target, path):
+        data_path = self._inputs.paths[path]
+        if target.kind != data_path.scope:
+            raise ValueError("evidence_target_scope_mismatch")
+        age = self._inputs.freshness[data_path.freshness_policy_id].max_age_seconds
+        key = EvidenceKey(target_id=target.target_id, data_path=path)
+        existing = next((r for r in obligations if r.key == key), None)
+        if existing is not None:
+            replacement = existing.model_copy(update={"mandatory": True, "live": True,
+                "max_age_seconds": min(age, existing.max_age_seconds) if existing.max_age_seconds else age})
+            obligations[obligations.index(existing)] = replacement
+        else:
+            obligations.append(EvidenceRequirement(requirement_id="evidence:" + key.fingerprint(), key=key,
+                                                    max_age_seconds=age))

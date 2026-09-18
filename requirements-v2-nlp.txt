@@ -1,0 +1,5 @@
+# Optional development/CI layer. No V1 image or requirements changes.
+-r requirements-v2.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.8.0+cpu; platform_system == "Linux"
+stanza==1.14.0

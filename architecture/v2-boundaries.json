@@ -21,7 +21,7 @@
         "contracts",
         "observability"
       ],
-      "external_imports": []
+      "external_imports": ["stanza", "torch"]
     },
     "planning": {
       "owner": "Pure deterministic compilation of intent plus catalog and policy snapshots into a turn plan.",

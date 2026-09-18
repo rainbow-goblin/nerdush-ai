@@ -1,0 +1,70 @@
+name: V2 real Stanza understanding
+
+on:
+  push:
+    branches: [v2-rebuild, main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'config/v2/**'
+      - 'requirements-v2*.txt'
+      - '.github/workflows/v2-nlp.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'config/v2/**'
+      - 'requirements-v2*.txt'
+      - '.github/workflows/v2-nlp.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  understanding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONPATH: src
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: |
+            requirements-v2.txt
+            requirements-v2-nlp.txt
+      - name: Install pinned V2 NLP dependencies
+        run: python -m pip install -r requirements-v2-nlp.txt
+      # This is an ephemeral GitHub runner directory, not the user's runtime.
+      - name: Prepare isolated runner model directory
+        run: |
+          sudo mkdir -p /opt/nerdush/nlp/stanza
+          sudo chown "$USER":"$USER" /opt/nerdush/nlp/stanza
+      - uses: actions/cache/restore@v4
+        id: stanza-cache
+        with:
+          path: /opt/nerdush/nlp/stanza
+          key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
+      - name: Provision all five language models explicitly
+        run: python scripts/prepare_v2_nlp_models.py --model-dir /opt/nerdush/nlp/stanza
+      - uses: actions/cache/save@v4
+        if: steps.stanza-cache.outputs.cache-hit != 'true'
+        with:
+          path: /opt/nerdush/nlp/stanza
+          key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
+      - name: Check compile, independent self-match, routing, warm cache and latency
+        run: >-
+          python scripts/check_v2_nlp.py
+          --model-dir /opt/nerdush/nlp/stanza
+          --report-file reports/v2-nlp-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-nlp-understanding-report
+          path: reports/v2-nlp-check.json
+          if-no-files-found: warn

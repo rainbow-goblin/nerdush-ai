@@ -141,6 +141,13 @@ def roots(f):
     from tests.catalog.fixtures import fixture as catalog_fixture
     catalog = catalog_fixture()
     manifest = compile_manifest((catalog.registration,), catalog.policy)
+    from nerdush.contracts.understanding import AdaptiveMeaning
+    from nerdush.nlp.catalog import compile_catalog
+    from tests.understanding.fixtures import FakeParser, runtime
+    understanding_catalog, _ = runtime()
+    compiled = compile_catalog(understanding_catalog.manifest, FakeParser())
+    meaning = AdaptiveMeaning(status="resolved", kind="conversation", objective="Greeting",
+                              confidence=1.0, output=f.output)
     return (f.turn, f.analysis, f.intent, f.catalog, f.plan, f.evidence, f.memory, f.context, f.execution,
             f.prompt, f.draft, f.validation, f.outcome, f.commit, f.persisted, f.delivery, f.approval,
-            f.invocation, f.tool_result, f.model_output, manifest)
+            f.invocation, f.tool_result, f.model_output, manifest, meaning, compiled)

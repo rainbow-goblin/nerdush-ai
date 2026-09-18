@@ -17,12 +17,14 @@ from .persistence import ApprovalGrant, DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan
 from .prompting import PromptAssembly
 from .runtime_catalog import RuntimeCatalogManifest
+from .understanding import AdaptiveMeaning, CompiledUnderstandingCatalog
 
 CONTRACT_TYPES = (
     TurnInput, UDAnalysis, IntentResolution, RuntimeCatalogSnapshot, TurnPlan,
     EvidenceBundle, MemorySnapshot, ContextBundle, ExecutionResult, PromptAssembly,
     AnswerDraft, ValidationResult, ValidatedOutcome, TurnCommit, PersistedTurn,
     DeliveryState, ApprovalGrant, ToolInvocation, ToolResult, ModelOutput, RuntimeCatalogManifest,
+    AdaptiveMeaning, CompiledUnderstandingCatalog,
 )
 
 
