@@ -11,6 +11,7 @@
   "nerdush.persisted-turn/v1": "1a0dc0f3526cc6f0333006cee11188bb595608b7dbd282163c21070373bedf03",
   "nerdush.prompt-assembly/v1": "72d5a32155908b36199ff3413bb6fc687e0e590fc3b1f30adc364f9145f73c5a",
   "nerdush.runtime-catalog/v1": "2ab3f76cf867c598c0bc024149957829d1dc59339d8f0bd97a9193423f3f2226",
+  "nerdush.runtime-catalog/v2": "4b7be8db7dfe7f375a5729390130b13e111e572e24e875f49f99c2bb1aec2e19",
   "nerdush.tool-invocation/v1": "32fa66563e61d5226379d4070f8301e9b72ef27e67f58f6451f3af088e3feb81",
   "nerdush.tool-result/v1": "21627cdb81d22505141fb2eb4a21f0a24ac92f5a5e03d1a17519ae37a90b2d2d",
   "nerdush.turn-commit/v1": "807dc7900ee36ce433fbeb66924ab58ae904b702597b639923d2da5c5feecb1e",

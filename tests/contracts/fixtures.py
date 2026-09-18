@@ -137,6 +137,10 @@ def fixture():
 
 
 def roots(f):
+    from nerdush.capabilities.compiler import compile_manifest
+    from tests.catalog.fixtures import fixture as catalog_fixture
+    catalog = catalog_fixture()
+    manifest = compile_manifest((catalog.registration,), catalog.policy)
     return (f.turn, f.analysis, f.intent, f.catalog, f.plan, f.evidence, f.memory, f.context, f.execution,
             f.prompt, f.draft, f.validation, f.outcome, f.commit, f.persisted, f.delivery, f.approval,
-            f.invocation, f.tool_result, f.model_output)
+            f.invocation, f.tool_result, f.model_output, manifest)

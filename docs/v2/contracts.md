@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: implemented Stage 2 boundary contracts, not a running V2 system.
+Status: Stage 2 boundary contracts with the Stage 3 catalog addition; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -12,8 +12,13 @@ authority. Execution reports observations. Validation accepts an exact draft.
 Persistence commits a canonical pair. Delivery reports its own acknowledged,
 failed or unknown state. None of these facts is inferred from a route name.
 
-There are 20 versioned root contracts, nested value types, nine `Protocol`
-ports and pure cross-phase checks. The protocol bodies have no implementation.
+Stage 2 established 20 versioned root contracts, nested value types, nine
+`Protocol` ports and pure cross-phase checks. Stage 3 adds the full
+`RuntimeCatalogManifest` (`nerdush.runtime-catalog/v2`), bringing the root total
+to 21 without changing the original 20 schema fingerprints. The original
+`RuntimeCatalogSnapshot` remains its derived planning projection; it is not
+a second executable registry. See [runtime-catalog.md](runtime-catalog.md).
+The protocol bodies have no implementation.
 No bot entry point imports this tree yet. The existing V1 runtime is unchanged.
 
 These contracts encode the approved architecture; they do not implement the
@@ -271,5 +276,7 @@ version and conversion policy when needed. Do not update a hash merely to make
 CI green. Semantic changes also need invariant tests because schema hashes
 alone cannot detect changes to Python validation logic.
 
-Stage 2 ends here. Runtime wiring, provider adapters, actual planners/executors,
-storage, deployment and Stage 3 require separate approval.
+The original Stage 2 stop is recorded in its historical report. Stage 3 adds
+catalog registration and validation, not implementations of these nine ports.
+Runtime wiring, provider adapters, actual planners/executors, storage and
+deployment remain outside this checkpoint and require separate approval.

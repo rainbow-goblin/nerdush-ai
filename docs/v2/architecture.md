@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 2; not a running V2 application.
+Status: normative component boundaries, updated through Stage 3; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -12,12 +12,16 @@ The agreed implementation sequence separates:
 - Stage 0: baseline audit and behavioral acceptance inventory.
 - **Stage 1: one source tree, component ownership, dependency rules, executable architecture gates.**
 - Stage 2: versioned immutable canonical contracts and their schema/invariant tests.
+- Stage 3: explicit capability registration, Runtime Catalog compilation and atomic publication.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
-hermetic tests. It does not implement an executor, classifier, graph, model
-adapter or storage adapter. Other component packages still reserve ownership.
+hermetic tests. Stage 3 implements catalog declarations/bindings, compile-time
+checks and a process-local publication store. Neither stage implements an
+executor, classifier, graph, model adapter or storage adapter. Remaining
+component packages still reserve ownership.
 See [the contract specification](contracts.md) for exact delivered guarantees.
+See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -30,7 +34,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | Repository location | Responsibility now |
 |---|---|
 | `src/nerdush/` | The only V2 application source root. |
-| `tests/` | V2 architecture and canonical contract tests. |
+| `tests/` | V2 architecture, canonical contract and runtime catalog tests. |
 | `architecture/v2-boundaries.json` | Machine-readable owner and direct-import policy. |
 | `scripts/check_architecture.py` | Standard-library-only static boundary checker. |
 | `scripts/contract_schemas.py`, `schemas/v2/` | Reproducible JSON Schema export and fingerprint drift gate. |
@@ -222,9 +226,13 @@ The generic owners remain stable; new domains contribute registered resources.
 | Transport | `transport/<channel>/`; normalized input/output, no new routing semantics. |
 | Provider | `models` adapter + budget/cache/failover mapping; no provider types in shared contracts. |
 
-Resource subfolders above are conventions for later stages, **not empty feature
-implementations added now**. Stage 2 describes a serializable catalog snapshot;
-catalog compilation, executable registration and adapters are not implemented.
+Resource subfolders above are conventions, not empty feature implementations.
+Stage 3 implements explicit registration and catalog compilation in
+`capabilities/{registration,compiler,runtime,publication}.py`, portable metadata
+in `contracts/{catalog_resources,runtime_catalog}.py` and a composition seam in
+`app/catalog.py`. No live domain adapters, NLP parser or action executor is
+registered yet. Synthetic registrations in `tests/catalog/fixtures.py` exercise
+the actual compiler without contacting services.
 
 Adding a capability must not require a new top-level graph node. If an extension
 needs a new cross-component dependency, update the boundary policy explicitly
@@ -294,11 +302,12 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stage 2 implements the canonical, immutable/versioned values and ports in
-`contracts`: input, intent, plan, context/evidence, execution, validation,
-memory/prompt identity, persistence and delivery. Baseline route families and
-all six Action DSL names have representability fixtures, not runtime parity
-claims. Provider/graph types are absent from the control plane.
+Stage 3 implements Runtime Catalog registration and publication on top of the
+Stage 2 contracts. Registrations are explicit monorepo objects; duplicate IDs,
+unresolved dependencies and invalid policies are rejected before publication.
+The immutable full manifest derives the existing planning projection. No
+top-level graph, engine, live collector, NLP inference or model runtime exists
+in this V2 checkpoint. Passing catalog tests is not runtime parity.
 
-See [Stage 2 report](stage-2-report.md). Stop here and wait for explicit
-permission before Stage 3; no runtime wiring is authorized by this checkpoint.
+See [Stage 3 report](stage-3-report.md). Stop here and wait for explicit
+permission before Stage 4; do not start its implementation or preparation.
