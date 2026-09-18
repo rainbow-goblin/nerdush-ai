@@ -204,8 +204,9 @@ Internal collectors are governed by permissions, deadlines, cancellation and
 resource concurrency, not the model's tool-call or token budget. `ToolResult`
 keeps raw and projection references distinct; a projection cannot be supplied
 without a retained raw reference. Stage 8 supplies scoped SQLite retention,
-full reads/chunk reads, collection receipts and a projection index. Prompt packing
-remains a later boundary and does not rewrite these retained values.
+full reads/chunk reads, collection receipts and a projection index. Stage 9 prompt
+assembly omits duplicate wrappers when full typed outputs exist; it does not
+rewrite or truncate these retained values.
 
 `ArtifactRef` identifies data by a typed schema, content fingerprint and access
 scope. The scope is the authorized audience of the reference. A future adapter

@@ -265,7 +265,8 @@ in `contracts/{catalog_resources,runtime_catalog}.py` and a composition seam in
 `app/catalog.py`. Stage 4 adds a separate NLP preparation seam. Stage 7 supplies
 the generic action executor and engine wiring in `app/engines.py`. Stage 8
 adds acquisition/store wiring in `app/acquisition.py`; live domain
-adapters are not registered yet. Synthetic registrations exercise the actual
+adapters are not registered yet. Stage 9 adds answer/model/validation wiring in
+`app/composition.py`. Synthetic registrations exercise the actual
 catalog/compiler/engine/DSL stack without contacting services.
 
 Adding a capability must not require a new top-level graph node. If an extension
@@ -350,13 +351,14 @@ contract tests must prove the later behavioral invariants.
 
 ## 8. Current stop gate
 
-Stages 4–8 provide canonical understanding, deterministic plan compilation, a
+Stages 4–9 provide canonical understanding, deterministic plan compilation, a
 common LangGraph lifecycle and seven real execution strategies. Generic Action
 DSL execution, Context Broker acquisition, full raw retention, typed projections,
-current authorization and durable operation claims are implemented.
-Final composition, semantic validation and persistent conversation memory
-still require their later owner implementations. No live domain adapter, model
+current authorization and durable operation claims are implemented. Common final
+composition, candidate execution, prompt assembly and outcome validation are
+also implemented. Persistent conversation memory remains Stage 10.
+No live domain adapter, model
 provider or bot runtime switch is included. Passing component tests is not V1/V2 parity.
 
-See [Stage 8 report](stage-8-report.md). Stop here and wait for explicit
-permission before Stage 9 (composition and answer validation).
+See [Stage 9 report](stage-9-report.md). Stop here and wait for explicit
+permission before Stage 10 (L1/L2/L3 memory and cache behavior).

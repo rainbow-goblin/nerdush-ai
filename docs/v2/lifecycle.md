@@ -135,8 +135,8 @@ The graph verifies turn/scope/plan/result/language bindings and rejects invented
 evidence references. References must come from the returned live observations,
 step raw references, retrieved knowledge, canonical historical attachments or
 retrieved archive references. Historical citations do not satisfy live coverage.
-Attachment creation and semantic
-output checking remain future owner implementations.
+Stage 9 creates retained answer receipts and performs common output/semantic
+checks. User-facing attachment delivery remains a transport responsibility.
 
 Reported model calls/tool calls are accumulated across execution rounds and
 composition and semantic-review attempts. An owner gets the remaining allowance and must enforce it

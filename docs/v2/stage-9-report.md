@@ -4,8 +4,10 @@ Branch: `v2-rebuild`.
 Starting checkpoint: `0b972b8fc0ffa0af6774670b52e4e1a379dd6e34` (closed Stage 8).
 Frozen V1/main baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
-Implementation is prepared; remote acceptance results are recorded in the closing
-update after both required workflows finish. This is not a deployment checkpoint.
+Implementation commit: [2654c13](https://github.com/rainbow-goblin/nerdush-ai/commit/2654c139f9e1b636f3e05bafb2fcadfba411b984).
+Stage 9 is complete within the component boundary described below. Both remote
+source gates passed on that exact implementation commit. This closing update
+changes documentation only. This is not a deployment checkpoint.
 
 ## Delivered behavior
 
@@ -37,8 +39,29 @@ Local Python 3.12.14 checks with pinned V2 dependencies:
 | Architecture boundaries | 91 V2 modules; no cycles or forbidden imports. |
 | Schema gate | 61 roots; all 52 previous fingerprints preserved. |
 | Source/test compilation | Passed. |
-| GitHub Python 3.13 gate | Pending source-commit verification. |
-| GitHub real Stanza gate | Pending source-commit verification. |
+| GitHub Python 3.13 gate | [Passed](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35404745261): 595 tests in 88.070 s; architecture, schema and compilation gates passed on the implementation commit. |
+| GitHub real Stanza gate | [Passed](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35404745238): all five languages, 1,956 rules, no dead rules, 54 positive/12 negative routes and verified cache hit on the implementation commit. |
+
+Real Stanza runner measurements:
+
+| Language | Independent self-matches | Warm median | Warm p95 | Warm maximum |
+|---|---:|---:|---:|---:|
+| en | 416 | 178.0 ms | 214.1 ms | 240.6 ms |
+| es | 392 | Not sampled | Not sampled | Not sampled |
+| he | 403 | Not sampled | Not sampled | Not sampled |
+| pt | 394 | Not sampled | Not sampled | Not sampled |
+| ru | 351 | 155.3 ms | 194.9 ms | 196.5 ms |
+
+The timed languages each used 60 warmed samples. The unchanged gates are median
+<250 ms and p95 <350 ms. Model preparation took 15.187 s, cold compilation
+330.097 s and the entire NLP check 710.317 s across 4,116 parser calls. These are
+measurements of this GitHub runner, not of the development container or live
+LLM/provider performance. No NLP threshold or dataset was weakened to pass.
+
+The published source tree was also compared against the Stage 8 baseline:
+exactly the intended 28 file additions/changes, no deletions, frozen `sources/`
+unchanged, and `main` still at the recorded V1 baseline. The closing update
+only records acceptance and corrects current-stage documentation.
 
 The 35 new regression methods (several parameterized internally)
 cover real graph/engine/Broker/storage integration; E2/E3/E4 isolation; 328 output
@@ -67,6 +90,6 @@ completion. Stage 9 does not invent a new post-composition freshness deadline.
 Only `v2-rebuild` changes. No main merge, runtime/deploy/container change,
 credential change, Redis access or development-data change is part of this stage.
 
-After the required remote gates and closing report, **stop before Stage 10:
+Both required remote source gates are complete. **Stop before Stage 10:
 L1/L2/L3 memory, canonical persistence and cache behavior**. Wait for the user's
 explicit permission. Five planned stages remain: 10–14.
