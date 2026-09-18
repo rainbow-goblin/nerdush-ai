@@ -130,7 +130,9 @@ request acquisition or choose a new route through this interface.
 
 The graph verifies turn/scope/plan/result/language bindings and rejects invented
 evidence references. References must come from the returned live observations,
-step raw references or retrieved knowledge. Attachment creation and semantic
+step raw references, retrieved knowledge, canonical historical attachments or
+retrieved archive references. Historical citations do not satisfy live coverage.
+Attachment creation and semantic
 output checking remain future owner implementations.
 
 Reported model calls/tool calls are accumulated across execution rounds and

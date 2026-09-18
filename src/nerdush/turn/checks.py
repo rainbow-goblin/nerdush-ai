@@ -121,5 +121,9 @@ def draft_binding(state, draft) -> None:
     available = set(o.raw for o in state.execution.context.live.observations if o.raw is not None)
     available.update(ref for step in state.execution.steps for ref in step.raw_refs)
     available.update(i.reference for i in state.execution.context.knowledge.items)
+    memory = state.execution.context.memory
+    available.update(memory.retrieved_segments)
+    available.update(ref for turn in memory.turns for ref in turn.attachment_refs)
+    # Historical provenance can be cited, but never enters live evidence coverage.
     if not set(draft.evidence_refs) <= available:
         raise LifecycleViolation("draft_invented_evidence_reference")

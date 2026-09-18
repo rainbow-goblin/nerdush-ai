@@ -7,8 +7,9 @@ explicit continuation after Stage 5. Branch: `v2-rebuild`.
 Stage 5 base: `4b87a7675019fa4253f0a0c6206d8b58140560aa`.
 Main/V1 baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`, version 0.9.79.
 
-Implementation and local verification are complete. GitHub source verification
-is pending at this source checkpoint; this report will record the results after CI.
+Implementation and local verification are complete. The initial source commit
+`e8772be8947b2989090a85d10442e53238846507` passed fast CI. Final source verification
+is pending after adding scoped historical provenance citations and two regressions.
 Stage 7 execution engines are not authorized by this stage.
 
 ## Delivered behavior
@@ -46,8 +47,8 @@ LangGraph 1.2.11 and the pinned dependency closure in `requirements-v2-graph.txt
 
 | Gate | Result |
 |---|---|
-| Full isolated V2 suite, warnings as errors | PASS: 438 tests; no skips, 16.847 seconds. |
-| New Stage 6 tests | PASS: 53 graph/boundary tests, including negative cases and actual checkpoint interrupt/resume. |
+| Full isolated V2 suite, warnings as errors | PASS: 440 tests; no skips, 16.446 seconds. |
+| New Stage 6 tests | PASS: 55 graph/boundary tests, including negative cases and actual checkpoint interrupt/resume. |
 | Previous stages | All 385 prior tests retained. |
 | Architecture/import/cycle check | PASS: 65 V2 modules, no cycles. LangGraph is permitted only in `turn`. |
 | Versioned schema gate | PASS: 35 roots. All 26 prior fingerprints individually compared and unchanged. |
@@ -55,6 +56,15 @@ LangGraph 1.2.11 and the pinned dependency closure in `requirements-v2-graph.txt
 | Bytecode compilation | PASS: src, scripts and tests. |
 | Stage 4 → Stage 5 → Stage 6 integration | PASS: five languages with the controlled UD test parser; one parse per request. |
 | Local real Stanza | Not run: no local models/PyTorch. Mandatory GitHub real-model gate retained. |
+| Initial GitHub fast CI | PASS on Python 3.13: 438 tests in 13.611 seconds, 65-module architecture gate, 35-root schema gate, bytecode compilation. Final source run pending. |
+
+[Fast CI run 35342675419](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35342675419)
+passed on the source commit above.
+
+Before publishing, all 128 local overlay files were compared with the resulting
+GitHub blob hashes. Exactly 23 reviewed V2 code/test/config/schema/workflow/doc
+files changed relative to Stage 5; no existing file was deleted and no V1 file
+changed. The main branch remained at the recorded baseline.
 
 The full suite uses real LangGraph, pure real PlanCompiler and synthetic phase
 ports; it performs no provider, infrastructure, Redis or transport calls. The
@@ -70,6 +80,11 @@ would allow another resume to repeat an effect. The facade now checks the actual
 pending interrupt plus persisted resume/error writes, and refuses such a replay.
 A regression cancels the executor after approval, rebuilds the graph over the
 same checkpointer, and verifies that neither resume nor duplicate run calls it again.
+
+Final boundary review also caught a provenance distinction: scoped canonical
+historical attachments and retrieved archive references are legitimate citations,
+but cannot satisfy current live-data requirements. Both the valid provenance path
+and an attempted historical-for-live substitution have regression coverage.
 
 ## Limits and next owner responsibilities
 

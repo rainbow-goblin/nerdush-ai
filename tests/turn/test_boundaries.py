@@ -173,3 +173,52 @@ class BoundaryTests(GraphTestCase):
         state = await self.graph(h).run(h.request)
         self.assertEqual(state.problem.code, "phase_timeout")
         self.assertFalse(h.understanding.calls)
+
+    async def test_provenance_may_cite_scoped_canonical_history_and_archive(self):
+        for kind in ("attachment", "archive"):
+            h = harness("provenance")
+            reference = h.f.f.ref("history-proof")
+            memory = h.f.f.memory
+            if kind == "attachment":
+                memory = memory.model_copy(update={"turns": (
+                    memory.turns[0].model_copy(update={"attachment_refs": (reference,)}),)})
+            else:
+                memory = memory.model_copy(update={"retrieved_segments": (reference,)})
+            h.f.f.memory = h.memory.snapshot = memory
+            turn = h.f.turn.model_copy(update={"memory_snapshot_digest": memory.fingerprint()})
+            h.request = h.request.model_copy(update={"input": turn})
+            h.understanding.intent = h.intent.model_copy(update={"input_digest": turn.fingerprint()})
+            compose = h.composer.compose
+            async def cite(request):
+                response = await compose(request)
+                return response.model_copy(update={"draft": response.draft.model_copy(update={"evidence_refs": (reference,)})})
+            h.composer.compose = cite
+            state = await self.graph(h).run(h.request)
+            self.assertEqual((state.status, state.problem), ("completed", None))
+            self.assertEqual(state.outcome.draft.evidence_refs, (reference,))
+            self.assertEqual(state.execution.context.live.observations, ())
+
+    async def test_history_reference_does_not_fill_missing_live_requirements(self):
+        h = harness()
+        reference = h.f.f.ref("history-proof")
+        memory = h.f.f.memory.model_copy(update={"retrieved_segments": (reference,)})
+        h.f.f.memory = h.memory.snapshot = memory
+        turn = h.f.turn.model_copy(update={"memory_snapshot_digest": memory.fingerprint()})
+        h.request = h.request.model_copy(update={"input": turn})
+        h.understanding.intent = h.intent.model_copy(update={"input_digest": turn.fingerprint()})
+        execute, compose = h.executor.execute_round, h.composer.compose
+        async def incomplete(request):
+            response = await execute(request)
+            result = response.result
+            return response.model_copy(update={"result": result.model_copy(update={"status": "failed",
+                "problems": (issue(),), "context": result.context.model_copy(update={
+                    "live": result.context.live.model_copy(update={"observations": ()})})})})
+        async def misleading(request):
+            response = await compose(request)
+            return response.model_copy(update={"draft": response.draft.model_copy(update={
+                "outcome": "complete", "evidence_refs": (reference,)})})
+        h.executor.execute_round, h.composer.compose = incomplete, misleading
+        state = await self.graph(h).run(h.request)
+        self.assertEqual(state.status, "failed")
+        self.assertEqual(state.trace[-1].phase, "validate_outcome")
+        self.assertFalse(h.memory.commits)
