@@ -7,9 +7,10 @@ explicit continuation after Stage 5. Branch: `v2-rebuild`.
 Stage 5 base: `4b87a7675019fa4253f0a0c6206d8b58140560aa`.
 Main/V1 baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`, version 0.9.79.
 
-Implementation and local verification are complete. The initial source commit
-`e8772be8947b2989090a85d10442e53238846507` passed fast CI. Final source verification
-is pending after adding scoped historical provenance citations and two regressions.
+Stage 6 is complete. Implementation, local verification, fast CI and the
+five-language real Stanza gate passed on source commit
+[`86f17f9c89d8719487bef8fbe9d6ac2c7f70b9e3`](https://github.com/rainbow-goblin/nerdush-ai/commit/86f17f9c89d8719487bef8fbe9d6ac2c7f70b9e3).
+The subsequent closure commit changes this report only.
 Stage 7 execution engines are not authorized by this stage.
 
 ## Delivered behavior
@@ -56,9 +57,9 @@ LangGraph 1.2.11 and the pinned dependency closure in `requirements-v2-graph.txt
 | Bytecode compilation | PASS: src, scripts and tests. |
 | Stage 4 → Stage 5 → Stage 6 integration | PASS: five languages with the controlled UD test parser; one parse per request. |
 | Local real Stanza | Not run: no local models/PyTorch. Mandatory GitHub real-model gate retained. |
-| Initial GitHub fast CI | PASS on Python 3.13: 438 tests in 13.611 seconds, 65-module architecture gate, 35-root schema gate, bytecode compilation. Final source run pending. |
+| Final source GitHub fast CI | PASS on Python 3.13: 440 tests in 13.687 seconds, 65-module architecture gate, 35-root schema gate, bytecode compilation. |
 
-[Fast CI run 35342675419](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35342675419)
+[Fast CI run 35343443869](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35343443869)
 passed on the source commit above.
 
 Before publishing, all 128 local overlay files were compared with the resulting
@@ -71,6 +72,35 @@ ports; it performs no provider, infrastructure, Redis or transport calls. The
 five-language cross-owner integration uses the controlled test parser and is
 not presented as real Stanza validation. Existing NLP implementation, reviewed
 datasets, 4/1 thread settings and real-model thresholds are unchanged.
+
+## Real Stanza verification in GitHub CI
+
+[Real-model run 35343443873](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35343443873)
+passed on the same final source commit, using Python 3.13 and the pinned NLP
+dependencies. Its [JSON report artifact](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35343443873/artifacts/10545612928)
+contains the measured results.
+
+| Check | Result |
+|---|---|
+| Stanza preparation | 11.176 seconds; all five languages ready. |
+| Cold catalog compilation | 242.930 seconds; 1,956 rules. |
+| Independent rule self-match | EN 416, ES 392, HE 403, PT 394, RU 351; no dead rules. |
+| Route regression matrix | 54 positive and 12 negative cases passed. |
+| Catalog cache | Verified cache hit after cold compilation. |
+| Actual UD parses across the gate | 4,116. |
+| Whole NLP verification command | 521.290 seconds. |
+
+Warm latency measurements include 60 samples per language:
+
+| Language | Median | p95 | Maximum |
+|---|---:|---:|---:|
+| English | 129.334 ms | 162.228 ms | 165.309 ms |
+| Russian | 107.598 ms | 140.691 ms | 142.766 ms |
+
+These measurements validate the existing NLP/understanding path on the CI runner.
+They are not deployment measurements or an end-to-end benchmark of future engines.
+The full lifecycle integration test above separately exercises the real graph and
+compiler with controlled parser and phase-port doubles.
 
 ## Important implementation finding
 
