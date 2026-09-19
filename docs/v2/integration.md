@@ -171,6 +171,12 @@ port availability from a verified protocol. Network discoveries can enrich topol
 become unaccounted observations, but never inherit SSH credentials. Only explicitly
 configured assets receive authenticated hardware probes.
 
+Linux fact collection uses the operator-installed Ansible CLI and its documented
+[`--tree` JSON output](https://docs.ansible.com/projects/ansible/latest/cli/ansible.html).
+Password handling requires the documented
+[`ssh_askpass` mechanism from ansible-core 2.19+](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/ssh_connection.html).
+The required OS clients are `ssh`, `ansible`, `fping`, `nmap`, `ping` and `traceroute`.
+
 SQLite publication atomically advances an immutable generation with a previous-head
 compare-and-swap. Failed authority and cancelled runs publish nothing. Partial hardware
 failure keeps dated last-known facts and explicit source errors. Checkmk can add
@@ -212,7 +218,9 @@ never substitutes for a requested live Checkmk/SSH path.
 `web-search.json` enables the Tavily adapter with `TAVILY_API_KEY`; the default is false.
 Enable `knowledge.web` explicitly in the existing per-engine planning knowledge policy
 (`mode: optional` or `required`, `sources: [knowledge.web]`). No profile or baseline is
-added. The adapter follows the [Tavily Search contract](https://docs.tavily.com/documentation/api-reference/endpoint/search),
+added. The compiled turn objective becomes the search query on each turn of an enabled
+engine; the default planning policy sends no web searches. The adapter follows the
+[Tavily Search contract](https://docs.tavily.com/documentation/api-reference/endpoint/search),
 uses Bearer authentication, retains every returned result without local content/title
 truncation, and caches the response for up to 300 seconds within the tenant/actor/thread
 and policy scope. `max_results` is an explicit upstream search bound, not a local cut

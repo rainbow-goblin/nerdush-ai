@@ -8,7 +8,8 @@ from typing import Any
 
 HARDWARE_SCHEMA_VERSION = 1
 _SECRET_KEY_RE = re.compile(
-    r"password|passphrase|secret|token|private[_-]?key|api[_-]?key|vault|credential",
+    r"password|passphrase|secret|token|private[_-]?key|api[_-]?key|vault|credential"
+    r"|snmp[_-]?community|^community$|(?:^|_)(?:passwd|psk|prv|ssh_pass|keytab|otp_seed)$",
     re.IGNORECASE,
 )
 

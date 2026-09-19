@@ -330,13 +330,19 @@ class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
             self.assertNotIn('example-secret',canonical_json(inventory))
             self.assertIn('ansible.builtin.setup',argv)
             root=Path(argv[argv.index('--tree')+1]);root.mkdir()
-            (root/'host').write_text(canonical_json({'ansible_facts':{'ansible_devices':{str(i):{'model':'disk'} for i in range(301)},'password':'example-secret'}}))
+            (root/'host').write_text(canonical_json({'ansible_facts':{'ansible_devices':{str(i):{'model':'disk'} for i in range(301)},
+                'password':'example-secret','ansible_env':{'NERDUSH_SNMP_COMMUNITY':'example-snmp-secret'},
+                'network':{'community':'nested-community-secret','psk':'example-psk'},'ansible_ssh_host_key_ed25519_public':'public-key-must-remain'}}))
             return ''
         reader=AnsibleFacts(execute=execute,environment={'FIXTURE_PASSWORD':'example-secret'})
         asset=Asset('host',platform='linux',address='192.0.2.1',ssh_user='reader',known_hosts='/fixture/known_hosts',password_env='FIXTURE_PASSWORD')
         value=await reader.read(asset)
         self.assertEqual(len(value['ansible_devices']),301)
         self.assertNotIn('example-secret',canonical_json(value))
+        self.assertNotIn('example-snmp-secret',canonical_json(value))
+        self.assertNotIn('nested-community-secret',canonical_json(value))
+        self.assertNotIn('example-psk',canonical_json(value))
+        self.assertEqual(value['ansible_ssh_host_key_ed25519_public'],'public-key-must-remain')
 
     async def test_profiler_controls_and_scoped_request_history(self):
         with TemporaryDirectory() as directory:

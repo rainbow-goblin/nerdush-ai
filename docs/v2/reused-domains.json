@@ -13,7 +13,8 @@
   {
     "source": "sources/nerdush/topology/hardware.py",
     "source_blob": "6426c39aa6356628256a84f6bcb4ce275ef1bd5d",
-    "destination": "src/nerdush/capabilities/infrastructure/hardware.py"
+    "destination": "src/nerdush/capabilities/infrastructure/hardware.py",
+    "adaptation": "Recursive secret-field redaction also covers SNMP communities and short credential keys; public host keys and full hardware facts remain available."
   },
   {
     "source": "sources/nerdush/topology/graph.py",
