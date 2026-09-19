@@ -1,8 +1,8 @@
 {
   "status": "passed",
-  "prepare_seconds": 15.396727095000003,
+  "prepare_seconds": 15.949894153999992,
   "parser_revision": "31540277563cfe1de789fe44ff5392515260238784a484d422a81c0b319a54ed",
-  "compile_seconds": 283.616280261,
+  "compile_seconds": 291.398631283,
   "compiled_rules": 1956,
   "verified_cache_hit": true,
   "independent_self_match_counts": {
@@ -27,17 +27,17 @@
   "latency": {
     "en": {
       "samples": 60,
-      "median_seconds": 0.14992954899997812,
-      "p95_seconds": 0.17750804899992545,
-      "max_seconds": 0.18032573300001786
+      "median_seconds": 0.15485480250004002,
+      "p95_seconds": 0.18271453900001688,
+      "max_seconds": 0.19899370399991767
     },
     "ru": {
       "samples": 60,
-      "median_seconds": 0.12695546850000028,
-      "p95_seconds": 0.1630404779999708,
-      "max_seconds": 0.16491645600001448
+      "median_seconds": 0.12988172050000912,
+      "p95_seconds": 0.16620830900001238,
+      "max_seconds": 0.16954304500006856
     }
   },
   "parse_calls_total": 4116,
-  "total_seconds": 611.55676967
+  "total_seconds": 627.802253294
 }
