@@ -54,8 +54,10 @@ the document head with an expected-revision check. SQLite uses WAL and FULL
 synchronous commits. A stale writer cannot overwrite a newer revision.
 Repeating an already published identical revision returns its retained index
 without calling the embedding provider again. Superseded revisions cannot be
-republished to roll the head backward. Configuration changes require an explicit
-new revision/reindex; existing indexes are not silently rewritten.
+republished to roll the head backward. Re-publishing a document with changed
+indexing configuration requires an explicit new revision; existing indexes are
+not silently rewritten. Ranking parameters can reuse retained indexes while the
+embedding profile remains compatible; the passage records the search policy used.
 
 `status=withdrawn` publishes a tombstone revision. Search sees only active heads.
 Historical reads through the store require both the current head's access policy
