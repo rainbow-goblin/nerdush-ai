@@ -1,0 +1,79 @@
+import json
+from unittest import IsolatedAsyncioTestCase, TestCase
+
+from nerdush.transport.telegram.wire import BotAPI, SendRejected, SendUnknown, WirePart, multipart, split_text
+from tests.transport.fixtures import policy
+
+
+class WireTests(IsolatedAsyncioTestCase):
+    async def test_exact_json_send_and_topic_ack(self):
+        calls = []
+        def exchange(method, body, content_type):
+            calls.append((method, json.loads(body), content_type))
+            return 200, b'{"ok":true,"result":{"message_id":55,"message_thread_id":3,"chat":{"id":-100}}}'
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=exchange)
+        ack = await api.send('telegram:99:-100:3:1', WirePart(text='<literal> _text_'))
+        self.assertEqual(ack, 'telegram:99:-100:55')
+        self.assertEqual(calls[0][1]['text'], '<literal> _text_')
+        self.assertNotIn('parse_mode', calls[0][1])
+        self.assertEqual(calls[0][1]['reply_parameters']['message_id'], 1)
+        self.assertTrue(calls[0][1]['link_preview_options']['is_disabled'])
+
+    async def test_errors_are_classified_and_do_not_expose_sensitive_body(self):
+        for status, data, expected in ((429, {'ok': False, 'error_code': 429, 'parameters': {'retry_after': 7}}, SendRejected),
+                (400, {'ok': False, 'error_code': 400}, SendRejected), (503, {'ok': False, 'error_code': 503}, SendUnknown),
+                (200, {'ok': True, 'result': {'message_id': 1, 'chat': {'id': 99}}}, SendUnknown)):
+            api = BotAPI(token='99:fixture', policy=policy(), exchange=lambda *_: (status, json.dumps(data).encode()))
+            with self.subTest(status=status), self.assertRaises(expected) as caught:
+                await api.send('telegram:99:7:0:1', WirePart(text='secret content'))
+            self.assertNotIn('secret', str(caught.exception))
+            if status == 429:
+                self.assertEqual(caught.exception.retry_after, 7)
+
+    async def test_timeout_bad_json_and_duplicate_keys_stay_unknown_without_retry(self):
+        for body in (b'garbage', b'{"ok":true,"ok":false,"result":1}'):
+            calls = []
+            api = BotAPI(token='99:fixture', policy=policy(), exchange=lambda *args: (calls.append(args) or (200, body)))
+            with self.assertRaises(SendUnknown):
+                await api.send('telegram:99:7:0:1', WirePart(text='text'))
+            self.assertEqual(len(calls), 1)
+        def fail(*_):
+            raise TimeoutError('https://secret:token/path')
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=fail)
+        with self.assertRaises(SendUnknown) as caught:
+            await api.send('telegram:99:7:0:1', WirePart(text='text'))
+        self.assertEqual(str(caught.exception), 'telegram_result_unknown')
+
+    async def test_long_poll_requests_only_original_messages(self):
+        seen = []
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=lambda m,b,c: (seen.append(json.loads(b)) or (200,b'{"ok":true,"result":[]}')))
+        self.assertEqual(await api.updates(123), [])
+        self.assertEqual(seen, [{'offset': 123, 'timeout': 20, 'allowed_updates': ['message']}])
+
+    async def test_multipart_attachment_retains_full_bytes(self):
+        seen = []
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=lambda m,b,c: (seen.append((m,b,c)) or
+            (200, b'{"ok":true,"result":{"message_id":8,"chat":{"id":7}}}')))
+        part = WirePart(filename='attachment-1.json', data='{"data":"שלום"}'.encode())
+        await api.send('telegram:99:7:0:1', part)
+        self.assertEqual(seen[0][0], 'sendDocument')
+        self.assertIn(part.data, seen[0][1])
+        self.assertIn('multipart/form-data', seen[0][2])
+
+
+class TextTests(TestCase):
+    def test_split_preserves_all_text_unicode_and_whitespace(self):
+        text = ('Привет שלום olá 😀\n' * 1100) + '  trailing\n'
+        parts = split_text(text)
+        self.assertEqual(''.join(parts), text)
+        self.assertGreater(len(parts), 4)
+        self.assertTrue(all(len(p.encode('utf-16-le')) // 2 <= 4096 for p in parts))
+        self.assertEqual(split_text('a'*4096), ('a'*4096,))
+        self.assertEqual(split_text('a'*4095+'😀'), ('a'*4095, '😀'))
+
+    def test_no_token_identity_redirect_or_path_injection(self):
+        for token in ('98:fixture', '99:abc/path', '99:abc\nheader'):
+            with self.assertRaises(ValueError):
+                BotAPI(token=token, policy=policy())
+        with self.assertRaises(ValueError):
+            multipart({}, WirePart(filename='bad\r\nname.json', data=b'{}'))

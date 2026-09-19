@@ -1,0 +1,137 @@
+"""Minimal official Bot API adapter. Explicit construction; no retries or redirects."""
+
+import asyncio
+from dataclasses import dataclass
+import hashlib
+import http.client
+import re
+import uuid
+
+from nerdush.contracts.base import canonical_json, strict_json
+from .intake import destination
+
+
+class SendUnknown(RuntimeError):
+    def __init__(self):
+        super().__init__("telegram_result_unknown")
+
+
+class SendRejected(RuntimeError):
+    def __init__(self, code, retry_after=None):
+        self.code, self.retry_after = code, retry_after
+        super().__init__(f"telegram_rejected_{code}")
+
+
+@dataclass(frozen=True)
+class WirePart:
+    text: str | None = None
+    filename: str | None = None
+    data: bytes | None = None
+
+    def fingerprint(self):
+        return hashlib.sha256(canonical_json([self.text, self.filename,
+            None if self.data is None else hashlib.sha256(self.data).hexdigest()]).encode()).hexdigest()
+
+
+def split_text(text):
+    """Lossless plain text; conservative 4096 UTF-16 units, no codepoint cut."""
+    parts, start, units = [], 0, 0
+    for index, char in enumerate(text):
+        width = len(char.encode("utf-16-le")) // 2
+        if units + width > 4096:
+            parts.append(text[start:index])
+            start, units = index, 0
+        units += width
+    if start < len(text):
+        parts.append(text[start:])
+    return tuple(parts)
+
+
+def multipart(fields, part):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", part.filename or "") or not isinstance(part.data, bytes):
+        raise ValueError("invalid_telegram_document")
+    if len(part.data) > 50_000_000:
+        raise ValueError("telegram_document_exceeds_api_limit")
+    boundary = "nerdush-" + uuid.uuid4().hex
+    chunks = []
+    for key, value in fields.items():
+        body = str(value) if isinstance(value, (str, int)) else canonical_json(value)
+        chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{body}\r\n'.encode())
+    chunks.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{part.filename}"\r\nContent-Type: application/json\r\n\r\n'.encode(),
+                   part.data, f"\r\n--{boundary}--\r\n".encode()))
+    return b"".join(chunks), "multipart/form-data; boundary=" + boundary
+
+
+class BotAPI:
+    def __init__(self, *, token, policy, exchange=None):
+        if not isinstance(token, str) or not re.fullmatch(str(policy.bot_id) + r":[A-Za-z0-9_-]+", token):
+            raise ValueError("telegram_token_identity_mismatch")
+        self._token, self.policy = token, policy
+        self._exchange = exchange or self._https
+
+    def _https(self, method, body, content_type):
+        connection = http.client.HTTPSConnection("api.telegram.org", timeout=self.policy.request_timeout_seconds)
+        try:
+            connection.request("POST", "/bot" + self._token + "/" + method, body=body,
+                               headers={"Content-Type": content_type})
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    async def call(self, method, parameters, document=None):
+        if method not in {"getUpdates", "sendMessage", "sendDocument", "sendChatAction"}:
+            raise ValueError("unsupported_telegram_method")
+        if document:
+            body, content_type = multipart(parameters, document)
+        else:
+            body, content_type = canonical_json(parameters).encode(), "application/json"
+        try:
+            status, data = await asyncio.wait_for(asyncio.to_thread(self._exchange, method, body, content_type),
+                                                  timeout=self.policy.request_timeout_seconds)
+            value = strict_json(data.decode("utf-8"))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Never leak token-bearing URLs, request bodies or remote descriptions.
+            raise SendUnknown() from None
+        if not isinstance(value, dict):
+            raise SendUnknown()
+        if value.get("ok") is False:
+            code = value.get("error_code")
+            if type(code) is int and 400 <= code < 500 and (status == 200 or 400 <= status < 500):
+                parameters = value.get("parameters")
+                retry = parameters.get("retry_after") if isinstance(parameters, dict) else None
+                raise SendRejected(code, retry if type(retry) is int and retry > 0 else None)
+            raise SendUnknown()
+        if status != 200 or value.get("ok") is not True or "result" not in value:
+            raise SendUnknown()
+        return value["result"]
+
+    async def updates(self, offset):
+        value = await self.call("getUpdates", {"offset": offset, "timeout": self.policy.poll_timeout_seconds,
+                                               "allowed_updates": ["message"]})
+        if not isinstance(value, list) or any(not isinstance(v, dict) for v in value):
+            raise SendUnknown()
+        return value
+
+    async def send(self, target, part):
+        parameters = destination(target, self.policy.bot_id)
+        if part.text is not None:
+            if not part.text or len(split_text(part.text)) != 1 or part.data is not None:
+                raise ValueError("invalid_telegram_text_part")
+            parameters.update(text=part.text, link_preview_options={"is_disabled": True})
+            value = await self.call("sendMessage", parameters)
+        else:
+            value = await self.call("sendDocument", parameters, document=part)
+        if (not isinstance(value, dict) or type(value.get("message_id")) is not int or value["message_id"] <= 0
+                or not isinstance(value.get("chat"), dict) or value["chat"].get("id") != parameters["chat_id"]
+                or value.get("message_thread_id", 0) != parameters.get("message_thread_id", 0)):
+            raise SendUnknown()
+        return f"telegram:{self.policy.bot_id}:{parameters['chat_id']}:{value['message_id']}"
+
+    async def typing(self, target):
+        parameters = destination(target, self.policy.bot_id)
+        parameters.pop("reply_parameters")
+        parameters["action"] = "typing"
+        await self.call("sendChatAction", parameters)

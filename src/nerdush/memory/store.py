@@ -269,13 +269,17 @@ class MemoryStore:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("SELECT value FROM memory_jobs_v1 WHERE scope=? AND kind=? ORDER BY id",
                               (scope.canonical_json(), kind)).fetchall()
-            for row in rows:
-                job = MemoryJob.model_validate_json(row[0])
+            jobs = tuple(MemoryJob.model_validate_json(row[0]) for row in rows)
+            if kind == "delivery":
+                jobs = sorted(jobs, key=lambda j: j.payload.unpack()["receipt"]["canonical"]["sequence"])
+            for job in jobs:
                 expired = job.status == "running" and job.lease_until <= now
                 if expired and kind == "delivery":
                     self._update_job(db, job.model_copy(update={"status": "unknown", "problem": Problem(
                         code="delivery_outcome_unknown", message="Delivery lease expired; reconcile before another send.")}))
-                    continue
+                    return None
+                if kind == "delivery" and job.status in {"running", "unknown", "failed"}:
+                    return None  # never overtake an unconfirmed earlier answer
                 if job.status != "pending" and not (expired and kind == "archive"):
                     continue
                 claimed = job.model_copy(update={"status": "running", "attempts": job.attempts + 1,
@@ -317,7 +321,7 @@ class MemoryStore:
                              (scope.canonical_json(), request_key)).fetchone()
             return None if row is None else DeliveryState.model_validate_json(row[0])
 
-    def save_delivery(self, scope, request_key, value, expected):
+    def save_delivery(self, scope, request_key, value, expected, *, claim=None, dispatch=False, now=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             record = self._record(db, scope, request_key)
@@ -327,7 +331,29 @@ class MemoryStore:
             old_row = db.execute("SELECT value FROM memory_deliveries_v1 WHERE scope=? AND request_key=?",
                                  (scope.canonical_json(), request_key)).fetchone()
             old = None if old_row is None else DeliveryState.model_validate_json(old_row[0])
+            job_id = record.receipt.outbox_job_ids[0]
+            row = db.execute("SELECT value FROM memory_jobs_v1 WHERE scope=? AND id=?", (scope.canonical_json(), job_id)).fetchone()
+            job = MemoryJob.model_validate_json(row[0])
+            if claim is not None:
+                if (claim.scope != scope or claim.job_id != job_id or claim.kind != "delivery"
+                        or claim.claim_token is None or claim.claim_token != job.claim_token
+                        or job.status not in {"running", "unknown"}
+                        or (dispatch and job.lease_until <= now)):
+                    raise MemoryConflict("delivery_claim_lost")
+                if old is None:
+                    raise MemoryConflict("delivery_plan_required")
+                changes = tuple((a, b) for a, b in zip(old.parts, value.parts) if a != b)
+                if dispatch:
+                    if (len(changes) != 1 or changes[0][0].status not in {"pending", "failed"}
+                            or changes[0][1].status != "unknown" or changes[0][1].attempts != changes[0][0].attempts + 1):
+                        raise MemoryConflict("delivery_dispatch_boundary_invalid")
+                    job = job.model_copy(update={"lease_until": now + timedelta(seconds=self.policy.job_lease_seconds)})
+                elif any(a.status != "unknown" or b.status not in {"sent", "failed", "unknown"}
+                         or a.attempts != b.attempts for a, b in changes):
+                    raise MemoryConflict("delivery_completion_boundary_invalid")
             if old == value:
+                if dispatch:
+                    raise MemoryConflict("delivery_dispatch_already_started")
                 return old
             if (None if old is None else old.fingerprint()) != expected:
                 raise MemoryConflict("delivery_state_conflict")
@@ -346,17 +372,16 @@ class MemoryStore:
                         raise ValueError("delivery_unknown_requires_reconciliation")
             db.execute("INSERT OR REPLACE INTO memory_deliveries_v1 VALUES (?,?,?)",
                        (scope.canonical_json(), request_key, value.canonical_json()))
-            job_id = record.receipt.outbox_job_ids[0]
-            row = db.execute("SELECT value FROM memory_jobs_v1 WHERE scope=? AND id=?", (scope.canonical_json(), job_id)).fetchone()
-            job = MemoryJob.model_validate_json(row[0])
             if value.status == "sent":
                 self._update_job(db, job.model_copy(update={"status": "done", "problem": None}))
             elif value.status == "unknown":
                 self._update_job(db, job.model_copy(update={"status": "unknown", "problem": Problem(
                     code="delivery_outcome_unknown", message="Transport cannot confirm all delivery parts.")}))
-            elif value.status == "failed" or (value.status == "partial" and all(p.status in {"sent", "failed"} for p in value.parts)):
+            elif any(p.status == "failed" for p in value.parts):
                 self._update_job(db, job.model_copy(update={"status": "failed", "problem": Problem(
                     code="delivery_failed", message="Transport confirmed unsuccessful delivery parts.", retryable=True)}))
+            elif claim is not None:
+                self._update_job(db, job.model_copy(update={"status": "running", "problem": None}))
             return value
 
     def retry_delivery(self, scope, request_key, expected):
@@ -372,7 +397,8 @@ class MemoryStore:
                                  (scope.canonical_json(), record.receipt.outbox_job_ids[0])).fetchone()
             job = MemoryJob.model_validate_json(job_row[0])
             if (state is None or state.fingerprint() != expected or job.status != "failed"
-                    or any(p.status not in {"sent", "failed"} for p in state.parts)):
+                    or any(p.status not in {"sent", "failed", "pending"} for p in state.parts)
+                    or not any(p.status == "failed" for p in state.parts)):
                 raise MemoryConflict("delivery_retry_requires_confirmed_failure")
             pending = job.model_copy(update={"status": "pending", "problem": None, "claim_token": None, "lease_until": None})
             self._update_job(db, pending)

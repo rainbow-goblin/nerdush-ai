@@ -68,7 +68,7 @@ suspended node; it does not restart intake/understanding/planning.
 ## 3. Intake, understanding and planning
 
 `TurnRequest` already contains normalized `TurnInput` and a trusted
-`PlanningAuthority`. Channel parsing/authentication belongs to future transport,
+`PlanningAuthority`. Channel parsing/authentication belongs to Stage 12 transport,
 not the graph. Authority must match actor, scope and catalog. Its validity is
 checked using the injected UTC clock before loading memory.
 
@@ -283,12 +283,13 @@ that exact version; arbitrary future framework versions are not assumed compatib
 
 ## 10. Current boundary
 
-The lifecycle, engines, generic acquisition/storage and common composition/validation
-and durable canonical memory are implemented. Provider/domain clients, RAG retrieval,
-transport delivery and startup remain later stages.
+The lifecycle, engines, generic acquisition/storage, common composition/validation,
+durable canonical memory, Stage 11 RAG and Stage 12 Telegram transport are implemented.
+Provider/domain clients and application startup remain later stages. Transport owns
+durable admission, session controls and independent delivery; see [transport.md](transport.md).
 No V1 files, runtime entry points, main branch, Docker image, credentials, Redis
-or running development data are changed. Stop after the Stage 10 report and await
-explicit permission before Stage 11.
+or running development data are changed. Stop after the Stage 12 report and await
+explicit permission before Stage 13.
 
 Stage 10 details: [memory.md](memory.md). Typed memory snapshots supply the canonical
 previous intent; conflicting caller parents and closed sessions fail at intake.

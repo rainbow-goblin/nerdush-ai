@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 11; not a running V2 system.
+Status: canonical contracts through Stage 12; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -353,7 +353,7 @@ common composition and outcome validation. Runtime startup, live/provider adapte
 and deployment remain outside this checkpoint.
 Stage 10 implements canonical memory transactions, frozen catalogs, exact archives
 and cache measurements; see [memory.md](memory.md). Stage 11 adds the knowledge
-contracts below. The current stop is before Stage 12.
+contracts below. Stage 12 adds transport contracts; the current stop is before Stage 13.
 
 ## 13. Stage 10 memory and cache contracts
 
@@ -392,3 +392,18 @@ The existing retrieval, ContextBundle and memory schemas are unchanged. Source
 handlers receive the new trusted request ABI and return the declared result.
 Common execution validation now checks authoritative required knowledge for
 every selected source. See [knowledge.md](knowledge.md).
+
+## 15. Stage 12 transport contracts
+
+Three additive roots bring the total to 81; all 78 prior root fingerprints are
+unchanged. `TelegramPolicy` binds explicit channel identity, access and operational
+timeouts. `TelegramMessage` retains exact text and separated untrusted context.
+`TransportAdmission` binds the normalized actor/conversation to a typed request,
+graph state and canonical receipt, while distinguishing pending, running, paused,
+done and unknown work. SDK objects and Telegram secrets never cross these roots.
+
+The existing `TurnInput`, `TurnRequest`, `TurnState`, `TurnResume`, approval,
+canonical memory and delivery schemas are unchanged. Stage 12 adds fenced memory
+methods for each send boundary, without altering canonical commit semantics.
+See [transport.md](transport.md) for the exact transport/recovery guarantees and
+remaining live integration gates.

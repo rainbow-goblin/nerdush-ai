@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 11; not a running V2 application.
+Status: normative component boundaries, updated through Stage 12; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -21,6 +21,7 @@ The agreed implementation sequence separates:
 - Stage 9: common composition, plan-bound model candidates, retained answer receipts and common outcome validation.
 - Stage 10: durable canonical L1/L2/L3, transactional commit/outbox, frozen segment catalogs and cache telemetry.
 - Stage 11: versioned knowledge storage/indexes, ACL-first retrieval, ranking and retained RAG provenance.
+- Stage 12: Telegram intake, durable admission, session/approval controls, polling and fenced outbox delivery.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -36,6 +37,7 @@ Context Broker and SQLite evidence/operation adapters. Stage 9 adds final compos
 provider-neutral model execution, a single prompt assembler and common outcome validation.
 Stage 10 implements durable conversation memory and cache telemetry.
 Stage 11 implements explicit knowledge ingestion, retrieval and provenance.
+Stage 12 implements the transport components described in [Telegram transport](transport.md).
 Live domain/provider clients remain separately staged implementations.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
@@ -71,6 +73,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `config/v2/composition.json` | Answer policy, locales, explicit renderer bindings and candidate profile declarations. No credentials or default live provider. |
 | `config/v2/memory.json` | Explicit segment, overlap, storage and outbox-lease policy. |
 | `config/v2/knowledge.json` | Explicit storage/index policy and lexical or injected hybrid ranking. |
+| `config/v2/telegram.json` | Unconfigured, deny-all channel policy; credentials and live registration are injected separately. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |

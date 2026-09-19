@@ -1,0 +1,16 @@
+{
+  "schema_id": "nerdush.telegram-policy/v1",
+  "revision": "telegram-1",
+  "tenant_id": "unconfigured",
+  "bot_id": 1,
+  "bot_username": "unconfigured_bot",
+  "allowed_user_ids": [],
+  "allowed_chat_ids": [],
+  "allow_any_group": false,
+  "default_language": "ru",
+  "sqlite_busy_timeout_ms": 5000,
+  "request_timeout_seconds": 30,
+  "poll_timeout_seconds": 20,
+  "progress_interval_seconds": 4,
+  "approval_ttl_seconds": 300
+}

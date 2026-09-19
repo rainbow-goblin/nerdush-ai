@@ -24,6 +24,7 @@ from .cache import CacheObservation, CacheReport
 from .knowledge import (KnowledgeRuntimePolicy, KnowledgeDocument, KnowledgeQuery, IndexedDocument,
                         KnowledgeSearchRequest, KnowledgePassage, KnowledgeSearchResult)
 from .models import ModelOutput
+from .transport import TelegramPolicy, TelegramMessage, TransportAdmission
 from .outcome import AnswerDraft, ValidatedOutcome, ValidationResult
 from .persistence import ApprovalGrant, DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan
@@ -51,6 +52,7 @@ CONTRACT_TYPES = (
     CacheObservation, CacheReport,
     KnowledgeRuntimePolicy, KnowledgeDocument, KnowledgeQuery, IndexedDocument,
     KnowledgeSearchRequest, KnowledgePassage, KnowledgeSearchResult,
+    TelegramPolicy, TelegramMessage, TransportAdmission,
 )
 
 

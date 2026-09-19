@@ -111,3 +111,9 @@ class MemoryService:
 
     async def retry_delivery(self, scope, request_key, *, expected):
         return await asyncio.to_thread(self.store.retry_delivery, Scope.model_validate(scope), request_key, expected)
+
+    async def advance_delivery(self, claim, request_key, value, *, expected, dispatch):
+        """Fence every send boundary; an unknown part is durable BEFORE network I/O."""
+        claim = MemoryJob.model_validate(claim)
+        return await asyncio.to_thread(self.store.save_delivery, claim.scope, request_key,
+            DeliveryState.model_validate(value), expected, claim=claim, dispatch=dispatch, now=self.clock())

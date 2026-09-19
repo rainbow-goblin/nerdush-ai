@@ -108,11 +108,11 @@ a rollover configured with zero overlap.
   acknowledgement. Inspect/replay the identical commit; do not infer rollback
   from the caller's timeout and do not repeat acquisition/actions.
 - Local canonical persistence is durable. The currently supplied LangGraph
-  checkpointer is still explicitly ephemeral. Multi-worker exclusive run admission
-  and live transport recovery are not implemented by this memory transaction.
+  checkpointer is still explicitly ephemeral. Stage 12 adds durable exclusive
+  transport admission and receipt recovery; these are not supplied by this memory transaction.
   In particular, rejecting a stale commit cannot undo actions already executed
   by two independently admitted turns. Existing tool/model operation journals
-  remain required, and application admission is an integration gate.
+  remain required. See [transport.md](transport.md) for admission and unknown-run barriers.
 
 Session policy fingerprint is pinned when the session opens. Reopening with a
 changed policy fails explicitly; it does not reinterpret an active segment.
@@ -181,7 +181,8 @@ also support checked paginated reads; full raw content remains stored.
 
 Every accepted turn has a pending delivery job carrying its receipt and original
 channel/destination. `claim_job(scope, 'delivery')` provides exclusive local claim
-metadata. Stage 10 sends no message.
+metadata. Stage 10 itself sends no message. Stage 12 consumes these jobs in canonical
+sequence, withholding later answers behind unconfirmed earlier deliveries.
 
 `save_delivery` uses optimistic state comparison and validates exact committed
 turn, destination, planned part IDs/content digests and acknowledgement semantics.
@@ -193,6 +194,9 @@ A delivery timeout or expired delivery lease becomes **unknown**, never an
 automatic resend. Unknown parts must be reconciled to sent or confirmed failed
 without increasing their attempt count. Only confirmed failure permits another
 queued attempt. An acknowledged part in a partial delivery remains immutable.
+Stage 12 adds `advance_delivery`: fenced CAS transitions write unknown before each
+send, renew its lease and persist the result against that same attempt. Confirmed
+failure requeue also permits untouched pending parts, without resending sent parts.
 History, commit receipt and archive state do not change with delivery status.
 These rules are durable state mechanics, not proof of exactly-once remote delivery.
 

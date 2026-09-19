@@ -1,4 +1,4 @@
 """Channel authorization, normalized intake and outbound delivery with independent delivery state.
 
-Stage 1 reserves this owner. Behavioral implementations belong to later stages.
+Telegram intake, session controls and independent delivery are explicitly constructed by app.
 """
