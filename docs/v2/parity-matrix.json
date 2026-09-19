@@ -305,5 +305,88 @@
       ],
       "verification": "controlled_io"
     }
+  ],
+  "extensions": [
+    {
+      "id": "R01",
+      "behavior": "Configured discovery, atomic inventory refresh and scheduling",
+      "test_ids": [
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_operator_configuration_wires_optional_adapters_without_source_io",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_periodic_refresh_waits_for_due_generation_and_stops_cleanly",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_refresh_failure_preserves_authority_and_partial_hardware_preserves_dates",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_cancelled_discovery_never_publishes_or_promotes_unknown_host",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_network_discovery_batches_every_host_and_reuses_ttl_without_silent_cuts",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_network_foreign_address_is_not_cached",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_ansible_fixed_setup_secret_env_and_full_fact_export"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R02",
+      "behavior": "Complete topology history, identity, ambiguity and causal impact",
+      "test_ids": [
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_dns_joins_only_existing_authority_and_retired_zones_never_resolve",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_snapshot_history_cas_tenant_and_generation_immutability",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_topology_history_query_uses_common_action_and_retains_old_generation",
+        "tests.integration.test_extensions.TopologyViewsTests.test_interface_mac_identifies_only_the_canonical_owner",
+        "tests.integration.test_extensions.TopologyViewsTests.test_impact_uses_only_reverse_causal_edges_and_preserves_all_351_nodes",
+        "tests.integration.test_extensions.TopologyViewsTests.test_diff_separates_changed_attributes_and_ignores_observation_clock"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R03",
+      "behavior": "Generic queries, closed selectors and retained column selection",
+      "test_ids": [
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_monitoring_group_selectors_keep_real_states_and_all_members",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_registered_column_subsets_and_order_use_all_retained_rows",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_generic_fields_and_live_comparison_execute_in_common_graph",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_query_refuses_arbitrary_host_or_override_scope_without_io"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R04",
+      "behavior": "Complete fixed protocol projections and cancellation",
+      "test_ids": [
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_snmp_system_probe_retains_values_and_sanitizes_failure",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_junos_and_pfsense_projections_preserve_interfaces_and_hide_secrets",
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_agent_probe_keeps_all_sections_and_closes_on_cancel"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R05",
+      "behavior": "Password SSH without secret persistence",
+      "test_ids": [
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_password_askpass_never_puts_secret_in_file_or_argv"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R06",
+      "behavior": "Tavily retrieval through common planning and untrusted F",
+      "test_ids": [
+        "tests.integration.test_extensions.ExternalKnowledgeTests.test_web_adapter_is_reached_through_catalog_planning_acquisition_and_untrusted_f",
+        "tests.integration.test_extensions.ExternalKnowledgeTests.test_web_results_are_full_unverified_scoped_retained_and_revalidated"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R07",
+      "behavior": "Offline historical import, exact text, ACL and replay",
+      "test_ids": [
+        "tests.integration.test_extensions.ExternalKnowledgeTests.test_offline_history_import_preserves_exact_text_acl_and_idempotence"
+      ],
+      "verification": "controlled_io"
+    },
+    {
+      "id": "R08",
+      "behavior": "On-demand profiler and scoped request diagnostics",
+      "test_ids": [
+        "tests.integration.test_extensions.ExtendedInfrastructureTests.test_profiler_controls_and_scoped_request_history"
+      ],
+      "verification": "controlled_io"
+    }
   ]
 }

@@ -7,6 +7,8 @@ from pathlib import Path
 from nerdush.capabilities.infrastructure.catalog import registration, LANGUAGES
 from nerdush.capabilities.infrastructure.commands import COMMANDS, command_intent
 from nerdush.capabilities.infrastructure.views import TABLE_BINDINGS
+from nerdush.capabilities.infrastructure.query import InfrastructureQueries
+from nerdush.capabilities.infrastructure.snapshots import SnapshotStore
 from nerdush.capabilities.runtime import RuntimeCatalog
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.catalog_resources import CatalogBuildPolicy
@@ -31,8 +33,9 @@ from .understanding import linguistic_settings, prepare_understanding
 
 
 class InventoryAuthority:
-    def __init__(self, domain, catalog, policy, *, clock):
+    def __init__(self, domain, catalog, policy, *, clock, web=False):
         self.domain, self.catalog, self.policy, self.clock = domain, catalog, policy, clock
+        self.web = web
         self.revoked = set()
 
     async def current(self, scope, actor_id):
@@ -41,9 +44,10 @@ class InventoryAuthority:
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         allowed = (scope.tenant_id == self.policy.tenant_id and
             actor_id in {'telegram:user:' + str(n) for n in self.policy.allowed_user_ids} and actor_id not in self.revoked)
-        return PlanningAuthority(revision='inventory-read-v2:' + digest([sorted(self.revoked), self.catalog.fingerprint]),
+        return PlanningAuthority(revision='inventory-read-v2:' + digest([sorted(self.revoked), self.catalog.fingerprint,
+            [t.model_dump(mode='json') for t in self.domain.targets]]),
             scope=scope, actor_id=actor_id, catalog_digest=self.catalog.fingerprint, valid_from=start,
-            expires_at=start + timedelta(days=1), permission_ids=('infrastructure.read','knowledge.read') if allowed else (),
+            expires_at=start + timedelta(days=1), permission_ids=('infrastructure.read','knowledge.read',*(('knowledge.web',) if self.web else ())) if allowed else (),
             capability_ids=('infrastructure','knowledge') if allowed else (), engines=('conversation', 'action', 'evidence_query',
                 'investigation', 'consultation', 'provenance', 'clarification') if allowed else ('clarification',),
             consultation_levels=('E2', 'E3', 'E4') if allowed else (), targets=self.domain.targets if allowed else ())
@@ -127,17 +131,31 @@ class Application:
 
 
 async def prepare_application(*, directory, config_root, model_dir, domain, providers, profiles,
-        classifier_candidates, telegram_policy, token=None, api=None, understanding=None, embeddings=None, clock=lambda: datetime.now(timezone.utc)):
+        classifier_candidates, telegram_policy, token=None, api=None, understanding=None, embeddings=None, web_search=None, clock=lambda: datetime.now(timezone.utc)):
     directory, config_root = Path(directory), Path(config_root)
     if not directory.is_absolute() or not config_root.is_absolute() or not telegram_policy.allowed_user_ids:
         raise ValueError('explicit_runtime_directory_config_and_authorization_required')
     if domain.tenant_id != telegram_policy.tenant_id:
         raise ValueError('runtime_domain_tenant_mismatch')
+    if domain.queries is None:
+        domain.queries = InfrastructureQueries(domain,SnapshotStore(directory/'infrastructure.sqlite3',domain.tenant_id))
+    retained = domain.queries.store.read(domain.tenant_id)
+    if retained:
+        from nerdush.capabilities.infrastructure.protocols import Asset
+        # Explicit credentials/locators still come from current operator configuration.
+        # Snapshots restore observations, not retired secrets or access configuration.
+        from dataclasses import replace
+        previous = {a['name']:a for a in retained['assets']}
+        restored = tuple(replace(a,hardware=previous[a.name]['hardware'],observed_at=previous[a.name]['observed_at'])
+            if a.name in previous and previous[a.name]['observed_at'] > a.observed_at else a for a in domain.assets.values())
+        monitored = tuple(Asset(a['name'],address=a['address'],groups=tuple(a['groups'])) for a in previous.values()
+            if a['name'] not in domain.assets and a['platform']=='checkmk')
+        domain.replace_assets((*restored,*monitored))
     settings = linguistic_settings(config_root / 'linguistics.json')
     knowledge = prepare_knowledge(directory=directory, policy=knowledge_policy(config_root / 'knowledge.json'), embeddings=embeddings, clock=clock)
-    catalog = RuntimeCatalog((registration(domain, config_root / 'infra-nlp.json'), knowledge_registration(knowledge.source)), CatalogBuildPolicy(
+    catalog = RuntimeCatalog((registration(domain, config_root / 'infra-nlp.json'), knowledge_registration(knowledge.source,web_search)), CatalogBuildPolicy(
         code_revision='v2-integration-13', linguistic_revision=settings.revision, required_languages=LANGUAGES))
-    authority = InventoryAuthority(domain, catalog, telegram_policy, clock=clock)
+    authority = InventoryAuthority(domain, catalog, telegram_policy, clock=clock,web=web_search is not None)
     acquisition = prepare_acquisition(catalog, directory=directory, authority=authority,
         policy=acquisition_policy(config_root / 'acquisition.json'), clock=clock)
     connect_knowledge(catalog, acquisition=acquisition, clock=clock)
@@ -169,6 +187,12 @@ async def prepare_application(*, directory, config_root, model_dir, domain, prov
         lifecycle=lifecycle, catalog_digest=catalog.fingerprint, authority=authority, budgets=AdmissionBudgets(policy, providers, memory.artifacts),
         api=api, token=token, clock=clock)
     telegram.transport.intake.turn_commands = COMMANDS
+    from nerdush.observability.profiling import ProfilerService
+    from nerdush.observability.requests import RequestTimings
+    from .profiling import ProfileCommand
+    timings = RequestTimings(directory/'request-timings.sqlite3')
+    telegram.transport.timings = timings
+    telegram.transport.intake.profile_command = ProfileCommand(ProfilerService(output_dir=directory/'profiles'),timings)
     telegram.transport.intake.system_notice = lambda command: (
         'V2 ready; catalog ' + catalog.fingerprint if command == 'system_health' else
         '\n'.join(t.tool_id for r in catalog.manifest.resources for t in r.tools) if command == 'system_tools' else

@@ -4,8 +4,12 @@ import asyncio
 from dataclasses import dataclass, field
 import ipaddress
 import json
+import os
+from pathlib import Path
 import re
 import shlex
+import signal
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 from .livestatus import LivestatusClient
@@ -20,6 +24,7 @@ class Asset:
     ssh_user: str = ''
     ssh_port: int = 22
     private_key: str = field(default='', repr=False)
+    password_env: str = field(default='', repr=False)
     known_hosts: str = ''
     groups: tuple[str, ...] = ()
     hardware: str = '{}'
@@ -36,19 +41,24 @@ class Asset:
             raise ValueError('invalid_asset_platform_or_port')
         if not isinstance(json.loads(self.hardware), dict):
             raise ValueError('invalid_hardware_document')
+        if self.password_env and not re.fullmatch('[A-Z_][A-Z0-9_]*', self.password_env):
+            raise ValueError('invalid_password_environment_name')
 
 
-async def process(argv, *, data=None, timeout=30):
+async def process(argv, *, data=None, timeout=30, env=None, allowed_codes=(0,)):
     child = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, start_new_session=True)
     try:
         stdout, stderr = await asyncio.wait_for(child.communicate(data), timeout)
     except BaseException:
         if child.returncode is None:
-            child.kill()
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         await child.communicate()
         raise
-    if child.returncode:
+    if child.returncode not in allowed_codes:
         raise OSError('read_only_process_failed')  # stderr may contain credentials/locators
     return stdout.decode('utf-8', errors='strict')
 
@@ -68,41 +78,61 @@ JUNOS = {
     'interfaces': '<get-interface-information><extensive/></get-interface-information>',
     'diagnostics': '<get-system-alarm-information/>',
     'committed_config': '<get-config><source><running/></source></get-config>',
+    'lldp': '<get-lldp-neighbors-information/>',
+    'uptime': '<get-system-uptime-information/>',
 }
 
 
 class SSHReader:
-    def __init__(self, *, execute=process, binary='ssh'):
-        self.execute, self.binary = execute, binary
+    def __init__(self, *, execute=process, binary='ssh', environment=None):
+        self.execute, self.binary, self.environment = execute, binary, environment if environment is not None else os.environ
 
     def argv(self, asset):
         if not asset.address or not asset.ssh_user or not asset.known_hosts:
             raise ValueError('ssh_identity_not_configured')
-        result = [self.binary, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+        result = [self.binary, '-o', 'BatchMode=no' if asset.password_env else 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'UserKnownHostsFile=' + asset.known_hosts, '-o', 'ConnectTimeout=10',
             '-p', str(asset.ssh_port)]
         if asset.private_key:
             result += ['-i', asset.private_key]
         return result + [asset.ssh_user + '@' + asset.address]
 
+    async def execute_for(self, asset, argv, **options):
+        if not asset.password_env:
+            return await self.execute(argv, **options)
+        password = self.environment.get(asset.password_env, '')
+        if not password or '\x00' in password:
+            raise ValueError('ssh_password_not_configured')
+        # The helper contains no secret. No password file, argv, global environment
+        # modification, shell expansion of user input or disabled host-key checks.
+        with TemporaryDirectory(prefix='nerdush-askpass-') as directory:
+            helper = Path(directory) / 'askpass'
+            helper.write_text('#!/bin/sh\nprintf \'%s\\n\' "$NERDUSH_SSH_PASSWORD"\n', encoding='utf-8')
+            helper.chmod(0o700)
+            environment = {**os.environ, 'SSH_ASKPASS':str(helper), 'SSH_ASKPASS_REQUIRE':'force',
+                'DISPLAY':'nerdush-askpass', 'NERDUSH_SSH_PASSWORD':password}
+            return await self.execute(argv, env=environment, **options)
+
     async def read(self, asset, section):
         if asset.platform == 'linux':
             if section not in LINUX:
                 raise ValueError('linux_operation_not_registered')
-            output = await self.execute(self.argv(asset) + ['sh -c ' + shlex.quote('set -e; ' + LINUX[section])], timeout=60)
+            output = await self.execute_for(asset, self.argv(asset) + ['sh -c ' + shlex.quote('set -e; ' + LINUX[section])], timeout=60)
             return {'source': 'openssh-fixed-readonly', 'host': asset.name, 'section': section, 'stdout': output}
         if asset.platform == 'pfsense' and section == 'config':
-            output = await self.execute(self.argv(asset) + ['cat /conf/config.xml'], timeout=60)
+            output = await self.execute_for(asset, self.argv(asset) + ['cat /conf/config.xml'], timeout=60)
             # Config contains secrets. Return a structural projection with secrets removed,
             # and retain that same safe source; never expose credential-bearing XML.
-            return {'source': 'pfsense-config', 'host': asset.name, 'config': safe_xml(output)}
+            from .pfsense_projection import parse_pfsense_config
+            return {'source': 'pfsense-config', 'host': asset.name, 'config': safe_xml(output),
+                'projection':parse_pfsense_config(output,source_host=asset.name)}
         if asset.platform == 'junos' and section in JUNOS:
             hello = '<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>'
             rpc = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1">' + JUNOS[section] + '</rpc>'
             close = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"><close-session/></rpc>'
             frames = ']]>]]>'.join((hello, rpc, close, ''))
             argv = self.argv(asset)
-            output = await self.execute(argv[:-1] + ['-s', argv[-1], 'netconf'], data=frames.encode(), timeout=60)
+            output = await self.execute_for(asset, argv[:-1] + ['-s', argv[-1], 'netconf'], data=frames.encode(), timeout=60)
             roots = [parse_xml(part.strip()) for part in output.split(']]>]]>') if part.strip()]
             if (not roots or roots[0].tag.rsplit('}',1)[-1] != 'hello'
                     or not any(e.tag.rsplit('}',1)[-1] == 'capability' and
@@ -112,7 +142,19 @@ class SSHReader:
             if len(replies) != 1 or any(e.tag.rsplit('}',1)[-1] == 'rpc-error' for e in replies[0].iter()):
                 raise ValueError('netconf_reply_failed')
             # Config and system data follow the same redaction policy.
-            return {'source': 'netconf-readonly', 'host': asset.name, 'section': section, 'data': xml_value(replies[0])}
+            from .junos_projection import _first_text, _parse_chassis_inventory, _parse_interfaces, _parse_lldp_neighbors
+            facts = {}
+            if section == 'system':
+                facts = {key:_first_text(replies[0],tag) for key,tag in (
+                    ('ansible_net_hostname','host-name'),('ansible_net_model','hardware-model'),
+                    ('ansible_net_serialnum','serial-number'),('ansible_net_system','os-name'),('ansible_net_version','os-version'))}
+            elif section == 'chassis':
+                facts = {'ansible_net_chassis_inventory':_parse_chassis_inventory(replies[0])}
+            elif section == 'interfaces':
+                facts = _parse_interfaces(replies[0])
+            elif section == 'lldp':
+                facts = {'ansible_net_neighbors':_parse_lldp_neighbors(replies[0])}
+            return {'source': 'netconf-readonly', 'host': asset.name, 'section': section, 'data': xml_value(replies[0]), 'facts':facts}
         raise ValueError('source_operation_not_supported')
 
 
@@ -152,6 +194,14 @@ SERVICE_COLUMNS = ['host_name','description','state','state_type','plugin_output
 class CheckmkReader:
     def __init__(self, client: LivestatusClient):
         self.client = client
+
+    async def inventory(self):
+        hosts = await self.client.query('hosts', [*HOST_COLUMNS,'display_name','labels','hard_state'])
+        services = await self.client.query('services', [*SERVICE_COLUMNS,'display_name','labels','groups','hard_state','check_command'])
+        names = [row['name'] for row in hosts]
+        if not names or len(set(names)) != len(names) or any(s['host_name'] not in names for s in services):
+            raise ValueError('authoritative_inventory_incomplete')
+        return {'source':'checkmk_livestatus','hosts':hosts,'services':services}
 
     async def read(self, section, names):
         # Independent exact equality requests avoid regex injection and selection caps.

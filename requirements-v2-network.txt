@@ -2,3 +2,5 @@
 # The other V2 domain adapters use stdlib and OS read-only clients.
 pysnmp==7.1.29
 pyasn1==0.6.4
+# Explicit on-demand profiler inherited from V1; never started during readiness.
+yappi==1.7.6

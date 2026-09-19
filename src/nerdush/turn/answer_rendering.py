@@ -135,8 +135,15 @@ def render_document(document, request, material, policy, catalog):
         table = document.table
         if table is None or document.structured is not None or tuple(c.name for c in table.columns) != plan.output.columns:
             raise ValueError("answer_table_columns_mismatch")
-        bindings = {b.schema_ref: b for b in policy.table_outputs
-                    if tuple(c.name for c in b.columns) == plan.output.columns}
+        bindings = {}
+        for binding in policy.table_outputs:
+            allowed = {c.name:c for c in binding.columns}
+            if not set(plan.output.columns) <= allowed.keys():
+                continue
+            selected = binding.model_copy(update={'columns':tuple(allowed[name] for name in plan.output.columns)})
+            if binding.schema_ref in bindings and bindings[binding.schema_ref] != selected:
+                raise ValueError('answer_table_binding_ambiguous')
+            bindings[binding.schema_ref] = selected
         action_outputs = {ActionReceipt.model_validate_json(i.payload.encoded).output_ref
                           for i in material.items if i.payload.schema_ref == "nerdush.action-receipt/v1"
                           and i.kind == "live_evidence"}

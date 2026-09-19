@@ -20,6 +20,7 @@ from .extractors import PathRegistry, NORMALIZERS, HANDLERS
 from .rendering import report
 from .inventory import hardware_rows, topology, physical_kind
 from .views import Row, rows
+from .query import Query
 
 HOST = {'x-nerdush-slot': {'kind': 'asset_ref', 'entity_type': 'host', 'max_tokens': 1},
         'x-nerdush-bind': {'source': 'canonical_name'}}
@@ -82,6 +83,10 @@ PATHS = {
     **{'junos.' + name: ('junos', name, False) for name in ('system', 'chassis', 'interfaces', 'diagnostics', 'committed_config')},
     'pfsense.config': ('pfsense', 'config', False),
     **{'network.' + name: ('network', name, False) for name in ('ping', 'trace', 'ports')},
+    **{'topology.' + name: ('views', name, collection) for name,collection in (
+        ('history',True),('changes',True),('unaccounted',True),('identity',False),('neighborhood',False),('impact',False))},
+    'inventory.query': ('query', 'query', True),
+    'network.discovery': ('views', 'discover', True),
 }
 MEMORY_PATHS = ('checkmk.services[Memory].metrics[mem_used_percent].value',
     'checkmk.services[Memory].metrics[mem_available].value', 'checkmk.services[Memory].metrics[mem_total].value',
@@ -108,10 +113,14 @@ def project(raw, section):
 class Infrastructure:
     def __init__(self, assets, *, checkmk, ssh, network, clock=lambda: datetime.now(timezone.utc), tenant_id, snmp=None):
         self.snmp = snmp
+        self.checkmk, self.ssh, self.network, self.clock, self.tenant_id = checkmk, ssh, network, clock, tenant_id
+        self.queries = self.discovery = None
+        self.replace_assets(assets)
+
+    def replace_assets(self, assets):
         self.assets = {a.name: a for a in assets}
         if len(self.assets) != len(assets) or not assets:
             raise ValueError('inventory_empty_or_duplicate')
-        self.checkmk, self.ssh, self.network, self.clock, self.tenant_id = checkmk, ssh, network, clock, tenant_id
         self.hosts = tuple(TargetRef(target_id='host:' + a.name, entity_type='host', canonical_name=a.name,
             identity_source='configured_inventory') for a in assets)
         self.fleet = TargetRef(target_id='fleet:all', entity_type='fleet', kind='collection',
@@ -127,12 +136,13 @@ class Infrastructure:
         if scope.tenant_id != self.tenant_id:
             raise ValueError('inventory_tenant_mismatch')
         aliases = [EntityAlias(alias=alias, target=target) for target in self.hosts
-                   for alias in (target.canonical_name, *self.assets[target.canonical_name].aliases)]
+                   for alias in dict.fromkeys((target.canonical_name, *self.assets[target.canonical_name].aliases))]
         aliases += [EntityAlias(alias=alias, target=self.fleet) for alias in
                     ('monitoring.host_state', 'all hosts', 'Check_MK groups', 'все хосты')]
         aliases += [EntityAlias(alias=alias, target=self.physical) for alias in
                     ('inventory.physical', 'physical servers', 'физические серверы')]
-        return EntitySnapshot(scope=scope, revision='inventory-v2-1', aliases=tuple(aliases))
+        from nerdush.contracts.base import digest
+        return EntitySnapshot(scope=scope, revision=digest([t.model_dump(mode='json') for t in self.targets]), aliases=tuple(aliases))
 
     def handler(self, path):
         family, section, collection = PATHS[path]
@@ -163,8 +173,17 @@ class Infrastructure:
                         raw['rows'] = [r for r in raw['rows'] if r['physical'] is True]
                         raw['count'] = len(raw['rows'])
                     ttl = 86400
+                elif family in {'query','views'}:
+                    if self.queries is None:
+                        raise ValueError('infrastructure_queries_not_configured')
+                    options = arguments if family == 'query' else {'selector':self.fleet.target_id,
+                        'operation':'resolve' if section=='identity' else section,
+                        'query':'' if collection else names[0], 'depth':3 if section=='impact' else 1}
+                    raw = await self.queries.run(self.tenant_id,options)
                 elif family == 'topology':
-                    raw = topology(await self.checkmk.read('overview', names))
+                    stored = self.queries.store.read(self.tenant_id) if self.queries else None
+                    raw = {'source':'topology_snapshot','graph':stored['graph'],'observed_at':stored['observed_at'],
+                        'snapshot_status':stored['status'],'source_errors':stored['errors']} if stored else topology(await self.checkmk.read('overview', names))
                 elif family == 'checkmk':
                     raw = await self.checkmk.read(section, names)
                     if section in {'memory', 'resources', 'status'}:
@@ -182,12 +201,14 @@ class Infrastructure:
                         raise ValueError('source_platform_not_supported')
                     raw = await self.ssh.read(self.assets[names[0]], section)
                 raw['section'] = section
+                if family in {'topology','views'} and raw.get('source')=='topology_snapshot':
+                    observed, ttl = datetime.fromisoformat(raw['observed_at']), 604800
                 value = JsonObject.from_value('infrastructure.payload/v1', Payload(
                     data=JsonObject.from_value('infrastructure.raw/v1', raw), rows=rows(raw)).model_dump(mode='json'))
                 return SourcePage(request_digest=request.fingerprint(), status='ok', value=value,
                     facts=tuple(SourceFact(key=r.key, status='present', value=value, observed_at=observed,
                         fresh_until=observed + timedelta(seconds=ttl)) for r in request.requirements))
-            except (ValueError, OSError, TimeoutError):
+            except (ValueError, KeyError, OSError, TimeoutError):
                 # Per-target source failure; no empty success and no cross-target substitution.
                 problem = Problem(code='domain_source_failed', message='Requested source is unavailable or did not prove the requested identity.')
                 return SourcePage(request_digest=request.fingerprint(), status='error', problem=problem)
@@ -207,10 +228,12 @@ def render_pair(payload):
 
 def registration(domain, corpus_file: Path):
     schemas = tuple(SchemaBinding('infrastructure.' + name + '/v1', model) for name, model in
-        (('empty', Empty), ('host', Host), ('pair', Pair), ('selector', Selector), ('payload', Payload), ('pair-payload', PairPayload), ('report', Report)))
+        (('empty', Empty), ('host', Host), ('pair', Pair), ('selector', Selector), ('query', Query), ('payload', Payload), ('pair-payload', PairPayload), ('report', Report)))
     handlers, tools, collectors, paths = [], [], [], []
     for path, (_, _, collection) in PATHS.items():
         schema = 'infrastructure.selector/v1' if collection else 'infrastructure.host/v1'
+        if path == 'inventory.query':
+            schema = 'infrastructure.query/v1'
         spec = HandlerSpec(handler_id=path + '.handler', kind='tool', input_schema=schema,
             output_schema='infrastructure.payload/v1', revision='v2-domain-1')
         handlers.append(HandlerBinding(spec, domain.handler(path)))
@@ -220,7 +243,8 @@ def registration(domain, corpus_file: Path):
             retry_policy_id='infrastructure.once', timeout_ms=90000, resource_lane=path.split('.')[0])
         tools.append(tool)
         collectors.append(CollectorSpec(collector_id=path + '.collector', tool_id=tool.tool_id, data_paths=(path,)))
-        paths.append(DataPathSpec(path_id=path, type_id='infrastructure.data', freshness_policy_id='infrastructure.inventory' if path.startswith('inventory.') else 'infrastructure.live',
+        freshness = 'infrastructure.topology' if path.startswith('topology.') and path not in {'topology.history','topology.changes'} else 'infrastructure.inventory' if path.startswith('inventory.') else 'infrastructure.live'
+        paths.append(DataPathSpec(path_id=path, type_id='infrastructure.data', freshness_policy_id=freshness,
             scope='collection' if collection else 'entity'))
     functions = []
     for name, schema, implementation in (('render', 'payload', render), ('render_pair', 'pair-payload', render_pair)):
@@ -230,6 +254,13 @@ def registration(domain, corpus_file: Path):
         functions.append(FunctionSpec(function_id='infrastructure.' + name, kind='renderer', handler_id=spec.handler_id,
             input_schema=spec.input_schema, output_schema=spec.output_schema))
     actions = []
+    steps = (ActionStepSpec(step_id='collect',kind='collector',binding_id='inventory.query.collector',
+        arguments=tuple(ActionArgument(argument=name,source='slot',slot=name) for name in Query.model_fields)),
+        ActionStepSpec(step_id='render',kind='renderer',binding_id='infrastructure.render',depends_on=('collect',),
+            arguments=(ActionArgument(argument='data',source='step',step_id='collect',path=('data',)),)))
+    actions.append(ActionSpec(action_id='infrastructure.query',description='Explicit scoped infrastructure query',
+        input_schema='infrastructure.query/v1',output_schema='infrastructure.report/v1',steps=steps,
+        result_step='render',data_paths=('inventory.query',),nlp_enabled=False))
     action_paths = {'host_status': 'monitoring.host_state', 'host_logs_today': 'monitoring.logs',
         'fleet_resources': 'monitoring.fleet', 'host_group_report': 'monitoring.groups', 'monitoring_summary': 'monitoring.overview',
         'critical_report': 'monitoring.critical', 'host_critical_report': 'monitoring.host_critical'}
@@ -265,6 +296,7 @@ def registration(domain, corpus_file: Path):
         permissions=(PermissionSpec(permission_id='infrastructure.read', effect='read', description='Read authorized infrastructure'),),
         retries=(RetryPolicySpec(policy_id='infrastructure.once', max_attempts=1, initial_backoff_ms=0, max_backoff_ms=0),),
         freshness=(FreshnessPolicySpec(policy_id='infrastructure.live', max_age_seconds=60, cacheable=False),
+                   FreshnessPolicySpec(policy_id='infrastructure.topology', max_age_seconds=604800, cacheable=False),
                    FreshnessPolicySpec(policy_id='infrastructure.inventory', max_age_seconds=86400, cacheable=False)),
         tools=tuple(tools), collectors=tuple(collectors), data_paths=tuple(paths),
         data_types=(DataTypeSpec(type_id='infrastructure.data', schema_ref='infrastructure.payload/v1'),),

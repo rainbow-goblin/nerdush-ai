@@ -61,6 +61,24 @@ class SnmpInterfaceService:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.snmp_tool_global_concurrency)
 
+    async def probe_system(self, address):
+        address = str(ipaddress.ip_address(address))
+        engine = SnmpEngine()
+        try:
+            target_class = Udp6TransportTarget if ':' in address else UdpTransportTarget
+            target = await target_class.create((address,self.settings.snmp_port),
+                timeout=self.settings.snmp_tool_timeout_seconds,retries=0)
+            async with self._semaphore:
+                values = await asyncio.wait_for(_get(engine,target,self.settings,[ObjectType(ObjectIdentity(oid)) for oid in
+                    ('1.3.6.1.2.1.1.1.0','1.3.6.1.2.1.1.2.0')]),self.settings.snmp_tool_timeout_seconds+1)
+            if len(values)!=2:
+                raise ValueError('snmp_system_response_incomplete')
+            return {'available':True,'sys_description':_pretty(values[0]),'sys_object_id':_pretty(values[1])}
+        except Exception:
+            return {'available':False,'error':'snmp_probe_unavailable'}
+        finally:
+            engine.close_dispatcher()
+
     async def query_interfaces(
         self, *, host: str, address: str, fallback_from: str = ''
     ) -> dict[str, Any]:

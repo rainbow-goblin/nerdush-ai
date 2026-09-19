@@ -25,13 +25,13 @@ class Row(FrozenValue):
 HARDWARE_COLUMNS = ('host', 'system_vendor', 'product_name', 'processor_models',
                     'processor_cores', 'memory_mb', 'storage_devices', 'physical')
 TABLE_LAYOUTS = (('host', 'status'), ('host', 'groups'), ('host', 'groups', 'status'),
-                 ('host', 'status', 'cpu', 'ram', 'storage', 'gpu'), HARDWARE_COLUMNS)
+                 ('host', 'status', 'cpu', 'ram', 'storage', 'gpu'), HARDWARE_COLUMNS,tuple(Row.model_fields))
 TABLE_BINDINGS = tuple(TableOutputBinding(schema_ref='infrastructure.payload/v1', rows_pointer='/rows',
     columns=tuple(TableColumn(name=name, pointer='/' + name) for name in columns)) for columns in TABLE_LAYOUTS)
 
 
 def rows(raw):
-    if raw.get('source') == 'inventory_snapshot':
+    if raw.get('source') == 'inventory_snapshot' and 'rows' in raw:
         # Only nullable, explicitly typed projections. Unknown facts are kept in raw.
         result = []
         for value in raw['rows']:

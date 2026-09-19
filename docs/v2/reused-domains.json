@@ -31,5 +31,29 @@
     "destination": "src/nerdush/capabilities/infrastructure/snmp.py",
     "adaptation": "explicit immutable settings; zero SDK retries; complete monotonic walk; bounded request batches without collection cap; strict counter response count; error detail redacted; correct IF-MIB ifOutErrors OID",
     "source_blob": "0d33bda63d179889d5ea93b476b6ef2892e4e8db"
+  },
+  {
+    "source": "sources/nerdush/network/discovery.py",
+    "source_blob": "e137782d8d5f4986596947bbf01b1fe0aab9b0ff",
+    "destination": "src/nerdush/capabilities/infrastructure/nmap_parser.py",
+    "adaptation": "Pure parsers and fast/deep merge extracted; IO, Redis and legacy settings removed; complete safe wire XML retained by V2 discovery"
+  },
+  {
+    "source": "sources/nerdush/discovery/pfsense_config.py",
+    "source_blob": "5b12aece2c048c13265fd4589564b529ceaa5990",
+    "destination": "src/nerdush/capabilities/infrastructure/pfsense_projection.py",
+    "adaptation": "Pure allowlisted pfSense projection; DTD/entities rejected; no SCP/cache/Redis/settings"
+  },
+  {
+    "source": "sources/nerdush/discovery/netconf_openssh.py",
+    "source_blob": "e0b9fecd6e6eb48e21b263cd2b5ea72fa5f87e00",
+    "destination": "src/nerdush/capabilities/infrastructure/junos_projection.py",
+    "adaptation": "Pure XML normalization extracted; all MAX_DISCOVERY and address slice truncation removed; transport/config remain V2-owned"
+  },
+  {
+    "source": "sources/nerdush/observability/profiling.py",
+    "source_blob": "081734de019da2dae3158099ddb3b75d36c84345",
+    "destination": "src/nerdush/observability/profiling.py",
+    "adaptation": "Lazy explicit yappi import; V2 source-root filter; runtime supplies explicit V2 directory"
   }
 ]

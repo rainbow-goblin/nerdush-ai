@@ -30,16 +30,27 @@ async def load_application(path, *, environment):
         raise ValueError('inventory_tenant_mismatch')
     assets = tuple(Asset(**{**a, 'aliases': tuple(a.get('aliases', [])), 'groups': tuple(a.get('groups', []))}) for a in raw['assets'])
     domain = Infrastructure(assets, checkmk=CheckmkReader(LivestatusClient(config['livestatus_socket'])),
-        ssh=SSHReader(), network=NetworkReader(), tenant_id=policy.tenant_id)
+        ssh=SSHReader(environment=environment), network=NetworkReader(), tenant_id=policy.tenant_id)
     community = environment.get('NERDUSH_SNMP_COMMUNITY', '')
     if community:
         from nerdush.capabilities.infrastructure.snmp import SnmpInterfaceService, TopologySettings
         domain.snmp = SnmpInterfaceService(TopologySettings(snmp_community=community))
     providers, profiles, classifier = load_providers(Path(config['config_root']) / 'providers.json', environment=environment)
     token = environment.get(config['telegram_token_env'], '')
-    return await prepare_application(directory=Path(config['directory']), config_root=Path(config['config_root']),
+    from nerdush.knowledge.web import WebSearchPolicy, TavilySearch
+    from nerdush.models.providers import JsonHTTP
+    web_policy = WebSearchPolicy(**strict_json((Path(config['config_root'])/'web-search.json').read_text(encoding='utf-8')))
+    web = TavilySearch(path=Path(config['directory'])/'web-search.sqlite3',policy=web_policy,http=JsonHTTP(),
+        api_key=environment.get(web_policy.api_key_env,'')) if web_policy.enabled else None
+    app = await prepare_application(directory=Path(config['directory']), config_root=Path(config['config_root']),
         model_dir=Path(config['model_dir']), domain=domain, providers=providers, profiles=profiles,
-        classifier_candidates=classifier, telegram_policy=policy, token=token)
+        classifier_candidates=classifier, telegram_policy=policy, token=token,web_search=web)
+    from nerdush.capabilities.infrastructure.discovery import DiscoveryPolicy, Network, InventoryRefresh, AnsibleFacts
+    discovery = strict_json((Path(config['config_root'])/'discovery.json').read_text(encoding='utf-8'))
+    settings = DiscoveryPolicy(**{**discovery,'networks':tuple(Network(**n) for n in discovery.get('networks',()))})
+    domain.queries.retired_dns_zones = tuple(zone.casefold().strip('.') for zone in settings.retired_dns_zones)
+    domain.discovery = InventoryRefresh(domain,domain.queries.store,settings,facts=AnsibleFacts(environment=environment))
+    return app
 
 
 async def serve(app, stop):
@@ -71,6 +82,8 @@ async def serve(app, stop):
             except TimeoutError:
                 pass
     tasks = [asyncio.create_task(polling()), asyncio.create_task(working()), asyncio.create_task(stop.wait())]
+    if app.domain.discovery is not None and app.domain.discovery.policy.enabled:
+        tasks.append(asyncio.create_task(app.domain.discovery.run(stop)))
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -92,6 +105,15 @@ async def main_async(args):
     with path.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         report = await app.recover()
+        if args.command == 'scan':
+            result = await app.domain.discovery.network.scan(app.domain.tenant_id,network_id=args.network_id,
+                stage=args.stage,force=args.force_refresh)
+            print(canonical_json(result))
+            return
+        if args.command == 'refresh':
+            result = await app.domain.discovery.refresh(app.domain.tenant_id,force=args.force_refresh)
+            print(canonical_json({'status':result['status'],'generation':result['graph']['generation'],'errors':result['errors']}))
+            return
         if args.command == 'recover':
             print(canonical_json(report))
             return
@@ -108,8 +130,11 @@ async def main_async(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('check','recover','run'))
+    parser.add_argument('command', choices=('check','recover','run','refresh','scan'))
     parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--force-refresh', action='store_true')
+    parser.add_argument('--network-id', default='')
+    parser.add_argument('--stage',choices=('fping','fast','deep'),default='fping')
     args = parser.parse_args()
     try:
         asyncio.run(main_async(args))

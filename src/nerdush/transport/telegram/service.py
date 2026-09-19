@@ -53,6 +53,7 @@ class TelegramTransport:
     def __init__(self, *, store, memory, intake, lifecycle, api, policy, clock=lambda: datetime.now(timezone.utc)):
         self.store, self.memory, self.intake, self.lifecycle = store, memory, intake, lifecycle
         self.api, self.policy, self.clock = api, policy, clock
+        self.timings = None
 
     def ingest(self, update):
         message = normalize(update, self.policy)
@@ -95,6 +96,15 @@ class TelegramTransport:
                 await task
 
     async def process(self, key):
+        admission = self.store.get(key)
+        if self.timings is None or admission is None or not authorized(admission.message,self.policy):
+            return await self._process(key)
+        with self.timings.measure(admission.message.thread_id,key) as timing:
+            result = await self._process(key)
+            timing['status'] = result.status
+            return result
+
+    async def _process(self, key):
         old = await self.recover_committed(key)
         if old is None or old.status != "pending":
             return old
@@ -162,7 +172,9 @@ class TelegramTransport:
     async def _command(self, admission):
         message, command = admission.message, admission.message.command
         barriers = self.store.barriers(message.thread_id)
-        if command in {"system_health", "system_tools", "system_profile"} and hasattr(self.intake, "system_notice"):
+        if command == 'system_profile' and hasattr(self.intake,'profile_command'):
+            notice = self.intake.profile_command(message.command_argument,message.thread_id)
+        elif command in {"system_health", "system_tools", "system_profile"} and hasattr(self.intake, "system_notice"):
             notice = self.intake.system_notice(command)
         elif command == "start":
             notice = words(message, "help") + ": /chat_new /chat_end /chat_status /chat_list /action_status /action_approve /action_reject"

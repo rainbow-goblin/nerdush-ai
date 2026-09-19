@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "networks": [],
+  "refresh_seconds": 604800,
+  "fping_ttl": 1209600,
+  "fast_ttl": 1209600,
+  "deep_ttl": 1209600,
+  "fping_timeout_ms": 2000,
+  "fping_process_seconds": 300,
+  "nmap_process_seconds": 1800,
+  "fast_ports": 1000,
+  "udp_ports": 50,
+  "batch_size": 32,
+  "concurrency": 4,
+  "collect_hardware": true,
+  "service_probes": false,
+  "retired_dns_zones": [],
+  "nvdct_path": ""
+}

@@ -15,7 +15,9 @@
       "depends_on": [
         "contracts"
       ],
-      "external_imports": []
+      "external_imports": [
+        "yappi"
+      ]
     },
     "nlp": {
       "owner": "Stanza UD analysis, compiled grammar matching and linguistic catalog preparation.",
