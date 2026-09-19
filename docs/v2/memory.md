@@ -46,8 +46,8 @@ archive identity, kind, turn IDs, sequence range and full transcript digest. No
 semantic dossier, inferred fact, summary model, embedding or unconditional semantic
 search is enabled. Archive jobs actually produce these typed passports and mark
 completion transactionally. Future summary/search indexes can derive from the
-complete archive without replacing it. Real RAG is separately authorized Stage 11;
-live provider integration remains later work.
+complete archive without replacing it. Stage 11 implements separate knowledge
+RAG in [knowledge.md](knowledge.md); live provider integration remains later work.
 
 Segment archives retain the complete active window, including overlap. Session
 archives are built directly from canonical commit rows, ordered by global sequence,
@@ -240,6 +240,6 @@ External source/model adapters remain controlled. Real Stanza is checked by the
 unchanged mandatory remote workflow. No NLP dataset, latency gate, evidence rule,
 profile selection or collection budget was relaxed.
 
-Remaining stages: 11 actual RAG; 12 transport/Telegram; 13 live domain/provider
-integration and V1 parity; 14 clean cutover/removal of V1. Stop after Stage 10 and
-wait for explicit authorization before Stage 11.
+Stage 11 now implements knowledge RAG without replacing this memory owner.
+Remaining stages: 12 transport/Telegram; 13 live domain/provider integration and
+V1 parity; 14 clean cutover/removal of V1. The current stop is before Stage 12.

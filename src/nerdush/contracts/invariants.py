@@ -133,8 +133,9 @@ def check_execution(plan: TurnPlan, result: ExecutionResult) -> None:
                for step in plan.steps if step.mandatory):
             raise ValueError("completed execution omitted or failed a required step")
         if plan.knowledge.mode == "required":
-            if (knowledge.status != "completed"
-                    or not any(item.authority != "unverified" for item in knowledge.items)):
+            if (knowledge.status != "completed" or not all(
+                    any(item.source == source and item.authority != "unverified" for item in knowledge.items)
+                    for source in plan.knowledge.sources)):
                 raise ValueError("required knowledge is missing or not authoritative")
     if result.status == "partial" and not plan.allow_partial:
         raise ValueError("partial results are not permitted by this plan")

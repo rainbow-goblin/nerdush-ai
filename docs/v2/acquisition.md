@@ -225,10 +225,10 @@ Style-only sources remain in the style field. Neither becomes a live evidence
 observation. Required authoritative retrieval failure blocks completion; optional
 failure is disclosed. Missing retrieval implementation is an explicit error.
 
-Stage 11 still owns source adapters, indexes/vector search, ranking and retrieval
-quality. No RAG model, embedding service or vector database is installed here.
-Memory snapshots pass through the engine unchanged; L1/L2/L3 persistence,
-A–F prompt layout and provider caching remain later stages.
+Stage 11 implements [registered retrieval and local indexes](knowledge.md), with
+optional explicitly injected embeddings. No live embedding endpoint is selected.
+Memory snapshots pass through the engine unchanged; Stage 10 owns L1/L2/L3 and
+Stage 9 owns the single A–F prompt assembly and model-size boundary.
 
 ## 8. Construction and code map
 
@@ -283,4 +283,3 @@ idempotency, provider answer quality, V1 parity or a running V2 application.
 
 The next stage is Stage 9: final composition and answer validation. It requires
 separate user authorization after the Stage 8 report.
-

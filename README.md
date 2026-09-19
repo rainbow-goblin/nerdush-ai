@@ -15,7 +15,9 @@ with real graph integration and checked raw-evidence/acquisition ports.
 Stage 8 implements the Context Broker, authorized paginated tool runtime and durable
 SQLite evidence/operation stores behind those ports. Stage 9 connects common answer composition,
 candidate budgets, durable model claims and structural/semantic validation to the same graph.
-Domain service/provider clients and persistent conversation memory still require their later implementations. This is still
+Stage 10 adds durable canonical memory, archives and cache telemetry. Stage 11 adds
+versioned knowledge indexes, ACL-first retrieval, ranking and retained RAG provenance.
+Domain service/provider clients and transport remain separately staged implementations. This is still
 **not a running V2 application**.
 
 - [V2 architecture, ownership and dependency rules](docs/v2/architecture.md)
@@ -35,7 +37,11 @@ Domain service/provider clients and persistent conversation memory still require
 - [Context Broker, evidence and durable acquisition](docs/v2/acquisition.md)
 - [Stage 8 report](docs/v2/stage-8-report.md)
 - [Common answer composition and validation](docs/v2/composition.md)
-- [Stage 9 report and current stop gate](docs/v2/stage-9-report.md)
+- [Stage 9 report](docs/v2/stage-9-report.md)
+- [Durable memory and cache continuity](docs/v2/memory.md)
+- [Stage 10 report](docs/v2/stage-10-report.md)
+- [Knowledge indexing, retrieval and provenance](docs/v2/knowledge.md)
+- [Stage 11 report and current stop gate](docs/v2/stage-11-report.md)
 - [Machine-readable boundaries](architecture/v2-boundaries.json)
 
 Install the pinned contract and graph dependencies in a development environment, then

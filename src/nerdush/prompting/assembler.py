@@ -27,7 +27,10 @@ class PromptAssembler:
             "output": plan.output.model_dump(mode="json"),
             "table_bindings": [b.model_dump(mode="json") for b in self.policy.table_outputs],
             "evidence": request.execution.context.live.model_dump(mode="json"),
-            "knowledge": request.execution.context.knowledge.model_dump(mode="json"),
+            # Exact retrieved text is already in the material block. The plan
+            # carries provenance/authority metadata without repeating all text.
+            "knowledge": request.execution.context.knowledge.model_dump(mode="json",
+                exclude={"items": {"__all__": {"excerpt"}}}),
             "execution_status": request.execution.status,
             "execution_problems": [p.model_dump(mode="json") for p in request.execution.problems],
             "step_statuses": [{"id": s.step_id, "status": s.status} for s in request.execution.steps]})))

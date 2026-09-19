@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 10; not a running V2 system.
+Status: canonical contracts through Stage 11; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -253,9 +253,10 @@ as live evidence observations. Trust labels are a data contract; they do not
 prove that a future model will resist prompt injection.
 
 Knowledge policy is `disabled`, `optional` or `required`, with explicit source
-IDs. Required knowledge cannot be reported complete with no authoritative
-retrieval item. Full retrieval quality, ACL checks, ranking and source-specific
-freshness remain future knowledge-adapter responsibilities.
+IDs. Required knowledge needs an authoritative item from every planned source.
+Stage 11 implements local retrieval, ACL checks before ranking, explicit source
+freshness and retained version provenance; see [knowledge.md](knowledge.md).
+Live corpus relevance and provider quality remain later acceptance work.
 
 Catalog descriptors declare capabilities, engines, tool/action/function IDs,
 data paths, schemas, knowledge sources and mutations. Duplicate global binding
@@ -351,7 +352,8 @@ tool runtime, durable evidence storage and operation claims. Stage 9 implements
 common composition and outcome validation. Runtime startup, live/provider adapters
 and deployment remain outside this checkpoint.
 Stage 10 implements canonical memory transactions, frozen catalogs, exact archives
-and cache measurements; see [memory.md](memory.md). The current stop is before Stage 11.
+and cache measurements; see [memory.md](memory.md). Stage 11 adds the knowledge
+contracts below. The current stop is before Stage 12.
 
 ## 13. Stage 10 memory and cache contracts
 
@@ -361,7 +363,7 @@ registered: `MemoryPolicy`, `MemoryRecord`, `MemoryDynamics`, `MemoryCatalog`,
 `CacheObservation`, `CacheReport`. The graph checkpoint root is explicitly
 `nerdush.turn-state/v2`, carrying `validation_audit`; the previous ephemeral v1
 checkpoint is not decoded implicitly. All other 60 pre-existing root schema
-fingerprints are preserved. There are now 71 registered roots.
+fingerprints are preserved. Stage 10 closed with 71 registered roots.
 
 `MemoryPort.commit` receives `CommitContext` alongside the unchanged `TurnCommit`.
 The actual memory adapter verifies the retained accepted verdict, atomically
@@ -370,3 +372,23 @@ appends canonical history, stores context/receipt and creates a delivery job.
 rollover even with zero D overlap. The single prompt assembler consumes these
 snapshots. Cache measurements distinguish logical-prefix continuity from actual
 provider-reported cached input. Missing reported measurements stay unknown.
+
+## 14. Stage 11 knowledge contracts
+
+Seven additive roots in `contracts/knowledge.py` bring the total to 78. All 71
+pre-existing root schema fingerprints remain unchanged.
+
+| Root | Purpose |
+|---|---|
+| `KnowledgeRuntimePolicy` | Explicit SQLite, chunking, embedding batch and ranking configuration. |
+| `KnowledgeDocument` | Full versioned source text, provenance, authority, validity and document ACL. |
+| `KnowledgeQuery` | Explicit objective binding through the existing PlanCompiler. |
+| `IndexedDocument` | Complete exact-offset chunks, term counts and optional version-bound vectors. |
+| `KnowledgeSearchRequest` | Trusted actor grants, source authority, query, deadline and freshness. |
+| `KnowledgePassage` | Exact retained source fragment, document/index/query fingerprints and ranking metadata. |
+| `KnowledgeSearchResult` | Bound result, selected passages and explicit freshness/source gaps. |
+
+The existing retrieval, ContextBundle and memory schemas are unchanged. Source
+handlers receive the new trusted request ABI and return the declared result.
+Common execution validation now checks authoritative required knowledge for
+every selected source. See [knowledge.md](knowledge.md).

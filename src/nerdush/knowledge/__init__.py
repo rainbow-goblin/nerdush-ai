@@ -1,4 +1,5 @@
 """Optional scoped RAG sources, retrieval, ranking and knowledge provenance.
 
-Stage 1 reserves this owner. Behavioral implementations belong to later stages.
+Stage 11 supplies explicit versioned local indexes and registered retrieval.
+Import concrete modules; this initializer opens no storage or network services.
 """

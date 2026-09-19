@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 10; not a running V2 application.
+Status: normative component boundaries, updated through Stage 11; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -20,6 +20,7 @@ The agreed implementation sequence separates:
 - Stage 8: Context Broker, full paginated acquisition, current authorization and durable evidence/operation stores.
 - Stage 9: common composition, plan-bound model candidates, retained answer receipts and common outcome validation.
 - Stage 10: durable canonical L1/L2/L3, transactional commit/outbox, frozen segment catalogs and cache telemetry.
+- Stage 11: versioned knowledge storage/indexes, ACL-first retrieval, ranking and retained RAG provenance.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -34,6 +35,7 @@ the existing graph port. Stage 8 implements the generic acquisition runtime,
 Context Broker and SQLite evidence/operation adapters. Stage 9 adds final composition,
 provider-neutral model execution, a single prompt assembler and common outcome validation.
 Stage 10 implements durable conversation memory and cache telemetry.
+Stage 11 implements explicit knowledge ingestion, retrieval and provenance.
 Live domain/provider clients remain separately staged implementations.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
@@ -68,6 +70,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `config/v2/acquisition.json` | Resource concurrency, SQLite timeout and explicit page-merger bindings; no collection-size cap. |
 | `config/v2/composition.json` | Answer policy, locales, explicit renderer bindings and candidate profile declarations. No credentials or default live provider. |
 | `config/v2/memory.json` | Explicit segment, overlap, storage and outbox-lease policy. |
+| `config/v2/knowledge.json` | Explicit storage/index policy and lexical or injected hybrid ranking. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
@@ -235,7 +238,8 @@ Retrieved content is untrusted data. It does not become control instructions
 or authorization. Historical knowledge cannot satisfy an obligation for fresh
 live data. Stage 2 has separate types and consistency tests for these semantics;
 Stage 8 validates explicit retrieval results and retained references at this seam;
-source retrieval/ranking and prompt packing remain later work.
+Stage 11 implements source retrieval, index/ranking and provenance; Stage 9 owns
+the single composition/budget boundary. See [knowledge.md](knowledge.md).
 
 ### Persistence, delivery and compatibility
 
@@ -365,5 +369,7 @@ commit/outbox transactions, canonical follow-up identity, archive completion and
 No live domain adapter, model
 provider or bot runtime switch is included. Passing component tests is not V1/V2 parity.
 
-See [Stage 10 report](stage-10-report.md). Stop here and wait for explicit
-permission before Stage 11 (actual RAG).
+Stage 11 adds durable versioned knowledge, explicit ACL/freshness checks,
+registered lexical/hybrid retrieval and exact source citations through that same lifecycle.
+See [Stage 11 report](stage-11-report.md). Stop here and wait for explicit
+permission before Stage 12 (transport/Telegram).

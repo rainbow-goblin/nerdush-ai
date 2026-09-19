@@ -10,7 +10,8 @@ class AuthorityGuard:
     def __init__(self, catalog, authority, clock):
         self.catalog, self.authority, self.clock = catalog, authority, clock
 
-    async def check(self, execution, category, identifier, target_ids):
+    async def current(self, execution):
+        """Return the validated current snapshot for document-level ACL checks too."""
         now, plan = self.clock(), execution.plan
         check_round(execution, self.catalog.fingerprint, now)
         grant = PlanningAuthority.model_validate(await self.authority.current(plan.scope, plan.actor_id))
@@ -22,6 +23,11 @@ class AuthorityGuard:
             raise EngineViolation("current_authority_expired_or_denied")
         if plan.requested_consultation and plan.requested_consultation not in grant.consultation_levels:
             raise EngineViolation("current_consultation_not_authorized")
+        return grant
+
+    async def check(self, execution, category, identifier, target_ids):
+        plan = execution.plan
+        grant = await self.current(execution)
         names = {"tools": "tool_id", "rag_collections": "collection_id"}
         owner = next((r.capability_id for r in self.catalog.manifest.resources if
                       any(getattr(v, names[category]) == identifier for v in getattr(r, category))), None)
@@ -33,6 +39,16 @@ class AuthorityGuard:
             raise EngineViolation("current_target_not_authorized")
         resource = self.catalog.lookup(category, identifier)
         required = set(resource.permission_ids)
+        if category == "rag_collections":
+            # Shared handler/schema owners are also part of planning authority.
+            dependencies = (("handlers", "handler_id", resource.handler_id),
+                            ("schemas", "schema_ref", resource.input_schema),
+                            ("schemas", "schema_ref", resource.output_schema))
+            for field, key, value in dependencies:
+                dependency_owner = next(r.capability_id for r in self.catalog.manifest.resources
+                    if any(getattr(v, key) == value for v in getattr(r, field)))
+                if dependency_owner not in plan.capability_ids or dependency_owner not in grant.capability_ids:
+                    raise EngineViolation("current_retrieval_dependency_not_authorized")
         if category == "tools":
             seen = set()
             def include(tool):

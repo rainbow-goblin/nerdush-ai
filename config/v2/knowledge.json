@@ -1,0 +1,16 @@
+{
+  "schema_id": "nerdush.knowledge-runtime-policy/v1",
+  "revision": "stage-11-v1",
+  "sqlite_busy_timeout_ms": 5000,
+  "chunk_chars": 2400,
+  "chunk_overlap_chars": 240,
+  "embedding_batch_size": 32,
+  "search": {
+    "mode": "lexical",
+    "bm25_k1": 1.2,
+    "bm25_b": 0.75,
+    "semantic_weight": 0.0,
+    "minimum_score": 0.0,
+    "embedding": null
+  }
+}
