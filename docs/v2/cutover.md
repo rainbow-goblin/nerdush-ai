@@ -154,6 +154,16 @@ for each acceptance row. Do not paste credentials or raw private payloads into r
 Live acceptance remains incomplete if any required row is unavailable or unverified.
 The software CI and the connection report cannot replace this evidence.
 
+These exact monitoring-summary phrases are present in the reviewed dataset:
+
+| Language | Live request |
+|---|---|
+| RU | `Покажи статус` |
+| EN | `Show a brief monitoring summary` |
+| HE | `הצג סיכום קצר של הניטור` |
+| ES | `Muestra un resumen de la monitorización` |
+| PT | `Mostre um resumo do monitoramento` |
+
 ## 5. Rollback and final removal gate
 
 On a failed acceptance, stop V2 through this Compose project and confirm its poller
