@@ -1,0 +1,10 @@
+{
+  "schema_id": "nerdush.application/v1",
+  "directory": "/var/lib/nerdush-v2",
+  "config_root": "/opt/nerdush/config/v2",
+  "model_dir": "/opt/nerdush/stanza-models",
+  "inventory_file": "/etc/nerdush/v2-inventory.json",
+  "telegram_file": "/etc/nerdush/v2-telegram.json",
+  "telegram_token_env": "NERDUSH_TELEGRAM_BOT_TOKEN",
+  "livestatus_socket": "/run/checkmk/live"
+}

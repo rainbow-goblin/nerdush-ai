@@ -106,7 +106,7 @@ class TelegramTransport:
             if not authorized(message, self.policy):
                 return self._finish(admission)
             await self.memory.open(admission.scope)
-            if message.command:
+            if message.command and message.command not in getattr(self.intake, "turn_commands", ()):
                 return await self._command(admission)
             if not message.user_text.strip():
                 return self._finish(admission, notice=words(message, "instruction"))
@@ -162,7 +162,9 @@ class TelegramTransport:
     async def _command(self, admission):
         message, command = admission.message, admission.message.command
         barriers = self.store.barriers(message.thread_id)
-        if command == "start":
+        if command in {"system_health", "system_tools", "system_profile"} and hasattr(self.intake, "system_notice"):
+            notice = self.intake.system_notice(command)
+        elif command == "start":
             notice = words(message, "help") + ": /chat_new /chat_end /chat_status /chat_list /action_status /action_approve /action_reject"
         elif command in {"chat_new", "chat_end"}:
             snapshot = await self.memory.load(admission.scope)

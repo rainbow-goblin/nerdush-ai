@@ -1,0 +1,4 @@
+# Optional SNMP transport, adapted from the approved V1 7.1.x API.
+# The other V2 domain adapters use stdlib and OS read-only clients.
+pysnmp==7.1.29
+pyasn1==0.6.4

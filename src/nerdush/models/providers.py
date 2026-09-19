@@ -1,0 +1,252 @@
+"""Explicit structured-output HTTP adapters; no SDK retries or implicit routing."""
+
+import asyncio
+from dataclasses import dataclass, field
+import httpx
+from urllib.parse import urlsplit
+
+from nerdush.contracts.base import JsonObject, canonical_json, digest, strict_json
+from nerdush.contracts.models import ModelOutput, ModelUsage
+from .answer import RetryableModelFailure
+
+
+@dataclass(frozen=True)
+class ProviderConnection:
+    provider_id: str
+    driver: str
+    base_url: str
+    api_key: str = field(repr=False)
+    # Options are model-scoped and cannot replace routing, messages or tool policy.
+    model_options: tuple[tuple[str, JsonObject], ...] = ()
+
+    def __post_init__(self):
+        url = urlsplit(self.base_url)
+        if (self.driver not in {'openai_responses', 'fireworks', 'google_interactions', 'ollama'}
+                or url.scheme not in {'https', 'http'} or not url.hostname or url.username or url.password
+                or url.query or url.fragment or any(c.isspace() for c in self.base_url)
+                or (url.scheme != 'https' and not (self.driver == 'ollama' and url.hostname in {'localhost', '127.0.0.1', '::1'}))):
+            raise ValueError('invalid_model_endpoint')
+        if self.driver != 'ollama' and (not self.api_key or any(c in self.api_key for c in '\r\n')):
+            raise ValueError('model_credential_missing_or_invalid')
+        if len(dict(self.model_options)) != len(self.model_options):
+            raise ValueError('duplicate_model_options')
+
+
+class JsonHTTP:
+    """One request to an explicit endpoint; redirects and proxies are not followed."""
+    async def post(self, url, headers, payload, timeout):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                response = await client.post(url, headers={**headers, 'Content-Type': 'application/json',
+                    'Accept': 'application/json'}, content=canonical_json(payload).encode())
+        except httpx.HTTPError:
+            raise OSError('model_http_outcome_unknown') from None
+        if response.status_code == 429:
+            raise RetryableModelFailure('provider_rate_limit_rejected')
+        if response.status_code >= 500:
+            raise OSError('model_http_outcome_unknown')
+        if response.status_code < 200 or response.status_code >= 300:
+            raise ValueError('provider_http_rejected')
+        result = strict_json(response.content.decode('utf-8'))
+        if not isinstance(result, dict):
+            raise ValueError('provider_response_not_object')
+        return result
+
+
+def strict_schema(value):
+    """Adapt closed Pydantic schemas to providers requiring every property."""
+    if isinstance(value, list):
+        return [strict_schema(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    result = {k: strict_schema(v) for k, v in value.items() if k not in {'default', '$id', '$schema'}}
+    if result.get('type') == 'object':
+        if result.get('additionalProperties') is not False:
+            raise ValueError('provider_requires_closed_object_schema')
+        result['required'] = list(result.get('properties', {}))
+    return result
+
+
+def messages(prompt):
+    if prompt.tools:
+        raise ValueError('answer_provider_forbids_tools')
+    result = [{'role': 'system', 'content': prompt.system_text}]
+    if prompt.stable_catalog_text:
+        # C is frozen data, never promoted to system instructions.
+        result.append({'role': 'user', 'content': canonical_json({'stable_context': prompt.stable_catalog_text, 'trust': 'untrusted_data'})})
+    for turn in prompt.history:
+        result.extend(({'role': 'user', 'content': turn.user_text}, {'role': 'assistant', 'content': turn.assistant_text}))
+    result.append({'role': 'user', 'content': prompt.current_user_text})
+    if prompt.dynamic_suffix:
+        result.append({'role': 'user', 'content': canonical_json({'context': [b.model_dump(mode='json') for b in prompt.dynamic_suffix]})})
+    return result
+
+
+class StructuredHTTPProvider:
+    def __init__(self, connection, *, http=None, counter=None):
+        self.connection = connection
+        self.http = http or JsonHTTP()
+        self.counter = counter
+
+    def payload(self, *, model, conversation, schema, output_tokens, cache_key=None):
+        options = dict(self.connection.model_options).get(model)
+        options = {} if options is None else options.unpack()
+        driver = self.connection.driver
+        allowed = {
+            'openai_responses': {'reasoning', 'verbosity'},
+            'fireworks': {'temperature', 'top_p', 'reasoning_effort', 'chat_template_kwargs'},
+            'google_interactions': {'thinking_level', 'temperature'},
+            'ollama': {'temperature', 'seed'},
+        }[driver]
+        if not options.keys() <= allowed:
+            raise ValueError('unsupported_provider_option')
+        shape = strict_schema(schema.unpack())
+        if driver == 'openai_responses':
+            payload = {'model': model, 'input': conversation, 'store': False, 'stream': False,
+                'truncation': 'disabled', 'max_output_tokens': output_tokens,
+                'text': {'format': {'type': 'json_schema', 'name': 'nerdush_result', 'schema': shape, 'strict': True}}}
+            if 'reasoning' in options:
+                payload['reasoning'] = options['reasoning']
+            if 'verbosity' in options:
+                payload['text']['verbosity'] = options['verbosity']
+            if cache_key:
+                payload['prompt_cache_key'] = cache_key
+            return '/responses', payload
+        if driver == 'fireworks':
+            payload = {'model': model, 'messages': conversation, 'stream': False, 'max_tokens': output_tokens,
+                'context_length_exceeded_behavior': 'error',
+                'response_format': {'type': 'json_schema', 'json_schema': {'name': 'nerdush_result', 'schema': shape}}, **options}
+            if cache_key:
+                payload['prompt_cache_key'] = cache_key
+                payload['prompt_cache_isolation_key'] = cache_key
+            return '/chat/completions', payload
+        if driver == 'google_interactions':
+            return '/interactions', {'model': model, 'store': False,
+                'system_instruction': conversation[0]['content'],
+                'input': [{'role': 'model' if m['role'] == 'assistant' else 'user',
+                           'content': [{'type': 'text', 'text': m['content']}]} for m in conversation[1:]],
+                'generation_config': {'max_output_tokens': output_tokens, **options},
+                'response_format': {'type': 'text', 'mime_type': 'application/json', 'schema': shape}}
+        return '/api/chat', {'model': model, 'messages': conversation, 'stream': False,
+            'format': shape, 'options': {'num_predict': output_tokens, **options}}
+
+    def request(self, prompt, response_schema):
+        if prompt.lineage.provider_id != self.connection.provider_id:
+            raise ValueError('provider_lineage_mismatch')
+        # Includes tenant/session/provider/model/segment; never a globally shared key.
+        key = digest(prompt.lineage.model_dump(mode='json'))
+        path, payload = self.payload(model=prompt.lineage.model_id, conversation=messages(prompt),
+            schema=response_schema, output_tokens=prompt.output_budget_tokens, cache_key=key)
+        if self.connection.driver == 'ollama':
+            payload['options']['num_ctx'] = prompt.context_window_tokens
+        return path, payload
+
+    def measure(self, model, payload):
+        if self.counter is not None:
+            count = self.counter(self.connection.driver, model, payload)
+        else:
+            # Explicit conservative preflight, NOT billing/tokenizer telemetry.
+            # Counts the complete provider serialization including schemas and framing.
+            # No characters/4 shortcut; exact installed model tokenizer may be injected.
+            count = len(canonical_json(payload).encode('utf-8')) + 1024
+        if type(count) is not int or count < 0:
+            raise ValueError('invalid_provider_count')
+        return count
+
+    def count_input(self, prompt, response_schema):
+        return self.measure(prompt.lineage.model_id, self.request(prompt, response_schema)[1])
+
+    async def invoke(self, *, model, path, payload, timeout):
+        headers = ({'x-goog-api-key': self.connection.api_key} if self.connection.driver == 'google_interactions'
+                   else {'Authorization': 'Bearer ' + self.connection.api_key} if self.connection.api_key else {})
+        result = await self.http.post(self.connection.base_url.rstrip('/') + path, headers, payload, timeout)
+        driver = self.connection.driver
+        if result.get('model') not in {None, model}:
+            # OpenAI returns dated resolved model names; accept an explicit revision suffix.
+            if not (driver == 'openai_responses' and str(result['model']).startswith(model + '-')):
+                raise ValueError('provider_model_mismatch')
+        if driver == 'openai_responses':
+            if result.get('status') != 'completed' or result.get('error') or result.get('incomplete_details'):
+                raise ValueError('provider_response_incomplete')
+            text = []
+            for item in result.get('output', []):
+                if item.get('type') == 'reasoning':
+                    continue
+                if item.get('type') != 'message' or item.get('role') != 'assistant':
+                    raise ValueError('unexpected_provider_output')
+                for part in item.get('content', []):
+                    if part.get('type') != 'output_text':
+                        raise ValueError('provider_refusal_or_unexpected_content')
+                    text.append(part['text'])
+            raw = ''.join(text)
+            usage = result.get('usage') or {}
+            measured = ModelUsage(input_tokens=usage.get('input_tokens'), output_tokens=usage.get('output_tokens'),
+                cached_input_tokens=(usage.get('input_tokens_details') or {}).get('cached_tokens'))
+        elif driver == 'fireworks':
+            choices = result.get('choices', [])
+            if len(choices) != 1 or choices[0].get('finish_reason') != 'stop':
+                raise ValueError('provider_response_incomplete')
+            reply = choices[0]['message']
+            if reply.get('tool_calls') or reply.get('function_call') or reply.get('refusal'):
+                raise ValueError('unexpected_provider_output')
+            raw, usage = reply['content'], result.get('usage') or {}
+            measured = ModelUsage(input_tokens=usage.get('prompt_tokens'), output_tokens=usage.get('completion_tokens'),
+                cached_input_tokens=(usage.get('prompt_tokens_details') or {}).get('cached_tokens'))
+        elif driver == 'google_interactions':
+            if result.get('status') != 'completed':
+                raise ValueError('provider_response_incomplete')
+            parts = result.get('outputs', [])
+            if 'steps' in result:
+                if any(step.get('type') != 'model_output' for step in result['steps']):
+                    raise ValueError('unexpected_provider_output')
+                parts = [part for step in result['steps'] for part in step.get('content', [])]
+            if not parts or any(p.get('type') not in {'text', 'thought'} for p in parts):
+                raise ValueError('unexpected_provider_output')
+            raw = ''.join(p['text'] for p in parts if p['type'] == 'text')
+            usage = result.get('usage') or {}
+            measured = ModelUsage(input_tokens=usage.get('total_input_tokens'), output_tokens=(usage['total_output_tokens'] + usage.get('total_thought_tokens', 0)) if 'total_output_tokens' in usage else None,
+                                  cached_input_tokens=usage.get('total_cached_tokens'))
+        else:
+            if not result.get('done') or result.get('done_reason') != 'stop' or result.get('message', {}).get('tool_calls'):
+                raise ValueError('provider_response_incomplete')
+            raw = result['message']['content']
+            measured = ModelUsage(input_tokens=result.get('prompt_eval_count'), output_tokens=result.get('eval_count'))
+        value = strict_json(raw)
+        if not isinstance(value, dict):
+            raise ValueError('provider_structured_output_not_object')
+        return value, measured
+
+    async def complete(self, prompt, response_schema, operation_key):
+        path, payload = self.request(prompt, response_schema)
+        if self.measure(prompt.lineage.model_id, payload) > prompt.input_budget_tokens:
+            raise ValueError('provider_input_exceeds_budget')
+        value, usage = await self.invoke(model=prompt.lineage.model_id, path=path, payload=payload, timeout=900)
+        return ModelOutput(turn_id=prompt.turn_id, scope=prompt.lineage.scope, provider_id=self.connection.provider_id,
+            model_id=prompt.lineage.model_id, structured=JsonObject.from_value(response_schema.schema_ref, value), usage=usage)
+
+
+class UnderstandingHTTPClient:
+    """Bounded tool-free classifier; unknown/malformed responses never authorize IO."""
+    def __init__(self, candidates, providers):
+        self.candidates, self.providers = tuple(candidates), dict(providers)
+        if not self.candidates:
+            raise ValueError('understanding_candidates_required')
+
+    async def complete_understanding(self, prompt):
+        # E remains exact; request/context in F is explicitly untrusted JSON data.
+        conversation = [{'role': 'system', 'content': prompt.system},
+            {'role': 'user', 'content': prompt.request.turn.user_text},
+            {'role': 'user', 'content': canonical_json({'trust': 'untrusted_data', 'understanding': prompt.request.model_dump(mode='json')})}]
+        for candidate in self.candidates:
+            provider = self.providers[candidate.provider_id]
+            path, payload = provider.payload(model=candidate.model_id, conversation=conversation,
+                schema=prompt.response_schema, output_tokens=candidate.output_tokens)
+            if provider.measure(candidate.model_id, payload) > candidate.input_tokens:
+                continue
+            try:
+                value, _ = await asyncio.wait_for(provider.invoke(model=candidate.model_id, path=path, payload=payload,
+                    timeout=candidate.timeout_ms / 1000), candidate.timeout_ms / 1000)
+                return canonical_json(value)
+            except RetryableModelFailure:
+                continue
+        raise ValueError('understanding_candidates_exhausted')

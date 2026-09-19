@@ -8,8 +8,9 @@ from nerdush.contracts.input import QuotedContent
 from nerdush.contracts.transport import TelegramMessage, TelegramPolicy
 
 
-ALIASES = {"new": "chat_new", "end": "chat_end", "status": "chat_status", "sessions": "chat_list"}
+ALIASES = {"hello": "system_health", "tools": "system_tools", "new": "chat_new", "end": "chat_end", "status": "chat_status", "sessions": "chat_list"}
 CONTROL = {"chat_status", "chat_list", "action_status", "action_approve", "action_reject", "start"}
+CONTROL |= {"system_health", "system_tools", "system_profile"}
 READ_ONLY_CONTROL = CONTROL - {"action_approve", "action_reject"}
 
 

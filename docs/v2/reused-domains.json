@@ -1,0 +1,35 @@
+[
+  {
+    "source": "sources/nerdush/checkmk/client.py",
+    "source_blob": "103f500d66ecc9dab08bebe9286d9773694fe05e",
+    "destination": "src/nerdush/capabilities/infrastructure/livestatus.py",
+    "adaptation": "Native async Unix socket replaces socat; fixed header/body framing, cancellation, sanitized errors; read-only query validation retained"
+  },
+  {
+    "source": "sources/nerdush/checkmk/perfdata.py",
+    "source_blob": "0c99e7ecaba5954d5b0beb28d0b7516f4fd4acb1",
+    "destination": "src/nerdush/capabilities/infrastructure/perfdata.py"
+  },
+  {
+    "source": "sources/nerdush/topology/hardware.py",
+    "source_blob": "6426c39aa6356628256a84f6bcb4ce275ef1bd5d",
+    "destination": "src/nerdush/capabilities/infrastructure/hardware.py"
+  },
+  {
+    "source": "sources/nerdush/topology/graph.py",
+    "source_blob": "5546eed55d3dde687bb0c70d868f578428588cee",
+    "destination": "src/nerdush/capabilities/infrastructure/topology_graph.py"
+  },
+  {
+    "source": "sources/nerdush/evidence/registry.py",
+    "destination": "src/nerdush/capabilities/infrastructure/extractors.py",
+    "adaptation": "local perfdata and status enum imports; extraction logic preserved",
+    "source_blob": "827ef8ac41103f3f5df49cdb46a0b562133ae97c"
+  },
+  {
+    "source": "sources/nerdush/discovery/snmp_tools.py",
+    "destination": "src/nerdush/capabilities/infrastructure/snmp.py",
+    "adaptation": "explicit immutable settings; zero SDK retries; complete monotonic walk; bounded request batches without collection cap; strict counter response count; error detail redacted; correct IF-MIB ifOutErrors OID",
+    "source_blob": "0d33bda63d179889d5ea93b476b6ef2892e4e8db"
+  }
+]

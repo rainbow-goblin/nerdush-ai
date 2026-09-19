@@ -6,7 +6,9 @@
     "contracts": {
       "owner": "Provider-neutral, versioned values and ports shared across V2 phases.",
       "depends_on": [],
-      "external_imports": ["pydantic"]
+      "external_imports": [
+        "pydantic"
+      ]
     },
     "observability": {
       "owner": "Structured diagnostics and traces; never routing or execution authority.",
@@ -21,7 +23,10 @@
         "contracts",
         "observability"
       ],
-      "external_imports": ["stanza", "torch"]
+      "external_imports": [
+        "stanza",
+        "torch"
+      ]
     },
     "planning": {
       "owner": "Pure deterministic compilation of intent plus catalog and policy snapshots into a turn plan.",
@@ -44,7 +49,9 @@
         "contracts",
         "observability"
       ],
-      "external_imports": []
+      "external_imports": [
+        "httpx"
+      ]
     },
     "memory": {
       "owner": "Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence.",
@@ -108,7 +115,10 @@
         "evidence",
         "observability"
       ],
-      "external_imports": []
+      "external_imports": [
+        "pydantic",
+        "pysnmp"
+      ]
     },
     "engines": {
       "owner": "Plan-constrained conversation, action, query, investigation and consultation execution strategies.",
@@ -137,7 +147,9 @@
         "evidence",
         "observability"
       ],
-      "external_imports": ["langgraph"]
+      "external_imports": [
+        "langgraph"
+      ]
     },
     "transport": {
       "owner": "Channel authorization, normalized intake and outbound delivery with independent delivery state.",

@@ -1,4 +1,4 @@
-# V2 test discovery only. This is not a deployable application package yet.
+# V2 test discovery; explicit runtime entry point is PYTHONPATH=src python -m nerdush.app.
 # V1 keeps sources/pytest.ini and is tested from sources/ independently.
 [tool.pytest.ini_options]
 testpaths = ["tests"]

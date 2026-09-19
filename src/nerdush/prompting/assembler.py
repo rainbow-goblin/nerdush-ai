@@ -17,6 +17,9 @@ class PromptAssembler:
         if candidate.output_tokens < plan.model.max_output_tokens:
             raise ValueError("candidate_output_budget_insufficient")
         suffix = [DynamicBlock(kind="memory", text=memory.dynamic_state.encoded)]
+        if request.input.quoted_context:
+            suffix.append(DynamicBlock(kind="request", text=canonical_json({
+                "quoted_context": [q.model_dump(mode="json") for q in request.input.quoted_context]})))
         for kind in ("live_evidence", "knowledge", "memory", "style", "action"):
             items = [i.model_dump(mode="json") for i in material if i.kind == kind]
             if items:

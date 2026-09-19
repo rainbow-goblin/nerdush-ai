@@ -46,12 +46,14 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install pinned contract and graph dependencies
-        run: python -m pip install -r requirements-v2-graph.txt
+        run: python -m pip install -r requirements-v2-graph.txt -r requirements-v2-network.txt
       - name: Check source boundaries and dependency cycles
         run: python scripts/check_architecture.py
       - name: Test architecture and contract invariants
         run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
       - name: Check versioned schema fingerprints
         run: python scripts/contract_schemas.py --check
+      - name: Check Stage-0 golden scenario traceability
+        run: python scripts/check_v2_parity.py
       - name: Compile V2 source and development checks
         run: python -m compileall -q src scripts tests
