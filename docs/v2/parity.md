@@ -1,0 +1,41 @@
+# Stage-0 behavioral golden traceability
+
+Controlled tests exercise contracts and actual V2 wiring. The full suite executes the referenced methods; real NLP readiness/latency is a separate mandatory CI job. This table does not assert complete parity with every V1 feature.
+
+| Golden | Checked behavior | Automated evidence |
+|---|---|---|
+| G01 | Greeting has no infrastructure authority | [small_talk_does_not_reuse_infrastructure_scope_and_next_query_still_collects](../../tests/integration/test_parity.py) |
+| G02 | Small talk after infrastructure does not inherit targets | [small_talk_does_not_reuse_infrastructure_scope_and_next_query_still_collects](../../tests/integration/test_parity.py) |
+| G03 | Independent infrastructure request after small talk still collects | [small_talk_does_not_reuse_infrastructure_scope_and_next_query_still_collects](../../tests/integration/test_parity.py) |
+| G04 | Six reviewed deterministic actions execute their actual domain recipes | [all_six_actions_execute_with_full_typed_sources](../../tests/integration/test_domains.py) |
+| G05 | Verified host identity reaches the common graph | [literal_alias_uses_real_graph_and_survives_restart](../../tests/integration/test_application.py) |
+| G06 | Five-language matching, ambiguity, negation and compound commands | [five_languages_resolve_canonical_actions_without_fallback](../../tests/understanding/test_service.py); [negated_or_compound_action_cannot_be_restored_by_fallback](../../tests/understanding/test_service.py) |
+| G07 | Unknown or ambiguous host never substitutes another target | [unknown_host_never_calls_source](../../tests/integration/test_application.py); [asset_ambiguity_never_selects_first_alias_or_calls_model](../../tests/understanding/test_service.py) |
+| G08 | Follow-up keeps canonical identity | [followup_preserves_canonical_parent_identity](../../tests/understanding/test_service.py) |
+| G09 | Checkmk memberships produce a complete authoritative table | [actual_group_membership_table_includes_all_31_hosts](../../tests/integration/test_parity.py) |
+| G10 | Table follow-up executes the same task and required shape | [where_is_table_continues_the_same_host_and_executes_requested_shape](../../tests/integration/test_parity.py) |
+| G11 | Physical-only hardware keeps columns and unknowns are not guessed | [hardware_refinement_keeps_columns_and_excludes_unknown_without_guessing](../../tests/integration/test_parity.py) |
+| G12 | 31 records include the last row and correct summary | [complete_fleet_31_records_and_no_collection_limits](../../tests/integration/test_application.py); [full_text_and_attachment_no_truncation_or_history_rewrite](../../tests/transport/test_delivery.py) |
+| G13 | Full raw source remains available before projections and model budget | [raw_and_projection_remain_separate_and_lossless](../../tests/acquisition/test_broker.py); [full_raw_payload_reaches_reducer_and_renderer_without_model_limits](../../tests/engines/test_actions.py) |
+| G14 | Host A success cannot cover failed host B | [one_host_success_cannot_cover_another_host](../../tests/acquisition/test_broker.py) |
+| G15 | Missing target capability stays an explicit unresolved obligation | [missing_baseline_fails_before_any_model_authority](../../tests/planning/test_compiler.py) |
+| G16 | Adaptive current state validates the actual plan | [adaptive_and_deterministic_host_status_preserve_same_full_source](../../tests/integration/test_parity.py) |
+| G17 | Missing required live evidence cannot become a verified conclusion | [no_model_calls_on_required_evidence_failure_and_all_gaps_disclosed](../../tests/composition/test_output.py) |
+| G18 | Absence, stale, truncated and failed evidence remain distinct | [explicit_absence_only_satisfies_permitted_status](../../tests/acquisition/test_broker.py); [stale_and_future_observations_are_not_live](../../tests/acquisition/test_broker.py); [cursor_cycle_is_explicit_partial_not_complete](../../tests/acquisition/test_broker.py) |
+| G19 | Explicit E2/E3/E4 retain policy and common evidence baseline | [consultation_levels_keep_policy_and_identical_evidence_baseline](../../tests/turn/test_lifecycle.py) |
+| G20 | Unavailable or malformed classifier fails closed | [timeout_and_invalid_output_do_not_execute_or_retry](../../tests/understanding/test_service.py); [invalid_json_unknown_fields_versions_tools_are_rejected](../../tests/understanding/test_model_boundary.py) |
+| G21 | Unknown action/path cannot acquire execution authority | [unknown_model_target_or_data_path_is_rejected](../../tests/understanding/test_service.py); [unknown_action_or_argument_schema_is_rejected](../../tests/understanding/test_service.py) |
+| G22 | Invalid action slots cannot run partially | [invalid_action_arguments_are_not_executed](../../tests/planning/test_compiler.py); [action_slots_cannot_rebind_authorized_target](../../tests/planning/test_compiler.py) |
+| G23 | Unregistered change cannot invent an approval workflow | [unregistered_action_is_not_fallback_conversation](../../tests/planning/test_compiler.py) |
+| G24 | Approval identity, expiry and replay are checked | [wrong_actor_chat_and_challenge_cannot_resume](../../tests/transport/test_approval.py); [expired_or_revoked_authority_cannot_resume](../../tests/transport/test_approval.py); [pause_restart_resume_and_duplicate_do_not_repeat_mutation](../../tests/integration/test_checkpoints.py) |
+| G25 | Canonical D appends and E stays exact across restart | [real_graph_appends_only_final_pairs_and_preserves_prefix_across_restart](../../tests/memory/test_integration.py) |
+| G26 | Archive worker cannot mutate the active frozen prefix | [async_completion_changes_neither_active_c_nor_snapshot_digest](../../tests/memory/test_archives.py) |
+| G27 | Rollover preserves full archives and explicit overlap | [rollover_retains_full_archive_overlap_and_new_frozen_catalog](../../tests/memory/test_archives.py) |
+| G28 | Smaller fallback candidate is checked before IO | [candidate_overflow_rechecks_budget_without_calling_small_candidate](../../tests/composition/test_models.py); [unknown_provider_outcome_does_not_failover](../../tests/composition/test_models.py) |
+| G29 | Disabled RAG is inert; enabled retrieval enforces ACL and provenance | [disabled_rag_never_touches_the_source](../../tests/knowledge/test_boundaries.py); [actor_access_and_document_permissions_intersect](../../tests/knowledge/test_search.py); [real_graph_memory_and_validation_preserve_cited_provenance](../../tests/knowledge/test_integration.py) |
+| G30 | Untrusted quoted data does not acquire instructions or live authority | [reply_instructions_are_untrusted_suffix_and_exact_question_remains_e](../../tests/integration/test_parity.py); [historical_knowledge_cannot_fill_failed_live_evidence](../../tests/knowledge/test_boundaries.py); [retrieval_cannot_elevate_untrusted_content](../../tests/contracts/test_evidence.py) |
+| G31 | Concurrent duplicate intake and workers execute once | [durable_dedup_and_payload_conflict](../../tests/transport/test_intake.py); [concurrent_workers_cannot_run_same_session_twice](../../tests/transport/test_service.py) |
+| G32 | Lost commit acknowledgement and unknown delivery never trigger blind replay | [lost_graph_return_recovers_commit_without_rerun](../../tests/transport/test_service.py); [pre_send_unknown_is_durable_and_timeout_never_retries](../../tests/transport/test_delivery.py) |
+| G33 | Actual deterministic and adaptive domain routes retain equivalent evidence | [adaptive_and_deterministic_host_status_preserve_same_full_source](../../tests/integration/test_parity.py) |
+| G34 | Five languages prepare before admission; cold/warm measured separately | [startup_prepares_compiles_and_builds_matchers_before_returning_service](../../tests/understanding/test_startup.py); [unprepared_pool_rejects_requests_without_lazy_load](../../tests/understanding/test_startup.py) |
+| G35 | New capability integrates without graph changes | [new_capability_needs_no_graph_or_router_edit](../../tests/catalog/test_registration.py); [current_v2_tree_obeys_policy](../../tests/architecture/test_boundaries.py); [all_six_actions_execute_with_full_typed_sources](../../tests/integration/test_domains.py) |
