@@ -73,7 +73,9 @@ command. It is not called from a bot startup entry point in this stage.
    language-model-generated string.
 6. Validate explicit intake directives and any supplied prior intent.
    A prior intent must be in the same scope and identify the last canonical
-   memory turn. Output/delegation directives are typed inputs; this stage
+   memory turn. Stage 10 typed snapshots validate its exact digest against the
+   persisted `MemoryDynamics.last_intent`, including after zero-overlap rollover.
+   The graph supplies this canonical parent and rejects a conflicting caller parent. Output/delegation directives are typed inputs; this stage
    does not invent a second regex command parser.
 
 Mentioned identities are candidate references, not automatically requested

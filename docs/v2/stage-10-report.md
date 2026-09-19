@@ -4,9 +4,11 @@ Branch: `v2-rebuild`.
 Starting checkpoint: `33a42872d10f6332dbff6c9b82e76428b107290b` (closed Stage 9).
 Frozen V1/main baseline: `2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
-This source checkpoint implements Stage 10. Remote acceptance results will be
-recorded in a documentation-only closing commit after both required workflows
-complete. It is not a deployment checkpoint or authorization to start Stage 11.
+Implementation commit: [1e4615f](https://github.com/rainbow-goblin/nerdush-ai/commit/1e4615f101189a5aa368b12153cec13022716b4c).
+
+Stage 10 is complete within the component boundary described below. Both required
+remote gates passed on the exact implementation commit. This closing update
+changes documentation only. It is not a deployment checkpoint.
 
 ## Delivered behavior
 
@@ -28,7 +30,7 @@ complete. It is not a deployment checkpoint or authorization to start Stage 11.
 
 Implementation, sequence and limits: [memory.md](memory.md).
 
-## Verification before publication
+## Verification
 
 | Gate | Result |
 |---|---|
@@ -37,13 +39,35 @@ Implementation, sequence and limits: [memory.md](memory.md).
 | Architecture | 97 V2 modules; no dependency cycles or forbidden imports. |
 | Schema gate | 71 roots: ten additive roots, explicit `TurnState` v1 → v2, all other 60 existing schema fingerprints unchanged. |
 | Source/test compilation | Passed. |
-| GitHub Python 3.13 | Pending exact source commit. |
-| GitHub real Stanza | Pending exact source commit; existing five-language/latency gates unchanged. |
+| GitHub Python 3.13 | [Passed](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35407782625): all 627 tests in 87.522 s, architecture/schema/compile gates passed on the exact implementation commit. |
+| GitHub real Stanza | [Passed](https://github.com/rainbow-goblin/nerdush-ai/actions/runs/35407782630): all five languages, 1,956 rules, no dead rules, 54 positive/12 negative routes and verified catalog cache hit. |
+
+Real Stanza runner measurements:
+
+| Language | Independent self-matches | Warm median | Warm p95 | Warm maximum |
+|---|---:|---:|---:|---:|
+| en | 416 | 153.2 ms | 182.9 ms | 212.1 ms |
+| es | 392 | Not sampled | Not sampled | Not sampled |
+| he | 403 | Not sampled | Not sampled | Not sampled |
+| pt | 394 | Not sampled | Not sampled | Not sampled |
+| ru | 351 | 129.2 ms | 165.7 ms | 167.5 ms |
+
+Each timed language used 60 warmed samples. Unchanged gates: median <250 ms,
+p95 <350 ms. Model preparation took 15.364 s, cold compilation 287.868 s and
+the NLP check 620.822 s across 4,116 parser calls. These are isolated GitHub
+runner measurements, not the development container or a live LLM cache rate.
+The uploaded report artifact is `10573218373` in the linked NLP run.
+
+The source tree was verified against Stage 9: exactly 32 intended additions/
+changes, no deletions, frozen V1 `sources/` untouched and `main` still at the
+recorded baseline. The closing update only records acceptance and aligns
+current-stage documentation.
 
 Tests cover atomic rollback, concurrent same/different request commits, restart,
 lost commit acknowledgement, scope/audit integrity, archive overlap and full-session
 deduplication, async completion/C stability, empty close, budget threshold, zero
-history overlap, actual graph/UD parent identity, explicit recall, outbox lease
+history overlap, real graph/UnderstandingService parent identity with controlled
+UD/adaptive adapters, explicit recall, outbox lease
 fencing, unknown delivery reconciliation, canonical E → D append and cache samples.
 
 Graph, planner, execution, Broker, SQLite artifact/memory/model stores, composer
@@ -67,5 +91,5 @@ No second NLP/evidence mechanism, model downgrade or pre-LLM collection cap was 
 Only `v2-rebuild` changes. No main merge, deployment, Docker build/restart,
 credential change, Redis access or development-data change is included.
 
-After the acceptance results are recorded, **stop before Stage 11 — actual RAG**.
+Both required remote source gates are complete. **Stop before Stage 11 — actual RAG**.
 Four planned stages remain: 11–14. Wait for explicit user permission.

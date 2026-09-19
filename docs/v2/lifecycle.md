@@ -29,13 +29,13 @@ The seven node names are fixed:
 | 4 | `execute_plan` | Stage 7 `EngineRuntime` / `RoundExecutionPort`; `ExecutionRoundRequest` → `ExecutionRoundResult`. |
 | 5 | `compose_answer` | Stage 9 `AnswerComposer` / `CompositionPort`; `CompositionRequest` → `CompositionResult`. |
 | 6 | `validate_outcome` | Stage 9 async `OutcomeValidator` / `ValidationPort`; `OutcomeValidationRequest` → `OutcomeValidationResponse` (verdict, usage and audit reference), optionally sealed `ValidatedOutcome`. |
-| 7 | `persist_turn` | Injected `MemoryPort.commit`; `TurnCommit` → checked `PersistedTurn`. |
+| 7 | `persist_turn` | Stage 10 `MemoryService` / `MemoryPort.commit`; `TurnCommit` + `CommitContext` → checked `PersistedTurn`. |
 
 Stage 6 implements scheduling, cross-phase guards, checkpointing and trace.
 Stage 7 supplies execution engines and Action DSL without changing graph edges.
 Stage 8 supplies acquisition/storage, Stage 9 supplies composition and validation,
 and Stage 10 supplies canonical memory and outbox storage.
-Persistence and live provider/domain clients remain injected ports. Stage 6 tests retain their clearly named phase doubles;
+The graph receives all owners through injected ports. Live provider/domain clients remain integration work. Stage 6 tests retain their clearly named phase doubles;
 `tests/engines/test_lifecycle.py` connects the real engines and Action DSL.
 Actual Stage 4 understanding and Stage 5 planning are also exercised with the graph.
 
@@ -284,8 +284,8 @@ that exact version; arbitrary future framework versions are not assumed compatib
 ## 10. Current boundary
 
 The lifecycle, engines, generic acquisition/storage and common composition/validation
-are implemented. Provider/domain clients, durable memory, RAG retrieval, transport
-delivery and startup remain later stages.
+and durable canonical memory are implemented. Provider/domain clients, RAG retrieval,
+transport delivery and startup remain later stages.
 No V1 files, runtime entry points, main branch, Docker image, credentials, Redis
 or running development data are changed. Stop after the Stage 10 report and await
 explicit permission before Stage 11.

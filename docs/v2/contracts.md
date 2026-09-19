@@ -348,8 +348,8 @@ between planning and Action DSL. See [engines.md](engines.md) for guarantees
 and [lifecycle.md](lifecycle.md) for checkpoint/transition behavior.
 Stage 8 supplies acquisition contracts in `acquisition.py`, the Context Broker,
 tool runtime, durable evidence storage and operation claims. Stage 9 implements
-common composition and outcome validation. Runtime startup, live/provider adapters,
-durable conversation memory and deployment remain outside this checkpoint.
+common composition and outcome validation. Runtime startup, live/provider adapters
+and deployment remain outside this checkpoint.
 Stage 10 implements canonical memory transactions, frozen catalogs, exact archives
 and cache measurements; see [memory.md](memory.md). The current stop is before Stage 11.
 
