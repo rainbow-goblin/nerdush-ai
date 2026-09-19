@@ -80,7 +80,7 @@ class BotAPI:
             connection.close()
 
     async def call(self, method, parameters, document=None):
-        if method not in {"getUpdates", "sendMessage", "sendDocument", "sendChatAction"}:
+        if method not in {"getMe", "getWebhookInfo", "getUpdates", "sendMessage", "sendDocument", "sendChatAction"}:
             raise ValueError("unsupported_telegram_method")
         if document:
             body, content_type = multipart(parameters, document)
@@ -107,6 +107,18 @@ class BotAPI:
         if status != 200 or value.get("ok") is not True or "result" not in value:
             raise SendUnknown()
         return value["result"]
+
+    async def verify_identity(self):
+        """Read-only commissioning; never consume updates or alter a webhook."""
+        value = await self.call("getMe", {})
+        if (not isinstance(value, dict) or type(value.get("id")) is not int
+                or value['id'] != self.policy.bot_id or value.get('is_bot') is not True
+                or not isinstance(value.get('username'), str)
+                or value['username'].casefold() != self.policy.bot_username.casefold()):
+            raise ValueError('telegram_remote_identity_mismatch')
+        webhook = await self.call('getWebhookInfo', {})
+        if not isinstance(webhook, dict) or webhook.get('url') != '':
+            raise ValueError('telegram_polling_requires_no_webhook')
 
     async def updates(self, offset):
         value = await self.call("getUpdates", {"offset": offset, "timeout": self.policy.poll_timeout_seconds,

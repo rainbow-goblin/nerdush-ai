@@ -215,6 +215,11 @@ def check_repository(root: Path) -> tuple[list[Violation], int]:
                 add("wildcard-import", display, line, target)
                 continue
             head = target.split(".")[0]
+            # The composition root may read installed distribution versions. Only
+            # this function is allowed, not a loader module or entry-point discovery.
+            if owner == "app" and ((target == "importlib.metadata" and kind == "from-base")
+                    or (target == "importlib.metadata.version" and kind == "symbol")):
+                continue
             if head in {"importlib", "pkgutil", "runpy"}:
                 add("dynamic-loading", display, line, f"loader import: {target}")
                 continue

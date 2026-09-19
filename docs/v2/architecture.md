@@ -1,6 +1,7 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 12; not a running V2 application.
+Status: normative component boundaries; integrated through Stage 13. Stage 14 packaging
+and readiness are prepared; live cutover and V1 deletion remain pending.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -22,6 +23,8 @@ The agreed implementation sequence separates:
 - Stage 10: durable canonical L1/L2/L3, transactional commit/outbox, frozen segment catalogs and cache telemetry.
 - Stage 11: versioned knowledge storage/indexes, ACL-first retrieval, ranking and retained RAG provenance.
 - Stage 12: Telegram intake, durable admission, session/approval controls, polling and fenced outbox delivery.
+- Stage 13: explicit production domain/provider wiring and controlled software parity acceptance.
+- Stage 14: container, commissioning, live acceptance, clean cutover and removal of V1 after acceptance.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -38,7 +41,8 @@ provider-neutral model execution, a single prompt assembler and common outcome v
 Stage 10 implements durable conversation memory and cache telemetry.
 Stage 11 implements explicit knowledge ingestion, retrieval and provenance.
 Stage 12 implements the transport components described in [Telegram transport](transport.md).
-Live domain/provider clients remain separately staged implementations.
+Stage 13 connects domain/provider clients through [the integration root](integration.md).
+Stage 14 commissioning is described in [the cutover runbook](cutover.md).
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
@@ -80,6 +84,8 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `.github/workflows/v2-nlp.yml` | Mandatory five-language real Stanza compilation, routing and latency CI. |
 | `sources/nerdush/`, `sources/tests/`, `sources/routing/` | Frozen V1 reference in this branch. Not a V2 dependency. |
 | Existing Dockerfile, bootstrap and container files | Unchanged, still point to V1. |
+| `Dockerfile.v2`, `requirements-v2-runtime.txt`, `deploy/v2/` | Isolated V2 candidate and operator mounts; no automatic change to V1. |
+| `.github/workflows/v2-container.yml` | Actual image build, entry-point check and offline startup/restart with real Stanza. |
 
 The root `nerdush/__init__.py` is inert. It must not import an app, register
 providers, open Redis, load Stanza, construct a graph, or export a runtime facade.
@@ -126,6 +132,9 @@ and `engines` imports `tools`, that does not let `turn` import `tools`.
 
 No component imports `app`. Composition is outermost: `app` constructs and
 injects implementations; other components consume explicit ports and values.
+The readiness inspector may import only `importlib.metadata.version` to read installed
+dependency metadata. Loader modules, entry-point discovery and dynamic imports remain
+forbidden, including in `app`; the static gate covers this narrow distinction.
 Shared control-plane values/ports belong to `contracts`, not SDK classes,
 graph state dictionaries or a generic “utils” folder. Local implementation
 details stay with their owner.

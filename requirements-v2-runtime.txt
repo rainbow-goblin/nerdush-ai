@@ -1,0 +1,6 @@
+# V2 container dependency set. No dependency on sources/ or the V1 environment.
+-r requirements-v2-graph.txt
+-r requirements-v2-network.txt
+-r requirements-v2-nlp.txt
+# SSH askpass requires ansible-core >=2.19; keep the reviewed 2.19 series.
+ansible-core==2.19.13

@@ -1,6 +1,6 @@
 # Nerdush AI
 
-## V2 development checkpoint
+## V2 integration and cutover candidate
 
 The `v2-rebuild` branch starts a clean replacement architecture from
 `main@2a56669` (V1 0.9.79). The new source root is `src/nerdush`.
@@ -17,8 +17,14 @@ SQLite evidence/operation stores behind those ports. Stage 9 connects common ans
 candidate budgets, durable model claims and structural/semantic validation to the same graph.
 Stage 10 adds durable canonical memory, archives and cache telemetry. Stage 11 adds
 versioned knowledge indexes, ACL-first retrieval, ranking and retained RAG provenance.
-Domain service/provider clients and transport remain separately staged implementations. This is still
-**not a running V2 application**.
+Stage 12 implements Telegram intake, admission, session controls and durable delivery.
+Stage 13 connects real domain/provider adapters and the single application entry point;
+its controlled software acceptance passed. Stage 14 now supplies an isolated V2 image,
+operator preflight, read-only connection checks and a cutover/rollback runbook.
+**Live acceptance, production switching and V1 deletion remain pending.**
+
+Use [the cutover runbook](docs/v2/cutover.md) and `Dockerfile.v2` for the candidate.
+The root Dockerfile and V1 service remain the rollback baseline until live acceptance.
 
 - [V2 architecture, ownership and dependency rules](docs/v2/architecture.md)
 - [Stage 1 report and next-stage gate](docs/v2/stage-1-report.md)
@@ -41,14 +47,19 @@ Domain service/provider clients and transport remain separately staged implement
 - [Durable memory and cache continuity](docs/v2/memory.md)
 - [Stage 10 report](docs/v2/stage-10-report.md)
 - [Knowledge indexing, retrieval and provenance](docs/v2/knowledge.md)
-- [Stage 11 report and current stop gate](docs/v2/stage-11-report.md)
+- [Stage 11 report](docs/v2/stage-11-report.md)
+- [Telegram transport](docs/v2/transport.md)
+- [Stage 12 report](docs/v2/stage-12-report.md)
+- [Integrated V2 application and operators' commands](docs/v2/integration.md)
+- [Stage 13 software acceptance](docs/v2/stage-13-report.md)
+- [Stage 14 cutover preparation and remaining gate](docs/v2/stage-14-report.md)
 - [Machine-readable boundaries](architecture/v2-boundaries.json)
 
 Install the pinned contract and graph dependencies in a development environment, then
 run the hermetic V2 checks from the repository root:
 
 ```sh
-python3 -m pip install -r requirements-v2-graph.txt
+python3 -m pip install -r requirements-v2-graph.txt -r requirements-v2-network.txt
 python3 scripts/check_architecture.py
 PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
 PYTHONPATH=src python3 scripts/contract_schemas.py --check

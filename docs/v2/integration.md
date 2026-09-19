@@ -81,15 +81,24 @@ access must contain a nonempty allowed-user list. The example is not a productio
 configuration and contains no real user IDs, inventory, token or keys.
 
 ```sh
+PYTHONPATH=src python -m nerdush.app preflight --config /absolute/v2-application.json
+PYTHONPATH=src python -m nerdush.app verify-connections --config /absolute/v2-application.json
 PYTHONPATH=src python -m nerdush.app check --config /absolute/v2-application.json
 PYTHONPATH=src python -m nerdush.app recover --config /absolute/v2-application.json
 PYTHONPATH=src python -m nerdush.app run --config /absolute/v2-application.json
 ```
 
+`preflight` reads configuration, environment presence, mounted paths and dependency
+metadata without creating state, opening SQLite, importing Stanza models or making
+network requests. `verify-connections` explicitly reads full Checkmk inventory and
+Telegram `getMe`/`getWebhookInfo`, without consuming updates, sending messages,
+executing models or constructing application state. Neither grants deployment acceptance.
+
 `check` initializes V2 storage and prepares Stanza; it performs no Telegram polling,
 source reads or model inference. Its result says `configured`, with
-`live_sources_verified=false`. It is not a deployment health check. `recover` and
-`run` require exclusive process ownership through `application.lock`. `run` explicitly
+`live_sources_verified=false`. It is not a deployment health check. All stateful
+commands, including `check`, acquire `application.lock` before opening stores or the
+NLP cache. `run` explicitly
 starts polling/processing/delivery and archive work. These commands were not run
 against a user's live configuration during this stage.
 

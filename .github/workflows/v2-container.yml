@@ -1,0 +1,76 @@
+name: V2 container acceptance
+
+on:
+  push:
+    branches: [v2-rebuild, main]
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'config/v2/**'
+      - 'deploy/v2/**'
+      - 'requirements-v2*.txt'
+      - 'Dockerfile.v2*'
+      - '.github/workflows/v2-container.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'config/v2/**'
+      - 'deploy/v2/**'
+      - 'requirements-v2*.txt'
+      - 'Dockerfile.v2*'
+      - '.github/workflows/v2-container.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the isolated V2 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.v2
+          load: true
+          push: false
+          tags: nerdush-v2-ci:${{ github.sha }}
+          cache-from: type=gha,scope=nerdush-v2-container
+          cache-to: type=gha,mode=max,scope=nerdush-v2-container
+      - name: Check the actual entry point
+        run: docker run --rm --network none nerdush-v2-ci:${{ github.sha }} --help
+      - name: Check the Compose specification without operator secrets
+        env:
+          NERDUSH_V2_IMAGE: nerdush-v2-ci:${{ github.sha }}
+          NERDUSH_V2_OPERATOR_DIR: /tmp/nerdush-v2-ci-operator
+          NERDUSH_V2_POLICY_DIR: /tmp/nerdush-v2-ci-policy
+          NERDUSH_V2_MODEL_DIR: /tmp/nerdush-v2-ci-models
+          NERDUSH_V2_STATE_DIR: /tmp/nerdush-v2-ci-state
+          NERDUSH_V2_LIVE_DIR: /tmp/nerdush-v2-ci-live
+        run: |
+          mkdir -p "$NERDUSH_V2_OPERATOR_DIR"
+          touch "$NERDUSH_V2_OPERATOR_DIR/runtime.env"
+          docker compose -f deploy/v2/compose.yaml config --quiet
+      - name: Restore five-language model cache
+        uses: actions/cache/restore@v4
+        id: stanza-cache
+        with:
+          path: ${{ runner.temp }}/v2-stanza
+          key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
+      - name: Provision the image's exact model dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/v2-stanza"
+          docker run --rm --entrypoint python3 \
+            --mount "type=bind,src=$RUNNER_TEMP/v2-stanza,dst=/models" \
+            nerdush-v2-ci:${{ github.sha }} \
+            scripts/prepare_v2_nlp_models.py --model-dir /models
+      - name: Validate real startup and restart with networking disabled
+        run: |
+          docker run --rm --network none --entrypoint python3 \
+            --mount "type=bind,src=$RUNNER_TEMP/v2-stanza,dst=/models,readonly" \
+            nerdush-v2-ci:${{ github.sha }} \
+            scripts/check_v2_image.py --model-dir /models

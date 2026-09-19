@@ -2,33 +2,23 @@
 
 import argparse
 import asyncio
-import fcntl
 import os
 from pathlib import Path
 import signal
 
 from nerdush.contracts.base import canonical_json, strict_json
 from nerdush.capabilities.infrastructure.catalog import Infrastructure
-from nerdush.capabilities.infrastructure.protocols import Asset, CheckmkReader, SSHReader, NetworkReader
+from nerdush.capabilities.infrastructure.protocols import CheckmkReader, SSHReader, NetworkReader
 from nerdush.capabilities.infrastructure.livestatus import LivestatusClient
 from .providers import load_providers
 from .runtime import prepare_application
-from .telegram import telegram_policy
+from .configuration import read_configuration
+from .ownership import application_ownership
 
 
-async def load_application(path, *, environment):
-    config = strict_json(path.read_text(encoding='utf-8'))
-    expected = {'schema_id','directory','config_root','model_dir','inventory_file','telegram_file','telegram_token_env','livestatus_socket'}
-    if not isinstance(config, dict) or set(config) != expected or config['schema_id'] != 'nerdush.application/v1':
-        raise ValueError('unsupported_application_configuration')
-    for key in ('directory','config_root','model_dir','inventory_file','telegram_file','livestatus_socket'):
-        if not isinstance(config[key],str) or not Path(config[key]).is_absolute():
-            raise ValueError('application_requires_absolute_paths')
-    policy = telegram_policy(Path(config['telegram_file']))
-    raw = strict_json(Path(config['inventory_file']).read_text(encoding='utf-8'))
-    if not isinstance(raw, dict) or set(raw) != {'tenant_id','assets'} or raw['tenant_id'] != policy.tenant_id:
-        raise ValueError('inventory_tenant_mismatch')
-    assets = tuple(Asset(**{**a, 'aliases': tuple(a.get('aliases', [])), 'groups': tuple(a.get('groups', []))}) for a in raw['assets'])
+async def load_application(path, *, environment, configuration=None):
+    inspected = configuration if configuration is not None else read_configuration(path)
+    config, policy, assets = inspected.values, inspected.telegram, inspected.assets
     domain = Infrastructure(assets, checkmk=CheckmkReader(LivestatusClient(config['livestatus_socket'])),
         ssh=SSHReader(environment=environment), network=NetworkReader(), tenant_id=policy.tenant_id)
     community = environment.get('NERDUSH_SNMP_COMMUNITY', '')
@@ -95,15 +85,24 @@ async def serve(app, stop):
 
 
 async def main_async(args):
-    app = await load_application(args.config, environment=os.environ)
-    if args.command == 'check':
-        print(canonical_json({'status':'configured','catalog_digest':app.catalog.fingerprint,
-            'live_sources_verified':False, 'mutations_enabled':False}))
+    if args.command in ('preflight', 'verify-connections'):
+        from .readiness import preflight, verify_connections
+        if args.command == 'preflight':
+            report = preflight(args.config, environment=os.environ)
+        else:
+            report = await verify_connections(args.config, environment=os.environ)
+        print(canonical_json(report))
+        if report['status'] != 'passed':
+            raise SystemExit(1)
         return
-    # Recovery and runtime ownership are mutually exclusive across processes.
-    path = app.telegram.transport.store.path.with_name('application.lock')
-    with path.open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # Lock BEFORE constructing stores or the compiled NLP cache, including `check`.
+    inspected = read_configuration(args.config)
+    with application_ownership(Path(inspected.values['directory'])):
+        app = await load_application(args.config, environment=os.environ, configuration=inspected)
+        if args.command == 'check':
+            print(canonical_json({'status':'configured','catalog_digest':app.catalog.fingerprint,
+                'live_sources_verified':False, 'mutations_enabled':False}))
+            return
         report = await app.recover()
         if args.command == 'scan':
             result = await app.domain.discovery.network.scan(app.domain.tenant_id,network_id=args.network_id,
@@ -130,7 +129,7 @@ async def main_async(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('check','recover','run','refresh','scan'))
+    parser.add_argument('command', choices=('preflight','verify-connections','check','recover','run','refresh','scan'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--force-refresh', action='store_true')
     parser.add_argument('--network-id', default='')
@@ -138,7 +137,7 @@ def main():
     args = parser.parse_args()
     try:
         asyncio.run(main_async(args))
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError):
         # Configuration/IO errors must not dump credentials or provider payloads.
         raise SystemExit('V2 configuration or state is not ready; inspect the configured paths and policies.') from None
 

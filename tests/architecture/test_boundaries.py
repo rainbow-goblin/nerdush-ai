@@ -183,6 +183,18 @@ class BoundaryTests(unittest.TestCase):
                 self.write("src/nerdush/tools/service.py", text)
                 self.assertIn("dynamic-loading", self.codes())
 
+    def test_app_can_read_version_but_cannot_discover_or_load_plugins(self) -> None:
+        self.write('src/nerdush/app/readiness.py',
+                   'from importlib.metadata import version as installed_version\n')
+        self.assertEqual(self.codes(), set())
+        for source in ('import importlib.metadata\n',
+                       'from importlib.metadata import entry_points\n',
+                       'from importlib.metadata import distribution\n',
+                       'from importlib import import_module\n'):
+            with self.subTest(source=source):
+                self.write('src/nerdush/app/readiness.py', source)
+                self.assertIn('dynamic-loading', self.codes())
+
     def test_path_and_module_table_access_are_rejected(self) -> None:
         for text in (
             "import sys\nsys.path.append('sources')\n",

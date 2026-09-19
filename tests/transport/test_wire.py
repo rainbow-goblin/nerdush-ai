@@ -6,6 +6,34 @@ from tests.transport.fixtures import policy
 
 
 class WireTests(IsolatedAsyncioTestCase):
+    async def test_commissioning_validates_identity_without_consuming_updates(self):
+        calls = []
+        def exchange(method, *_):
+            calls.append(method)
+            result = {'id': 99, 'is_bot': True, 'username': 'NERDUSH_TEST_BOT'} if method == 'getMe' else {'url': ''}
+            return 200, json.dumps({'ok': True, 'result': result}).encode()
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=exchange)
+        await api.verify_identity()
+        self.assertEqual(calls, ['getMe', 'getWebhookInfo'])
+
+    async def test_wrong_identity_and_active_webhook_are_not_silently_changed(self):
+        for identity in ({'id': 98, 'is_bot': True, 'username': 'nerdush_test_bot'},
+                         {'id': 99, 'is_bot': False, 'username': 'nerdush_test_bot'},
+                         {'id': 99, 'is_bot': True, 'username': 'wrong_bot'}):
+            api = BotAPI(token='99:fixture', policy=policy(), exchange=lambda *_: (200, json.dumps({'ok': True, 'result': identity}).encode()))
+            with self.assertRaisesRegex(ValueError, 'identity_mismatch'):
+                await api.verify_identity()
+        calls = []
+        def exchange(method, *_):
+            calls.append(method)
+            result = {'id': 99, 'is_bot': True, 'username': 'nerdush_test_bot'} if method == 'getMe' else {'url': 'https://private-webhook/secret'}
+            return 200, json.dumps({'ok': True, 'result': result}).encode()
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=exchange)
+        with self.assertRaisesRegex(ValueError, 'no_webhook') as caught:
+            await api.verify_identity()
+        self.assertEqual(calls, ['getMe', 'getWebhookInfo'])
+        self.assertNotIn('secret', str(caught.exception))
+
     async def test_exact_json_send_and_topic_ack(self):
         calls = []
         def exchange(method, body, content_type):
