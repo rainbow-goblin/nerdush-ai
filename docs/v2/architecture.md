@@ -1,6 +1,6 @@
 # Nerdush AI V2 — source tree and dependency rules
 
-Status: normative component boundaries, updated through Stage 9; not a running V2 application.
+Status: normative component boundaries, updated through Stage 10; not a running V2 application.
 
 Baseline: [main at 2a56669](https://github.com/rainbow-goblin/nerdush-ai/commit/2a56669c17af5a564d0c2936225c3f5112d9affc), V1 version 0.9.79.
 V2 development branch: `v2-rebuild`.
@@ -19,6 +19,7 @@ The agreed implementation sequence separates:
 - Stage 7: plan-bound execution engines, deterministic Action DSL, complete raw-reference flow and graph integration.
 - Stage 8: Context Broker, full paginated acquisition, current authorization and durable evidence/operation stores.
 - Stage 9: common composition, plan-bound model candidates, retained answer receipts and common outcome validation.
+- Stage 10: durable canonical L1/L2/L3, transactional commit/outbox, frozen segment catalogs and cache telemetry.
 
 Stage 1 implemented source boundaries only. Stage 2, separately authorized,
 adds canonical values and ports in `contracts`, pure consistency checks and
@@ -32,7 +33,8 @@ Stage 7 supplies seven execution strategies and the generic Action DSL through
 the existing graph port. Stage 8 implements the generic acquisition runtime,
 Context Broker and SQLite evidence/operation adapters. Stage 9 adds final composition,
 provider-neutral model execution, a single prompt assembler and common outcome validation.
-Live domain/provider clients and durable conversation memory remain separately staged implementations.
+Stage 10 implements durable conversation memory and cache telemetry.
+Live domain/provider clients remain separately staged implementations.
 See [the contract specification](contracts.md) for exact delivered guarantees.
 See [Runtime Catalog](runtime-catalog.md) for registration and publication semantics.
 See [Understanding Plane](understanding.md) for startup, exact per-turn order and fallback guards.
@@ -41,6 +43,7 @@ See [Turn lifecycle](lifecycle.md) for exact edges, loops, interruption and pers
 See [Execution engines](engines.md) for real strategy/DSL behavior and the remaining adapter seams.
 See [Acquisition and evidence](acquisition.md) for adapter ABI, retention, scheduling and authorization.
 See [Composition and validation](composition.md) for exact answer, model and review behavior.
+See [Memory and cache continuity](memory.md) for persistence, rollover, recovery and measured cache usage.
 
 Stop after each stage, report the result, and obtain explicit user permission
 for the next. This branch is not a release, merge request or deployment request.
@@ -64,6 +67,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `config/v2/engines.json` | Explicit investigation refresh proposal policy; no model or collection-size limit. |
 | `config/v2/acquisition.json` | Resource concurrency, SQLite timeout and explicit page-merger bindings; no collection-size cap. |
 | `config/v2/composition.json` | Answer policy, locales, explicit renderer bindings and candidate profile declarations. No credentials or default live provider. |
+| `config/v2/memory.json` | Explicit segment, overlap, storage and outbox-lease policy. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
 | `.github/workflows/v2-architecture.yml` | Fast V2 architecture/contract CI, separate from V1 integration CI. |
@@ -356,9 +360,10 @@ common LangGraph lifecycle and seven real execution strategies. Generic Action
 DSL execution, Context Broker acquisition, full raw retention, typed projections,
 current authorization and durable operation claims are implemented. Common final
 composition, candidate execution, prompt assembly and outcome validation are
-also implemented. Persistent conversation memory remains Stage 10.
+also implemented. Stage 10 supplies durable L1/L2/L3 conversation memory,
+commit/outbox transactions, canonical follow-up identity, archive completion and cache telemetry.
 No live domain adapter, model
 provider or bot runtime switch is included. Passing component tests is not V1/V2 parity.
 
-See [Stage 9 report](stage-9-report.md). Stop here and wait for explicit
-permission before Stage 10 (L1/L2/L3 memory and cache behavior).
+See [Stage 10 report](stage-10-report.md). Stop here and wait for explicit
+permission before Stage 11 (actual RAG).

@@ -1,6 +1,6 @@
 # Nerdush AI V2 — executable turn lifecycle
 
-Status: common graph implemented in Stage 6; execution, acquisition and Stage 9 answer ports connected on
+Status: common graph implemented in Stage 6; execution, acquisition, answer and Stage 10 memory ports connected on
 `v2-rebuild`. This document describes implemented transitions, not a running bot.
 No V1 runtime code is imported.
 
@@ -33,7 +33,8 @@ The seven node names are fixed:
 
 Stage 6 implements scheduling, cross-phase guards, checkpointing and trace.
 Stage 7 supplies execution engines and Action DSL without changing graph edges.
-Stage 8 supplies acquisition/storage and Stage 9 supplies composition and validation.
+Stage 8 supplies acquisition/storage, Stage 9 supplies composition and validation,
+and Stage 10 supplies canonical memory and outbox storage.
 Persistence and live provider/domain clients remain injected ports. Stage 6 tests retain their clearly named phase doubles;
 `tests/engines/test_lifecycle.py` connects the real engines and Action DSL.
 Actual Stage 4 understanding and Stage 5 planning are also exercised with the graph.
@@ -193,15 +194,18 @@ reconciliation; it is not automatically replayed.
 
 The facade serializes same-key calls within one graph instance using an async
 lock. **This is not a multi-worker lease or exactly-once side-effect guarantee.**
-A future durable checkpointer, exclusive run admission, transactional memory
-commit, idempotent tool keys and atomic approval claims are still required for
-multi-process deployment/recovery. The executor receives stable operation keys;
+A durable checkpointer and exclusive run admission remain integration requirements.
+Stage 10 supplies transactional canonical memory; Stage 8 supplies durable tool
+operation keys and approval claims. These do not alone provide multi-process
+run admission or exactly-once recovery. The executor receives stable operation keys;
 it must not treat graph approval as the tool layer's single-use claim.
 
 ## 7. Canonical memory and delivery
 
 Only `persist_turn` calls `MemoryPort.commit`. It receives the unchanged user
-input and accepted outcome plus the expected intake memory digest. The receipt
+input and accepted outcome plus the expected intake memory digest. Stage 10 also
+passes `CommitContext` with canonical intent and retained validation audit. `TurnState`
+is explicitly v2 so the audit survives checkpoint serialization. The receipt
 must identify that exact commit, original user text, final assistant text,
 validated outcome digest, attachments and next canonical sequence.
 
@@ -212,9 +216,9 @@ validated failure/clarification answer is distinct from an unvalidated attempt
 and may be committed.
 
 The graph retains the supplied L2 segment/catalog identity and does not rewrite
-history, summarize archives, roll segments or pack prompts. L1/L2/L3 storage,
-A–F prompt assembly and model cache behavior remain their respective later
-implementations. RAG/live evidence/style remain separate typed context channels;
+history, summarize archives, roll segments or pack prompts. Stage 10 memory
+owns durable snapshots/archives and pre-intake rollover; Stage 9 supplies the
+single prompt assembler; Stage 10 records structural and provider cache metrics. RAG/live evidence/style remain separate typed context channels;
 this graph adds no retriever and no alternate context router.
 
 No delivery call is made. Canonical persistence and transport acknowledgement
@@ -283,5 +287,9 @@ The lifecycle, engines, generic acquisition/storage and common composition/valid
 are implemented. Provider/domain clients, durable memory, RAG retrieval, transport
 delivery and startup remain later stages.
 No V1 files, runtime entry points, main branch, Docker image, credentials, Redis
-or running development data are changed. Stop after the Stage 9 report and await
-explicit permission before Stage 10.
+or running development data are changed. Stop after the Stage 10 report and await
+explicit permission before Stage 11.
+
+Stage 10 details: [memory.md](memory.md). Typed memory snapshots supply the canonical
+previous intent; conflicting caller parents and closed sessions fail at intake.
+Parent/sequence continuity survives zero-overlap rollover.

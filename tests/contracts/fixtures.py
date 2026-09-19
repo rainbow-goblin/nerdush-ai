@@ -155,8 +155,9 @@ def roots(f):
     from tests.engines.fixtures import engine_roots
     from tests.acquisition.fixtures import acquisition_roots
     from tests.composition.fixtures import composition_roots
+    from tests.memory.fixtures import memory_roots
     return (f.turn, f.analysis, f.intent, f.catalog, f.plan, f.evidence, f.memory, f.context, f.execution,
             f.prompt, f.draft, f.validation, f.outcome, f.commit, f.persisted, f.delivery, f.approval,
             f.invocation, f.tool_result, f.model_output, manifest, meaning, compiled,
             compiled_plan, planning.authority, planning.policy, *lifecycle_roots(), *engine_roots(), *acquisition_roots(),
-            *composition_roots())
+            *composition_roots(), *memory_roots(f))

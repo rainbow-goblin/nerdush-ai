@@ -123,9 +123,9 @@ schema, or return a documented conservative upper bound. There is no assumed
 characters-per-token approximation. Input and output ceilings are rechecked for
 each candidate. A candidate cannot silently reduce the plan's output allowance.
 
-Stage 10 will implement the memory producer: L1/L2/L3 persistence, rollover,
-archive completion, transactional commit/outbox and cache metrics. It will feed
-this assembler rather than introducing a second one. The same logical A–D prefix
+Stage 10 implements the [memory producer](memory.md): L1/L2/L3 persistence, rollover,
+archive completion, transactional commit/outbox and cache metrics. It feeds
+this assembler; no second one is introduced. The same logical A–D prefix
 is preserved across composition and review with the same candidate; actual
 provider wire caching is adapter-specific and no cache-hit percentage is promised.
 
@@ -207,5 +207,5 @@ Optional RAG retains the existing knowledge/source authority separation.
 Raw artifacts, prompts and material currently reside in memory during assembly;
 large-object streaming, safe semantic packing and distributed operation recovery
 are not implemented. No truncation threshold was substituted for these mechanisms.
-Live provider/network evaluation, user-facing attachment delivery, durable chat
-memory and V1 behavioral parity remain later gates.
+Live provider/network evaluation, user-facing attachment delivery, transport integration and V1 behavioral parity remain later gates.
+Durable chat memory is implemented in Stage 10.

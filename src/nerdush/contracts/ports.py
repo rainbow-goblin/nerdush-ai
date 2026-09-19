@@ -10,6 +10,7 @@ from .input import TurnInput
 from .intent import IntentResolution
 from .linguistics import UDAnalysis
 from .memory import MemorySnapshot
+from .memory_runtime import CommitContext
 from .models import ModelOutput
 from .outcome import AnswerDraft, ValidationResult
 from .composition import OutcomeValidationRequest, OutcomeValidationResponse
@@ -51,9 +52,9 @@ class ValidationPort(Protocol):
 class MemoryPort(Protocol):
     async def load(self, scope: Scope) -> MemorySnapshot: ...
 
-    async def commit(self, turn: TurnCommit) -> PersistedTurn: ...
+    async def commit(self, turn: TurnCommit, *, context: CommitContext) -> PersistedTurn: ...
     # Implementations must combine optimistic snapshot checks, idempotent
-    # canonical append and outbox writes transactionally. Not implemented here.
+    # canonical append and outbox writes transactionally. Implemented by memory.
 
 
 class ToolPort(Protocol):

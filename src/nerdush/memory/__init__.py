@@ -1,4 +1,4 @@
-"""Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence.
+"""Canonical memory, frozen catalogs, exact archives and durable outbox ownership.
 
-Stage 1 reserves this owner. Behavioral implementations belong to later stages.
+Construction is explicit in app.memory; import performs no I/O.
 """

@@ -10,6 +10,7 @@ from nerdush.contracts.composition import ModelAttempt, ModelRun
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.invariants import check_model_output
 from nerdush.contracts.models import ModelOutput
+from .cache import CacheLedger
 
 
 class RetryableModelFailure(Exception):
@@ -26,6 +27,7 @@ class ModelJournal:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE IF NOT EXISTS answer_model_operations_v1 "
                        "(scope TEXT, operation TEXT, binding TEXT, result TEXT, PRIMARY KEY(scope,operation))")
+        self.cache = CacheLedger(self.connect)
 
     @contextmanager
     def connect(self):
@@ -98,6 +100,7 @@ class AnswerModels:
                     stop = True
                     break
                 status, usage, error = "failed", None, None
+                await asyncio.to_thread(self.journal.cache.start, task, prompt, len(attempts))
                 try:
                     output = ModelOutput.model_validate(await asyncio.wait_for(provider.complete(
                         prompt, response_schema, task.operation_key + ":" + str(len(attempts))),
@@ -122,6 +125,7 @@ class AnswerModels:
                     output, stop = None, True
                     error = Problem(code="model_response_invalid", message="The provider returned an invalid answer envelope.")
                 kwargs = {} if usage is None else {"usage": usage}
+                await asyncio.to_thread(self.journal.cache.finish, task, len(attempts), status, usage)
                 attempts.append(ModelAttempt(candidate_id=candidate.candidate_id, prompt_digest=prompt.fingerprint(),
                     status=status, problem=error, **kwargs))
                 if error is not None:

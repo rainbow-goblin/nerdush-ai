@@ -31,6 +31,7 @@ from nerdush.contracts.lifecycle import (
 )
 from nerdush.contracts.lifecycle_ports import CompositionPort, RoundExecutionPort, TurnUnderstandingPort
 from nerdush.contracts.memory import MemorySnapshot
+from nerdush.contracts.memory_runtime import CommitContext, dynamics, next_sequence
 from nerdush.contracts.outcome import ValidatedOutcome, ValidationResult
 from nerdush.contracts.persistence import PersistedTurn, TurnCommit
 from nerdush.contracts.planning import CompiledTurnPlan, PlanningPolicy
@@ -249,11 +250,19 @@ class TurnLifecycle:
             raise LifecycleViolation("intake_memory_mismatch")
         if any(item.turn_id == turn.turn_id for item in memory.turns):
             raise LifecycleViolation("turn_already_in_history")
+        dynamic = dynamics(memory)
+        if dynamic is not None:
+            if dynamic.closed:
+                raise LifecycleViolation("memory_session_closed")
+            if state.request.prior_intent is not None and state.request.prior_intent != dynamic.last_intent:
+                raise LifecycleViolation("prior_intent_not_canonical")
         return self._event(state, "intake", output=memory, memory=memory)
 
     async def _understand(self, state):
+        dynamic = dynamics(state.memory)
+        prior = state.request.prior_intent if dynamic is None else dynamic.last_intent
         value = UnderstandingResult.model_validate(await asyncio.wait_for(self._ports.understanding.understand(
-            state.request.input, state.memory, prior_intent=state.request.prior_intent, explicit=state.request.explicit),
+            state.request.input, state.memory, prior_intent=prior, explicit=state.request.explicit),
             timeout=self._policy.io_timeout_seconds))
         return self._event(state, "understand_turn", output=value, understanding=value)
 
@@ -332,7 +341,7 @@ class TurnLifecycle:
         draft_binding(state, response.draft)
         used = account(state, response.used, allowance)
         return self._event(state, "compose_answer", output=response, draft=response.draft,
-                           validation=None, model_used=used)
+                           validation=None, validation_audit=None, model_used=used)
 
     async def _validate(self, state):
         timeout = self._seconds_left(state.deadline_at)
@@ -357,7 +366,8 @@ class TurnLifecycle:
         if value.status == "accepted":
             outcome = ValidatedOutcome(draft=state.draft, validation=value)
             check_outcome(state.plan, state.execution, outcome)
-            return self._event(state, "validate_outcome", output=response, validation=value, outcome=outcome, model_used=used)
+            return self._event(state, "validate_outcome", output=response, validation=value,
+                               validation_audit=response.audit, outcome=outcome, model_used=used)
         if value.status == "repair_required" and state.repair_attempt < state.plan.limits.max_repair_attempts:
             return self._event(state, "validate_outcome", "repair_required", value,
                                validation=value, repair_attempt=state.repair_attempt + 1, model_used=used)
@@ -369,10 +379,11 @@ class TurnLifecycle:
         check_outcome(state.plan, state.execution, state.outcome)
         commit = TurnCommit(input=state.request.input, outcome=state.outcome,
                             expected_memory_digest=state.memory.fingerprint())
-        receipt = PersistedTurn.model_validate(await asyncio.wait_for(self._ports.memory.commit(commit),
+        context = CommitContext(intent=state.understanding.intent, validation_audit=state.validation_audit)
+        receipt = PersistedTurn.model_validate(await asyncio.wait_for(self._ports.memory.commit(commit, context=context),
                                                                      timeout=self._policy.io_timeout_seconds))
         check_persisted(commit, receipt)
-        expected_sequence = state.memory.turns[-1].sequence + 1 if state.memory.turns else 0
+        expected_sequence = next_sequence(state.memory)
         if receipt.canonical.sequence != expected_sequence:
             raise LifecycleViolation("persisted_sequence_mismatch")
         return self._event(state, "persist_turn", output=receipt, receipt=receipt, status="completed")

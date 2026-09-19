@@ -13,6 +13,7 @@ from nerdush.contracts.intent import ActionRequest, FollowUp, IntentResolution
 from nerdush.contracts.invariants import check_intent
 from nerdush.contracts.linguistics import UDAnalysis
 from nerdush.contracts.memory import MemorySnapshot
+from nerdush.contracts.memory_runtime import parent_matches
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.runtime_catalog import RuntimeCatalogManifest
 from nerdush.contracts.target_bindings import bound_targets, target_value
@@ -68,7 +69,7 @@ class UnderstandingService:
         index, prepared = self._prepare(turn)
         explicit = explicit or ExplicitUnderstanding()
         if prior_intent is not None:
-            if prior_intent.scope != turn.scope or not memory.turns or memory.turns[-1].turn_id != prior_intent.turn_id:
+            if prior_intent.scope != turn.scope or not parent_matches(memory, prior_intent.turn_id, prior_intent.fingerprint()):
                 raise ValueError("follow_up_parent_not_in_current_memory")
         output = explicit.output or OutputPolicy(shape="text", language=turn.language)
         mentioned_targets = {m.candidates[0].target_id: m.candidates[0]

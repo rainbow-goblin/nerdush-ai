@@ -1,6 +1,6 @@
 # Nerdush AI V2 — canonical contracts
 
-Status: canonical contracts through Stage 9; not a running V2 system.
+Status: canonical contracts through Stage 10; not a running V2 system.
 Source root: `src/nerdush/contracts/`. Development branch: `v2-rebuild`.
 V1 reference: `main@2a56669c17af5a564d0c2936225c3f5112d9affc`.
 
@@ -127,7 +127,7 @@ Later additions:
 | `nerdush.composition-result/v1` | `CompositionResult`, `lifecycle.py` | Request-bound answer draft and model-call accounting. |
 | `nerdush.approval-request/v1` | `ApprovalRequest`, `lifecycle.py` | Challenge bound to request, actor, scope and immutable plan. |
 | `nerdush.turn-resume/v1` | `TurnResume`, `lifecycle.py` | Exact challenge response with an authenticated approval grant; no arbitrary graph state update. |
-| `nerdush.turn-state/v1` | `TurnState`, `lifecycle.py` | Typed checkpoint, phase results, loop counters, usage, trace and terminal status. |
+| `nerdush.turn-state/v2` | `TurnState`, `lifecycle.py` | Typed checkpoint, phase results, loop counters, usage, trace and terminal status. |
 | `nerdush.engine-policy/v1` | `EnginePolicy`, `engines.py` | Explicit investigation refresh proposal policy. |
 | `nerdush.acquisition-request/v1` | `AcquisitionRequest`, `engines.py` | Exact planned tool-step and retrieval scope for the acquisition owner. |
 | `nerdush.acquisition-result/v1` | `AcquisitionResult`, `engines.py` | Step outcomes, exact observations and separately typed knowledge/style. |
@@ -221,7 +221,7 @@ Memory storage and provider prompt caching are different mechanisms.
 |---|---|---|
 | A | `PromptAssembly.system_text` + lineage system version | Stable until policy/version changes. |
 | B | Ordered `tools` + tool-surface version | Exact authorized schemas and order; no profile-derived tools. |
-| C | `stable_catalog_text` + frozen memory catalog reference | Frozen during one active segment; its canonical-JSON string digest must match the artifact digest. |
+| C | `stable_catalog_text` + frozen memory catalog reference | Frozen during one active segment; its typed `JsonObject` fingerprint must match the artifact digest. |
 | D | Tuple of `CanonicalTurn` user/validated-assistant pairs | Append-only; no raw tool messages, failed attempts or repair drafts. |
 | E | `current_user_text` | Exact current input, not already present in D. |
 | F | Typed dynamic suffix blocks | Current evidence, retrieved knowledge/history, dynamic memory and request-local context. |
@@ -271,10 +271,10 @@ and draft fingerprints match exactly. Editing the draft invalidates that
 binding. This prevents accidental draft/verdict mix-ups; it is not a substitute
 for semantic checking of factual claims, citations or table completeness.
 
-`TurnCommit` carries the expected intake memory fingerprint for a future
-optimistic concurrency check. A persistence implementation must atomically
-combine canonical append, idempotency record and outbox work. Neither a
-`Protocol` nor a digest implements a database transaction.
+`TurnCommit` carries the expected intake memory fingerprint. Stage 10 implements
+its optimistic concurrency check and atomically combines canonical append,
+idempotency record and outbox work in the memory SQLite transaction. The values
+and `Protocol` alone do not supply those transaction guarantees.
 
 Delivery remains separate. Each planned part is pending, sent, failed or
 unknown; sent needs an attempt and remote acknowledgement. The aggregate state
@@ -350,4 +350,23 @@ Stage 8 supplies acquisition contracts in `acquisition.py`, the Context Broker,
 tool runtime, durable evidence storage and operation claims. Stage 9 implements
 common composition and outcome validation. Runtime startup, live/provider adapters,
 durable conversation memory and deployment remain outside this checkpoint.
-The current stop is before Stage 10.
+Stage 10 implements canonical memory transactions, frozen catalogs, exact archives
+and cache measurements; see [memory.md](memory.md). The current stop is before Stage 11.
+
+## 13. Stage 10 memory and cache contracts
+
+See [memory.md](memory.md) for exact behavior and limits. Ten additive roots are
+registered: `MemoryPolicy`, `MemoryRecord`, `MemoryDynamics`, `MemoryCatalog`,
+`ConversationArchive`, `ArchivePassport`, `SegmentBudget`, `MemoryJob`,
+`CacheObservation`, `CacheReport`. The graph checkpoint root is explicitly
+`nerdush.turn-state/v2`, carrying `validation_audit`; the previous ephemeral v1
+checkpoint is not decoded implicitly. All other 60 pre-existing root schema
+fingerprints are preserved. There are now 71 registered roots.
+
+`MemoryPort.commit` receives `CommitContext` alongside the unchanged `TurnCommit`.
+The actual memory adapter verifies the retained accepted verdict, atomically
+appends canonical history, stores context/receipt and creates a delivery job.
+`MemoryDynamics` retains the canonical parent and next global sequence through
+rollover even with zero D overlap. The single prompt assembler consumes these
+snapshots. Cache measurements distinguish logical-prefix continuity from actual
+provider-reported cached input. Missing reported measurements stay unknown.

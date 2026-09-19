@@ -7,7 +7,7 @@ from pydantic import model_validator
 
 from .base import Digest, FrozenValue, Identifier, NonNegative, Positive, Timestamp, unique
 from .execution import ExecutionResult
-from .identity import Problem, Scope
+from .identity import ArtifactRef, Problem, Scope
 from .input import TurnInput
 from .intent import IntentResolution
 from .memory import MemorySnapshot
@@ -155,7 +155,7 @@ class PhaseEvent(FrozenValue):
 class TurnState(FrozenValue):
     """Canonical checkpoint content, encoded as plain JSON by the graph owner."""
 
-    schema_id: Literal["nerdush.turn-state/v1"] = "nerdush.turn-state/v1"
+    schema_id: Literal["nerdush.turn-state/v2"] = "nerdush.turn-state/v2"
     request: TurnRequest
     lifecycle_policy_digest: Digest
     planning_policy_digest: Digest
@@ -166,6 +166,7 @@ class TurnState(FrozenValue):
     execution: ExecutionResult | None = None
     draft: AnswerDraft | None = None
     validation: ValidationResult | None = None
+    validation_audit: ArtifactRef | None = None
     outcome: ValidatedOutcome | None = None
     receipt: PersistedTurn | None = None
     approval_request: ApprovalRequest | None = None
@@ -190,6 +191,8 @@ class TurnState(FrozenValue):
                 raise ValueError("phase output has no predecessor")
         if self.status == "completed" and self.receipt is None:
             raise ValueError("completed lifecycle requires a checked persistence receipt")
+        if self.validation_audit is not None and (self.validation is None or self.validation_audit.scope != self.request.input.scope):
+            raise ValueError("validation audit requires a scoped verdict")
         if self.status == "waiting_approval" and self.approval_request is None:
             raise ValueError("paused lifecycle requires an explicit approval request")
         if self.status in {"failed", "rejected", "cancelled"} and self.problem is None:

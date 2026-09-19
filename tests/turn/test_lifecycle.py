@@ -240,7 +240,7 @@ class LifecycleTests(GraphTestCase):
         checkpoint = await saver.aget_tuple(graph._config(h.identity))
         payload = checkpoint.checkpoint["channel_values"]["payload"]
         self.assertIsInstance(payload, str)
-        self.assertIn('"schema_id":"nerdush.turn-state/v1"', payload)
+        self.assertIn('"schema_id":"nerdush.turn-state/v2"', payload)
         self.assertNotIn(h.request.input.user_text, graph._config(h.identity)["configurable"]["thread_id"])
 
     async def test_each_phase_exception_stops_downstream_work_and_is_sanitized(self):
@@ -314,8 +314,8 @@ class LifecycleTests(GraphTestCase):
     async def test_invalid_persistence_receipt_requires_reconciliation(self):
         h = harness()
         commit = h.memory.commit
-        async def corrupt(request):
-            receipt = await commit(request)
+        async def corrupt(request, *, context):
+            receipt = await commit(request, context=context)
             return receipt.model_copy(update={"commit_digest": "0" * 64})
         h.memory.commit = corrupt
         graph = self.graph(h)

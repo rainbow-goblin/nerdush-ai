@@ -4,6 +4,7 @@ from datetime import datetime
 
 from nerdush.contracts.invariants import check_execution, check_intent, check_plan
 from nerdush.contracts.lifecycle import ModelCallCounts, TurnState
+from nerdush.contracts.memory_runtime import dynamics, parent_matches
 
 
 class LifecycleViolation(ValueError):
@@ -23,9 +24,10 @@ def bound_state(state: TurnState, catalog, planning_policy, lifecycle_policy) ->
         intent = state.understanding.intent
         check_intent(turn, intent, state.understanding.analysis)
         if intent.follow_up.mode != "standalone":
-            parent = request.prior_intent
-            if (parent is None or parent.scope != turn.scope or not state.memory.turns
-                    or state.memory.turns[-1].turn_id != parent.turn_id
+            dynamic = dynamics(state.memory)
+            parent = request.prior_intent if dynamic is None else dynamic.last_intent
+            if (parent is None or parent.scope != turn.scope
+                    or not parent_matches(state.memory, parent.turn_id, parent.fingerprint())
                     or (intent.follow_up.parent_turn_id, intent.follow_up.parent_intent_digest) != (
                         parent.turn_id, parent.fingerprint())):
                 raise LifecycleViolation("follow_up_parent_binding_mismatch")

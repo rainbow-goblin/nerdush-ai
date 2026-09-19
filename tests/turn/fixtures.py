@@ -27,7 +27,7 @@ class Memory:
         self.loads += 1
         return self.snapshot
 
-    async def commit(self, commit):
+    async def commit(self, commit, *, context=None):
         self.commits.append(commit)
         assert commit.expected_memory_digest == self.snapshot.fingerprint()
         draft = commit.outcome.draft

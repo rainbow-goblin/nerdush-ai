@@ -19,6 +19,8 @@ from .linguistics import UDAnalysis
 from .lifecycle import (ApprovalRequest, CompositionRequest, CompositionResult, ExecutionRoundRequest,
                         ExecutionRoundResult, LifecyclePolicy, TurnRequest, TurnResume, TurnState)
 from .memory import MemorySnapshot
+from .memory_runtime import (MemoryPolicy, MemoryRecord, MemoryDynamics, MemoryCatalog, ConversationArchive, ArchivePassport, SegmentBudget, MemoryJob)
+from .cache import CacheObservation, CacheReport
 from .models import ModelOutput
 from .outcome import AnswerDraft, ValidatedOutcome, ValidationResult
 from .persistence import ApprovalGrant, DeliveryState, PersistedTurn, TurnCommit
@@ -43,6 +45,8 @@ CONTRACT_TYPES = (
     SourcePageRequest, ToolExecutionRequest, ToolExecutionResult,
     CompositionPolicy, AnswerMaterial, AnswerDocument, SemanticReview, ModelTask, ModelRun,
     CompositionReceipt, OutcomeValidationRequest, OutcomeValidationResponse,
+    MemoryPolicy, MemoryRecord, MemoryDynamics, MemoryCatalog, ConversationArchive, ArchivePassport, SegmentBudget, MemoryJob,
+    CacheObservation, CacheReport,
 )
 
 

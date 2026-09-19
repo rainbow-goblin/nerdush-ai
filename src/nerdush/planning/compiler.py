@@ -7,6 +7,7 @@ from nerdush.contracts.input import TurnInput
 from nerdush.contracts.intent import IntentResolution
 from nerdush.contracts.invariants import check_plan
 from nerdush.contracts.memory import MemorySnapshot
+from nerdush.contracts.memory_runtime import parent_matches
 from nerdush.contracts.plan import PlanStep
 from nerdush.contracts.planning import (
     CompiledTurnPlan, EvidenceAssignment, EvidencePlanningGap, ExecutionWave,
@@ -209,8 +210,8 @@ class PlanCompiler:
             raise PlanInputError("memory_snapshot_mismatch")
         if (authority.scope, authority.actor_id) != (turn.scope, turn.actor_id):
             raise PlanInputError("authority_scope_or_actor_mismatch")
-        if intent.follow_up.mode != "standalone" and (
-                not memory.turns or intent.follow_up.parent_turn_id != memory.turns[-1].turn_id):
+        if intent.follow_up.mode != "standalone" and not parent_matches(
+                memory, intent.follow_up.parent_turn_id, intent.follow_up.parent_intent_digest):
             raise PlanInputError("follow_up_parent_not_current")
         if len({r.key for r in intent.obligations}) != len(intent.obligations):
             raise PlanInputError("duplicate_evidence_keys")
