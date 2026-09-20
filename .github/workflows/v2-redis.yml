@@ -1,0 +1,57 @@
+name: V2 Redis Stack correction
+
+on:
+  push:
+    branches: [v2-rebuild]
+    paths: ['.github/workflows/v2-redis.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  redis-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      redis:
+        image: redis/redis-stack-server:7.4.0-v8
+        env:
+          REDIS_ARGS: "--appendonly yes --appendfsync always"
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
+    env:
+      PYTHONPATH: src
+      NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      LANGSMITH_TRACING: 'false'
+      LANGCHAIN_TRACING_V2: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install pinned dependencies without NLP models
+        run: python -m pip install -r requirements-v2-graph.txt -r requirements-v2-network.txt
+      - name: Check architecture and contracts
+        run: |
+          python scripts/check_architecture.py
+          python scripts/contract_schemas.py --check
+          python scripts/check_v2_parity.py
+      - name: Verify runtime and native RediSearch
+        run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Write state and native HNSW before hard Redis restart
+        run: python -m tests.redis.restart_probe write
+      - name: Restart only the isolated CI Redis container
+        run: |
+          docker kill --signal KILL '${{ job.services.redis.id }}'
+          docker start '${{ job.services.redis.id }}'
+          for attempt in $(seq 1 30); do
+            if docker exec '${{ job.services.redis.id }}' redis-cli ping; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Verify AOF recovery and native search after restart
+        run: python -m tests.redis.restart_probe verify
+      - name: Compile V2 source and checks
+        run: python -m compileall -q src scripts tests
