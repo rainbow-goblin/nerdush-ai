@@ -115,6 +115,8 @@ class TelegramTransport:
             message = admission.message
             if not authorized(message, self.policy):
                 return self._finish(admission)
+            if message.command in getattr(self.intake, "fast_commands", ()):
+                return await self._command(admission)
             await self.memory.open(admission.scope)
             if message.command and message.command not in getattr(self.intake, "turn_commands", ()):
                 return await self._command(admission)
@@ -172,7 +174,9 @@ class TelegramTransport:
     async def _command(self, admission):
         message, command = admission.message, admission.message.command
         barriers = self.store.barriers(message.thread_id)
-        if command == 'system_profile' and hasattr(self.intake,'profile_command'):
+        if command in getattr(self.intake, "fast_commands", ()) and hasattr(self.intake, "fast_command"):
+            notice = await self.intake.fast_command(command, message.command_argument, message.language)
+        elif command == 'system_profile' and hasattr(self.intake,'profile_command'):
             notice = self.intake.profile_command(message.command_argument,message.thread_id)
         elif command in {"system_health", "system_tools", "system_profile"} and hasattr(self.intake, "system_notice"):
             notice = self.intake.system_notice(command)
