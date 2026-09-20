@@ -21,14 +21,14 @@ The Compose project retains the service/container names `nerdush-ai`,
 `redis-stack`, and `redis-config-init`, port 88 for the application, Redis ports
 6379/8001, the whole-tree `/opt/nerdush` bind, and the Checkmk/NVDCT mounts.
 
-## Ansible template
+## Ansible deployment contract
 
-`deploy/docker-compose.yml.j2` is the file to copy into the existing Ansible role.
-It uses the existing variables `nerdush_dir`, `nerdush_code_dir`,
-`nerdush_recipes_dir`, `redis_max_memory`, `livestatus_socket_dir`, `omd_site`,
-`nvdct_data_dir`, `ollama_dir`, `INSTALL_OLLAMA`, and the existing
-`nerdush_build_context`, which resolves to the checkout containing the root
-`Dockerfile`.
+The production Compose template belongs to the external Ansible repository and
+is not duplicated here. That template retains the existing variables
+`nerdush_dir`, `nerdush_code_dir`, `nerdush_recipes_dir`, `redis_max_memory`,
+`livestatus_socket_dir`, `omd_site`, `nvdct_data_dir`, `ollama_dir`,
+`INSTALL_OLLAMA`, and `nerdush_build_context`, which resolves to the checkout
+containing the root `Dockerfile`.
 
 The existing `PYTHONPATH={{ nerdush_code_dir }}/sources` contract is retained. The
 Supervisor program inside the image starts:

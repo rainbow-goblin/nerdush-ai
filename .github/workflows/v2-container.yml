@@ -8,7 +8,6 @@ on:
       - 'sources/config.yml'
       - 'resources/**'
       - 'container-files/**'
-      - 'deploy/docker-compose.yml.j2'
       - 'requirements-v2*.txt'
       - 'Dockerfile'
       - '.dockerignore'
@@ -19,7 +18,6 @@ on:
       - 'sources/config.yml'
       - 'resources/**'
       - 'container-files/**'
-      - 'deploy/docker-compose.yml.j2'
       - 'requirements-v2*.txt'
       - 'Dockerfile'
       - '.dockerignore'
@@ -56,9 +54,8 @@ jobs:
             --mount "type=bind,src=$PWD,dst=/opt/nerdush/bot/code,readonly" \
             -e PYTHONPATH=/opt/nerdush/bot/code/sources \
             nerdush-ci:${{ github.sha }} -m nerdush.app --help
-      - name: Check Supervisor command and Compose topology
-        run: |
-          grep -Fx 'command=/usr/local/bin/python3 -m nerdush.app run --config /opt/nerdush/bot/code/sources/config.yml' container-files/etc/supervisor.d/bot.conf
-          grep -F 'build:' deploy/docker-compose.yml.j2
-          grep -F '{{ nerdush_dir }}:{{ nerdush_dir }}' deploy/docker-compose.yml.j2
-          ! grep -q 'network_mode: host' deploy/docker-compose.yml.j2
+      - name: Check Supervisor command
+        run: >-
+          grep -Fx
+          'command=/usr/local/bin/python3 -m nerdush.app run --config /opt/nerdush/bot/code/sources/config.yml'
+          container-files/etc/supervisor.d/bot.conf

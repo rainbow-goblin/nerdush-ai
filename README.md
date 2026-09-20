@@ -26,8 +26,8 @@ therefore needs `git pull --ff-only` followed by `docker compose restart nerdush
 the image is rebuilt only when dependencies, system packages or bootstrap files
 change.
 
-The Ansible-ready Compose template is
-[`deploy/docker-compose.yml.j2`](deploy/docker-compose.yml.j2).
+The production Compose template is owned and rendered by the external Ansible
+repository; this application repository does not duplicate it.
 
 ## Development checks
 

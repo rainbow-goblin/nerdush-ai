@@ -11,18 +11,13 @@ from tests.config_support import relocated_configuration
 
 
 class DeploymentPathTests(TestCase):
-    def test_image_and_compose_preserve_the_existing_bind_mounted_layout(self):
+    def test_image_and_runtime_preserve_the_existing_bind_mounted_layout(self):
         root = Path(__file__).resolve().parents[2]
         dockerfile = (root / 'Dockerfile').read_text(encoding='utf-8')
-        compose = (root / 'deploy/docker-compose.yml.j2').read_text(encoding='utf-8')
         supervisor = (root / 'container-files/etc/supervisor.d/bot.conf').read_text(
             encoding='utf-8')
         self.assertNotIn('COPY src', dockerfile)
         self.assertNotIn('COPY sources', dockerfile)
-        self.assertIn('context: "{{ nerdush_build_context }}"', compose)
-        self.assertIn('{{ nerdush_dir }}:{{ nerdush_dir }}', compose)
-        self.assertIn('PYTHONPATH: "{{ nerdush_code_dir }}/sources"', compose)
-        self.assertNotIn('network_mode: host', compose)
         self.assertIn('redis://redis-stack:6379',
             (root / 'sources/config.yml').read_text(encoding='utf-8'))
         self.assertIn('/opt/nerdush/bot/code/sources/config.yml', supervisor)
