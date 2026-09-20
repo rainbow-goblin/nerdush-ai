@@ -24,8 +24,9 @@ automatically converted to SQLite. Do not remove the application root to remove 
 
 Build the new source with `Dockerfile.v2` and retain its actual image ID. The earlier
 `98098e3` image has the old container working directory and does not support the
-optional `compiled_directory` setting. A new image is required for this correction;
-models and dependencies do not need to be downloaded again solely for path changes.
+optional `compiled_directory` setting. A new image is required for this correction.
+The provisioned models can be reused. The image build may reinstall dependencies
+because its working directory has changed.
 
 `deploy/v2/application.example.json` now uses production paths. The image defaults
 to `/opt/nerdush/operator/application.json`. The independent compiled-directory setting
