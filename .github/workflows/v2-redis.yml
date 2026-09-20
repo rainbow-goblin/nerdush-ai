@@ -36,7 +36,7 @@ jobs:
           python scripts/check_architecture.py
           python scripts/contract_schemas.py --check
           python scripts/check_v2_parity.py
-      - name: Verify runtime and native RediSearch
+      - name: Verify runtime, archive leases and native RediSearch
         run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
       - name: Write state and native HNSW before hard Redis restart
         run: python -m tests.redis_storage.restart_probe write
