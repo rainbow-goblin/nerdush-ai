@@ -7,5 +7,12 @@
   "inventory_file": "/opt/nerdush/operator/inventory.json",
   "telegram_file": "/opt/nerdush/operator/telegram.json",
   "telegram_token_env": "NERDUSH_TELEGRAM_BOT_TOKEN",
-  "livestatus_socket": "/var/run/live"
+  "livestatus_socket": "/var/run/live",
+  "redis": {
+    "url_env": "NERDUSH_REDIS_URL",
+    "namespace": "nerdush:v2",
+    "socket_timeout_seconds": 10,
+    "connect_timeout_seconds": 5,
+    "transaction_attempts": 16
+  }
 }

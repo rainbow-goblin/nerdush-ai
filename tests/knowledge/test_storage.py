@@ -1,13 +1,14 @@
+from tests.redis_support import redis_backend
 import asyncio
 from datetime import timedelta
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
 from nerdush.app.knowledge import prepare_knowledge
 from nerdush.contracts.knowledge import DocumentAccess
-from nerdush.knowledge.store import KnowledgeConflict, SqliteKnowledgeStore
+from nerdush.knowledge.search import KnowledgeSearch
+from nerdush.knowledge.store import KnowledgeConflict, RedisKnowledgeStore
 from tests.contracts.fixtures import NOW
 from tests.knowledge.fixtures import document, fixture, policy
 
@@ -34,7 +35,8 @@ class StorageTests(IsolatedAsyncioTestCase):
         self.assertEqual(rebuilt, text)
         second_doc = first.document.model_copy(update={"revision": "2", "text": "New ZFS instructions"})
         second = await h.knowledge.indexer.publish(second_doc, expected_revision="1")
-        store = SqliteKnowledgeStore(Path(self.temp.name)/"knowledge.sqlite3", busy_timeout_ms=5000)
+        backend = self.h.knowledge.store.backend
+        store = RedisKnowledgeStore(backend, search=KnowledgeSearch(backend, policy()))
         current, _ = await store.snapshot(h.authority, "monitoring.runbooks")
         self.assertEqual(current, (second,))
         self.assertEqual(await store.read_revision(h.authority, "monitoring.runbooks", first.document.document_id, "1"), first)
@@ -52,7 +54,7 @@ class StorageTests(IsolatedAsyncioTestCase):
     async def test_concurrent_updates_have_one_cas_winner(self):
         first = await self.publish()
         async def update(n):
-            other = prepare_knowledge(directory=Path(self.temp.name), policy=policy(), clock=lambda: NOW)
+            other = prepare_knowledge(storage=redis_backend(Path(self.temp.name)), policy=policy(), clock=lambda: NOW)
             return await other.indexer.publish(first.document.model_copy(update={"revision": str(n)}), expected_revision="1")
         results = await asyncio.gather(update(2), update(3), return_exceptions=True)
         self.assertEqual(sum(isinstance(r, KnowledgeConflict) for r in results), 1)
@@ -84,14 +86,19 @@ class StorageTests(IsolatedAsyncioTestCase):
 
     async def test_corrupt_index_fails_closed(self):
         await self.publish()
-        with sqlite3.connect(self.h.knowledge.store.path) as db:
-            db.execute("UPDATE knowledge_revisions_v1 SET digest=?", ("0"*64,))
+        store = self.h.knowledge.store
+        with store.backend.transaction() as db:
+            doc = document(self.h)
+            collection = ('revisions', doc.tenant_id, doc.source_id, doc.document_id)
+            row = db.get(collection, doc.revision)
+            row[1] = '0' * 64
+            db.put(collection, doc.revision, row)
         result = await self.h.runtime.execute_round(self.h.request)
         self.assertFalse(result.result.context.knowledge.items)
         self.assertEqual(result.result.context.knowledge.status, "failed")
 
     async def test_explicit_paths_and_chunk_policy_are_required(self):
         with self.assertRaises(ValueError):
-            prepare_knowledge(directory=Path("relative"), policy=policy(), clock=lambda: NOW)
+            prepare_knowledge(storage=redis_backend(Path("relative")), policy=policy(), clock=lambda: NOW)
         with self.assertRaises(ValueError):
             policy(chunk_chars=10, chunk_overlap_chars=10)

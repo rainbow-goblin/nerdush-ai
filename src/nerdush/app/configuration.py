@@ -20,7 +20,7 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     config = strict_json(path.read_text(encoding='utf-8'))
     paths = ('directory', 'config_root', 'model_dir', 'inventory_file',
              'telegram_file', 'livestatus_socket')
-    expected = {'schema_id', 'telegram_token_env', *paths}
+    expected = {'schema_id', 'telegram_token_env', 'redis', *paths}
     if (not isinstance(config, dict) or not expected.issubset(config)
             or set(config) - expected - {'compiled_directory'}
             or config['schema_id'] != 'nerdush.application/v1'):

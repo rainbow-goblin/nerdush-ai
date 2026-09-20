@@ -33,7 +33,6 @@ class AcquisitionPolicy(FrozenValue):
     per_target_concurrency: Positive
     lanes: tuple[ResourceLane, ...] = ()
     page_mergers: tuple[PageMergeBinding, ...] = ()
-    sqlite_busy_timeout_ms: Positive
 
     @model_validator(mode="after")
     def distinct_lanes(self) -> Self:

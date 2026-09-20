@@ -1,4 +1,5 @@
 """Real broker/tools/storage in the Action DSL and common lifecycle."""
+from tests.redis_support import redis_backend
 
 import asyncio
 from datetime import timedelta
@@ -15,7 +16,7 @@ from nerdush.contracts.engines import ArtifactWrite
 from nerdush.contracts.execution import ToolInvocation
 from nerdush.contracts.identity import Problem
 from nerdush.planning.compiler import PlanCompiler
-from nerdush.tools.journal import OperationConflict, SqliteOperationJournal
+from nerdush.tools.journal import OperationConflict, RedisOperationJournal
 from tests.acquisition.fixtures import Authority, Source, fixture, wire
 from tests.contracts.fixtures import NOW
 from tests.engines.fixtures import replan
@@ -38,7 +39,7 @@ def mutation_services(directory):
     h.request = h.request.model_copy(update={"input": turn, "authority": h.f.authority})
     current = Authority(h.f.authority)
     policy = fixture(str(Path(directory)/"policy")).acquisition_policy.model_copy(update={"page_mergers": ()})
-    services = prepare_acquisition(catalog, directory=Path(directory), authority=current, policy=policy, clock=lambda: NOW)
+    services = prepare_acquisition(catalog, storage=redis_backend(Path(directory)), authority=current, policy=policy, clock=lambda: NOW)
     h.executor = prepare_engines(catalog, acquisition=services.broker, tools=services.tools,
         artifacts=services.artifacts, policy=fixture(str(Path(directory)/"engine-policy")).policy, clock=lambda: NOW)
     return h, source, services, current
@@ -137,7 +138,7 @@ class IntegrationTests(IsolatedAsyncioTestCase):
         receipt_ref = next(r for s in done.execution.steps for r in s.raw_refs if r.data_type == "action_execution")
         receipt = (await services.artifacts.read(done.execution.scope, receipt_ref)).unpack()
         self.assertTrue(any(r["problem"] and r["problem"]["code"] == "action_effect_uncertain" for r in receipt["records"]))
-        reopened = SqliteOperationJournal(Path(self.temp.name)/"tool-operations.sqlite3", busy_timeout_ms=5000)
+        reopened = RedisOperationJournal(services.journal.backend)
         with self.assertRaisesRegex(OperationConflict, "requires_reconciliation"):
             await reopened.claim(requests[0], mutation=True)
 

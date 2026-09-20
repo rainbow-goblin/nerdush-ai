@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 import json
-import sqlite3
+from nerdush.storage.redis import RedisError
 
 
 class ProfileCommand:
@@ -29,5 +29,5 @@ class ProfileCommand:
             else:
                 raise ValueError('invalid_profile_command')
             return json.dumps(result,ensure_ascii=False,default=str,indent=2)
-        except (ValueError,RuntimeError,OSError,sqlite3.Error):
+        except (ValueError,RuntimeError,OSError,RedisError):
             return 'Profile command unavailable. Usage: /system_profile [status|start [wall|cpu]|stop|top [N] [app|all]|requests [N]]'

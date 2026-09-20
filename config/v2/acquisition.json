@@ -5,10 +5,21 @@
   "default_lane_concurrency": 4,
   "per_target_concurrency": 1,
   "lanes": [
-    {"lane": "monitoring", "concurrency": 8},
-    {"lane": "network", "concurrency": 4},
-    {"lane": "storage", "concurrency": 4},
-    {"lane": "retrieval", "concurrency": 4}
-  ],
-  "sqlite_busy_timeout_ms": 5000
+    {
+      "lane": "monitoring",
+      "concurrency": 8
+    },
+    {
+      "lane": "network",
+      "concurrency": 4
+    },
+    {
+      "lane": "storage",
+      "concurrency": 4
+    },
+    {
+      "lane": "retrieval",
+      "concurrency": 4
+    }
+  ]
 }

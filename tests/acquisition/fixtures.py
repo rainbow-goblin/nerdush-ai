@@ -1,4 +1,5 @@
 """Real V2 services with controlled source and current-authority adapters."""
+from tests.redis_support import redis_backend
 
 import asyncio
 from dataclasses import replace
@@ -58,7 +59,7 @@ class Authority:
 
 def wire(h, directory):
     h.current = Authority(h.authority)
-    h.services = prepare_acquisition(h.catalog, directory=Path(directory), authority=h.current,
+    h.services = prepare_acquisition(h.catalog, storage=redis_backend(Path(directory)), authority=h.current,
         policy=h.acquisition_policy, clock=lambda: h.now[0])
     h.runtime = prepare_engines(h.catalog, acquisition=h.services.broker, tools=h.services.tools,
         artifacts=h.services.artifacts, policy=h.policy, clock=lambda: h.now[0])

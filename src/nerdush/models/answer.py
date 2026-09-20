@@ -1,9 +1,7 @@
 """Tool-free candidate execution with scoped durable claims and honest usage."""
 
 import asyncio
-from pathlib import Path
-import sqlite3
-from contextlib import contextmanager
+from nerdush.storage.redis import atomic, require_backend
 
 from nerdush.contracts.base import digest
 from nerdush.contracts.composition import ModelAttempt, ModelRun
@@ -18,49 +16,32 @@ class RetryableModelFailure(Exception):
 
 
 class ModelJournal:
-    def __init__(self, path: Path, timeout_ms: int):
-        if not path.is_absolute():
-            raise ValueError("model_journal_requires_absolute_path")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.path, self.timeout = path, timeout_ms / 1000
-        with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("CREATE TABLE IF NOT EXISTS answer_model_operations_v1 "
-                       "(scope TEXT, operation TEXT, binding TEXT, result TEXT, PRIMARY KEY(scope,operation))")
-        self.cache = CacheLedger(self.connect)
+    def __init__(self, backend):
+        self.backend = require_backend(backend)
+        self.cache = CacheLedger(self.backend)
 
-    @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=self.timeout)
-        try:
-            db.execute("PRAGMA synchronous=FULL")
-            with db:
-                yield db
-        finally:
-            db.close()
-
+    @atomic
     def claim(self, task, binding):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT binding,result FROM answer_model_operations_v1 WHERE scope=? AND operation=?",
-                             (task.scope.canonical_json(), task.operation_key)).fetchone()
+        with self.backend.transaction() as db:
+            collection = ("operations", task.scope.canonical_json())
+            row = db.get(collection, task.operation_key)
             if row:
                 if row[0] != binding:
                     raise ValueError("model_operation_conflict")
                 if row[1] is None:
                     raise ValueError("model_operation_outcome_unknown")
                 return ModelRun.model_validate_json(row[1])
-            db.execute("INSERT INTO answer_model_operations_v1 VALUES (?,?,?,NULL)",
-                       (task.scope.canonical_json(), task.operation_key, binding))
+            db.insert(collection, task.operation_key, [binding, None])
         return None
 
+    @atomic
     def finish(self, task, binding, result):
-        with self.connect() as db:
-            changed = db.execute("UPDATE answer_model_operations_v1 SET result=? "
-                "WHERE scope=? AND operation=? AND binding=? AND result IS NULL",
-                (result.canonical_json(), task.scope.canonical_json(), task.operation_key, binding)).rowcount
-            if changed != 1:
+        with self.backend.transaction() as db:
+            collection = ("operations", task.scope.canonical_json())
+            row = db.get(collection, task.operation_key)
+            if row != [binding, None]:
                 raise ValueError("model_operation_claim_lost")
+            db.put(collection, task.operation_key, [binding, result.canonical_json()])
 
 
 class AnswerModels:

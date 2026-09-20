@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from nerdush.contracts.memory_runtime import (ArchivePassport, CommitContext, Co
     MemoryDynamics, MemoryJob, MemoryRecord, SegmentBudget)
 from nerdush.contracts.outcome import ValidatedOutcome
 from nerdush.contracts.persistence import TurnCommit
-from nerdush.evidence.store import SqliteArtifactStore
+from nerdush.evidence.store import RedisArtifactStore
 from tests.contracts.fixtures import NOW, fixture as contract_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,8 +25,8 @@ def policy(**changes):
 
 def services(directory, *, config=None, artifacts=None, now=None):
     now = now or [NOW]
-    artifacts = artifacts or SqliteArtifactStore(Path(directory) / 'evidence.sqlite3', busy_timeout_ms=5000)
-    prepared = prepare_memory(directory=Path(directory), artifacts=artifacts, policy=config or policy(), clock=lambda: now[0])
+    artifacts = artifacts or RedisArtifactStore(redis_backend(Path(directory) / 'evidence.redis'))
+    prepared = prepare_memory(storage=redis_backend(Path(directory)), artifacts=artifacts, policy=config or policy(), clock=lambda: now[0])
     return SimpleNamespace(memory=prepared.memory, artifacts=prepared.artifacts, now=now, f=contract_fixture())
 
 

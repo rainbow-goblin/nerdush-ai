@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest import TestCase
@@ -52,21 +53,21 @@ class IntakeTests(TestCase):
 
     def test_durable_dedup_and_payload_conflict(self):
         with TemporaryDirectory() as directory:
-            path = Path(directory) / 'telegram.sqlite3'
-            s = TelegramStore(path, policy())
+            path = Path(directory) / 'telegram.redis'
+            s = TelegramStore(redis_backend(path), policy())
             m = normalize(update(), policy())
             before = s.receive(m)
-            self.assertEqual(TelegramStore(path, policy()).receive(m), before)
+            self.assertEqual(TelegramStore(redis_backend(path), policy()).receive(m), before)
             self.assertEqual(s.receive(m.model_copy(update={'update_id': 2})), before)
             with self.assertRaises(AdmissionConflict):
                 s.receive(m.model_copy(update={'user_text': 'changed'}))
             with self.assertRaises(AdmissionConflict):
-                TelegramStore(path, policy(bot_id=100))
+                TelegramStore(redis_backend(path), policy(bot_id=100))
 
     def test_claim_serializes_same_lane_but_allows_distinct_actors(self):
         with TemporaryDirectory() as directory:
-            a = TelegramStore(Path(directory) / 't.sqlite3', policy())
-            b = TelegramStore(a.path, policy())
+            a = TelegramStore(redis_backend(Path(directory) / 't.redis'), policy())
+            b = TelegramStore(redis_backend(a.backend), policy())
             messages = [normalize(update(n=n, user=u), policy()) for n, u in ((1, 7), (2, 7), (3, 8))]
             for m in messages:
                 a.receive(m)
@@ -80,7 +81,7 @@ class IntakeTests(TestCase):
 
     def test_denied_messages_create_no_journal_rows(self):
         with TemporaryDirectory() as directory:
-            store = TelegramStore(Path(directory) / 't.sqlite3', policy())
+            store = TelegramStore(redis_backend(Path(directory) / 't.redis'), policy())
             self.assertFalse(store.pending())
             self.assertIsNone(normalize(update(user=9), policy()))
             self.assertFalse(store.sessions())

@@ -41,6 +41,7 @@ class TelegramIntake:
             budgets = recounted
         if budgets and all(b.measured_input_tokens > b.input_budget_tokens for b in budgets):
             raise ValueError("current_message_exceeds_all_candidate_budgets")
+        memory = await self.memory.automatic_recall(memory, message.user_text, grant)
         turn = TurnInput(turn_id="telegram-turn:" + digest(message.request_key), request_key=message.request_key,
             scope=scope, actor_id=message.actor_id, channel="telegram", delivery_target=message.destination,
             received_at=message.received_at, user_text=message.user_text, language=message.language,
@@ -65,16 +66,14 @@ def telegram_policy(path: Path):
     return TelegramPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))))
 
 
-def prepare_telegram(*, directory: Path, policy, memory, artifacts, lifecycle, catalog_digest,
+def prepare_telegram(*, storage, policy, memory, artifacts, lifecycle, catalog_digest,
                      authority, budgets, api=None, token=None, clock=None):
-    if not directory.is_absolute():
-        raise ValueError("telegram_directory_must_be_absolute")
     policy = TelegramPolicy.model_validate(policy)
     if (api is None) == (token is None):
         raise ValueError("supply_exactly_one_telegram_api_or_token")
     api = api if api is not None else BotAPI(token=token, policy=policy)
     options = {} if clock is None else {"clock": clock}
-    store = TelegramStore(directory / "telegram.sqlite3", policy)
+    store = TelegramStore(storage.child("telegram"), policy)
     intake = TelegramIntake(memory=memory, catalog_digest=catalog_digest, authority=authority, budgets=budgets)
     transport = TelegramTransport(store=store, memory=memory, intake=intake, lifecycle=lifecycle, api=api, policy=policy, **options)
     delivery = TelegramDelivery(memory=memory, artifacts=artifacts, api=api, policy=policy,

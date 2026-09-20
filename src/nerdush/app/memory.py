@@ -37,10 +37,8 @@ def memory_policy(path: Path):
     return MemoryPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))))
 
 
-def prepare_memory(*, directory: Path, artifacts, policy: MemoryPolicy, clock=None):
-    if not directory.is_absolute():
-        raise ValueError("memory_directory_must_be_absolute")
-    store = MemoryStore(directory / "memory.sqlite3", MemoryPolicy.model_validate(policy))
+def prepare_memory(*, storage, artifacts, policy: MemoryPolicy, clock=None):
+    store = MemoryStore(storage.child("memory"), MemoryPolicy.model_validate(policy))
     memory = MemoryService(store, artifacts=artifacts, **({} if clock is None else {"clock": clock}))
     combined = MemoryArtifacts(memory, artifacts)
     memory.artifacts = combined

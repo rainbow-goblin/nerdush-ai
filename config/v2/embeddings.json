@@ -1,0 +1,10 @@
+{
+  "connection": "fireworks_primary",
+  "model": "fireworks/qwen3-embedding-8b",
+  "profile": {
+    "profile_id": "qwen3-embedding-8b-1024",
+    "revision": "2",
+    "dimensions": 1024
+  },
+  "timeout_seconds": 120
+}

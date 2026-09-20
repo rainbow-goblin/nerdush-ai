@@ -15,11 +15,14 @@ from .providers import load_providers
 from .runtime import prepare_application
 from .configuration import read_configuration
 from .ownership import application_ownership
+from nerdush.storage.redis import RedisBackend, RedisError
 
 
 async def load_application(path, *, environment, configuration=None):
     inspected = configuration if configuration is not None else read_configuration(path)
     config, policy, assets = inspected.values, inspected.telegram, inspected.assets
+    storage = RedisBackend.from_config(config['redis'], environment)
+    await asyncio.to_thread(storage.verify)
     domain = Infrastructure(assets, checkmk=CheckmkReader(LivestatusClient(config['livestatus_socket'])),
         ssh=SSHReader(environment=environment), network=NetworkReader(), tenant_id=policy.tenant_id)
     community = environment.get('NERDUSH_SNMP_COMMUNITY', '')
@@ -27,15 +30,17 @@ async def load_application(path, *, environment, configuration=None):
         from nerdush.capabilities.infrastructure.snmp import SnmpInterfaceService, TopologySettings
         domain.snmp = SnmpInterfaceService(TopologySettings(snmp_community=community))
     providers, profiles, classifier = load_providers(Path(config['config_root']) / 'providers.json', environment=environment)
+    from .embeddings import load_embeddings
+    embeddings = load_embeddings(Path(config['config_root']), environment=environment)
     token = environment.get(config['telegram_token_env'], '')
     from nerdush.knowledge.web import WebSearchPolicy, TavilySearch
     from nerdush.models.providers import JsonHTTP
     web_policy = WebSearchPolicy(**strict_json((Path(config['config_root'])/'web-search.json').read_text(encoding='utf-8')))
-    web = TavilySearch(path=Path(config['directory'])/'web-search.sqlite3',policy=web_policy,http=JsonHTTP(),
+    web = TavilySearch(backend=storage.child('web'),policy=web_policy,http=JsonHTTP(),
         api_key=environment.get(web_policy.api_key_env,'')) if web_policy.enabled else None
-    app = await prepare_application(directory=Path(config['directory']), config_root=Path(config['config_root']),
+    app = await prepare_application(storage=storage, directory=Path(config['directory']), config_root=Path(config['config_root']),
         model_dir=Path(config['model_dir']), domain=domain, providers=providers, profiles=profiles,
-        classifier_candidates=classifier, telegram_policy=policy, token=token,web_search=web,
+        classifier_candidates=classifier, telegram_policy=policy, token=token,web_search=web, embeddings=embeddings,
         compiled_directory=Path(config['compiled_directory']) if 'compiled_directory' in config else None)
     from nerdush.capabilities.infrastructure.discovery import DiscoveryPolicy, Network, InventoryRefresh, AnsibleFacts
     discovery = strict_json((Path(config['config_root'])/'discovery.json').read_text(encoding='utf-8'))
@@ -141,7 +146,7 @@ def main():
     args = parser.parse_args()
     try:
         asyncio.run(main_async(args))
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError):
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, RedisError):
         # Configuration/IO errors must not dump credentials or provider payloads.
         raise SystemExit('V2 configuration or state is not ready; inspect the configured paths and policies.') from None
 

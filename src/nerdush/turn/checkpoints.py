@@ -1,129 +1,105 @@
-"""Durable LangGraph checkpoint adapter for the V2 JSON lifecycle.
+"""Redis LangGraph checkpoints, channel blobs and pending writes.
 
-Each checkpoint, its new channel blobs and metadata commit atomically. Pending
-writes use LangGraph's reserved indices. No pickle, remote state or TTL reclaim.
-This store does not authorize replay of an uncertain external operation.
+Checkpoint publication and new channel blobs commit in one Redis transaction.
+Serialization excludes pickle. No TTL reclaim or replay of unknown effects.
 """
 
 import asyncio
-from contextlib import contextmanager
-from pathlib import Path
-import sqlite3
-
+import base64
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple, WRITES_IDX_MAP
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from nerdush.storage.redis import atomic, require_backend
 
 
-class SqliteCheckpointer(BaseCheckpointSaver):
-    def __init__(self, path: Path, *, timeout_ms=5000):
-        if not path.is_absolute():
-            raise ValueError("checkpoint_directory_must_be_absolute")
+class RedisCheckpointer(BaseCheckpointSaver):
+    def __init__(self, backend):
         super().__init__(serde=JsonPlusSerializer(pickle_fallback=False,
             allowed_json_modules=(), allowed_msgpack_modules=()))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.path, self.timeout = path, timeout_ms / 1000
-        with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS graph_checkpoints_v1 (
-                  thread TEXT, ns TEXT, id TEXT, parent TEXT, type TEXT, value BLOB,
-                  meta_type TEXT, meta BLOB, PRIMARY KEY(thread,ns,id));
-                CREATE TABLE IF NOT EXISTS graph_blobs_v1 (
-                  thread TEXT, ns TEXT, channel TEXT, version TEXT, type TEXT, value BLOB,
-                  PRIMARY KEY(thread,ns,channel,version));
-                CREATE TABLE IF NOT EXISTS graph_writes_v1 (
-                  thread TEXT, ns TEXT, id TEXT, task TEXT, idx INTEGER, path TEXT,
-                  channel TEXT, type TEXT, value BLOB, PRIMARY KEY(thread,ns,id,task,idx));
-            """)
+        self.backend = require_backend(backend)
 
-    @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=self.timeout)
-        try:
-            db.execute("PRAGMA synchronous=FULL")
-            with db:
-                yield db
-        finally:
-            db.close()
+    def _dump(self, value):
+        kind, data = self.serde.dumps_typed(value)
+        return [kind, base64.b64encode(data).decode('ascii')]
+
+    def _load(self, value):
+        return self.serde.loads_typed((value[0], base64.b64decode(value[1], validate=True)))
 
     @staticmethod
     def _key(config):
-        value = config["configurable"]
-        return value["thread_id"], value.get("checkpoint_ns", ""), value.get("checkpoint_id")
+        value = config['configurable']
+        return value['thread_id'], value.get('checkpoint_ns', ''), value.get('checkpoint_id')
 
     @staticmethod
     def _config(thread, ns, checkpoint):
-        return {"configurable": {"thread_id": thread, "checkpoint_ns": ns, "checkpoint_id": checkpoint}}
+        return {'configurable': {'thread_id': thread, 'checkpoint_ns': ns, 'checkpoint_id': checkpoint}}
 
+    @atomic
     def get_tuple(self, config):
         thread, ns, checkpoint = self._key(config)
-        with self.connect() as db:
-            db.execute("BEGIN")
-            query = "SELECT id,parent,type,value,meta_type,meta FROM graph_checkpoints_v1 WHERE thread=? AND ns=?"
-            args = (thread, ns)
-            if checkpoint:
-                query += " AND id=?"
-                args += (checkpoint,)
-            row = db.execute(query + " ORDER BY id DESC LIMIT 1", args).fetchone()
+        with self.backend.transaction() as db:
+            if checkpoint is None:
+                checkpoint = db.get('heads', [thread, ns])
+            if checkpoint is None:
+                return None
+            row = db.get(('checkpoints', thread, ns), checkpoint)
             if row is None:
                 return None
-            checkpoint, parent, kind, data, mkind, meta = row
-            value = self.serde.loads_typed((kind, data))
+            parent, data, meta = row
+            value = self._load(data)
             values = {}
-            for channel, version in value["channel_versions"].items():
-                blob = db.execute("SELECT type,value FROM graph_blobs_v1 WHERE thread=? AND ns=? AND channel=? AND version=?",
-                                  (thread, ns, channel, str(version))).fetchone()
+            for channel, version in value['channel_versions'].items():
+                blob = db.get(('blobs', thread, ns), [channel, str(version)])
                 if blob is None:
-                    raise ValueError("checkpoint_blob_missing")
-                if blob[0] != "empty":
-                    values[channel] = self.serde.loads_typed(blob)
-            value["channel_values"] = values
-            writes = [(task, channel, self.serde.loads_typed((kind, data)))
-                for task, channel, kind, data in db.execute(
-                    "SELECT task,channel,type,value FROM graph_writes_v1 WHERE thread=? AND ns=? AND id=? ORDER BY task,idx",
-                    (thread, ns, checkpoint))]
+                    raise ValueError('checkpoint_blob_missing')
+                if blob[0] != 'empty':
+                    values[channel] = self._load(blob)
+            value['channel_values'] = values
+            writes = [(task, row[1], self._load(row[2])) for (task, idx), row in
+                      sorted(db.items(('writes', thread, ns, checkpoint)), key=lambda item: (item[0][0], item[0][1]))]
             return CheckpointTuple(self._config(thread, ns, checkpoint), value,
-                self.serde.loads_typed((mkind, meta)), self._config(thread, ns, parent) if parent else None, writes)
+                self._load(meta), self._config(thread, ns, parent) if parent else None, writes)
 
+    @atomic
     def put(self, config, checkpoint, metadata, new_versions):
         thread, ns, parent = self._key(config)
         value = checkpoint.copy()
-        channels = value.pop("channel_values")
-        kind, data = self.serde.dumps_typed(value)
-        mkind, meta = self.serde.dumps_typed(metadata)
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        channels = value.pop('channel_values')
+        row = [parent, self._dump(value), self._dump(metadata)]
+        with self.backend.transaction() as db:
             for channel, version in new_versions.items():
-                blob = self.serde.dumps_typed(channels[channel]) if channel in channels else ("empty", b"")
-                old = db.execute("SELECT type,value FROM graph_blobs_v1 WHERE thread=? AND ns=? AND channel=? AND version=?",
-                    (thread, ns, channel, str(version))).fetchone()
-                if old is not None and tuple(old) != blob:
-                    raise ValueError("checkpoint_version_conflict")
-                db.execute("INSERT OR IGNORE INTO graph_blobs_v1 VALUES (?,?,?,?,?,?)",
-                    (thread, ns, channel, str(version), *blob))
-            old = db.execute("SELECT parent,type,value,meta_type,meta FROM graph_checkpoints_v1 WHERE thread=? AND ns=? AND id=?",
-                             (thread, ns, checkpoint["id"])).fetchone()
-            if old is not None and tuple(old) != (parent, kind, data, mkind, meta):
-                raise ValueError("checkpoint_identity_conflict")
-            db.execute("INSERT OR IGNORE INTO graph_checkpoints_v1 VALUES (?,?,?,?,?,?,?,?)",
-                       (thread, ns, checkpoint["id"], parent, kind, data, mkind, meta))
-        return self._config(thread, ns, checkpoint["id"])
+                blob = self._dump(channels[channel]) if channel in channels else ['empty', '']
+                key = [channel, str(version)]
+                old = db.get(('blobs', thread, ns), key)
+                if old is not None and old != blob:
+                    raise ValueError('checkpoint_version_conflict')
+                db.put(('blobs', thread, ns), key, blob, absent=True)
+            old = db.get(('checkpoints', thread, ns), checkpoint['id'])
+            if old is not None and old != row:
+                raise ValueError('checkpoint_identity_conflict')
+            db.put(('checkpoints', thread, ns), checkpoint['id'], row, absent=True)
+            db.put('catalog', [thread, ns, checkpoint['id']], True, absent=True)
+            current = db.get('heads', [thread, ns])
+            if current is None or current < checkpoint['id']:
+                db.put('heads', [thread, ns], checkpoint['id'])
+        return self._config(thread, ns, checkpoint['id'])
 
-    def put_writes(self, config, writes, task_id, task_path=""):
+    @atomic
+    def put_writes(self, config, writes, task_id, task_path=''):
         thread, ns, checkpoint = self._key(config)
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.backend.transaction() as db:
             for index, (channel, value) in enumerate(writes):
                 index = WRITES_IDX_MAP.get(channel, index)
-                clause = "OR REPLACE" if index < 0 else "OR IGNORE"
-                db.execute(f"INSERT {clause} INTO graph_writes_v1 VALUES (?,?,?,?,?,?,?,?,?)",
-                    (thread, ns, checkpoint, task_id, index, task_path, channel, *self.serde.dumps_typed(value)))
+                db.put(('writes', thread, ns, checkpoint), [task_id, index],
+                       [task_path, channel, self._dump(value)], absent=index >= 0)
+
+    @atomic
+    def _catalog(self):
+        with self.backend.transaction() as db:
+            return sorted((key for key, _ in db.items('catalog')), key=lambda key: key[2], reverse=True)
 
     def list(self, config, *, filter=None, before=None, limit=None):
-        with self.connect() as db:
-            rows = db.execute("SELECT thread,ns,id FROM graph_checkpoints_v1 ORDER BY id DESC").fetchall()
         count = 0
-        for thread, ns, checkpoint in rows:
+        for thread, ns, checkpoint in self._catalog():
             if config and (thread, ns) != self._key(config)[:2]:
                 continue
             if before and checkpoint >= self._key(before)[2]:
@@ -142,7 +118,7 @@ class SqliteCheckpointer(BaseCheckpointSaver):
     async def aput(self, config, checkpoint, metadata, new_versions):
         return await asyncio.to_thread(self.put, config, checkpoint, metadata, new_versions)
 
-    async def aput_writes(self, config, writes, task_id, task_path=""):
+    async def aput_writes(self, config, writes, task_id, task_path=''):
         await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
 
     async def alist(self, config, *, filter=None, before=None, limit=None):

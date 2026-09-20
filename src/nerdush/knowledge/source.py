@@ -5,7 +5,7 @@ import asyncio
 from nerdush.contracts.engine_checks import EngineViolation
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.knowledge import KnowledgePassage, KnowledgeSearchRequest, KnowledgeSearchResult
-from .index import embed, rank
+from .index import embed
 
 
 def fresh(document, now, max_age):
@@ -31,7 +31,7 @@ class LocalKnowledgeSource:
             if any(v.embedding != self.policy.search.embedding for v in indexes):
                 raise EngineViolation("knowledge_embedding_profile_mismatch")
             vector = (await embed(self.embeddings, self.policy.search.embedding, (request.query.query,)))[0]
-        ranked = await asyncio.to_thread(rank, indexes, request.query.query, self.policy.search, vector)
+        ranked = await asyncio.to_thread(self.store.search.rank, indexes, request.query.query, self.policy.search, vector)
         passages, stale = [], False
         for score, indexed, chunk in ranked:
             doc = indexed.document

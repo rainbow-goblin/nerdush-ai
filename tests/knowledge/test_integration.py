@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
@@ -32,7 +33,7 @@ class IntegrationTests(IsolatedAsyncioTestCase):
 
     async def test_real_graph_memory_and_validation_preserve_cited_provenance(self):
         h = attach(await real_services(self.temp.name, engine="conversation"), self.temp.name, mode="required")
-        h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, directory=Path(self.temp.name),
+        h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, storage=redis_backend(Path(self.temp.name)),
             providers={"fixture": h.provider}, policy=h.answer_policy, clock=lambda: h.now[0])
         h.provider.hook = cite_knowledge
         await h.knowledge.indexer.publish(document(h), expected_revision=None)

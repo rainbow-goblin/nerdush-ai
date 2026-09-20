@@ -13,7 +13,8 @@
     "observability": {
       "owner": "Structured diagnostics and traces; never routing or execution authority.",
       "depends_on": [
-        "contracts"
+        "contracts",
+        "storage"
       ],
       "external_imports": [
         "yappi"
@@ -41,7 +42,8 @@
       "owner": "Raw evidence references, typed projections, provenance and target-by-requirement coverage.",
       "depends_on": [
         "contracts",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": []
     },
@@ -49,7 +51,8 @@
       "owner": "Provider adapters, structured model calls, usage accounting, candidate budgets and failover.",
       "depends_on": [
         "contracts",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": [
         "httpx"
@@ -59,7 +62,8 @@
       "owner": "Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence.",
       "depends_on": [
         "contracts",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": []
     },
@@ -67,7 +71,8 @@
       "owner": "Optional scoped RAG sources, retrieval, ranking and knowledge provenance.",
       "depends_on": [
         "contracts",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": []
     },
@@ -76,7 +81,8 @@
       "depends_on": [
         "contracts",
         "evidence",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": []
     },
@@ -115,7 +121,8 @@
       "depends_on": [
         "contracts",
         "evidence",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": [
         "pydantic",
@@ -147,7 +154,8 @@
         "prompting",
         "models",
         "evidence",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": [
         "langgraph"
@@ -158,7 +166,8 @@
       "depends_on": [
         "contracts",
         "turn",
-        "observability"
+        "observability",
+        "storage"
       ],
       "external_imports": []
     },
@@ -188,9 +197,19 @@
         "engines",
         "turn",
         "transport",
-        "compatibility"
+        "compatibility",
+        "storage"
       ],
       "external_imports": []
+    },
+    "storage": {
+      "owner": "Redis transactions and versioned RediSearch indexes. No routing or provider calls.",
+      "depends_on": [
+        "contracts"
+      ],
+      "external_imports": [
+        "redis"
+      ]
     }
   }
 }

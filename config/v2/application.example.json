@@ -1,10 +1,18 @@
 {
   "schema_id": "nerdush.application/v1",
-  "directory": "/var/lib/nerdush-v2",
-  "config_root": "/opt/nerdush/config/v2",
-  "model_dir": "/opt/nerdush/stanza-models",
-  "inventory_file": "/etc/nerdush/v2-inventory.json",
-  "telegram_file": "/etc/nerdush/v2-telegram.json",
+  "directory": "/opt/nerdush/state",
+  "compiled_directory": "/opt/nerdush/nlp/compiled",
+  "config_root": "/opt/nerdush/policy",
+  "model_dir": "/opt/nerdush/nlp/stanza",
+  "inventory_file": "/opt/nerdush/operator/inventory.json",
+  "telegram_file": "/opt/nerdush/operator/telegram.json",
   "telegram_token_env": "NERDUSH_TELEGRAM_BOT_TOKEN",
-  "livestatus_socket": "/run/checkmk/live"
+  "livestatus_socket": "/var/run/live",
+  "redis": {
+    "url_env": "NERDUSH_REDIS_URL",
+    "namespace": "nerdush:v2",
+    "socket_timeout_seconds": 10,
+    "connect_timeout_seconds": 5,
+    "transaction_attempts": 16
+  }
 }

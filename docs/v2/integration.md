@@ -89,7 +89,7 @@ PYTHONPATH=src python -m nerdush.app run --config /absolute/v2-application.json
 ```
 
 `preflight` reads configuration, environment presence, mounted paths and dependency
-metadata without creating state, opening SQLite, importing Stanza models or making
+metadata without creating state, connecting to Redis, importing Stanza models or making
 network requests. `verify-connections` explicitly reads full Checkmk inventory and
 Telegram `getMe`/`getWebhookInfo`, without consuming updates, sending messages,
 executing models or constructing application state. Neither grants deployment acceptance.
@@ -111,7 +111,8 @@ Password authentication uses a temporary secret-free askpass helper and the chil
 environment; passwords are never persisted or placed in argv. Cancellation kills the
 whole subprocess group, including Ansible/SSH children. SNMP is configured only if `NERDUSH_SNMP_COMMUNITY` is supplied; it has no SDK retries.
 
-The default knowledge policy stays lexical and disabled by planning policy. The
+The configured knowledge search is hybrid; planner knowledge retrieval remains
+disabled until explicitly enabled. Archive recall is wired separately. The
 registered local collections are `knowledge.runbooks`, `knowledge.incidents` and `knowledge.history`;
 enablement is explicit and remains subject to ACL/provenance gates. Applications
 using hybrid retrieval inject `HTTPEmbeddings` with the exact configured profile,
@@ -128,7 +129,7 @@ the on-demand Yappi controls. Complete profile files and a thread-scoped request
 timing journal are retained in the explicit V2 directory. Profiling is inactive by default.
 Existing session, approval, reference and outbox behavior remains at the transport boundary.
 
-SQLite graph checkpoints, channel blobs and pending writes are durable. Serializer
+Redis graph checkpoints, channel blobs and pending writes are durable. Serializer
 pickle fallback is disabled; checkpoint/version conflicts fail. `Application.recover`
 reconciles committed canonical receipts and existing approval interrupts without
 re-executing uncertain work. A running/unknown request without proof stays blocked.
@@ -186,7 +187,7 @@ Password handling requires the documented
 [`ssh_askpass` mechanism from ansible-core 2.19+](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/ssh_connection.html).
 The required OS clients are `ssh`, `ansible`, `fping`, `nmap`, `ping` and `traceroute`.
 
-SQLite publication atomically advances an immutable generation with a previous-head
+Redis transaction publication atomically advances an immutable generation with a previous-head
 compare-and-swap. Failed authority and cancelled runs publish nothing. Partial hardware
 failure keeps dated last-known facts and explicit source errors. Checkmk can add
 monitoring-only assets; restart restores observations while current operator configuration
@@ -243,11 +244,12 @@ Sessions contain `session_id` and the complete ordered `SessionMessageRecord` me
 (`id`, `seq`, `role`, `content`, `created_at`). Exact message text and incident timelines
 are preserved as historical documents. A separate operator-provided DocumentAccess JSON
 must name explicit actor IDs. Validation precedes writes; identical replay is idempotent
-and conflicting revisions are refused. The importer never connects to Redis, replays
-V1 actions, grants approvals, or manufactures current V2 L1 turns.
+and conflicting revisions are refused. The importer writes the configured V2 Redis
+namespace. It does not read V1 Redis keys, replay V1 actions, grant approvals, or
+manufacture current V2 L1 turns.
 
 ```sh
-PYTHONPATH=src python scripts/import_v1_history.py --export /absolute/export.json --access /absolute/access.json --tenant tenant-id --directory /absolute/v2-state --policy /absolute/config/v2/knowledge.json
+PYTHONPATH=src python scripts/import_v1_history.py --export /absolute/export.json --access /absolute/access.json --tenant tenant-id --config /opt/nerdush/operator/application.json
 ```
 
 Actual user history was not imported in this session. Media parity was checked against

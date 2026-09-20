@@ -151,8 +151,8 @@ Cancellation/crash leaves a durable unknown claim requiring reconciliation.
 Completed results replay without another provider call, including after service
 reconstruction. Replayed usage is the same logical debit so an uncommitted graph
 transition can account it correctly. Conflicting policy/input on the same key is
-rejected. This is a local SQLite journal, not a distributed lease or a claim of
-exactly-once provider execution/billing. Provider SDK retries must be disabled.
+rejected. Claims are shared through Redis; this does not promise exactly-once
+provider execution/billing. Provider SDK retries must be disabled.
 
 No real provider is selected implicitly. The shipped `profiles` list is empty;
 composition therefore returns a controlled unavailable-profile failure until

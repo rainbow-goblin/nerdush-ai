@@ -18,7 +18,7 @@ from nerdush.contracts.planning import PlanningAuthority, BaselineRule
 from nerdush.contracts.prompting import CacheLineage, DynamicBlock, PromptAssembly
 from nerdush.models.providers import UnderstandingHTTPClient
 from nerdush.models.understanding import StructuredUnderstanding
-from nerdush.turn.checkpoints import SqliteCheckpointer
+from nerdush.turn.checkpoints import RedisCheckpointer
 from nerdush.turn.graph import LifecyclePorts
 from .acquisition import acquisition_policy, prepare_acquisition
 from .composition import composition_policy, prepare_answers
@@ -111,8 +111,7 @@ class Application:
     async def recover(self):
         """Receipt/pending-interrupt reconciliation only; no uncertain action replay."""
         store = self.telegram.transport.store
-        with store.connect() as db:
-            keys = [r[0] for r in db.execute("SELECT key FROM telegram_inbox_v1 WHERE status IN ('running','unknown','waiting_approval')")]
+        keys = store.recoverable()
         from nerdush.transport.telegram.service import identity
         report = []
         for key in keys:
@@ -130,7 +129,7 @@ class Application:
         return tuple(report)
 
 
-async def prepare_application(*, directory, config_root, model_dir, domain, providers, profiles,
+async def prepare_application(*, storage, directory, config_root, model_dir, domain, providers, profiles,
         classifier_candidates, telegram_policy, token=None, api=None, understanding=None, embeddings=None, web_search=None,
         compiled_directory=None, clock=lambda: datetime.now(timezone.utc)):
     directory, config_root = Path(directory), Path(config_root)
@@ -142,7 +141,7 @@ async def prepare_application(*, directory, config_root, model_dir, domain, prov
     if domain.tenant_id != telegram_policy.tenant_id:
         raise ValueError('runtime_domain_tenant_mismatch')
     if domain.queries is None:
-        domain.queries = InfrastructureQueries(domain,SnapshotStore(directory/'infrastructure.sqlite3',domain.tenant_id))
+        domain.queries = InfrastructureQueries(domain,SnapshotStore(storage.child('infrastructure'),domain.tenant_id))
     retained = domain.queries.store.read(domain.tenant_id)
     if retained:
         from nerdush.capabilities.infrastructure.protocols import Asset
@@ -156,14 +155,17 @@ async def prepare_application(*, directory, config_root, model_dir, domain, prov
             if a['name'] not in domain.assets and a['platform']=='checkmk')
         domain.replace_assets((*restored,*monitored))
     settings = linguistic_settings(config_root / 'linguistics.json')
-    knowledge = prepare_knowledge(directory=directory, policy=knowledge_policy(config_root / 'knowledge.json'), embeddings=embeddings, clock=clock)
+    knowledge = prepare_knowledge(storage=storage, policy=knowledge_policy(config_root / 'knowledge.json'), embeddings=embeddings, clock=clock)
     catalog = RuntimeCatalog((registration(domain, config_root / 'infra-nlp.json'), knowledge_registration(knowledge.source,web_search)), CatalogBuildPolicy(
         code_revision='v2-integration-13', linguistic_revision=settings.revision, required_languages=LANGUAGES))
     authority = InventoryAuthority(domain, catalog, telegram_policy, clock=clock,web=web_search is not None)
-    acquisition = prepare_acquisition(catalog, directory=directory, authority=authority,
+    acquisition = prepare_acquisition(catalog, storage=storage, authority=authority,
         policy=acquisition_policy(config_root / 'acquisition.json'), clock=clock)
     connect_knowledge(catalog, acquisition=acquisition, clock=clock)
-    memory = prepare_memory(directory=directory, artifacts=acquisition.artifacts, policy=memory_policy(config_root / 'memory.json'), clock=clock)
+    memory = prepare_memory(storage=storage, artifacts=acquisition.artifacts, policy=memory_policy(config_root / 'memory.json'), clock=clock)
+    if embeddings is not None and knowledge.source.policy.search.embedding is not None:
+        from .archive_search import ArchiveSearch
+        memory.memory.archive_search = ArchiveSearch(storage, policy=knowledge.source.policy, embeddings=embeddings, clock=clock)
     policy = composition_policy(config_root / 'composition.json').model_copy(update={'profiles': tuple(profiles),
         'table_outputs': TABLE_BINDINGS,
         'text_outputs': tuple(TextOutputBinding(schema_ref='infrastructure.report/v1', language=lang, text_pointer='/' + lang) for lang in LANGUAGES)})
@@ -176,7 +178,7 @@ async def prepare_application(*, directory, config_root, model_dir, domain, prov
             (profile.profile_class, profile.consultation_level))
         if any(c.output_tokens < required for c in profile.candidates):
             raise ValueError('runtime_candidate_output_insufficient')
-    answers = prepare_answers(catalog, artifacts=memory.artifacts, directory=directory, providers=providers, policy=policy, clock=clock)
+    answers = prepare_answers(catalog, artifacts=memory.artifacts, storage=storage, providers=providers, policy=policy, clock=clock)
     if understanding is None:
         adaptive = StructuredUnderstanding(UnderstandingHTTPClient(classifier_candidates, providers))
         understanding = await prepare_understanding(catalog, settings, Path(model_dir), cache_directory / 'understanding.json',
@@ -186,15 +188,15 @@ async def prepare_application(*, directory, config_root, model_dir, domain, prov
         artifacts=memory.artifacts, policy=engine_policy(config_root / 'engines.json'), clock=clock)
     lifecycle = prepare_turn_lifecycle(LifecyclePorts(memory.memory, CommandUnderstanding(understanding, domain), compiler,
         engines, answers.composer, answers.validator), catalog=catalog.manifest.summary, planning_policy=planning,
-        policy=lifecycle_policy(config_root / 'lifecycle.json'), checkpointer=SqliteCheckpointer(directory / 'graph.sqlite3'), clock=clock)
-    telegram = prepare_telegram(directory=directory, policy=telegram_policy, memory=memory.memory, artifacts=memory.artifacts,
+        policy=lifecycle_policy(config_root / 'lifecycle.json'), checkpointer=RedisCheckpointer(storage.child('graph')), clock=clock)
+    telegram = prepare_telegram(storage=storage, policy=telegram_policy, memory=memory.memory, artifacts=memory.artifacts,
         lifecycle=lifecycle, catalog_digest=catalog.fingerprint, authority=authority, budgets=AdmissionBudgets(policy, providers, memory.artifacts),
         api=api, token=token, clock=clock)
     telegram.transport.intake.turn_commands = COMMANDS
     from nerdush.observability.profiling import ProfilerService
     from nerdush.observability.requests import RequestTimings
     from .profiling import ProfileCommand
-    timings = RequestTimings(directory/'request-timings.sqlite3')
+    timings = RequestTimings(storage.child('timings'))
     telegram.transport.timings = timings
     telegram.transport.intake.profile_command = ProfileCommand(ProfilerService(output_dir=directory/'profiles'),timings)
     telegram.transport.intake.system_notice = lambda command: (

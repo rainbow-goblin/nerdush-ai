@@ -92,7 +92,6 @@ class CompositionPolicy(FrozenValue):
     text_outputs: tuple[TextOutputBinding, ...] = ()
     table_outputs: tuple[TableOutputBinding, ...] = ()
     forbidden_markers: tuple[Text, ...] = ()
-    sqlite_busy_timeout_ms: Positive
 
     @model_validator(mode="after")
     def distinct(self) -> Self:

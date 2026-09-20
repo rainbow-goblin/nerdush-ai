@@ -27,7 +27,7 @@ from .understanding import linguistic_settings
 
 
 BINARIES = ('ssh', 'ansible', 'fping', 'nmap', 'ping', 'traceroute')
-DISTRIBUTIONS = ('pydantic', 'langgraph', 'stanza', 'torch', 'pysnmp', 'yappi', 'ansible-core')
+DISTRIBUTIONS = ('pydantic', 'langgraph', 'stanza', 'torch', 'pysnmp', 'yappi', 'ansible-core', 'redis')
 
 
 def preflight(path: Path, *, environment, which=shutil.which, version=distribution_version):
@@ -70,9 +70,13 @@ def preflight(path: Path, *, environment, which=shutil.which, version=distributi
             return False
         # Validate every provider, profile and classifier; construction performs no IO.
         load_providers(root / 'providers.json', environment=environment)
+        from .embeddings import load_embeddings
+        load_embeddings(root, environment=environment)
         strict_json((root / 'infra-nlp.json').read_text(encoding='utf-8'))
         return True
 
+    from nerdush.storage.redis import RedisBackend
+    record('redis_configuration', lambda: bool(RedisBackend.from_config(config['redis'], environment)))
     record('policies_and_model_credentials', policies)
     record('telegram_token_identity', lambda: bool(BotAPI(
         token=environment.get(config['telegram_token_env'], ''), policy=policy)))
@@ -93,7 +97,7 @@ def preflight(path: Path, *, environment, which=shutil.which, version=distributi
         record('binary:' + binary, lambda binary=binary: bool(which(binary)))
     for distribution in DISTRIBUTIONS:
         record('dependency:' + distribution, lambda distribution=distribution: bool(version(distribution)))
-    record('ansible_askpass_supported', lambda: tuple(int(n) for n in version('ansible-core').split('.')[:2]) >= (2, 19))
+    record('ansible_askpass_supported', lambda: tuple(int(n) for n in version('ansible-core', 'redis').split('.')[:2]) >= (2, 19))
 
     def models():
         settings = linguistic_settings(root / 'linguistics.json')
@@ -143,7 +147,7 @@ def _report(checks, **extra):
         'live_sources_verified': False, 'deployment_accepted': False, **extra}
 
 
-async def verify_connections(path: Path, *, environment, checkmk=None, api=None):
+async def verify_connections(path: Path, *, environment, checkmk=None, api=None, storage=None):
     """One explicit attempt per read-only endpoint. No application stores or models."""
     inspected = read_configuration(path)
     config, policy = inspected.values, inspected.telegram
@@ -167,6 +171,12 @@ async def verify_connections(path: Path, *, environment, checkmk=None, api=None)
     async def telegram():
         await api.verify_identity()
         return {}
+    async def redis():
+        from nerdush.storage.redis import RedisBackend
+        backend = storage or RedisBackend.from_config(config['redis'], environment)
+        await asyncio.to_thread(backend.verify)
+        return {}
+    await check('redis_stack', redis)
     await check('checkmk_inventory', monitoring)
     await check('telegram_identity_and_polling_mode', telegram)
     return {'schema_id': 'nerdush.connection-report/v1', 'checked_at': datetime.now(timezone.utc).isoformat(),

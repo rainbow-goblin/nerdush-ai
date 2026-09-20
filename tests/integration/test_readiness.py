@@ -26,7 +26,7 @@ def configured(root):
     (root / 'telegram.json').write_text(policy().canonical_json())
     (root / 'inventory.json').write_text(canonical_json({'tenant_id': 'test-tenant',
         'assets': [asdict(Asset('host'))]}))
-    value = {'schema_id': 'nerdush.application/v1', 'directory': str(root / 'state'),
+    value = {'schema_id': 'nerdush.application/v1', 'redis': {'url_env': 'NERDUSH_REDIS_URL', 'namespace': 'nerdush:test:fixture', 'socket_timeout_seconds': 5, 'connect_timeout_seconds': 2, 'transaction_attempts': 16}, 'directory': str(root / 'state'),
         'config_root': str(config), 'model_dir': str(root / 'models'),
         'inventory_file': str(root / 'inventory.json'), 'telegram_file': str(root / 'telegram.json'),
         'telegram_token_env': 'FIXTURE_TOKEN', 'livestatus_socket': str(root / 'live')}
@@ -39,6 +39,7 @@ def configured(root):
         (models / language).mkdir()
     environment = {key: 'fixture-secret' for key in ('OPENAI_API_KEY', 'FIREWORKS_API_KEY', 'GEMINI_API_KEY')}
     environment['FIXTURE_TOKEN'] = '99:fixture_secret'
+    environment['NERDUSH_REDIS_URL'] = 'redis://127.0.0.1:6379/0'
     return path, value, environment
 
 
@@ -78,7 +79,7 @@ class ConfigurationTests(TestCase):
             root = Path(directory)
             path, _, environment = configured(root)
             environment.pop('OPENAI_API_KEY')
-            with patch('sqlite3.connect', side_effect=AssertionError('must not open stores')):
+            with patch('redis.Redis.execute_command', side_effect=AssertionError('must not open stores')):
                 report = inspect(path, environment)
             checks = {c['check']: c['status'] for c in report['checks']}
             self.assertEqual(checks['policies_and_model_credentials'], 'failed')
@@ -113,7 +114,7 @@ class ConfigurationTests(TestCase):
                 self.skipTest('local environment denies AF_UNIX sockets')
             with listener:
                 listener.bind(str(root / 'live'))
-                with patch('sqlite3.connect', side_effect=AssertionError('storage forbidden')), \
+                with patch('redis.Redis.execute_command', side_effect=AssertionError('storage forbidden')), \
                         patch.object(socket.socket, 'connect', side_effect=AssertionError('network forbidden')):
                     report = inspect(path, environment)
                 self.assertEqual(report['status'], 'passed', report)
@@ -200,8 +201,8 @@ class ConnectionTests(IsolatedAsyncioTestCase):
                 result = {'id': 99, 'is_bot': True, 'username': policy().bot_username} if method == 'getMe' else {'url': ''}
                 return 200, json.dumps({'ok': True, 'result': result}).encode()
             api = BotAPI(token=environment['FIXTURE_TOKEN'], policy=policy(), exchange=exchange)
-            with patch('sqlite3.connect', side_effect=AssertionError('storage forbidden')):
-                result = await verify_connections(path, environment=environment, checkmk=CheckmkReader(Source()), api=api)
+            with patch('redis.Redis.execute_command', side_effect=AssertionError('storage forbidden')):
+                result = await verify_connections(path, environment=environment, checkmk=CheckmkReader(Source()), api=api, storage=SimpleNamespace(verify=lambda: None))
             self.assertEqual(result['status'], 'passed')
             self.assertEqual(calls, ['hosts', 'services'])
             self.assertEqual(wire, ['getMe', 'getWebhookInfo'])
@@ -214,7 +215,7 @@ class ConnectionTests(IsolatedAsyncioTestCase):
             path, _, environment = configured(Path(directory))
             source = SimpleNamespace(inventory=AsyncMock(side_effect=OSError('secret-token-and-host')))
             api = SimpleNamespace(verify_identity=AsyncMock(side_effect=ValueError('secret-token-and-host')))
-            result = await verify_connections(path, environment=environment, checkmk=source, api=api)
+            result = await verify_connections(path, environment=environment, checkmk=source, api=api, storage=SimpleNamespace(verify=lambda: None))
             self.assertEqual(result['status'], 'failed')
             self.assertNotIn('secret-token-and-host', canonical_json(result))
             source.inventory.assert_awaited_once()
@@ -225,9 +226,9 @@ class ConnectionTests(IsolatedAsyncioTestCase):
             path, _, environment = configured(Path(directory))
             source = SimpleNamespace(inventory=AsyncMock(return_value={'hosts': [{'name': 'different'}], 'services': []}))
             api = SimpleNamespace(verify_identity=AsyncMock())
-            result = await verify_connections(path, environment=environment, checkmk=source, api=api)
+            result = await verify_connections(path, environment=environment, checkmk=source, api=api, storage=SimpleNamespace(verify=lambda: None))
             self.assertEqual(result['status'], 'failed')
-            self.assertEqual(result['checks'][0]['status'], 'failed')
+            self.assertEqual(next(c['status'] for c in result['checks'] if c['check'] == 'checkmk_inventory'), 'failed')
 
     async def test_cancellation_is_not_transformed_to_failed_successful_return(self):
         with TemporaryDirectory() as directory:
@@ -235,5 +236,5 @@ class ConnectionTests(IsolatedAsyncioTestCase):
             source = SimpleNamespace(inventory=AsyncMock(side_effect=asyncio.CancelledError()))
             api = SimpleNamespace(verify_identity=AsyncMock())
             with self.assertRaises(asyncio.CancelledError):
-                await verify_connections(path, environment=environment, checkmk=source, api=api)
+                await verify_connections(path, environment=environment, checkmk=source, api=api, storage=SimpleNamespace(verify=lambda: None))
             api.verify_identity.assert_not_awaited()

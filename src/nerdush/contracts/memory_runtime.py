@@ -17,8 +17,8 @@ class MemoryPolicy(FrozenValue):
     revision: Identifier
     rollover_utilization: Probability
     overlap_turns: NonNegative
-    sqlite_busy_timeout_ms: Positive
     job_lease_seconds: Positive
+    automatic_retrieval_k: NonNegative = 3
 
     @model_validator(mode="after")
     def positive_ratio(self) -> Self:

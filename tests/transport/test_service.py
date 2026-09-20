@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 import asyncio
 from datetime import timedelta
 from tempfile import TemporaryDirectory
@@ -30,7 +31,7 @@ class ServiceTests(IsolatedAsyncioTestCase):
         sent = await h.delivery.run_once(first.scope)
         self.assertEqual(sent.status, 'sent')
         self.assertEqual(''.join(p.text or '' for _, p in h.api.sends), first.receipt.canonical.assistant_text)
-        h.transport.store = TelegramStore(h.transport.store.path, policy())
+        h.transport.store = TelegramStore(redis_backend(h.transport.store.backend), policy())
         repeated = await self.submit(update(text='  Exact user text\n'))
         self.assertEqual(repeated.receipt, first.receipt)
         self.assertEqual(len(h.life.understanding.calls), 1)

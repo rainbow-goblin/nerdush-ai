@@ -2,7 +2,6 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
@@ -132,8 +131,10 @@ class PersistenceTests(IsolatedAsyncioTestCase):
         changed = services(self.temp.name, config=h.memory.policy.model_copy(update={'revision': 'different'}))
         with self.assertRaisesRegex(MemoryConflict, 'policy_changed'):
             await changed.memory.load(h.f.scope)
-        with h.memory.store.connect() as db:
-            db.execute('UPDATE memory_sessions_v1 SET digest=?', ('0' * 64,))
+        with h.memory.store.backend.transaction() as db:
+            value = db.get('sessions', h.f.scope.canonical_json())
+            value[1] = '0' * 64
+            db.put('sessions', h.f.scope.canonical_json(), value)
         with self.assertRaisesRegex(MemoryConflict, 'integrity'):
             await h.memory.load(h.f.scope)
 

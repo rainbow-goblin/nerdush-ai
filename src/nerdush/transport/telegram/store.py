@@ -1,13 +1,9 @@
-"""Durable inbox, per-conversation admission and noncanonical control notices.
+"""Redis inbox, ordered admission and fenced control notices.
 
-Running/unknown work is NEVER reclaimed by time. A lost worker may have crossed
-an effect boundary; only a verified canonical receipt can resolve that case.
+Running or unknown work is not reclaimed automatically after a worker restart.
 """
 
-from contextlib import contextmanager
-from pathlib import Path
-import sqlite3
-
+from nerdush.storage.redis import atomic, require_backend
 from nerdush.contracts.base import canonical_json, digest
 from nerdush.contracts.identity import Scope
 from nerdush.contracts.transport import TransportAdmission
@@ -19,180 +15,180 @@ class AdmissionConflict(ValueError):
 
 
 class TelegramStore:
-    def __init__(self, path: Path, policy):
-        self.path, self.policy = path, policy
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS telegram_meta_v1 (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS telegram_inbox_v1 (
-                    key TEXT PRIMARY KEY, thread TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS telegram_updates_v1 (id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS telegram_sessions_v1 (
-                    scope TEXT PRIMARY KEY, thread TEXT NOT NULL, active INTEGER NOT NULL);
-                CREATE UNIQUE INDEX IF NOT EXISTS telegram_active_v1 ON telegram_sessions_v1(thread) WHERE active=1;
-                CREATE TABLE IF NOT EXISTS telegram_notices_v1 (
-                    id TEXT PRIMARY KEY, destination TEXT NOT NULL, text TEXT NOT NULL,
-                    status TEXT NOT NULL, acknowledgement TEXT, group_id TEXT NOT NULL, ordinal INTEGER NOT NULL);
-            """)
-            binding = canonical_json([policy.tenant_id, policy.bot_id])
-            db.execute("INSERT OR IGNORE INTO telegram_meta_v1 VALUES ('binding', ?)", (binding,))
-            if db.execute("SELECT value FROM telegram_meta_v1 WHERE key='binding'").fetchone()[0] != binding:
-                raise AdmissionConflict("telegram_store_identity_changed")
+    def __init__(self, backend, policy):
+        self.backend, self.policy = require_backend(backend), policy
+        self._bind()
 
-    @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=self.policy.sqlite_busy_timeout_ms / 1000)
-        try:
-            db.execute("PRAGMA synchronous=FULL")
-            with db:
-                yield db
-        finally:
-            db.close()
+    @atomic
+    def _bind(self):
+        with self.backend.transaction() as db:
+            binding = canonical_json([self.policy.tenant_id, self.policy.bot_id])
+            db.put('meta', 'binding', binding, absent=True)
+            if db.get('meta', 'binding') != binding:
+                raise AdmissionConflict('telegram_store_identity_changed')
 
     def _read(self, db, key):
-        row = db.execute("SELECT value FROM telegram_inbox_v1 WHERE key=?", (key,)).fetchone()
-        return None if row is None else TransportAdmission.model_validate_json(row[0])
+        row = db.get('inbox', key)
+        return None if row is None else TransportAdmission.model_validate_json(row)
 
+    def _thread(self, db, thread):
+        return tuple(TransportAdmission.model_validate_json(v) for v in db.values(('thread', thread)))
+
+    @atomic
     def get(self, key):
-        with self.connect() as db:
+        with self.backend.transaction() as db:
             return self._read(db, key)
 
+    @atomic
     def receive(self, message):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.backend.transaction() as db:
             fingerprint = message.fingerprint()
-            old_update = db.execute("SELECT fingerprint FROM telegram_updates_v1 WHERE id=?", (message.update_id,)).fetchone()
-            if old_update and old_update[0] != fingerprint:
-                raise AdmissionConflict("telegram_update_payload_conflict")
+            old_update = db.get('updates', message.update_id)
+            if old_update and old_update != fingerprint:
+                raise AdmissionConflict('telegram_update_payload_conflict')
             old = self._read(db, message.request_key)
             if old is not None:
-                if message.model_copy(update={"update_id": old.message.update_id}) != old.message:
-                    raise AdmissionConflict("telegram_message_payload_conflict")
+                if message.model_copy(update={'update_id': old.message.update_id}) != old.message:
+                    raise AdmissionConflict('telegram_message_payload_conflict')
             else:
                 old = TransportAdmission(message=message)
-                db.execute("INSERT INTO telegram_inbox_v1 VALUES (?,?,?,?)",
-                    (message.request_key, message.thread_id, old.status, old.canonical_json()))
-            db.execute("INSERT OR IGNORE INTO telegram_updates_v1 VALUES (?,?)", (message.update_id, fingerprint))
+                db.insert('inbox', message.request_key, old.canonical_json())
+                db.insert(('thread', message.thread_id), message.request_key, old.canonical_json())
+            db.put('updates', message.update_id, fingerprint, absent=True)
             return old
 
     def _save(self, db, before, after):
         if after.message != before.message or (before.scope is not None and after.scope != before.scope):
-            raise AdmissionConflict("admission_identity_changed")
-        changed = db.execute("UPDATE telegram_inbox_v1 SET status=?,value=? WHERE key=? AND value=?",
-            (after.status, after.canonical_json(), before.message.request_key, before.canonical_json())).rowcount
-        if changed != 1:
-            raise AdmissionConflict("admission_changed")
+            raise AdmissionConflict('admission_identity_changed')
+        if self._read(db, before.message.request_key) != before:
+            raise AdmissionConflict('admission_changed')
+        db.put('inbox', before.message.request_key, after.canonical_json())
+        db.put(('thread', before.message.thread_id), before.message.request_key, after.canonical_json())
         return after
 
+    @atomic
     def save(self, before, after, *, notice=None):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.backend.transaction() as db:
             value = self._save(db, before, after)
             if notice:
-                self._notice(db, before.message.request_key + ":" + digest(notice), before.message.destination, notice)
+                self._notice(db, before.message.request_key + ':' + digest(notice), before.message.destination, notice)
             return value
 
     def _scope(self, message):
         return Scope(tenant_id=self.policy.tenant_id, thread_id=message.thread_id,
-                     session_id="telegram-session:" + digest([message.thread_id, message.request_key]))
+                     session_id='telegram-session:' + digest([message.thread_id, message.request_key]))
 
+    @atomic
     def claim(self, key):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.backend.transaction() as db:
             value = self._read(db, key)
-            if value is None or value.status != "pending":
+            if value is None or value.status != 'pending':
                 return None
-            rows = db.execute("SELECT value FROM telegram_inbox_v1 WHERE thread=? AND status IN ('running','waiting_approval','unknown')",
-                              (value.message.thread_id,)).fetchall()
-            others = tuple(TransportAdmission.model_validate_json(r[0]) for r in rows)
-            if any(o.status == "running" for o in others):
+            lane = self._thread(db, value.message.thread_id)
+            others = tuple(o for o in lane if o.status in {'running','waiting_approval','unknown'})
+            if any(o.status == 'running' for o in others):
                 return None
-            if any(o.status == "unknown" for o in others) and value.message.command not in READ_ONLY_CONTROL:
+            if any(o.status == 'unknown' for o in others) and value.message.command not in READ_ONLY_CONTROL:
                 return None
             if others and value.message.command not in CONTROL:
                 return None
-            # Preserve intake order, except controls which must be able to answer
-            # a paused turn even if ordinary messages are queued behind it.
             if value.message.command not in CONTROL:
-                first = db.execute("SELECT key FROM telegram_inbox_v1 WHERE thread=? AND status='pending' ORDER BY rowid LIMIT 1",
-                                   (value.message.thread_id,)).fetchone()
-                if first[0] != key:
+                first = next(o for o in lane if o.status == 'pending')
+                if first.message.request_key != key:
                     return None
-            row = db.execute("SELECT scope FROM telegram_sessions_v1 WHERE thread=? AND active=1", (value.message.thread_id,)).fetchone()
-            if row is None and value.message.command in READ_ONLY_CONTROL:
-                row = db.execute("SELECT scope FROM telegram_sessions_v1 WHERE thread=? ORDER BY rowid DESC LIMIT 1", (value.message.thread_id,)).fetchone()
-            scope = Scope.model_validate_json(row[0]) if row else self._scope(value.message)
-            if row is None:
-                db.execute("INSERT INTO telegram_sessions_v1 VALUES (?,?,1)", (scope.canonical_json(), value.message.thread_id))
-            return self._save(db, value, value.model_copy(update={"scope": scope, "status": "running"}))
+            sessions = [(scope, active) for scope, active in db.items('sessions')
+                        if Scope.model_validate_json(scope).thread_id == value.message.thread_id]
+            current = next((scope for scope, active in sessions if active), None)
+            if current is None and value.message.command in READ_ONLY_CONTROL and sessions:
+                current = sessions[-1][0]
+            scope = Scope.model_validate_json(current) if current else self._scope(value.message)
+            if current is None:
+                db.insert('sessions', scope.canonical_json(), True)
+            return self._save(db, value, value.model_copy(update={'scope': scope, 'status': 'running'}))
 
+    @atomic
     def pending(self):
-        with self.connect() as db:
-            return tuple(r[0] for r in db.execute("SELECT key FROM telegram_inbox_v1 WHERE status='pending' ORDER BY rowid"))
+        with self.backend.transaction() as db:
+            return tuple(key for key, value in db.items('inbox')
+                         if TransportAdmission.model_validate_json(value).status == 'pending')
 
+    @atomic
+    def recoverable(self):
+        with self.backend.transaction() as db:
+            return tuple(key for key, value in db.items('inbox')
+                if TransportAdmission.model_validate_json(value).status in {'running','unknown','waiting_approval'})
+
+    @atomic
     def barriers(self, thread):
-        with self.connect() as db:
-            return tuple(TransportAdmission.model_validate_json(r[0]) for r in db.execute(
-                "SELECT value FROM telegram_inbox_v1 WHERE thread=? AND status IN ('waiting_approval','unknown') ORDER BY rowid", (thread,)))
+        with self.backend.transaction() as db:
+            return tuple(value for value in self._thread(db, thread) if value.status in {'waiting_approval','unknown'})
 
+    @atomic
     def sessions(self, thread=None):
-        with self.connect() as db:
-            rows = (db.execute("SELECT scope,active FROM telegram_sessions_v1 ORDER BY rowid") if thread is None else
-                    db.execute("SELECT scope,active FROM telegram_sessions_v1 WHERE thread=? ORDER BY rowid", (thread,)))
-            return tuple((Scope.model_validate_json(r[0]), bool(r[1])) for r in rows)
+        with self.backend.transaction() as db:
+            return tuple((Scope.model_validate_json(scope), active) for scope, active in db.items('sessions')
+                         if thread is None or Scope.model_validate_json(scope).thread_id == thread)
 
+    @atomic
     def end_session(self, admission, *, replace):
-        """Called after idempotent memory close, while the command owns the lane."""
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if self._read(db, admission.message.request_key) != admission or admission.status != "running":
-                raise AdmissionConflict("session_command_claim_lost")
-            db.execute("UPDATE telegram_sessions_v1 SET active=0 WHERE thread=?", (admission.message.thread_id,))
+        with self.backend.transaction() as db:
+            if self._read(db, admission.message.request_key) != admission or admission.status != 'running':
+                raise AdmissionConflict('session_command_claim_lost')
+            for scope, active in db.items('sessions'):
+                if Scope.model_validate_json(scope).thread_id == admission.message.thread_id:
+                    db.put('sessions', scope, False)
             if replace:
                 scope = self._scope(admission.message)
-                # A /chat_new that itself opened an empty session still gets a new identity.
-                scope = scope.model_copy(update={"session_id": scope.session_id + ":new"})
-                db.execute("INSERT INTO telegram_sessions_v1 VALUES (?,?,1)", (scope.canonical_json(), scope.thread_id))
+                scope = scope.model_copy(update={'session_id': scope.session_id + ':new'})
+                db.insert('sessions', scope.canonical_json(), True)
 
+    @atomic
     def offset(self):
-        with self.connect() as db:
-            row = db.execute("SELECT value FROM telegram_meta_v1 WHERE key='offset'").fetchone()
-            return 0 if row is None else int(row[0])
+        with self.backend.transaction() as db:
+            return db.get('meta', 'offset', 0)
 
-    def advance_offset(self, old, new):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT value FROM telegram_meta_v1 WHERE key='offset'").fetchone()
-            current = 0 if row is None else int(row[0])
-            if current != old or new < old:
-                raise AdmissionConflict("telegram_poll_cursor_conflict")
-            db.execute("INSERT OR REPLACE INTO telegram_meta_v1 VALUES ('offset', ?)", (str(new),))
+    @atomic
+    def advance_offset(self, old, new, poll_token=None):
+        with self.backend.transaction() as db:
+            if poll_token is not None:
+                db.check_lease('poll', poll_token)
+            if db.get('meta', 'offset', 0) != old or new < old:
+                raise AdmissionConflict('telegram_poll_cursor_conflict')
+            db.put('meta', 'offset', new)
+
+    @atomic
+    def check_poller(self, token):
+        with self.backend.transaction() as db:
+            db.check_lease('poll', token)
 
     def _notice(self, db, key, destination, text):
-        # Each notice is split before being enqueued; a crash cannot recreate sent parts.
         from .wire import split_text
         for index, part in enumerate(split_text(text)):
-            db.execute("INSERT OR IGNORE INTO telegram_notices_v1 VALUES (?,?,?,'pending',NULL,?,?)",
-                (key + ":" + str(index), destination, part, key, index))
+            db.put('notices', key + ':' + str(index),
+                [destination, part, 'pending', None, key, index], absent=True)
 
+    @atomic
     def claim_notice(self):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("""SELECT n.id,n.destination,n.text FROM telegram_notices_v1 n WHERE n.status='pending'
-                AND NOT EXISTS (SELECT 1 FROM telegram_notices_v1 p WHERE p.group_id=n.group_id
-                    AND p.ordinal<n.ordinal AND p.status!='sent') ORDER BY n.rowid LIMIT 1""").fetchone()
-            if row:
-                db.execute("UPDATE telegram_notices_v1 SET status='unknown' WHERE id=?", (row[0],))
-            return row
+        with self.backend.transaction() as db:
+            rows = db.items('notices')
+            for key, value in rows:
+                if value[2] != 'pending' or any(p[4] == value[4] and p[5] < value[5] and p[2] != 'sent' for _, p in rows):
+                    continue
+                value[2] = 'unknown'
+                db.put('notices', key, value)
+                return (key, value[0], value[1])
+            return None
 
+    @atomic
     def finish_notice(self, key, *, acknowledgement=None, rejected=False):
-        with self.connect() as db:
-            status = "sent" if acknowledgement else "failed" if rejected else "unknown"
-            db.execute("UPDATE telegram_notices_v1 SET status=?,acknowledgement=? WHERE id=? AND status='unknown'",
-                       (status, acknowledgement, key))
+        with self.backend.transaction() as db:
+            value = db.get('notices', key)
+            if value and value[2] == 'unknown':
+                value[2] = 'sent' if acknowledgement else 'failed' if rejected else 'unknown'
+                value[3] = acknowledgement
+                db.put('notices', key, value)
 
+    @atomic
     def notices(self):
-        with self.connect() as db:
-            return tuple(db.execute("SELECT id,status,acknowledgement FROM telegram_notices_v1 ORDER BY rowid"))
+        with self.backend.transaction() as db:
+            return tuple((key, value[2], value[3]) for key, value in db.items('notices'))

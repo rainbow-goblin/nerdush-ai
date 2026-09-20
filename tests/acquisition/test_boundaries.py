@@ -1,4 +1,5 @@
 """Failure/permission boundaries and optional retrieval integration."""
+from tests.redis_support import redis_backend
 
 import asyncio
 from dataclasses import replace
@@ -16,7 +17,7 @@ from nerdush.contracts.engines import ArtifactWrite, RetrievedStyle
 from nerdush.contracts.execution import ToolInvocation
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.policy import KnowledgePolicy
-from nerdush.tools.journal import OperationConflict, SqliteOperationJournal
+from nerdush.tools.journal import OperationConflict, RedisOperationJournal
 from tests.acquisition.fixtures import fixture, wire
 from tests.contracts.fixtures import NOW
 from tests.engines.fixtures import replan, rebuild
@@ -173,7 +174,7 @@ class BoundaryTests(IsolatedAsyncioTestCase):
 
     async def test_atomic_claim_blocks_duplicate_execution_across_journal_instances(self):
         request = tool_request(self.h)
-        other = SqliteOperationJournal(Path(self.temp.name)/"tool-operations.sqlite3", busy_timeout_ms=5000)
+        other = RedisOperationJournal(self.h.services.journal.backend)
         results = await asyncio.gather(self.h.services.journal.claim(request, mutation=False), other.claim(request, mutation=False), return_exceptions=True)
         self.assertEqual(sum(r is None for r in results), 1)
         error = next(r for r in results if r is not None)

@@ -20,9 +20,9 @@ class TelegramPolicy(FrozenValue):
     allowed_chat_ids: tuple[int, ...] = ()
     allow_any_group: bool = False
     default_language: Literal["ru", "en", "he", "es", "pt"] = "ru"
-    sqlite_busy_timeout_ms: Positive = 5000
     request_timeout_seconds: Positive = 30
     poll_timeout_seconds: Positive = 20
+    poll_lease_seconds: Positive = 60
     progress_interval_seconds: Positive = 4
     approval_ttl_seconds: Positive = 300
 
@@ -32,6 +32,8 @@ class TelegramPolicy(FrozenValue):
         unique(self.allowed_chat_ids, "Telegram chats")
         if self.poll_timeout_seconds >= self.request_timeout_seconds:
             raise ValueError("HTTP timeout must exceed the long poll timeout")
+        if self.poll_lease_seconds <= self.request_timeout_seconds:
+            raise ValueError("poll lease must exceed the HTTP timeout")
         if not self.bot_username.isascii() or not self.bot_username.replace("_", "").isalnum():
             raise ValueError("invalid bot username")
         return self

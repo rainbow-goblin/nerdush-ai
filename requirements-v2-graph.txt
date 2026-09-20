@@ -34,3 +34,6 @@ uuid-utils==0.17.1
 websockets==16.1.1
 xxhash==4.0.1
 zstandard==0.25.0
+
+# Shared Redis Stack persistence and RediSearch client.
+redis==8.1.0

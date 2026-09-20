@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 from datetime import timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from tests.planning.fixtures import fixture as planning_fixture, with_engine_pol
 
 def policy(**changes):
     result = knowledge_policy(Path(__file__).resolve().parents[2] / "config/v2/knowledge.json")
+    result = result.model_copy(update={'search': result.search.model_copy(update={'mode':'lexical', 'semantic_weight':0.0, 'embedding':None})})
     return result.model_copy(update=changes)
 
 
@@ -49,7 +51,7 @@ class Embeddings:
 
 def attach(h, directory, *, mode="optional", sources=(("monitoring.runbooks", "documentation"),),
            runtime_policy=None, embeddings=None):
-    h.knowledge = prepare_knowledge(directory=Path(directory), policy=runtime_policy or policy(),
+    h.knowledge = prepare_knowledge(storage=redis_backend(Path(directory)), policy=runtime_policy or policy(),
         embeddings=embeddings, clock=lambda: h.now[0])
     input_schema, output_schema = "nerdush.knowledge-query/v1", "nerdush.knowledge-search-result/v1"
     old = h.f.registration.resources.rag_collections[0]

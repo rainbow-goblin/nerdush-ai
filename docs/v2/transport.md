@@ -9,22 +9,22 @@ not deployed. Live domain/provider registration is Stage 13; cutover is Stage 14
 session controls, advisory activity, polling and outbound delivery. It calls the
 one `TurnLifecycle` through typed requests. It does not choose tools, interpret
 natural language, assemble prompts or implement another graph. `app/telegram.py`
-constructs the owners explicitly. No new third-party dependency is introduced.
+constructs the owners explicitly. The shared storage adapter uses the pinned redis-py dependency.
 
 | Module | Responsibility |
 |---|---|
 | `contracts/transport.py` | Three new immutable wire roots: policy, normalized message, admission. |
 | `contracts/transport_ports.py` | Intake, candidate budget, lifecycle and memory injection interfaces. |
 | `transport/telegram/intake.py` | Human-message authorization, exact text, untrusted quotes, command syntax and topic addressing. |
-| `transport/telegram/store.py` | Local SQLite inbox, update/message deduplication, session identities, admission barriers, polling cursor and control notices. |
+| `transport/telegram/store.py` | Redis inbox, update/message deduplication, session identities, admission barriers, polling cursor and control notices. |
 | `transport/telegram/service.py` | Session commands, typed lifecycle dispatch, receipt recovery and guarded approval/rejection. |
 | `transport/telegram/wire.py` | Explicit HTTPS Bot API adapter, plain-text splitting, document upload and acknowledgement checks. |
 | `transport/telegram/delivery.py` | Receipt-bound part planning and ordered, fenced outbox delivery. |
-| `transport/telegram/runner.py` | Explicit polling and worker loop, with an OS polling lock. |
+| `transport/telegram/runner.py` | Explicit polling and worker loop, with a fenced Redis polling lease. |
 | `app/telegram.py` | Composition, current grant lookup and measured pre-intake rollover. |
 | `memory/{service,store}.py` | Durable send-boundary fencing, ordered claims and confirmed-failure requeue. |
 
-`prepare_telegram(directory=absolute_path, policy=..., memory=..., artifacts=...,
+`prepare_telegram(storage=redis_backend, policy=..., memory=..., artifacts=...,
 lifecycle=..., catalog_digest=..., authority=..., budgets=..., api=...)` returns
 `TelegramServices(transport, delivery, runner)`. Supply exactly one of an injected
 API or an explicit token. The token is neither read from the environment nor
@@ -33,9 +33,10 @@ identity. The bundled policy is intentionally unconfigured and denies all users.
 
 Call `runner.poll_once()` and `runner.work_once()` explicitly, or own the lifetime
 of `runner.run(stop_event)`. Construction starts no worker, registers no commands
-with Telegram, changes no webhook and makes no network call. Linux `flock` protects
-concurrent polling processes sharing the local journal. SQLite WAL/FULL transactions
-protect admission; this is not a distributed queue or network-filesystem guarantee.
+with Telegram and changes no webhook. An expiring Redis lease protects concurrent
+pollers; the cursor transaction verifies the lease token so an expired poller cannot
+advance it or release its successor's lease. Redis transactions protect admission.
+The polling lease expires; durable inbox and outbox records do not.
 
 ## Intake and authorization
 
@@ -68,7 +69,7 @@ they require investigation rather than silent loss. Polling has no webhook mode.
 
 ## Admission, history and recovery
 
-SQLite atomically claims a pending message and binds its session before graph work.
+Redis atomically claims a pending message and binds its session before graph work.
 Messages in a conversation are admitted in arrival order. Another worker cannot
 execute the same request or another ordinary turn in its active conversation.
 Different conversations may be processed by separate workers. The supplied loop

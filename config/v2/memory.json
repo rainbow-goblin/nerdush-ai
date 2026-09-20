@@ -3,6 +3,6 @@
   "revision": "memory-1",
   "rollover_utilization": 0.8,
   "overlap_turns": 2,
-  "sqlite_busy_timeout_ms": 5000,
-  "job_lease_seconds": 60
+  "job_lease_seconds": 60,
+  "automatic_retrieval_k": 3
 }

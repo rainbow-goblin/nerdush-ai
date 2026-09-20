@@ -1,7 +1,7 @@
 # V2 replacement using the existing service name and production container paths.
 # Run only after the operator configuration has been prepared for this image.
 # NERDUSH_V2_OPERATOR_DIR contains application.json, inventory.json, telegram.json
-# and runtime.env. All paths inside application.json refer to container paths.
+# and runtime.env (including NERDUSH_REDIS_URL). All paths inside application.json refer to container paths.
 services:
   nerdush-ai:
     image: ${NERDUSH_V2_IMAGE:?Set the verified V2 image tag or digest}

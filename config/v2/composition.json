@@ -65,6 +65,5 @@
     "</think>",
     "\"tool_calls\":",
     "\"role\":\"system\""
-  ],
-  "sqlite_busy_timeout_ms": 5000
+  ]
 }

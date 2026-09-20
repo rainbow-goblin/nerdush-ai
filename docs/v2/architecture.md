@@ -1,3 +1,5 @@
+> Storage correction: V2 now requires Redis Stack. See [redis-storage.md](redis-storage.md). Earlier SQLite deployment candidates are superseded.
+
 # Nerdush AI V2 — source tree and dependency rules
 
 Status: normative component boundaries; integrated through Stage 13. Stage 14 packaging
@@ -36,7 +38,7 @@ against the immutable catalog and trusted authority snapshot. Stage 6 connects
 phase ports through the common graph and checks their bindings at every transition.
 Stage 7 supplies seven execution strategies and the generic Action DSL through
 the existing graph port. Stage 8 implements the generic acquisition runtime,
-Context Broker and SQLite evidence/operation adapters. Stage 9 adds final composition,
+Context Broker and Redis evidence/operation adapters. Stage 9 adds final composition,
 provider-neutral model execution, a single prompt assembler and common outcome validation.
 Stage 10 implements durable conversation memory and cache telemetry.
 Stage 11 implements explicit knowledge ingestion, retrieval and provenance.
@@ -73,10 +75,10 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `config/v2/planning.json` | Explicit initial engine policies; domain baseline and provider selection are added with domain registration. |
 | `requirements-v2-graph.txt`, `config/v2/lifecycle.json` | Pinned LangGraph dependency closure, investigation rounds and port timeout policy. |
 | `config/v2/engines.json` | Explicit investigation refresh proposal policy; no model or collection-size limit. |
-| `config/v2/acquisition.json` | Resource concurrency, SQLite timeout and explicit page-merger bindings; no collection-size cap. |
+| `config/v2/acquisition.json` | Resource concurrency and explicit page-merger bindings; no collection-size cap. |
 | `config/v2/composition.json` | Answer policy, locales, explicit renderer bindings and candidate profile declarations. No credentials or default live provider. |
 | `config/v2/memory.json` | Explicit segment, overlap, storage and outbox-lease policy. |
-| `config/v2/knowledge.json` | Explicit storage/index policy and lexical or injected hybrid ranking. |
+| `config/v2/knowledge.json` | Explicit storage/index policy and RediSearch term and HNSW retrieval with ACL-scoped ranking. |
 | `config/v2/telegram.json` | Unconfigured, deny-all channel policy; credentials and live registration are injected separately. |
 | `docs/v2/` | Normative V2 decisions and stage reports. |
 | `pyproject.toml` | V2 pytest discovery configuration only; not application packaging. |
@@ -85,7 +87,7 @@ The final V2 Python package is `src/nerdush`. This is not a temporary
 | `sources/nerdush/`, `sources/tests/`, `sources/routing/` | Frozen V1 reference in this branch. Not a V2 dependency. |
 | Existing Dockerfile, bootstrap and container files | Unchanged, still point to V1. |
 | `Dockerfile.v2`, `requirements-v2-runtime.txt`, `deploy/v2/` | Isolated V2 candidate and operator mounts; no automatic change to V1. |
-| `.github/workflows/v2-container.yml` | Actual image build, entry-point check and offline startup/restart with real Stanza. |
+| `.github/workflows/v2-container.yml` | Actual image build, entry-point check and startup/restart with real Stanza and isolated Redis. |
 
 The root `nerdush/__init__.py` is inert. It must not import an app, register
 providers, open Redis, load Stanza, construct a graph, or export a runtime facade.
@@ -109,23 +111,24 @@ to import a component does not grant execution permission.
 | Component | Owns | May import other V2 components |
 |---|---|---|
 | `contracts/` | Provider-neutral, versioned values and ports shared across V2 phases. | None |
-| `observability/` | Structured diagnostics and traces; never routing or execution authority. | `contracts` |
+| `observability/` | Structured diagnostics and traces; never routing or execution authority. | `contracts`, `storage` |
 | `nlp/` | Stanza UD analysis, compiled grammar matching and linguistic catalog preparation. | `contracts`, `observability` |
 | `planning/` | Pure deterministic compilation of intent plus catalog and policy snapshots into a turn plan. | `contracts` |
-| `evidence/` | Raw evidence references, typed projections, provenance and target-by-requirement coverage. | `contracts`, `observability` |
-| `models/` | Provider adapters, structured model calls, usage accounting, candidate budgets and failover. | `contracts`, `observability` |
-| `memory/` | Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence. | `contracts`, `observability` |
-| `knowledge/` | Optional scoped RAG sources, retrieval, ranking and knowledge provenance. | `contracts`, `observability` |
-| `tools/` | Generic tool execution, permissions, execution policy and typed result envelopes. | `contracts`, `evidence`, `observability` |
+| `evidence/` | Raw evidence references, typed projections, provenance and target-by-requirement coverage. | `contracts`, `observability`, `storage` |
+| `models/` | Provider adapters, structured model calls, usage accounting, candidate budgets and failover. | `contracts`, `observability`, `storage` |
+| `memory/` | Canonical L1 turns, frozen L2 snapshots, L3 archives, rollover and durable turn persistence. | `contracts`, `observability`, `storage` |
+| `knowledge/` | Optional scoped RAG sources, retrieval, ranking and knowledge provenance. | `contracts`, `observability`, `storage` |
+| `tools/` | Generic tool execution, permissions, execution policy and typed result envelopes. | `contracts`, `evidence`, `observability`, `storage` |
 | `actions/` | Action DSL validation and execution, deterministic reducers and renderer invocation. | `contracts`, `tools`, `evidence`, `observability` |
 | `context/` | Plan-driven acquisition, internal fan-out, deduplication and context bundle assembly. | `contracts`, `tools`, `evidence`, `memory`, `knowledge`, `observability` |
 | `prompting/` | Single prompt assembler, stable prefix representation, dynamic suffix and packing. | `contracts`, `observability` |
-| `capabilities/` | Explicit domain contributions: descriptors, adapters, data paths, datasets, actions and renderers. | `contracts`, `evidence`, `observability` |
+| `capabilities/` | Explicit domain contributions: descriptors, adapters, data paths, datasets, actions and renderers. | `contracts`, `evidence`, `observability`, `storage` |
 | `engines/` | Plan-constrained conversation, action, query, investigation and consultation execution strategies. | `contracts`, `actions`, `context`, `tools`, `models`, `prompting`, `evidence`, `observability` |
-| `turn/` | The sole turn lifecycle: intake, understanding, planning, execution, composition, validation and commit. | `contracts`, `nlp`, `planning`, `engines`, `memory`, `prompting`, `models`, `evidence`, `observability` |
-| `transport/` | Channel authorization, normalized intake and outbound delivery with independent delivery state. | `contracts`, `turn`, `observability` |
+| `turn/` | The sole turn lifecycle: intake, understanding, planning, execution, composition, validation and commit. | `contracts`, `nlp`, `planning`, `engines`, `memory`, `prompting`, `models`, `evidence`, `observability`, `storage` |
+| `transport/` | Channel authorization, normalized intake and outbound delivery with independent delivery state. | `contracts`, `turn`, `observability`, `storage` |
 | `compatibility/` | Explicit persisted-format conversion only; no legacy runtime or parallel orchestration. | `contracts` |
-| `app/` | Composition root, configuration, readiness, explicit registration and process startup/shutdown. | `contracts`, `observability`, `nlp`, `planning`, `evidence`, `models`, `memory`, `knowledge`, `tools`, `actions`, `context`, `prompting`, `capabilities`, `engines`, `turn`, `transport`, `compatibility` |
+| `app/` | Composition root, configuration, readiness, explicit registration and process startup/shutdown. | `contracts`, `observability`, `nlp`, `planning`, `evidence`, `models`, `memory`, `knowledge`, `tools`, `actions`, `context`, `prompting`, `capabilities`, `engines`, `turn`, `transport`, `compatibility`, `storage` |
+| `storage/` | Redis transactions and versioned RediSearch indexes. No routing or provider calls. | `contracts` |
 
 These are **direct**, not transitive permissions. If `turn` imports `engines`
 and `engines` imports `tools`, that does not let `turn` import `tools`.
@@ -331,8 +334,8 @@ PYTHONPATH=src python3 scripts/contract_schemas.py --check
 python3 -m compileall -q src scripts tests
 ```
 
-After dependency installation, no network, LLM, Stanza model download, Redis,
-credentials or infrastructure access is needed. V1 integration tests remain a
+Tests require an explicit isolated Redis Stack through `NERDUSH_TEST_REDIS_URL`.
+No LLM, Stanza model download, provider credentials or infrastructure access is needed. V1 integration tests remain a
 separate command run from `sources`; this stage does not replace that suite.
 
 The separate real-model gate requires explicitly provisioned Stanza models:

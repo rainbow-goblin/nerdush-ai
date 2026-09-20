@@ -1,29 +1,26 @@
 """Durable, replay-deduplicated cache telemetry in the existing model journal."""
 
+from nerdush.storage.redis import atomic, require_backend
 from nerdush.contracts.base import digest
 from nerdush.contracts.cache import CacheObservation, CacheReport
 
 
 class CacheLedger:
-    def __init__(self, connect):
-        self.connect = connect
-        with connect() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS answer_cache_observations_v1 "
-                "(ordinal INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, operation TEXT, attempt INTEGER, "
-                "value TEXT NOT NULL, UNIQUE(scope,operation,attempt))")
+    def __init__(self, backend):
+        self.backend = require_backend(backend)
 
+    @atomic
     def start(self, task, prompt, attempt):
         scope = task.scope.canonical_json()
         parts = (digest(prompt.system_text), digest([t.model_dump(mode="json") for t in prompt.tools]),
             digest(prompt.stable_catalog_text),
             *(digest([role, text]) for t in prompt.history for role, text in (("user", t.user_text), ("assistant", t.assistant_text))))
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            previous = db.execute("SELECT value FROM answer_cache_observations_v1 WHERE scope=? ORDER BY ordinal DESC LIMIT 1",
-                                  (scope,)).fetchone()
+        with self.backend.transaction() as db:
+            rows = db.values(("cache", scope))
+            previous = rows[-1] if rows else None
             common = 0
             if previous:
-                previous = CacheObservation.model_validate_json(previous[0])
+                previous = CacheObservation.model_validate_json(previous)
                 if previous.lineage == prompt.lineage:
                     for before, after in zip(previous.prefix_parts, parts):
                         if before != after:
@@ -32,28 +29,27 @@ class CacheLedger:
             value = CacheObservation(operation_key=task.operation_key, attempt=attempt, lineage=prompt.lineage,
                 prompt_digest=prompt.fingerprint(), logical_prefix_digest=prompt.logical_prefix_digest,
                 prefix_parts=parts, common_prefix_parts=common)
-            db.execute("INSERT INTO answer_cache_observations_v1(scope,operation,attempt,value) VALUES (?,?,?,?)",
-                       (scope, task.operation_key, attempt, value.canonical_json()))
+            db.insert(("cache", scope), [task.operation_key, attempt], value.canonical_json())
 
+    @atomic
     def finish(self, task, attempt, status, usage):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.backend.transaction() as db:
             key = (task.scope.canonical_json(), task.operation_key, attempt)
-            row = db.execute("SELECT value FROM answer_cache_observations_v1 WHERE scope=? AND operation=? AND attempt=?", key).fetchone()
+            row = db.get(("cache", key[0]), list(key[1:]))
             if row is None:
                 raise ValueError("cache_attempt_not_claimed")
-            value = CacheObservation.model_validate_json(row[0])
+            value = CacheObservation.model_validate_json(row)
             update = {"status": status}
             if usage is not None:
                 update["usage"] = usage
             value = value.model_copy(update=update)
-            db.execute("UPDATE answer_cache_observations_v1 SET value=? WHERE scope=? AND operation=? AND attempt=?",
-                       (value.canonical_json(), *key))
+            db.put(("cache", key[0]), list(key[1:]), value.canonical_json())
 
+    @atomic
     def observations(self, scope):
-        with self.connect() as db:
-            rows = db.execute("SELECT value FROM answer_cache_observations_v1 WHERE scope=? ORDER BY ordinal", (scope.canonical_json(),)).fetchall()
-        return tuple(CacheObservation.model_validate_json(r[0]) for r in rows)
+        with self.backend.transaction() as db:
+            rows = db.values(("cache", scope.canonical_json()))
+        return tuple(CacheObservation.model_validate_json(r) for r in rows)
 
     def report(self, scope):
         samples = self.observations(scope)

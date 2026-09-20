@@ -1,4 +1,7 @@
+from tests.redis_support import redis_backend
 from pathlib import Path
+import json
+import shutil
 from types import SimpleNamespace
 
 from nerdush.app.runtime import prepare_application
@@ -50,6 +53,13 @@ class NoUnderstanding:
 
 
 async def application(directory, count=2, *, assets=None, provider=None, config_root=None, web_search=None):
+    if config_root is None:
+        config_root = Path(directory) / 'fixture-policy'
+        if not config_root.exists():
+            shutil.copytree(ROOT / 'config/v2', config_root)
+    policy_value = json.loads((config_root / 'knowledge.json').read_text())
+    policy_value['search'].update(mode='lexical', semantic_weight=0.0, embedding=None)
+    (config_root / 'knowledge.json').write_text(json.dumps(policy_value))
     source, api, provider = Checkmk(count), API(), provider or NoModel()
     assets = assets or tuple(Asset(name, platform='linux', address='192.0.2.1', ssh_user='reader',
         known_hosts='/fixture/known_hosts') for name in source.names)
@@ -60,7 +70,7 @@ async def application(directory, count=2, *, assets=None, provider=None, config_
     profiles = tuple(ModelProfile(profile_class=name, consultation_level=level, candidates=(c,)) for name, level in (
         ('conversation', None), ('evidence_answer', None), ('investigation', None),
         ('consultation.E2', 'E2'), ('consultation.E3', 'E3'), ('consultation.E4', 'E4')))
-    app = await prepare_application(directory=Path(directory), config_root=config_root or ROOT / 'config/v2', model_dir=ROOT,
+    app = await prepare_application(storage=redis_backend(Path(directory)), directory=Path(directory), config_root=config_root or ROOT / 'config/v2', model_dir=ROOT,
         domain=domain, providers={'fixture': provider}, profiles=profiles, classifier_candidates=(c,),
         telegram_policy=policy(), api=api, understanding=NoUnderstanding(), web_search=web_search,clock=lambda: NOW)
     return SimpleNamespace(app=app, source=source, api=api, provider=provider, domain=domain)

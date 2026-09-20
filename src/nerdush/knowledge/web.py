@@ -2,9 +2,7 @@
 
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from pathlib import Path
-import sqlite3
-from contextlib import contextmanager
+from nerdush.storage.redis import atomic, require_backend
 from urllib.parse import urlsplit
 
 from nerdush.contracts.base import canonical_json, digest, strict_json
@@ -31,24 +29,30 @@ class WebSearchPolicy:
 
 
 class TavilySearch:
-    def __init__(self, *, path, policy, http, api_key):
-        self.path, self.policy, self.http = Path(path), policy, http
+    def __init__(self, *, backend, policy, http, api_key):
+        self.backend, self.policy, self.http = require_backend(backend), policy, http
         self._key = api_key
-        if not self.path.is_absolute() or not policy.enabled or not api_key:
+        if not policy.enabled or not api_key:
             raise ValueError('web_search_not_configured')
-        self.path.parent.mkdir(parents=True,exist_ok=True)
-        with self.connect() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS web_results (binding TEXT PRIMARY KEY, scope TEXT NOT NULL, raw TEXT NOT NULL, result TEXT NOT NULL)')
-            db.execute('CREATE TABLE IF NOT EXISTS web_cache (key TEXT PRIMARY KEY, observed TEXT NOT NULL, raw TEXT NOT NULL)')
 
-    @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path,timeout=30)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+    @atomic
+    def _saved(self, binding):
+        with self.backend.transaction() as db:
+            return db.get('results', binding)
+
+    @atomic
+    def _cached(self, key):
+        with self.backend.transaction() as db:
+            return db.get('cache', key)
+
+    @atomic
+    def _retain(self, binding, scope, cache_key, checked, raw, result):
+        with self.backend.transaction() as db:
+            db.put('cache', cache_key, [checked.isoformat(), canonical_json(raw)])
+            value = [scope, result.canonical_json(), canonical_json(raw)]
+            db.put('results', binding, value, absent=True)
+            if db.get('results', binding) != value:
+                raise ValueError('web_search_replay_conflict')
 
     @staticmethod
     def scope(request):
@@ -58,8 +62,7 @@ class TavilySearch:
         if request.source_id != 'knowledge.web' or request.authority != 'documentation' or 'knowledge.web' not in request.grant.permission_ids:
             raise ValueError('web_search_scope_denied')
         binding, scope = request.fingerprint(), self.scope(request)
-        with self.connect() as db:
-            row = db.execute('SELECT scope,result FROM web_results WHERE binding=?',(binding,)).fetchone()
+        row = self._saved(binding)
         if row:
             if row[0] != scope:
                 raise ValueError('web_search_scope_changed')
@@ -68,8 +71,7 @@ class TavilySearch:
             'topic':'general','include_answer':False,'include_raw_content':False,'include_images':False,
             'include_domains':list(self.policy.include_domains),'exclude_domains':list(self.policy.exclude_domains)}
         cache_key = digest([scope,asdict(self.policy),payload])
-        with self.connect() as db:
-            cached = db.execute('SELECT observed,raw FROM web_cache WHERE key=?',(cache_key,)).fetchone()
+        cached = self._cached(cache_key)
         checked = datetime.fromisoformat(cached[0]) if cached else request.as_of
         cached = cached if cached and 0 <= (request.as_of-checked).total_seconds() < min(300,request.max_age_seconds) else None
         raw = strict_json(cached[1]) if cached else await self.http.post(self.policy.base_url.rstrip('/')+'/search',{'Authorization':'Bearer '+self._key},payload,
@@ -92,19 +94,12 @@ class TavilySearch:
                 query_digest=request.query.fingerprint(),index_digest=index,search_policy_digest=digest(payload),
                 score=item.get('score',0)))
         result = KnowledgeSearchResult(request_digest=binding,index_digest=index,status='completed',passages=tuple(passages))
-        with self.connect() as db:
-            db.execute('INSERT INTO web_cache VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET observed=excluded.observed,raw=excluded.raw',
-                (cache_key,checked.isoformat(),canonical_json(raw)))
-            db.execute('INSERT OR IGNORE INTO web_results VALUES (?,?,?,?)',(binding,scope,canonical_json(raw),result.canonical_json()))
-            saved = db.execute('SELECT result FROM web_results WHERE binding=?',(binding,)).fetchone()[0]
-            if saved != result.canonical_json():
-                raise ValueError('web_search_replay_conflict')
+        self._retain(binding, scope, cache_key, checked, raw, result)
         return result
 
     async def revalidate(self, request, result, now):
-        with self.connect() as db:
-            row = db.execute('SELECT scope,result FROM web_results WHERE binding=?',(request.fingerprint(),)).fetchone()
-        if (not row or row != (self.scope(request),result.canonical_json()) or
+        row = self._saved(request.fingerprint())
+        if (not row or row[:2] != [self.scope(request),result.canonical_json()] or
                 not request.as_of <= now < min(request.deadline_at,request.grant.expires_at) or
                 (now-request.as_of).total_seconds() > request.max_age_seconds or 'knowledge.web' not in request.grant.permission_ids):
             raise ValueError('web_search_provenance_or_authority_changed')

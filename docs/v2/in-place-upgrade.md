@@ -13,18 +13,20 @@ under `/opt/nerdush-v2` is not a new permanent installation.
 | Stanza models | `/opt/nerdush/nlp/stanza` |
 | Compiled NLP directory | `/opt/nerdush/nlp/compiled` |
 | Livestatus in the container | `/var/run/live` |
+| Redis data | `/opt/redis-stack-data` |
 | Topology mount | Existing Ansible `omd_site`/`nvdct_data_dir` mapping |
 
-V2 adds its own operator JSON, policies and SQLite state inside that application
-root: `operator`, `policy`, and `state`. This does not relocate existing credentials,
-Ansible inventories, models, topology or Redis data. The V1 Redis history is not
-automatically converted to SQLite. Do not remove the application root to remove code.
+V2 stores runtime state in the existing Redis Stack, database 0, under `nerdush:v2`.
+The `operator` and `policy` directories contain configuration; `state` contains only
+local locks and profiler output. No SQLite database is created. Existing credentials,
+Ansible inventories, models, topology and Redis data stay in place. V1 Redis keys are
+retained but are not automatically interpreted as V2 records. Do not remove the
+application root to remove code. See [redis-storage.md](redis-storage.md).
 
 ## Image and configuration
 
 Build the new source with `Dockerfile.v2` and retain its actual image ID. The earlier
-`98098e3` image has the old container working directory and does not support the
-optional `compiled_directory` setting. A new image is required for this correction.
+`98098e3` image has the old container working directory and uses the superseded SQLite backend. A new image is required for this correction.
 The provisioned models can be reused. The image build may reinstall dependencies
 because its working directory has changed.
 
@@ -41,7 +43,16 @@ as `nerdush_v2_image` in the revised Jinja template. The Ansible template contin
 to supply the existing token/provider environment variables directly; it needs no
 `runtime.env`. The generic repository Compose instead accepts an explicit env file
 and requires `NERDUSH_V2_COMPILED_DIR` in addition to its existing mount variables.
-Those are alternative deployment definitions, not files to combine.
+Those are alternative deployment definitions, not files to combine. The Jinja
+template preserves the original whole-root and socket/topology bind mounts.
+Because `/opt/nerdush` is bind-mounted, the host code checkout must contain V2
+`src`, `scripts` and `config` at `/opt/nerdush/bot/code` before starting; mounting
+V1 code over a new image will not upgrade it.
+
+The application JSON now requires the `redis` object from the example. Ansible
+supplies `NERDUSH_REDIS_URL` (default `redis://127.0.0.1:6379/0` with host networking);
+set `nerdush_redis_url` to the existing authenticated endpoint if applicable.
+Retain Redis AOF and `noeviction`; this correction does not recreate or empty Redis.
 
 The new policy/identity files must exist before starting: application paths, actual
 Telegram bot identity and allowed users/chats, and an inventory with exact Checkmk
@@ -61,7 +72,9 @@ directories. Configuration must still be complete and syntactically valid for st
 2. Put the prepared operator configuration and policies under `/opt/nerdush` and use
    the verified model files at the existing model path. Do not overwrite unknown
    operator files or substitute a raw V1 compiled catalog for the V2 format.
-3. Render the corrected Compose through Ansible. Start only `nerdush-ai`, with the
+3. Replace the executable checkout with the V2 revision, retaining the configuration
+   and credentials identified in step 1. Build `Dockerfile.v2` from that revision.
+   Render the corrected Compose through Ansible. Start only `nerdush-ai`, with the
    new image and existing paths. Do not recreate Redis/Ollama as part of this task.
 4. Check container startup and one authorized Telegram request. This is the minimum
    observation needed to establish that the replacement actually started, not a claim

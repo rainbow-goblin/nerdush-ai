@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -132,7 +133,7 @@ class SearchTests(IsolatedAsyncioTestCase):
 
     async def test_missing_provider_profile_drift_and_bad_vectors_fail_explicitly(self):
         with self.assertRaisesRegex(ValueError, "explicit_embedding"):
-            prepare_knowledge(directory=Path(self.temp.name), policy=hybrid_policy(), clock=lambda: NOW)
+            prepare_knowledge(storage=redis_backend(Path(self.temp.name)), policy=hybrid_policy(), clock=lambda: NOW)
         embeddings = Embeddings()
         self.h = fixture(self.temp.name, runtime_policy=hybrid_policy(), embeddings=embeddings)
         await self.publish()

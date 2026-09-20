@@ -13,18 +13,19 @@ the domain-independent LangGraph lifecycle, bounded evidence/repair loops and gu
 Stage 7 adds seven plan-bound execution strategies and the deterministic Action DSL,
 with real graph integration and checked raw-evidence/acquisition ports.
 Stage 8 implements the Context Broker, authorized paginated tool runtime and durable
-SQLite evidence/operation stores behind those ports. Stage 9 connects common answer composition,
+Redis evidence/operation stores behind those ports. Stage 9 connects common answer composition,
 candidate budgets, durable model claims and structural/semantic validation to the same graph.
 Stage 10 adds durable canonical memory, archives and cache telemetry. Stage 11 adds
 versioned knowledge indexes, ACL-first retrieval, ranking and retained RAG provenance.
 Stage 12 implements Telegram intake, admission, session controls and durable delivery.
 Stage 13 connects real domain/provider adapters and the single application entry point;
-its controlled software acceptance passed. Stage 14 now supplies an isolated V2 image,
+its controlled software acceptance passed. Stage 14 supplies a V2 image,
 operator preflight, read-only connection checks and a cutover/rollback runbook.
 **Live acceptance, production switching and V1 deletion remain pending.**
 
-Use [the cutover runbook](docs/v2/cutover.md) and `Dockerfile.v2` for the candidate.
-The root Dockerfile and V1 service remain the rollback baseline until live acceptance.
+Use [the in-place upgrade procedure](docs/v2/in-place-upgrade.md),
+[Redis storage details](docs/v2/redis-storage.md), and `Dockerfile.v2`.
+The deployment retains the existing paths, Redis Stack service and NLP models.
 
 - [V2 architecture, ownership and dependency rules](docs/v2/architecture.md)
 - [Stage 1 report and next-stage gate](docs/v2/stage-1-report.md)
@@ -56,10 +57,11 @@ The root Dockerfile and V1 service remain the rollback baseline until live accep
 - [Machine-readable boundaries](architecture/v2-boundaries.json)
 
 Install the pinned contract and graph dependencies in a development environment, then
-run the hermetic V2 checks from the repository root:
+run the V2 checks against an isolated Redis Stack database from the repository root:
 
 ```sh
 python3 -m pip install -r requirements-v2-graph.txt -r requirements-v2-network.txt
+export NERDUSH_TEST_REDIS_URL=redis://127.0.0.1:6379/0
 python3 scripts/check_architecture.py
 PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
 PYTHONPATH=src python3 scripts/contract_schemas.py --check
@@ -67,7 +69,8 @@ python3 -m compileall -q src scripts tests
 ```
 
 Pydantic, LangGraph and their pinned dependencies are needed; no service credentials,
-Stanza models, LLM, Redis or infrastructure calls. CI uses Python 3.13.
+Stanza models, LLM or infrastructure calls are required. Tests do call the explicitly
+configured Redis Stack and create random test namespaces. CI uses Python 3.13.
 Existing V1 code, tests and runtime entry points remain under `sources/` and
 are unchanged. Run V1 tests separately from that directory. Never mix the V1
 and V2 source roots in one interpreter.

@@ -1,4 +1,5 @@
 """Real graph, memory, planning and engines; controlled Telegram/provider IO."""
+from tests.redis_support import redis_backend
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,7 +104,7 @@ async def harness(directory, engine='action', *, mutation=False):
         intent = h.intent.model_copy(update={'actions': (ActionRequest(action_id=action.action_id, arguments=h.intent.actions[0].arguments),), 'obligations': ()})
         replan(h, intent=intent, authority=authority, policy=h.f.policy.model_copy(update={'allow_mutations': True}))
         wire(h, directory)
-        h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, directory=Path(directory),
+        h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, storage=redis_backend(Path(directory)),
             providers={'fixture': h.provider}, policy=h.answer_policy, clock=lambda: h.now[0])
     h.authority_port = Authority(h.authority)
     h.services.tools.guard.authority = h.authority_port
@@ -112,7 +113,7 @@ async def harness(directory, engine='action', *, mutation=False):
     life.memory, life.understanding = h.memory_services.memory, Understanding(h.intent)
     life.composer, life.validator = h.answers.composer, h.answers.validator
     h.life, h.graph, h.api, h.budgets = life, graph(life, clock=lambda: h.now[0]), API(), Budgets()
-    h.prepared = prepare_telegram(directory=Path(directory), policy=policy(), memory=life.memory,
+    h.prepared = prepare_telegram(storage=redis_backend(Path(directory)), policy=policy(), memory=life.memory,
         artifacts=h.memory_services.artifacts, lifecycle=h.graph, catalog_digest=h.catalog.fingerprint,
         authority=h.authority_port, budgets=h.budgets, api=h.api, clock=lambda: h.now[0])
     h.transport, h.delivery, h.runner = h.prepared.transport, h.prepared.delivery, h.prepared.runner

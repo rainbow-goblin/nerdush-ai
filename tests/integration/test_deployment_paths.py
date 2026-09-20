@@ -14,7 +14,7 @@ def configuration(root):
     (root / 'telegram.json').write_text(json.dumps(policy))
     (root / 'inventory.json').write_text(json.dumps({'tenant_id': 'test',
         'assets': [{'name': 'host'}]}))
-    value = {'schema_id': 'nerdush.application/v1', 'directory': str(root / 'state'),
+    value = {'schema_id': 'nerdush.application/v1', 'redis': {'url_env': 'NERDUSH_REDIS_URL', 'namespace': 'nerdush:test:fixture', 'socket_timeout_seconds': 5, 'connect_timeout_seconds': 2, 'transaction_attempts': 16}, 'directory': str(root / 'state'),
         'config_root': str(root / 'policy'), 'model_dir': str(root / 'nlp/stanza'),
         'inventory_file': str(root / 'inventory.json'),
         'telegram_file': str(root / 'telegram.json'),

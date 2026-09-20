@@ -1,148 +1,107 @@
-"""Local durable revisions and indexes. Publishing is an explicit operator action."""
+"""Redis immutable knowledge revisions and fenced current heads."""
 
 import asyncio
-from contextlib import contextmanager
-from pathlib import Path
-import sqlite3
-
+from nerdush.storage.redis import atomic, require_backend
 from nerdush.contracts.base import digest
-from nerdush.contracts.knowledge import IndexedDocument, KnowledgeDocument
+from nerdush.contracts.knowledge import IndexedDocument
 
 
 class KnowledgeConflict(ValueError):
     pass
 
 
-class SqliteKnowledgeStore:
-    def __init__(self, path: Path, *, busy_timeout_ms: int):
-        if not path.is_absolute() or busy_timeout_ms <= 0:
-            raise ValueError("knowledge storage requires an absolute path and explicit timeout")
-        self.path, self.timeout = path, busy_timeout_ms / 1000
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("CREATE TABLE IF NOT EXISTS knowledge_revisions_v1 ("
-                       "tenant TEXT NOT NULL, source TEXT NOT NULL, document TEXT NOT NULL, revision TEXT NOT NULL, "
-                       "metadata TEXT NOT NULL, indexed TEXT NOT NULL, digest TEXT NOT NULL, "
-                       "PRIMARY KEY(tenant,source,document,revision))")
-            db.execute("CREATE TABLE IF NOT EXISTS knowledge_heads_v1 ("
-                       "tenant TEXT NOT NULL, source TEXT NOT NULL, document TEXT NOT NULL, revision TEXT NOT NULL, "
-                       "PRIMARY KEY(tenant,source,document))")
+class RedisKnowledgeStore:
+    def __init__(self, backend, *, search):
+        self.backend, self.search = require_backend(backend), search
 
-    @contextmanager
-    def _connect(self):
-        db = sqlite3.connect(self.path, timeout=self.timeout)
-        try:
-            db.execute("PRAGMA synchronous=FULL")
-            with db:
-                yield db
-        finally:
-            db.close()
-
-    async def publish(self, indexed: IndexedDocument, *, expected_revision: str | None):
+    async def publish(self, indexed, *, expected_revision):
         indexed = IndexedDocument.model_validate(indexed)
+        await asyncio.to_thread(self.search.ensure, indexed.embedding)
         return await asyncio.to_thread(self._publish, indexed, expected_revision)
 
     async def publication_state(self, document, *, expected_revision, policy_digest):
-        """Operator preflight avoids re-embedding an acknowledged or lost-ack revision."""
         return await asyncio.to_thread(self._publication_state, document, expected_revision, policy_digest)
 
+    @atomic
     def _publication_state(self, document, expected_revision, policy_digest):
         key = (document.tenant_id, document.source_id, document.document_id)
-        with self._connect() as db:
-            db.execute("BEGIN")
-            head = db.execute("SELECT revision FROM knowledge_heads_v1 WHERE tenant=? AND source=? AND document=?", key).fetchone()
-            row = db.execute("SELECT indexed,digest FROM knowledge_revisions_v1 WHERE tenant=? AND source=? AND document=? AND revision=?",
-                             (*key, document.revision)).fetchone()
+        with self.backend.transaction() as db:
+            head = db.get(('heads', *key[:2]), key[2])
+            row = db.get(('revisions', *key), document.revision)
             if row:
                 existing = self._verify(row)
                 if existing.document != document or existing.index_policy_digest != policy_digest:
-                    raise KnowledgeConflict("knowledge_revision_conflict")
-                if head != (document.revision,):
-                    raise KnowledgeConflict("knowledge_revision_superseded")
+                    raise KnowledgeConflict('knowledge_revision_conflict')
+                if head != document.revision:
+                    raise KnowledgeConflict('knowledge_revision_superseded')
                 return existing
-            if (None if head is None else head[0]) != expected_revision:
-                raise KnowledgeConflict("knowledge_head_conflict")
-            return None  # Final publication rechecks CAS in its own write transaction.
+            if head != expected_revision:
+                raise KnowledgeConflict('knowledge_head_conflict')
+            return None
 
+    @atomic
     def _publish(self, indexed, expected_revision):
         doc = indexed.document
         key = (doc.tenant_id, doc.source_id, doc.document_id)
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            head = db.execute("SELECT revision FROM knowledge_heads_v1 WHERE tenant=? AND source=? AND document=?", key).fetchone()
-            prior = db.execute("SELECT digest FROM knowledge_revisions_v1 WHERE tenant=? AND source=? AND document=? AND revision=?",
-                               (*key, doc.revision)).fetchone()
+        with self.backend.transaction() as db:
+            head = db.get(('heads', *key[:2]), key[2])
+            prior = db.get(('revisions', *key), doc.revision)
             if prior:
-                if prior[0] != indexed.fingerprint():
-                    raise KnowledgeConflict("knowledge_revision_conflict")
-                if head != (doc.revision,):
-                    raise KnowledgeConflict("knowledge_revision_superseded")
-                return indexed  # Lost acknowledgement of this exact publication.
-            if (None if head is None else head[0]) != expected_revision:
-                raise KnowledgeConflict("knowledge_head_conflict")
+                if prior[1] != indexed.fingerprint():
+                    raise KnowledgeConflict('knowledge_revision_conflict')
+                if head != doc.revision:
+                    raise KnowledgeConflict('knowledge_revision_superseded')
+                return indexed
+            if head != expected_revision:
+                raise KnowledgeConflict('knowledge_head_conflict')
             if head:
-                previous = KnowledgeDocument.model_validate_json(db.execute(
-                    "SELECT metadata FROM knowledge_revisions_v1 WHERE tenant=? AND source=? AND document=? AND revision=?",
-                    (*key, head[0])).fetchone()[0])
+                previous = self._verify(db.get(('revisions', *key), head)).document
                 if doc.updated_at < previous.updated_at or doc.checked_at < previous.checked_at:
-                    raise KnowledgeConflict("knowledge_revision_time_regressed")
-            db.execute("INSERT INTO knowledge_revisions_v1 VALUES (?,?,?,?,?,?,?)",
-                       (*key, doc.revision, doc.canonical_json(), indexed.canonical_json(), indexed.fingerprint()))
-            db.execute("INSERT INTO knowledge_heads_v1 VALUES (?,?,?,?) ON CONFLICT(tenant,source,document) "
-                       "DO UPDATE SET revision=excluded.revision", (*key, doc.revision))
+                    raise KnowledgeConflict('knowledge_revision_time_regressed')
+            db.insert(('revisions', *key), doc.revision, [indexed.canonical_json(), indexed.fingerprint()])
+            self.search.publish(db, indexed)
+            db.put(('heads', *key[:2]), key[2], doc.revision)
         return indexed
 
     async def snapshot(self, grant, source_id):
-        """ACL is applied before loading indexes, computing corpus statistics or ranking."""
         return await asyncio.to_thread(self._snapshot, grant, source_id)
 
+    @atomic
     def _snapshot(self, grant, source_id):
         values = []
-        with self._connect() as db:
-            db.execute("BEGIN")
-            rows = db.execute("SELECT r.document,r.revision,r.metadata FROM knowledge_revisions_v1 r "
-                "JOIN knowledge_heads_v1 h USING(tenant,source,document,revision) "
-                "WHERE r.tenant=? AND r.source=? ORDER BY r.document", (grant.scope.tenant_id, source_id))
-            for identifier, revision, metadata in rows:
-                doc = KnowledgeDocument.model_validate_json(metadata)
+        with self.backend.transaction() as db:
+            for identifier, revision in sorted(db.items(('heads', grant.scope.tenant_id, source_id))):
+                value = self._verify(db.get(('revisions', grant.scope.tenant_id, source_id, identifier), revision))
+                doc = value.document
                 if (doc.tenant_id, doc.source_id, doc.document_id, doc.revision) != (
                         grant.scope.tenant_id, source_id, identifier, revision):
-                    raise KnowledgeConflict("knowledge_metadata_integrity_failed")
-                if doc.status != "active" or not doc.access.allows(grant):
-                    continue
-                row = db.execute("SELECT indexed,digest FROM knowledge_revisions_v1 "
-                    "WHERE tenant=? AND source=? AND document=? AND revision=?",
-                    (doc.tenant_id, source_id, identifier, revision)).fetchone()
-                value = self._verify(row)
-                if value.document != doc:
-                    raise KnowledgeConflict("knowledge_metadata_integrity_failed")
-                values.append(value)
+                    raise KnowledgeConflict('knowledge_metadata_integrity_failed')
+                if doc.status == 'active' and doc.access.allows(grant):
+                    values.append(value)
         return tuple(values), digest([v.fingerprint() for v in values])
 
     @staticmethod
     def _verify(row):
+        if row is None:
+            raise KnowledgeConflict('knowledge_revision_missing')
         value = IndexedDocument.model_validate_json(row[0])
         if value.fingerprint() != row[1]:
-            raise KnowledgeConflict("knowledge_index_integrity_failed")
+            raise KnowledgeConflict('knowledge_index_integrity_failed')
         return value
 
     async def read_revision(self, grant, source_id, document_id, revision):
-        """Historical content needs both current-head and historical-version ACL access."""
         return await asyncio.to_thread(self._read_revision, grant, source_id, document_id, revision)
 
+    @atomic
     def _read_revision(self, grant, source_id, document_id, revision):
         key = (grant.scope.tenant_id, source_id, document_id)
-        with self._connect() as db:
-            db.execute("BEGIN")
-            current = db.execute("SELECT r.indexed,r.digest FROM knowledge_revisions_v1 r "
-                "JOIN knowledge_heads_v1 h USING(tenant,source,document,revision) "
-                "WHERE r.tenant=? AND r.source=? AND r.document=?", key).fetchone()
-            row = db.execute("SELECT indexed,digest FROM knowledge_revisions_v1 "
-                "WHERE tenant=? AND source=? AND document=? AND revision=?", (*key, revision)).fetchone()
-            if not current or not row:
-                raise KeyError("knowledge_revision_unavailable")
-            head, value = self._verify(current), self._verify(row)
-            if head.document.status != "active" or not all(v.document.access.allows(grant) for v in (head, value)):
-                raise KeyError("knowledge_revision_unavailable")
+        with self.backend.transaction() as db:
+            current = db.get(('heads', *key[:2]), key[2])
+            head_row = db.get(('revisions', *key), current) if current is not None else None
+            row = db.get(('revisions', *key), revision)
+            if not head_row or not row:
+                raise KeyError('knowledge_revision_unavailable')
+            head, value = self._verify(head_row), self._verify(row)
+            if head.document.status != 'active' or not all(v.document.access.allows(grant) for v in (head, value)):
+                raise KeyError('knowledge_revision_unavailable')
             return value

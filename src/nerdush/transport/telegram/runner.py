@@ -1,7 +1,6 @@
-"""Explicit polling/worker loop for a shared local journal; never started on import."""
+"""Redis-fenced polling and worker loop; never started on import."""
 
 import asyncio
-import fcntl
 
 from .intake import integer
 from .wire import SendRejected, SendUnknown
@@ -13,13 +12,12 @@ class TelegramRunner:
 
     async def poll_once(self):
         store = self.transport.store
-        with store.path.with_suffix(".poll.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        with store.backend.lease('poll', store.policy.poll_lease_seconds) as token:
+            if token is None:
                 return 0
             offset = store.offset()
             updates = await self.transport.api.updates(offset)
+            store.check_poller(token)
             ids = tuple(integer(u.get("update_id")) for u in updates)
             if any(i < offset for i in ids) or len(set(ids)) != len(ids):
                 raise ValueError("telegram_poll_batch_identity_invalid")
@@ -27,7 +25,7 @@ class TelegramRunner:
                 self.transport.ingest(update)
             # A crash before cursor commit is harmless replay. Errors never skip a batch.
             if ids:
-                store.advance_offset(offset, max(ids) + 1)
+                store.advance_offset(offset, max(ids) + 1, token)
             return len(ids)
 
     async def work_once(self):

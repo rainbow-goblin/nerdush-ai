@@ -35,9 +35,15 @@ permissions:
 jobs:
   architecture:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
+    services:
+      redis:
+        image: redis/redis-stack-server:7.4.0-v8
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
     env:
       PYTHONPATH: src
+      NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
       LANGSMITH_TRACING: 'false'
       LANGCHAIN_TRACING_V2: 'false'
     steps:

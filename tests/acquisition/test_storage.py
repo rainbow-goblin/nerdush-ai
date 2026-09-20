@@ -1,15 +1,15 @@
 """Persistence, corruption detection, scope isolation and lossless partial reads."""
+from tests.redis_support import redis_backend
 
 import asyncio
 from pathlib import Path
-import sqlite3
 import tempfile
 from unittest import IsolatedAsyncioTestCase
 
 from nerdush.contracts.acquisition import ArtifactRead
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.engines import ArtifactWrite
-from nerdush.evidence.store import ArtifactConflict, SqliteArtifactStore
+from nerdush.evidence.store import ArtifactConflict, RedisArtifactStore
 from tests.contracts.fixtures import fixture
 
 
@@ -17,20 +17,20 @@ class StorageTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "evidence.sqlite3"
-        self.store = SqliteArtifactStore(self.path, busy_timeout_ms=5000)
+        self.path = Path(self.temp.name) / "evidence.redis"
+        self.store = RedisArtifactStore(redis_backend(self.path))
         self.scope = fixture().turn.scope
         self.write = ArtifactWrite(scope=self.scope, operation_key="write:one", data_type="raw",
             payload=JsonObject.from_value("test.payload/v1", {"text": "אבג Русский 😀 " * 10000}))
 
     async def test_persists_full_value_across_reopen(self):
         ref = await self.store.retain(self.write)
-        reopened = SqliteArtifactStore(self.path, busy_timeout_ms=5000)
+        reopened = RedisArtifactStore(redis_backend(self.path))
         self.assertEqual(await reopened.read(self.scope, ref), self.write.payload)
         self.assertGreater(len(self.write.payload.encoded), 60000)
 
     async def test_identical_concurrent_writes_are_idempotent(self):
-        other = SqliteArtifactStore(self.path, busy_timeout_ms=5000)
+        other = RedisArtifactStore(redis_backend(self.path))
         refs = await asyncio.gather(*(s.retain(self.write) for s in (self.store, other, self.store, other)))
         self.assertEqual(len(set(refs)), 1)
 
@@ -52,12 +52,11 @@ class StorageTests(IsolatedAsyncioTestCase):
         ref = await self.store.retain(self.write)
         with self.assertRaisesRegex(ArtifactConflict, "integrity"):
             await self.store.read(self.scope, ref.model_copy(update={"data_type": "forged"}))
-        db = sqlite3.connect(self.path)
-        try:
-            with db:
-                db.execute("UPDATE evidence_artifacts_v1 SET value=?", (JsonObject.from_value("test.payload/v1", {"text": "tampered"}).canonical_json(),))
-        finally:
-            db.close()
+        with self.store.backend.transaction() as db:
+            collection = ("artifacts", self.scope.canonical_json())
+            value = db.get(collection, ref.artifact_id)
+            value[1] = JsonObject.from_value("test.payload/v1", {"text": "tampered"}).canonical_json()
+            db.put(collection, ref.artifact_id, value)
         with self.assertRaisesRegex(ArtifactConflict, "integrity"):
             await self.store.read(self.scope, ref)
 
@@ -80,4 +79,4 @@ class StorageTests(IsolatedAsyncioTestCase):
 
     def test_store_requires_an_explicit_absolute_path(self):
         with self.assertRaises(ValueError):
-            SqliteArtifactStore(Path("relative.sqlite3"), busy_timeout_ms=5000)
+            RedisArtifactStore(redis_backend(Path("relative.redis")))

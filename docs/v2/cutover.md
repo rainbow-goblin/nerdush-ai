@@ -4,8 +4,9 @@ Operator update: the production upgrade must retain `/opt/nerdush`, the existing
 code checkout, `/opt/nerdush/nlp/stanza`, `/opt/nerdush/nlp/compiled`, and the
 `nerdush-ai` service/container name. `/opt/nerdush-v2` is only temporary preparation.
 Use [the in-place upgrade instructions](in-place-upgrade.md) for that deployment.
-The isolated procedure below records the earlier preparation workflow; its paths
-and service names are not the current production deployment contract.
+The procedure below is historical and superseded: its paths, SQLite backend and
+service names are not the current production deployment contract. Use the linked
+in-place procedure and [Redis storage correction](redis-storage.md) instead.
 
 Status: the deployment candidate is prepared. Live acceptance has not been performed;
 V1 has not been removed and production has not been switched.

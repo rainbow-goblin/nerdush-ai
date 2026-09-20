@@ -1,4 +1,5 @@
 """Real graph/engines/acquisition/storage/composition with a controlled model ABI."""
+from tests.redis_support import redis_backend
 
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def policy():
 
 
 def wire(h, directory):
-    h.answers = prepare_answers(h.catalog, artifacts=h.services.artifacts, directory=Path(directory),
+    h.answers = prepare_answers(h.catalog, artifacts=h.services.artifacts, storage=redis_backend(Path(directory)),
         providers={"fixture": h.provider, **getattr(h, "extra_providers", {})},
         policy=h.answer_policy, clock=lambda: h.now[0])
     return h

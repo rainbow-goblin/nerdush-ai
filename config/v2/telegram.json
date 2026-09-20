@@ -8,9 +8,9 @@
   "allowed_chat_ids": [],
   "allow_any_group": false,
   "default_language": "ru",
-  "sqlite_busy_timeout_ms": 5000,
   "request_timeout_seconds": 30,
   "poll_timeout_seconds": 20,
   "progress_interval_seconds": 4,
-  "approval_ttl_seconds": 300
+  "approval_ttl_seconds": 300,
+  "poll_lease_seconds": 60
 }

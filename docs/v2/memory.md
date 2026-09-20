@@ -9,7 +9,7 @@ V2 bot or a deployment. Paths below are repository-relative.
 |---|---|
 | `src/nerdush/contracts/memory_runtime.py` | Memory policy, commit metadata, canonical record, dynamic state, frozen directory, exact archive, passport, candidate budget and outbox job. |
 | `src/nerdush/contracts/cache.py` | Logical-prefix observations and provider-reported token aggregates. |
-| `src/nerdush/memory/store.py` | Local SQLite transactions, immutable artifacts, canonical commits, rollover/close, outbox leases and delivery state. |
+| `src/nerdush/memory/store.py` | Redis transactions, immutable artifacts, canonical commits, rollover/close, outbox leases and delivery state. |
 | `src/nerdush/memory/service.py` | Asynchronous `MemoryPort`, audit/reference checks, scoped reads, explicit maintenance and recovery APIs. |
 | `src/nerdush/app/memory.py` | Explicit storage construction and memory/evidence artifact namespace dispatch. |
 | `src/nerdush/models/cache.py` | Durable cache telemetry in the model operation journal. |
@@ -17,20 +17,19 @@ V2 bot or a deployment. Paths below are repository-relative.
 | `src/nerdush/turn/graph.py` | Loads canonical memory, supplies the persisted follow-up parent, carries validation audit and commits accepted outcomes. |
 | `src/nerdush/turn/checks.py`, `src/nerdush/planning/compiler.py`, `src/nerdush/turn/understanding.py` | Verify canonical parent identity even when rollover has zero overlap. |
 | `src/nerdush/prompting/assembler.py` | Existing single A/B/C/D/E/F assembler; no second prompt builder was introduced. |
-| `config/v2/memory.json` | Rollover utilization 0.8, overlap 2 complete pairs, SQLite timeout 5 s, outbox lease 60 s. |
+| `config/v2/memory.json` | Rollover utilization 0.8, overlap 2 complete pairs, outbox lease 60 s. |
 
-`prepare_memory(directory=absolute_path, artifacts=existing_store, policy=policy)`
+`prepare_memory(storage=redis_backend, artifacts=existing_store, policy=policy)`
 returns `MemoryServices(memory, artifacts)`. Pass `memory` to the graph and the
 combined `artifacts` reader to answer composition/validation and other consumers
 of memory references. Artifact ownership is selected by the `memory:` namespace;
 a failed read never falls back to another scope or owner. New evidence writes
 continue to use the existing evidence store.
 
-Construction opens only explicitly supplied local files. It does not read
-credentials, access Redis, register providers, start background loops or contact
-Telegram. Root package import remains inert. SQLite uses WAL, synchronous FULL,
-per-operation closed connections, parameterized SQL and write transactions.
-It is intended for processes sharing local files, not a distributed database.
+Construction requires an explicit Redis backend; it starts no background loop
+and makes no Telegram request. Root package import remains inert. Atomic Redis
+transactions retain immutable records, deduplication, sequence and ownership checks.
+Durability follows the operator's Redis AOF configuration; see [redis-storage.md](redis-storage.md).
 
 ## 2. What each memory level contains
 
@@ -39,15 +38,17 @@ It is intended for processes sharing local files, not a distributed database.
 | L1 | Exact accepted user/assistant pairs in the current segment, with sequence, outcome digest and retained attachment references. | D, using exact user/assistant text. |
 | L2 stable | Frozen `MemoryCatalog` directory of closed archives known at segment open. Entries identify full archive, sequence range, count and completed passport reference where available. | C, canonical JSON, unchanged until rollover. |
 | L2 dynamic | `MemoryDynamics`: global next sequence, last committed `IntentResolution`, session-closed status. | F; never an instruction/permission source. |
-| L3 | Immutable full `ConversationArchive` per closed segment and a separate complete session archive at close. Canonical commit records also retain exact input, outcome, intent, audit and receipt. | Only explicitly recalled raw archives go to F. |
+| L3 | Immutable full `ConversationArchive` per closed segment and a separate complete session archive at close. Canonical commit records also retain exact input, outcome, intent, audit and receipt. | Authorized recalled raw archives go to F. |
 
 A passport in this checkpoint is **exact directory metadata**, not an LLM summary:
 archive identity, kind, turn IDs, sequence range and full transcript digest. No
-semantic dossier, inferred fact, summary model, embedding or unconditional semantic
-search is enabled. Archive jobs actually produce these typed passports and mark
-completion transactionally. Future summary/search indexes can derive from the
-complete archive without replacing it. Stage 11 implements separate knowledge
-RAG in [knowledge.md](knowledge.md); live provider integration remains later work.
+semantic dossier, inferred fact or summary model is added. Archive jobs publish
+searchable chunks of the complete raw archive using the configured embedding space,
+then complete the typed metadata passport. Automatic recall selects at most three
+archives within the current authorized session. It updates dynamic references in F;
+it never rewrites the frozen directory in C or the canonical raw archive.
+A failed embedding/index request leaves the archive job retryable. This does not
+import V1 history or claim to restore V1 summary passports. See [knowledge.md](knowledge.md).
 
 Segment archives retain the complete active window, including overlap. Session
 archives are built directly from canonical commit rows, ordered by global sequence,
@@ -72,7 +73,7 @@ canonical pair therefore appears exactly once in the session archive.
    (canonical intent and validation audit) to memory.
 6. Memory verifies intent/input identity, reads the retained audit and compares
    its verdict to the exact accepted outcome. It checks retained answer/evidence
-   references before entering the SQL transaction. It does not claim that hashes
+   references before entering the Redis transaction. It does not claim that hashes
    prove semantic truth; semantic validation remains the validator's responsibility.
 7. In one `BEGIN IMMEDIATE` transaction, memory checks the expected snapshot,
    request-key and turn-ID uniqueness, appends the exact pair, advances sequence,

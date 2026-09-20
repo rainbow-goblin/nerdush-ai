@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ class CacheTests(TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.journal = ModelJournal(Path(self.tmp.name) / 'models.sqlite3', 5000)
+        self.journal = ModelJournal(redis_backend(Path(self.tmp.name) / 'models.redis'))
         self.cache = self.journal.cache
         self.f = fixture()
 
@@ -59,7 +60,7 @@ class CacheTests(TestCase):
 
     def test_restart_persists_measurements_and_scope_isolation(self):
         self.cache.start(self.task('a'), self.f.prompt, 0)
-        other = ModelJournal(self.journal.path, 5000).cache
+        other = ModelJournal(redis_backend(self.journal.backend)).cache
         self.assertEqual(other.observations(self.f.scope), self.cache.observations(self.f.scope))
         for field in ('tenant_id', 'thread_id', 'session_id'):
             self.assertEqual(other.report(self.f.scope.model_copy(update={field: 'other'})).attempts, 0)

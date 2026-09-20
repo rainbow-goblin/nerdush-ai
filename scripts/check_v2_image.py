@@ -1,7 +1,7 @@
-"""Offline container acceptance using real Stanza and temporary synthetic config.
+"""Container acceptance with real Stanza and an isolated test Redis Stack.
 
-Run inside Dockerfile.v2 with a provisioned five-language model mount. All outbound
-connections are forbidden; no user inventory, credentials, Telegram or Redis is used.
+Only the explicitly supplied test Redis endpoint is reachable. All provider,
+Telegram and monitoring connections are forbidden during this startup check.
 """
 
 import argparse
@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import uuid
+from urllib.parse import urlsplit
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -25,7 +27,20 @@ from nerdush.contracts.base import canonical_json
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model-dir', type=Path, required=True)
+    parser.add_argument('--redis-url', required=True)
     args = parser.parse_args()
+    endpoint = urlsplit(args.redis_url)
+    if endpoint.scheme not in {'redis', 'rediss'} or not endpoint.hostname:
+        raise ValueError('explicit_test_redis_endpoint_required')
+    redis_addresses = {item[4][0] for item in socket.getaddrinfo(endpoint.hostname, endpoint.port or 6379, type=socket.SOCK_STREAM)}
+    redis_connections = []
+    connect = socket.socket.connect
+    connect_ex = socket.socket.connect_ex
+    def allowed(original, sock, address):
+        if not isinstance(address, tuple) or address[0] not in redis_addresses or address[1] != (endpoint.port or 6379):
+            raise AssertionError('unexpected_network_io')
+        redis_connections.append(address)
+        return original(sock, address)
     for binary in BINARIES:
         if not shutil.which(binary):
             raise RuntimeError('required_container_binary_missing:' + binary)
@@ -43,7 +58,7 @@ def main():
         (root / 'telegram.json').write_text(canonical_json(policy))
         (root / 'inventory.json').write_text(canonical_json({'tenant_id': 'image-smoke',
             'assets': [{'name': 'image-smoke-host'}]}))
-        application = {'schema_id': 'nerdush.application/v1', 'directory': str(root / 'state'),
+        application = {'schema_id': 'nerdush.application/v1', 'redis': {'url_env':'IMAGE_SMOKE_REDIS_URL', 'namespace':'nerdush:test:image:' + uuid.uuid4().hex, 'socket_timeout_seconds':5, 'connect_timeout_seconds':2, 'transaction_attempts':16}, 'directory': str(root / 'state'),
             'compiled_directory': str(root / 'nlp' / 'compiled'),
             'config_root': str(config), 'model_dir': str(args.model_dir),
             'inventory_file': str(root / 'inventory.json'), 'telegram_file': str(root / 'telegram.json'),
@@ -53,12 +68,13 @@ def main():
         provider_policy = json.loads((config / 'providers.json').read_text())
         environment = {c['api_key_env']: 'offline-placeholder' for c in provider_policy['connections'].values() if c['api_key_env']}
         environment['IMAGE_SMOKE_TOKEN'] = '99:offline_placeholder'
+        environment['IMAGE_SMOKE_REDIS_URL'] = args.redis_url
         # A listening source is deliberately absent. Even attempted IO is a failure.
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(root / 'live'))
             with patch.dict(os.environ, environment), \
-                    patch.object(socket.socket, 'connect', side_effect=AssertionError('unexpected_network_io')), \
-                    patch.object(socket.socket, 'connect_ex', side_effect=AssertionError('unexpected_network_io')):
+                    patch.object(socket.socket, 'connect', lambda sock, address: allowed(connect, sock, address)), \
+                    patch.object(socket.socket, 'connect_ex', lambda sock, address: allowed(connect_ex, sock, address)):
                 report = preflight(path, environment=environment)
                 if report['status'] != 'passed' or (root / 'state').exists():
                     raise RuntimeError('container_preflight_failed:' + canonical_json(report))
@@ -75,7 +91,7 @@ def main():
                 if (root / 'state' / 'understanding.json').exists():
                     raise RuntimeError('compiled_nlp_cache_in_wrong_directory')
     print(canonical_json({'status': 'passed', 'stanza_languages': 5,
-        'startup_checks': 2, 'outbound_connections': 0, 'deployment_accepted': False}))
+        'startup_checks': 2, 'redis_connections': len(redis_connections), 'unexpected_connections': 0, 'deployment_accepted': False}))
 
 
 if __name__ == '__main__':

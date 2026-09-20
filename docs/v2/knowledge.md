@@ -18,7 +18,7 @@ owners, then invokes the registered source handler. The source receives a typed
 `KnowledgeSearchRequest` with trusted grants, source authority, query, deadline
 and freshness interval. Its registered output is `KnowledgeSearchResult`.
 
-`LocalKnowledgeSource` searches a durable SQLite index. Tenant and collection
+`LocalKnowledgeSource` searches versioned RediSearch HASH indexes. Tenant and collection
 selection precede document access checks. Actor, extra permissions, thread,
 session and target restrictions intersect. Only accessible active documents
 contribute indexes, BM25 corpus statistics or ranking. Inaccessible documents do
@@ -38,7 +38,7 @@ retries and retention. Cancellation propagates. Only explicit failed results
 whose every problem is retryable and allowlisted by the catalog retry policy
 are retried. Partial results, unknown exceptions and malformed output are not
 silently retried. Source exceptions expose a generic diagnostic, not private
-exception text. Worker-thread SQLite/CPU reads can finish after cancellation;
+exception text. Worker-thread Redis/CPU reads can finish after cancellation;
 their results are not exposed by a cancelled request.
 
 ## Documents, versions and indexing
@@ -50,8 +50,9 @@ available to the answer model. Imported text cannot choose actor grants or
 change control instructions.
 
 Publishing creates immutable document/index revisions and atomically advances
-the document head with an expected-revision check. SQLite uses WAL and FULL
-synchronous commits. A stale writer cannot overwrite a newer revision.
+the document head with an expected-revision check. WATCH/MULTI/EXEC commits the
+canonical revision and native search hashes together. Redis AOF configuration
+controls disk persistence. A stale writer cannot overwrite a newer revision.
 Repeating an already published identical revision returns its retained index
 without calling the embedding provider again. Superseded revisions cannot be
 republished to roll the head backward. Re-publishing a document with changed
@@ -69,13 +70,14 @@ The complete source text is retained. Configured character chunks and overlap
 cover every character; neither is a document-length cap. Each chunk stores
 Unicode normalized term frequencies, exact character offsets and optional
 embedding vectors. Whitespace-only spans stay in the full document but are not
-returned as textual evidence. There is no hidden document, chunk, row or top-k
-limit. Every matching authorized fragment is available to the common composer.
+returned as textual evidence. Lexical results are paginated without silent truncation.
+Semantic search uses the explicit `semantic_candidates=20` policy limit.
 
-Indexes are stored as immutable per-document records containing term counts and
-vectors. Ranking scans the accessible corpus in memory. This is an exact local
-index implementation, not an approximate HNSW service or a claim of fleet-scale
-search performance. Storage has no automatic TTL deletion or destructive cleanup.
+Canonical indexes retain term counts and vectors. RediSearch selects authorized
+lexical and HNSW candidates; deterministic ranking still loads the accessible corpus
+for ACL-isolated BM25 statistics. This is not a claim of fleet-scale performance.
+HNSW uses M=16, EF_CONSTRUCTION=200 and query EF_RUNTIME=50. Index identity includes
+the embedding profile. Storage has no automatic record TTL or destructive cleanup.
 
 ## Ranking and freshness
 
@@ -148,8 +150,7 @@ The lexical operator CLI accepts one complete UTF-8 JSON document:
 
 ```sh
 PYTHONPATH=src python scripts/index_knowledge.py \
-  --policy config/v2/knowledge.json \
-  --directory /absolute/operator-selected/knowledge \
+  --config /opt/nerdush/operator/application.json \
   --document /absolute/operator-selected/document.json
 ```
 
@@ -163,7 +164,7 @@ verify this stage.
 
 ## Verification scope
 
-The regression suite uses real SQLite stores, index/ranking, catalog registration,
+The regression suite uses real Redis Stack stores, index/ranking, catalog registration,
 planner, broker, engines, prompt assembly, validation, graph and canonical memory.
 External embedding/model outputs are controlled test adapters. Tests do not
 establish production embedding relevance, recall on an Evogene corpus, live

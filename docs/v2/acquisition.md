@@ -148,13 +148,11 @@ expansion, target sampling or aggregate-to-member coverage claim is introduced.
 
 ## 5. Storage and operation journal
 
-`prepare_acquisition` requires an explicit absolute directory. It creates:
-
-- `evidence.sqlite3`: immutable scoped artifacts and idempotent retention records.
-- `tool-operations.sqlite3`: invocation claims/results and approval ownership.
-
-Both use SQLite WAL, transactions, `synchronous=FULL`, an explicit busy timeout
-and separately closed connections. Successful retention returns a content-bound
+`prepare_acquisition` requires an explicit `RedisBackend`. Evidence and operation
+journals use separate namespaced Redis hashes. WATCH/MULTI/EXEC protects claims
+and immutable publication. Only an observed WATCH conflict is retried; a lost
+commit acknowledgement is not replayed. External operations run outside transactions.
+Persistence follows the existing Redis server's AOF configuration. Successful retention returns a content-bound
 reference. Reusing a retention operation with different data is rejected.
 Reads verify scope, all stored reference metadata and the payload fingerprint.
 
@@ -163,8 +161,8 @@ total length. It does not change stored content. It currently validates/loads
 the complete artifact before slicing; it is not a streaming database reader.
 No retention TTL, garbage collection or silent size eviction is implemented.
 
-This is durable local storage for processes sharing the same local files,
-not a distributed database. Resource semaphores/single-flight are process-local;
+Processes sharing the configured Redis namespace share durable claims.
+Resource semaphores/single-flight are process-local;
 cross-process duplicate effects are blocked by the journal rather than joined.
 A supplied scope is a trusted internal service argument, not authentication.
 Public access must go through the authority-owning caller.
@@ -196,7 +194,6 @@ Default `config/v2/acquisition.json`:
 | Monitoring lane | 8 |
 | Network / storage / retrieval lanes | 4 each |
 | Per tenant/lane/target concurrency | 1 |
-| SQLite busy timeout | 5,000 ms |
 
 The plan's own concurrency and deadline remain additional bounds. Slots are
 released on failure/cancellation. Waiters count toward semaphore lifetime;
@@ -261,9 +258,9 @@ authority and paths. Importing packages does not open storage or start services.
 | `src/nerdush/tools/scheduling.py` | Resource lanes, plan/target slots and cancellation-aware single-flight. |
 | `src/nerdush/tools/journal.py` | Atomic invocation claims, immutable completion and approval ownership. |
 | `src/nerdush/evidence/service.py` | Explicit fact validation, freshness, receipts/projections/index and truthful coverage. |
-| `src/nerdush/evidence/store.py` | Scoped SQLite retention, integrity verification and full/chunk reads. |
+| `src/nerdush/evidence/store.py` | Scoped Redis retention, integrity verification and full/chunk reads. |
 | `src/nerdush/app/acquisition.py` | Explicit composition and acquisition configuration. |
-| `tests/acquisition/` | Actual SQLite/Broker/runtime/graph integration with controlled source/authority/retrieval adapters. |
+| `tests/acquisition/` | Actual Redis/Broker/runtime/graph integration with controlled source/authority/retrieval adapters. |
 
 New versioned roots are `AcquisitionPolicy`, `ToolExecutionRequest`,
 `SourcePageRequest`, `SourcePage`, `CollectionReceipt`,

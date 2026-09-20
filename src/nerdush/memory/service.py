@@ -2,20 +2,22 @@
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 
 from nerdush.contracts.acquisition import ArtifactPart, ArtifactRead
 from nerdush.contracts.base import JsonObject, unique
 from nerdush.contracts.identity import ArtifactRef, Scope
-from nerdush.contracts.memory_runtime import CommitContext, MemoryJob, MemoryPolicy, SegmentBudget, dynamics
+from nerdush.contracts.memory_runtime import CommitContext, ConversationArchive, MemoryJob, MemoryPolicy, SegmentBudget, dynamics
 from nerdush.contracts.outcome import ValidationResult
 from nerdush.contracts.persistence import DeliveryState, TurnCommit
 from .store import MemoryConflict, MemoryStore
 
 
 class MemoryService:
-    def __init__(self, store: MemoryStore, *, artifacts, clock=lambda: datetime.now(timezone.utc)):
+    def __init__(self, store: MemoryStore, *, artifacts, archive_search=None, clock=lambda: datetime.now(timezone.utc)):
         self.store, self.artifacts, self.clock = store, artifacts, clock
         self.policy = MemoryPolicy.model_validate(store.policy)
+        self.archive_search = archive_search
 
     async def open(self, scope):
         return await asyncio.to_thread(self.store.open, Scope.model_validate(scope))
@@ -47,7 +49,7 @@ class MemoryService:
             raise ValueError("memory_validation_audit_mismatch")
         for ref in tuple(dict.fromkeys(turn.outcome.draft.attachments + turn.outcome.draft.evidence_refs)):
             await self.artifacts.read(scope, ref)
-        # No awaited external operation occurs inside the SQL transaction. A
+        # No awaited external operation occurs inside the Redis transaction. A
         # cancelled caller can query/replay the same commit if the thread finished.
         return await asyncio.to_thread(self.store.commit, turn, context, self.clock())
 
@@ -74,6 +76,18 @@ class MemoryService:
         unique(tuple(r.artifact_id for r in references), "recalled archives")
         return await asyncio.to_thread(self.store.recall, Scope.model_validate(scope), expected, references)
 
+    async def automatic_recall(self, snapshot, query, grant):
+        if self.archive_search is None or not self.policy.automatic_retrieval_k:
+            return snapshot
+        try:
+            references = await self.archive_search.retrieve(snapshot.scope, query, grant, self.policy.automatic_retrieval_k)
+        except (OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).warning('MEMORY_ARCHIVE_RECALL_UNAVAILABLE')
+            references = ()
+        if references == snapshot.retrieved_segments:
+            return snapshot
+        return await self.recall(snapshot.scope, expected=snapshot.fingerprint(), references=references)
+
     async def read(self, scope, reference):
         return await asyncio.to_thread(self.store.read, Scope.model_validate(scope), ArtifactRef.model_validate(reference))
 
@@ -95,6 +109,15 @@ class MemoryService:
         return await asyncio.to_thread(self.store.claim, Scope.model_validate(scope), kind, self.clock())
 
     async def complete_archive(self, claim):
+        if self.archive_search is not None:
+            reference = ArtifactRef.model_validate(claim.payload.unpack()['archive'])
+            raw = await self.read(claim.scope, reference)
+            archive = ConversationArchive.model_validate_json(raw.encoded)
+            try:
+                await self.archive_search.publish(reference, archive)
+            except Exception as error:
+                logging.getLogger(__name__).warning('MEMORY_ARCHIVE_SEARCH_UNAVAILABLE type=%s', type(error).__name__)
+                return None
         return await asyncio.to_thread(self.store.complete_archive, MemoryJob.model_validate(claim), self.clock())
 
     async def run_archive_job(self, scope):

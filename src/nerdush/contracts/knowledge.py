@@ -89,11 +89,15 @@ class SearchPolicy(FrozenValue):
 class KnowledgeRuntimePolicy(FrozenValue):
     schema_id: Literal["nerdush.knowledge-runtime-policy/v1"] = "nerdush.knowledge-runtime-policy/v1"
     revision: Identifier
-    sqlite_busy_timeout_ms: Positive
     chunk_chars: Positive
     chunk_overlap_chars: NonNegative
     embedding_batch_size: Positive
     search: SearchPolicy
+    hnsw_m: Positive = 16
+    hnsw_ef_construction: Positive = 200
+    hnsw_ef_runtime: Positive = 50
+    search_page_size: Positive = 256
+    semantic_candidates: Positive = 20
 
     @model_validator(mode="after")
     def progressing_chunks(self) -> Self:

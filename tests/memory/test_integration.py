@@ -1,3 +1,4 @@
+from tests.redis_support import redis_backend
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
@@ -19,9 +20,9 @@ from tests.memory.fixtures import policy
 
 async def real_services(directory, *, engine='evidence_query', overlap=2):
     h = await answer_fixture(directory, engine)
-    h.memory_services = prepare_memory(directory=Path(directory), artifacts=h.services.artifacts,
+    h.memory_services = prepare_memory(storage=redis_backend(Path(directory)), artifacts=h.services.artifacts,
         policy=policy(overlap_turns=overlap), clock=lambda: h.now[0])
-    h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, directory=Path(directory),
+    h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, storage=redis_backend(Path(directory)),
         providers={'fixture': h.provider}, policy=h.answer_policy, clock=lambda: h.now[0])
     await h.memory_services.memory.open(h.turn.scope)
     return h
@@ -55,9 +56,9 @@ class IntegrationTests(IsolatedAsyncioTestCase):
             first_prompt = h.provider.calls[0][0]
             self.assertFalse(first_prompt.history)
             record = saved.receipt.canonical
-            h.memory_services = prepare_memory(directory=Path(directory), artifacts=h.services.artifacts,
+            h.memory_services = prepare_memory(storage=redis_backend(Path(directory)), artifacts=h.services.artifacts,
                 policy=policy(), clock=lambda: h.now[0])
-            h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, directory=Path(directory),
+            h.answers = prepare_answers(h.catalog, artifacts=h.memory_services.artifacts, storage=redis_backend(Path(directory)),
                 providers={'fixture': h.provider}, policy=h.answer_policy, clock=lambda: h.now[0])
             second_life, second_graph = await next_turn(h, 1, follow=True)
             second = await second_graph.run(second_life.request)

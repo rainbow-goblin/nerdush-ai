@@ -24,13 +24,10 @@ def composition_policy(path: Path) -> CompositionPolicy:
     return CompositionPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))))
 
 
-def prepare_answers(catalog, *, artifacts, directory: Path, providers,
+def prepare_answers(catalog, *, artifacts, storage, providers,
                     policy: CompositionPolicy, clock=lambda: datetime.now(timezone.utc)):
     policy = CompositionPolicy.model_validate(policy)
-    if not directory.is_absolute():
-        raise ValueError("answer_storage_requires_absolute_directory")
-    models = AnswerModels(policy, providers, ModelJournal(directory / "answer-models.sqlite3",
-                                                         policy.sqlite_busy_timeout_ms))
+    models = AnswerModels(policy, providers, ModelJournal(storage.child("models")))
     composer = AnswerComposer(policy=policy, catalog=catalog, artifacts=artifacts,
         loader=MaterialLoader(artifacts), assembler=PromptAssembler(policy), models=models)
     return AnswerServices(composer, OutcomeValidator(composer, clock=clock), models)

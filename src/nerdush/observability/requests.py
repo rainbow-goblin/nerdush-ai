@@ -1,44 +1,36 @@
-"""Scoped complete request timing journal; diagnostics do not record message text."""
+"""Scoped Redis timing journal; diagnostics do not record message text."""
 
 from contextlib import contextmanager
-from pathlib import Path
-import sqlite3
 import logging
-from contextlib import contextmanager
 import time
+import uuid
+from nerdush.storage.redis import RedisError, StorageConflict, atomic, require_backend
 
 
 class RequestTimings:
-    def __init__(self,path):
-        self.path = Path(path)
-        with self.connect() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS request_timings (sequence INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT, request TEXT, elapsed REAL, status TEXT)')
+    def __init__(self, backend):
+        self.backend = require_backend(backend)
+
+    @atomic
+    def _append(self, thread, key, value):
+        with self.backend.transaction() as db:
+            db.put(('timings', thread), key, value, absent=True)
 
     @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path,timeout=30)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
-
-    @contextmanager
-    def measure(self,thread,request):
-        started, result = time.perf_counter(), {'status':'failed'}
+    def measure(self, thread, request):
+        started, result = time.perf_counter(), {'status': 'failed'}
         try:
             yield result
         finally:
             try:
-                with self.connect() as db:
-                    db.execute('INSERT INTO request_timings (thread,request,elapsed,status) VALUES (?,?,?,?)',
-                        (thread,request,time.perf_counter()-started,result['status']))
-            except sqlite3.Error:
+                self._append(thread, uuid.uuid4().hex, [request, time.perf_counter()-started, result['status']])
+            except (RedisError, StorageConflict):
                 logging.getLogger(__name__).warning('V2_REQUEST_TIMING_WRITE_FAILED')
 
-    def recent(self,thread,count):
+    @atomic
+    def recent(self, thread, count):
         if type(count) is not int or not 1 <= count <= 50:
             raise ValueError('invalid_request_timing_count')
-        with self.connect() as db:
-            return [dict(zip(('request','elapsed_seconds','status'),row)) for row in db.execute(
-                'SELECT request,elapsed,status FROM request_timings WHERE thread=? ORDER BY sequence DESC LIMIT ?', (thread,count))]
+        with self.backend.transaction() as db:
+            return [dict(zip(('request','elapsed_seconds','status'), row))
+                    for row in reversed(db.values(('timings', thread))[-count:])]
