@@ -37,10 +37,10 @@ Use Python 3.13 and a disposable Redis Stack instance:
 python3 -m pip install -r requirements-v2-runtime.txt
 export NERDUSH_TEST_REDIS_URL=redis://127.0.0.1:6379
 python3 scripts/check_architecture.py
-PYTHONPATH=src python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
-PYTHONPATH=src python3 scripts/contract_schemas.py --check
+PYTHONPATH=sources python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONPATH=sources python3 scripts/contract_schemas.py --check
 python3 scripts/check_v2_parity.py
-python3 -m compileall -q src scripts tests
+python3 -m compileall -q sources/nerdush scripts tests
 ```
 
 See [deployment](docs/deployment.md), [configuration audit](docs/configuration-audit.md),

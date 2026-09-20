@@ -30,7 +30,7 @@ It uses the existing variables `nerdush_dir`, `nerdush_code_dir`,
 `nerdush_build_context`, which resolves to the checkout containing the root
 `Dockerfile`.
 
-The V2-specific difference is `PYTHONPATH={{ nerdush_code_dir }}/src`. The
+The existing `PYTHONPATH={{ nerdush_code_dir }}/sources` contract is retained. The
 Supervisor program inside the image starts:
 
 ```text
@@ -44,7 +44,7 @@ duplicated in the Compose environment.
 ## Image and update cycle
 
 The root `Dockerfile` installs dependencies and copies only `container-files` and
-requirements manifests. It does not copy `src`, `sources/config.yml`, models or
+requirements manifests. It does not copy `sources/nerdush`, `sources/config.yml`, models or
 compiled NLP data.
 
 Build the image after a dependency, base-image, system-package, Supervisor or
@@ -74,8 +74,8 @@ connection check:
 
 ```sh
 cd /opt/nerdush/bot/code
-PYTHONPATH=src python3 -m nerdush.app preflight --config sources/config.yml
-PYTHONPATH=src python3 -m nerdush.app verify-connections --config sources/config.yml
+PYTHONPATH=sources python3 -m nerdush.app preflight --config sources/config.yml
+PYTHONPATH=sources python3 -m nerdush.app verify-connections --config sources/config.yml
 ```
 
 The first command performs no network I/O. The second reads Redis, Checkmk and

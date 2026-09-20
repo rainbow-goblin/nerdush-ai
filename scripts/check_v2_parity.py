@@ -67,13 +67,13 @@ def _deployment_parity(root):
             raise ValueError("obsolete_v2_deployment_surface:" + obsolete)
 
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
-    if "COPY src " in dockerfile or "COPY sources " in dockerfile:
+    if "COPY src " in dockerfile or "COPY sources" in dockerfile:
         raise ValueError("application_code_baked_into_image")
     compose = (root / "deploy/docker-compose.yml.j2").read_text(encoding="utf-8")
     required = (
         'context: "{{ nerdush_build_context }}"',
         "{{ nerdush_dir }}:{{ nerdush_dir }}",
-        "PYTHONPATH: \"{{ nerdush_code_dir }}/src\"",
+        "PYTHONPATH: \"{{ nerdush_code_dir }}/sources\"",
         "/opt/redis-stack-data:/data",
     )
     if any(text not in compose for text in required) or "network_mode: host" in compose:

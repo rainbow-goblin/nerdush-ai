@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/**'
+      - 'sources/nerdush/**'
       - 'tests/understanding/**'
       - 'scripts/check_v2_nlp.py'
       - 'scripts/prepare_v2_nlp_models.py'
@@ -14,7 +14,7 @@ on:
       - '.github/workflows/v2-nlp.yml'
   pull_request:
     paths:
-      - 'src/**'
+      - 'sources/nerdush/**'
       - 'tests/understanding/**'
       - 'scripts/check_v2_nlp.py'
       - 'scripts/prepare_v2_nlp_models.py'
@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      PYTHONPATH: src
+      PYTHONPATH: sources
       PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -65,4 +65,3 @@ jobs:
           name: v2-nlp-understanding-report
           path: reports/v2-nlp-check.json
           if-no-files-found: warn
-

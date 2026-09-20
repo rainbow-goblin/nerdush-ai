@@ -55,8 +55,8 @@ def load_policy(root: Path) -> dict:
     policy = json.loads((root / "architecture/v2-boundaries.json").read_text())
     if policy.get("schema_version") != 1:
         raise ValueError("unsupported boundary policy schema")
-    if policy.get("source_root") != "src/nerdush":
-        raise ValueError("V2 has exactly one source root: src/nerdush")
+    if policy.get("source_root") != "sources/nerdush":
+        raise ValueError("V2 has exactly one source root: sources/nerdush")
     if policy.get("namespace") != "nerdush":
         raise ValueError("V2 package namespace must be nerdush")
     components = policy.get("components")

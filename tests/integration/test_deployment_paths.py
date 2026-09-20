@@ -21,6 +21,7 @@ class DeploymentPathTests(TestCase):
         self.assertNotIn('COPY sources', dockerfile)
         self.assertIn('context: "{{ nerdush_build_context }}"', compose)
         self.assertIn('{{ nerdush_dir }}:{{ nerdush_dir }}', compose)
+        self.assertIn('PYTHONPATH: "{{ nerdush_code_dir }}/sources"', compose)
         self.assertNotIn('network_mode: host', compose)
         self.assertIn('redis://redis-stack:6379',
             (root / 'sources/config.yml').read_text(encoding='utf-8'))

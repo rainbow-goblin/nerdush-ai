@@ -20,7 +20,7 @@ class StartupTests(unittest.TestCase):
     def test_real_model_gate_cli_imports_with_exact_ci_module_invocation(self):
         root = Path(__file__).resolve().parents[2]
         result = subprocess.run([sys.executable, "-m", "scripts.check_v2_nlp", "--help"],
-            cwd=root, env={**os.environ, "PYTHONPATH": "src"}, capture_output=True, text=True, timeout=15)
+            cwd=root, env={**os.environ, "PYTHONPATH": "sources"}, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--model-dir", result.stdout)
 

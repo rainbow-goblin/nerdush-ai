@@ -4,18 +4,18 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/nerdush/storage/**'
-      - 'src/nerdush/memory/**'
-      - 'src/nerdush/knowledge/**'
+      - 'sources/nerdush/storage/**'
+      - 'sources/nerdush/memory/**'
+      - 'sources/nerdush/knowledge/**'
       - 'tests/redis_storage/**'
       - 'sources/config.yml'
       - 'requirements-v2*.txt'
       - '.github/workflows/v2-redis.yml'
   pull_request:
     paths:
-      - 'src/nerdush/storage/**'
-      - 'src/nerdush/memory/**'
-      - 'src/nerdush/knowledge/**'
+      - 'sources/nerdush/storage/**'
+      - 'sources/nerdush/memory/**'
+      - 'sources/nerdush/knowledge/**'
       - 'tests/redis_storage/**'
       - 'sources/config.yml'
       - 'requirements-v2*.txt'
@@ -36,7 +36,7 @@ jobs:
         ports: ['6379:6379']
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
     env:
-      PYTHONPATH: src
+      PYTHONPATH: sources
       NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4

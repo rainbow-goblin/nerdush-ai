@@ -1,7 +1,7 @@
 # Nerdush AI V2 architecture
 
 Nerdush AI V2 is the only executable application on `main`. Its Python package is
-`src/nerdush`; the V1 implementation is available from the `v1-legacy` branch.
+`sources/nerdush`; the V1 implementation is available from the `v1-legacy` branch.
 
 The runtime has explicit boundaries for Telegram transport, request understanding,
 planning, evidence acquisition, execution engines, answer composition, canonical
@@ -28,7 +28,7 @@ through the durable, resumable archive outbox.
 
 The container keeps the previous bootstrap and Supervisor process model. The
 whole `/opt/nerdush` tree is mounted into the container, and `PYTHONPATH` points at
-`/opt/nerdush/bot/code/src`. Application code is intentionally absent from the
+`/opt/nerdush/bot/code/sources`. Application code is intentionally absent from the
 image so a source-only update does not require a build.
 
 ## Component ownership

@@ -18,7 +18,7 @@ jobs:
         ports: ['6379:6379']
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
     env:
-      PYTHONPATH: src
+      PYTHONPATH: sources
       NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379
       LANGSMITH_TRACING: 'false'
       LANGCHAIN_TRACING_V2: 'false'
@@ -36,9 +36,9 @@ jobs:
       - name: Check architecture
         run: python scripts/check_architecture.py
       - name: Lint
-        run: ruff check --select E4,E9,F src scripts tests
+        run: ruff check --select E4,E9,F sources/nerdush scripts tests
       - name: Compile
-        run: python -m compileall -q src scripts tests
+        run: python -m compileall -q sources/nerdush scripts tests
       - name: Test
         run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
       - name: Check schemas and parity

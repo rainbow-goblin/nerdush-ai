@@ -229,14 +229,14 @@ class ProfilerService:
         normalized = module.replace("\\", "/")
         return (
             normalized.startswith("nerdush/")
-            or "/src/nerdush/" in normalized
-            or normalized.endswith("/src/nerdush")
+            or "/sources/nerdush/" in normalized
+            or normalized.endswith("/sources/nerdush")
         )
 
     @staticmethod
     def _row_is_application(row: str) -> bool:
         normalized = row.replace("\\", "/")
-        return " nerdush/" in normalized or "/src/nerdush/" in normalized
+        return " nerdush/" in normalized or "/sources/nerdush/" in normalized
 
     @staticmethod
     def _render_text_report(

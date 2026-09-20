@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/**'
+      - 'sources/nerdush/**'
       - 'tests/**'
       - 'scripts/**'
       - 'architecture/**'
@@ -15,7 +15,7 @@ on:
       - '.github/workflows/v2-architecture.yml'
   pull_request:
     paths:
-      - 'src/**'
+      - 'sources/nerdush/**'
       - 'tests/**'
       - 'scripts/**'
       - 'architecture/**'
@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      PYTHONPATH: src
+      PYTHONPATH: sources
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,4 +44,3 @@ jobs:
       - run: python -m unittest -v tests.architecture.test_boundaries tests.integration.test_deployment_paths tests.integration.test_configuration.ConfigurationTests
       - run: python scripts/contract_schemas.py --check
       - run: python scripts/check_v2_parity.py
-

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source_root": "src/nerdush",
+  "source_root": "sources/nerdush",
   "namespace": "nerdush",
   "components": {
     "contracts": {

@@ -57,7 +57,7 @@ services:
     environment:
       GIT_SSH_COMMAND: "ssh -o StrictHostKeyChecking=no -i {{ nerdush_recipes_dir }}/ssh_keys/id_rsa"
       HOSTNAME: nerdush-ai
-      PYTHONPATH: "{{ nerdush_code_dir }}/src"
+      PYTHONPATH: "{{ nerdush_code_dir }}/sources"
       NERDUSH_TELEGRAM_BOT_TOKEN: "{{ NERDUSH_TELEGRAM_BOT_TOKEN | default('') }}"
       FIREWORKS_API_KEY: "{{ FIREWORKS_API_KEY | default('') }}"
       OPENAI_API_KEY: "{{ OPENAI_API_KEY | default('') }}"
