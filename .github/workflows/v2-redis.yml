@@ -39,7 +39,7 @@ jobs:
       - name: Verify runtime and native RediSearch
         run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
       - name: Write state and native HNSW before hard Redis restart
-        run: python -m tests.redis.restart_probe write
+        run: python -m tests.redis_storage.restart_probe write
       - name: Restart only the isolated CI Redis container
         run: |
           docker kill --signal KILL '${{ job.services.redis.id }}'
@@ -52,6 +52,6 @@ jobs:
           done
           exit 1
       - name: Verify AOF recovery and native search after restart
-        run: python -m tests.redis.restart_probe verify
+        run: python -m tests.redis_storage.restart_probe verify
       - name: Compile V2 source and checks
         run: python -m compileall -q src scripts tests
