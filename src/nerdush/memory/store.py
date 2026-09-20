@@ -241,6 +241,18 @@ class MemoryStore:
             return None
 
     @atomic
+    def renew_archive(self, claimed, now):
+        with self.backend.transaction() as db:
+            row = db.get(("jobs", claimed.scope.canonical_json()), claimed.job_id)
+            job = None if row is None else MemoryJob.model_validate_json(row[0])
+            if (job != claimed or job.kind != "archive" or job.status != "running"
+                    or job.lease_until <= now):
+                raise MemoryConflict("memory_job_claim_lost")
+            renewed = job.model_copy(update={"lease_until": now + timedelta(seconds=self.policy.job_lease_seconds)})
+            self._update_job(db, renewed)
+            return renewed
+
+    @atomic
     def complete_archive(self, claimed, now):
         with self.backend.transaction() as db:
             row = db.get(("jobs", claimed.scope.canonical_json()), claimed.job_id)

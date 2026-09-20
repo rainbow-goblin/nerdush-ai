@@ -38,6 +38,7 @@ hashes share one transaction. Versioned indexes prevent mixing embedding spaces.
 Deterministic ranking still reads the authorized corpus; scalability is not claimed.
 
 Archive jobs index raw transcript chunks and retain the complete immutable archive.
+The archive worker renews its fenced lease during slow embedding batches.
 Automatic recall selects up to three archives in the current authorized session and
 updates dynamic references without rewriting the frozen prompt directory. Metadata
 passports are not LLM summaries. This change does not auto-import V1 history or

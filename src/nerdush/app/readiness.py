@@ -97,7 +97,7 @@ def preflight(path: Path, *, environment, which=shutil.which, version=distributi
         record('binary:' + binary, lambda binary=binary: bool(which(binary)))
     for distribution in DISTRIBUTIONS:
         record('dependency:' + distribution, lambda distribution=distribution: bool(version(distribution)))
-    record('ansible_askpass_supported', lambda: tuple(int(n) for n in version('ansible-core', 'redis').split('.')[:2]) >= (2, 19))
+    record('ansible_askpass_supported', lambda: tuple(int(n) for n in version('ansible-core').split('.')[:2]) >= (2, 19))
 
     def models():
         settings = linguistic_settings(root / 'linguistics.json')

@@ -35,6 +35,6 @@ class Probe:
 probe = Probe()
 probe.backend.verify()
 config = probe.backend.client.config_get('append*')
-assert config[b'appendonly'] == b'yes' and config[b'appendfsync'] == b'always'
+assert config['appendonly'] == 'yes' and config['appendfsync'] == 'always'
 getattr(probe, sys.argv[1])()
 print('Redis AOF/search restart probe:', sys.argv[1], 'passed')

@@ -71,3 +71,40 @@ class RedisTransactionTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.client.ttl(self.backend.key('data')), -1)
         with sibling.transaction() as tx:
             self.assertEqual(tx.get('data', 'original'), {'value': 'retain'})
+
+    async def test_slow_archive_indexing_renews_lease_without_repeating_work(self):
+        import time
+        from datetime import timedelta
+        from types import SimpleNamespace
+        from tests.memory.fixtures import services, policy, commit_input
+        h = services(self.temp.name, config=policy(job_lease_seconds=1))
+        start = time.monotonic()
+        h.memory.clock = lambda: h.now[0] + timedelta(seconds=time.monotonic() - start)
+        commit, context = await commit_input(h)
+        await h.memory.commit(commit, context=context)
+        snapshot = await h.memory.load(h.f.scope)
+        await h.memory.rollover(h.f.scope, expected=snapshot.fingerprint(), operation_key='lease-test')
+        calls = []
+        async def slow_publish(reference, archive):
+            calls.append(reference)
+            await asyncio.sleep(1.2)
+        h.memory.archive_search = SimpleNamespace(publish=slow_publish)
+        done = await h.memory.run_archive_job(h.f.scope)
+        self.assertEqual(done.status, 'done')
+        self.assertEqual(done.attempts, 1)
+        self.assertEqual(len(calls), 1)
+
+    async def test_expired_archive_claim_cannot_renew_over_successor(self):
+        from datetime import timedelta
+        from tests.memory.fixtures import services, policy, commit_input
+        h = services(self.temp.name, config=policy(job_lease_seconds=1))
+        commit, context = await commit_input(h)
+        await h.memory.commit(commit, context=context)
+        snapshot = await h.memory.load(h.f.scope)
+        await h.memory.rollover(h.f.scope, expected=snapshot.fingerprint(), operation_key='lease-test')
+        old = await h.memory.claim_job(h.f.scope, 'archive')
+        h.now[0] += timedelta(seconds=2)
+        successor = await h.memory.claim_job(h.f.scope, 'archive')
+        with self.assertRaisesRegex(ValueError, 'claim_lost'):
+            h.memory.store.renew_archive(old, h.now[0])
+        self.assertEqual((await h.memory.complete_archive(successor)).status, 'done')

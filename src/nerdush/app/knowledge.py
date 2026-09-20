@@ -10,6 +10,7 @@ from nerdush.knowledge.service import KnowledgeRetrievalService
 from nerdush.knowledge.source import LocalKnowledgeSource
 from nerdush.knowledge.store import RedisKnowledgeStore
 from nerdush.knowledge.search import KnowledgeSearch
+from nerdush.storage.redis import require_backend
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +25,7 @@ def knowledge_policy(path: Path) -> KnowledgeRuntimePolicy:
 
 
 def prepare_knowledge(*, storage, policy: KnowledgeRuntimePolicy, embeddings=None, clock):
+    storage = require_backend(storage)
     policy = KnowledgeRuntimePolicy.model_validate(policy)
     if policy.search.embedding is not None and embeddings is None:
         raise ValueError("hybrid_search_requires_explicit_embedding_provider")

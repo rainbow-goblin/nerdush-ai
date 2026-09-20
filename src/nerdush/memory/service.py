@@ -1,4 +1,4 @@
-"""Scoped memory service. No implicit retrieval, provider calls or transport sends."""
+"""Scoped memory service with explicitly wired archive retrieval; no transport sends."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -109,15 +109,25 @@ class MemoryService:
         return await asyncio.to_thread(self.store.claim, Scope.model_validate(scope), kind, self.clock())
 
     async def complete_archive(self, claim):
+        claim = MemoryJob.model_validate(claim)
         if self.archive_search is not None:
             reference = ArtifactRef.model_validate(claim.payload.unpack()['archive'])
             raw = await self.read(claim.scope, reference)
             archive = ConversationArchive.model_validate_json(raw.encoded)
+            task = asyncio.create_task(self.archive_search.publish(reference, archive))
             try:
-                await self.archive_search.publish(reference, archive)
+                # Embedding batches can outlive the ordinary outbox lease. Renew
+                # only the current unexpired claim while awaiting external work.
+                while not (await asyncio.wait((task,), timeout=self.policy.job_lease_seconds / 3))[0]:
+                    claim = await asyncio.to_thread(self.store.renew_archive, claim, self.clock())
+                await task
             except Exception as error:
                 logging.getLogger(__name__).warning('MEMORY_ARCHIVE_SEARCH_UNAVAILABLE type=%s', type(error).__name__)
                 return None
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         return await asyncio.to_thread(self.store.complete_archive, MemoryJob.model_validate(claim), self.clock())
 
     async def run_archive_job(self, scope):
