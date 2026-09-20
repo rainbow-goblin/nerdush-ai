@@ -1,8 +1,9 @@
-# Candidate only. This file never controls, stops or removes the V1 service.
+# V2 replacement using the existing service name and production container paths.
+# Run only after the operator configuration has been prepared for this image.
 # NERDUSH_V2_OPERATOR_DIR contains application.json, inventory.json, telegram.json
 # and runtime.env. All paths inside application.json refer to container paths.
 services:
-  nerdush-v2:
+  nerdush-ai:
     image: ${NERDUSH_V2_IMAGE:?Set the verified V2 image tag or digest}
     restart: "no"
     init: true
@@ -13,30 +14,35 @@ services:
     volumes:
       - type: bind
         source: ${NERDUSH_V2_OPERATOR_DIR}
-        target: /etc/nerdush-v2
+        target: /opt/nerdush/operator
         read_only: true
         bind:
           create_host_path: false
       - type: bind
         source: ${NERDUSH_V2_POLICY_DIR:?Set the V2 policy directory}
-        target: /opt/nerdush-v2/config/v2
+        target: /opt/nerdush/policy
         read_only: true
         bind:
           create_host_path: false
       - type: bind
         source: ${NERDUSH_V2_MODEL_DIR:?Set the provisioned Stanza directory}
-        target: /opt/nerdush-v2/stanza-models
+        target: /opt/nerdush/nlp/stanza
         read_only: true
         bind:
           create_host_path: false
       - type: bind
         source: ${NERDUSH_V2_STATE_DIR:?Set a dedicated V2 state directory}
-        target: /var/lib/nerdush-v2
+        target: /opt/nerdush/state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NERDUSH_V2_COMPILED_DIR:?Set the compiled NLP directory}
+        target: /opt/nerdush/nlp/compiled
         bind:
           create_host_path: false
       - type: bind
         source: ${NERDUSH_V2_LIVE_DIR:?Set the directory containing the Livestatus socket}
-        target: /run/checkmk
+        target: /var/run
         read_only: true
         bind:
           create_host_path: false

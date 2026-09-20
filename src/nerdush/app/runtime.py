@@ -131,8 +131,12 @@ class Application:
 
 
 async def prepare_application(*, directory, config_root, model_dir, domain, providers, profiles,
-        classifier_candidates, telegram_policy, token=None, api=None, understanding=None, embeddings=None, web_search=None, clock=lambda: datetime.now(timezone.utc)):
+        classifier_candidates, telegram_policy, token=None, api=None, understanding=None, embeddings=None, web_search=None,
+        compiled_directory=None, clock=lambda: datetime.now(timezone.utc)):
     directory, config_root = Path(directory), Path(config_root)
+    cache_directory = Path(compiled_directory) if compiled_directory is not None else directory
+    if not cache_directory.is_absolute():
+        raise ValueError('explicit_compiled_directory_required')
     if not directory.is_absolute() or not config_root.is_absolute() or not telegram_policy.allowed_user_ids:
         raise ValueError('explicit_runtime_directory_config_and_authorization_required')
     if domain.tenant_id != telegram_policy.tenant_id:
@@ -175,7 +179,7 @@ async def prepare_application(*, directory, config_root, model_dir, domain, prov
     answers = prepare_answers(catalog, artifacts=memory.artifacts, directory=directory, providers=providers, policy=policy, clock=clock)
     if understanding is None:
         adaptive = StructuredUnderstanding(UnderstandingHTTPClient(classifier_candidates, providers))
-        understanding = await prepare_understanding(catalog, settings, Path(model_dir), directory / 'understanding.json',
+        understanding = await prepare_understanding(catalog, settings, Path(model_dir), cache_directory / 'understanding.json',
             domain.entities, adaptive=adaptive, default_collection_id=domain.fleet.target_id)
     compiler = prepare_plan_compiler(catalog, planning)
     engines = prepare_engines(catalog, acquisition=acquisition.broker, tools=acquisition.tools,

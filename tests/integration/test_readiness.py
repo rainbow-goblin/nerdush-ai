@@ -134,6 +134,18 @@ class ConfigurationTests(TestCase):
 
 
 class OwnershipTests(IsolatedAsyncioTestCase):
+    async def test_shared_compiled_directory_is_locked_before_construction(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path, value, _ = configured(root)
+            compiled = root / 'nlp/compiled'
+            path.write_text(canonical_json({**value, 'compiled_directory': str(compiled)}))
+            with application_ownership(compiled):
+                with patch('nerdush.app.__main__.load_application', new=AsyncMock()) as loader:
+                    with self.assertRaises(BlockingIOError):
+                        await main_async(SimpleNamespace(command='check', config=path))
+                    loader.assert_not_awaited()
+
     async def test_locked_state_uses_the_same_configuration_snapshot(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

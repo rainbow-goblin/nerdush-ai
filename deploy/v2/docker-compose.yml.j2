@@ -1,0 +1,121 @@
+services:
+  redis-stack:
+    image: redis/redis-stack-server:latest
+    container_name: redis-stack
+    ports:
+      - "6379:6379"
+      - "8001:8001"
+    volumes:
+      - /opt/redis-stack-data:/data
+    command:
+      - redis-stack-server
+      - --maxmemory
+      - "{{ redis_max_memory }}"
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+      - --dir
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # RedisSearch runtime configuration only.
+  # Search/vector indexes are created and versioned by Nerdush itself.
+  redis-config-init:
+    image: redis/redis-stack-server:latest
+    container_name: redis-config-init
+    depends_on:
+      redis-stack:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      REDIS_HOST: redis-stack
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        redis-cli -h "$${REDIS_HOST}" FT.CONFIG SET DEFAULT_DIALECT 2
+
+  # Stage-14 image with configurable compiled_directory and original host paths.
+  # Keep the existing nerdush_dir, service name and container name.
+  # Set nerdush_v2_image to the new image tag supplied with this revision.
+  # The earlier 98098e3 image does not accept compiled_directory.
+  # Render only until operator configuration and commissioning checks pass.
+  # restart: "no" does not prevent an Ansible/Compose task from starting it.
+  nerdush-ai:
+    image: "{{ nerdush_v2_image }}"
+    container_name: nerdush-ai
+    restart: "no"
+    init: true
+    network_mode: host
+    stop_grace_period: 90s
+    command: ["run", "--config", "{{ nerdush_dir }}/operator/application.json"]
+    environment:
+      NERDUSH_TELEGRAM_BOT_TOKEN: "{{ NERDUSH_TELEGRAM_BOT_TOKEN | default('') }}"
+      FIREWORKS_API_KEY: "{{ FIREWORKS_API_KEY | default('') }}"
+      OPENAI_API_KEY: "{{ OPENAI_API_KEY | default('') }}"
+      GEMINI_API_KEY: "{{ GEMINI_API_KEY | default('') }}"
+      TAVILY_API_KEY: "{{ TAVILY_API_KEY | default('') }}"
+    volumes:
+      - type: bind
+        source: "{{ nerdush_dir }}/operator"
+        target: "{{ nerdush_dir }}/operator"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ nerdush_dir }}/policy"
+        target: "{{ nerdush_dir }}/policy"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ nerdush_dir }}/nlp/stanza"
+        target: "{{ nerdush_dir }}/nlp/stanza"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ nerdush_dir }}/state"
+        target: "{{ nerdush_dir }}/state"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ nerdush_dir }}/nlp/compiled"
+        target: "{{ nerdush_dir }}/nlp/compiled"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "{{ livestatus_socket_dir }}"
+        target: /var/run
+        read_only: true
+        bind:
+          create_host_path: false
+      # Retain the topology source mount. Consuming it also requires the
+      # matching nvdct_path in policy/discovery.json; that default is empty.
+      - type: bind
+        source: "/omd/sites/{{ omd_site }}{{ nvdct_data_dir }}"
+        target: "{{ nvdct_data_dir }}"
+        read_only: true
+        bind:
+          create_host_path: false
+
+{% if INSTALL_OLLAMA == "1" %}
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - "{{ ollama_dir }}:/root/.ollama"
+      - "{{ ollama_dir }}/ollama.json:/root/.ollama/ollama.json"
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+    restart: unless-stopped
+    command: serve
+{% endif %}

@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import signal
@@ -34,7 +35,8 @@ async def load_application(path, *, environment, configuration=None):
         api_key=environment.get(web_policy.api_key_env,'')) if web_policy.enabled else None
     app = await prepare_application(directory=Path(config['directory']), config_root=Path(config['config_root']),
         model_dir=Path(config['model_dir']), domain=domain, providers=providers, profiles=profiles,
-        classifier_candidates=classifier, telegram_policy=policy, token=token,web_search=web)
+        classifier_candidates=classifier, telegram_policy=policy, token=token,web_search=web,
+        compiled_directory=Path(config['compiled_directory']) if 'compiled_directory' in config else None)
     from nerdush.capabilities.infrastructure.discovery import DiscoveryPolicy, Network, InventoryRefresh, AnsibleFacts
     discovery = strict_json((Path(config['config_root'])/'discovery.json').read_text(encoding='utf-8'))
     settings = DiscoveryPolicy(**{**discovery,'networks':tuple(Network(**n) for n in discovery.get('networks',()))})
@@ -97,7 +99,9 @@ async def main_async(args):
         return
     # Lock BEFORE constructing stores or the compiled NLP cache, including `check`.
     inspected = read_configuration(args.config)
-    with application_ownership(Path(inspected.values['directory'])):
+    cache_ownership = (application_ownership(Path(inspected.values['compiled_directory']))
+        if 'compiled_directory' in inspected.values else nullcontext())
+    with application_ownership(Path(inspected.values['directory'])), cache_ownership:
         app = await load_application(args.config, environment=os.environ, configuration=inspected)
         if args.command == 'check':
             print(canonical_json({'status':'configured','catalog_digest':app.catalog.fingerprint,

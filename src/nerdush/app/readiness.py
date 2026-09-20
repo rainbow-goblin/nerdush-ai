@@ -83,6 +83,12 @@ def preflight(path: Path, *, environment, which=shutil.which, version=distributi
     while not ancestor.exists() and ancestor.parent != ancestor:
         ancestor = ancestor.parent
     record('state_directory_access', lambda: ancestor.is_dir() and os.access(ancestor, os.W_OK | os.X_OK))
+    if 'compiled_directory' in config:
+        cache_ancestor = Path(config['compiled_directory'])
+        while not cache_ancestor.exists() and cache_ancestor.parent != cache_ancestor:
+            cache_ancestor = cache_ancestor.parent
+        record('compiled_directory_access', lambda: cache_ancestor.is_dir()
+            and os.access(cache_ancestor, os.W_OK | os.X_OK))
     for binary in BINARIES:
         record('binary:' + binary, lambda binary=binary: bool(which(binary)))
     for distribution in DISTRIBUTIONS:

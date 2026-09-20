@@ -21,10 +21,11 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     paths = ('directory', 'config_root', 'model_dir', 'inventory_file',
              'telegram_file', 'livestatus_socket')
     expected = {'schema_id', 'telegram_token_env', *paths}
-    if (not isinstance(config, dict) or set(config) != expected
+    if (not isinstance(config, dict) or not expected.issubset(config)
+            or set(config) - expected - {'compiled_directory'}
             or config['schema_id'] != 'nerdush.application/v1'):
         raise ValueError('unsupported_application_configuration')
-    for key in paths:
+    for key in (*paths, *(('compiled_directory',) if 'compiled_directory' in config else ())):
         if not isinstance(config[key], str) or not Path(config[key]).is_absolute():
             raise ValueError('application_requires_absolute_paths')
     if (not isinstance(config['telegram_token_env'], str)
@@ -37,6 +38,12 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
         protected = protected.resolve()
         if state == protected or state in protected.parents or protected in state.parents:
             raise ValueError('application_state_overlaps_readonly_input')
+    if 'compiled_directory' in config:
+        compiled = Path(config['compiled_directory']).resolve()
+        for protected in (state, path, *(Path(config[key]) for key in paths if key != 'directory')):
+            protected = protected.resolve()
+            if compiled == protected or compiled in protected.parents or protected in compiled.parents:
+                raise ValueError('compiled_directory_overlaps_application_input_or_state')
     policy = TelegramPolicy.model_validate_json(canonical_json(strict_json(
         Path(config['telegram_file']).read_text(encoding='utf-8'))))
     if not policy.allowed_user_ids:

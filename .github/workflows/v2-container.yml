@@ -50,6 +50,7 @@ jobs:
           NERDUSH_V2_POLICY_DIR: /tmp/nerdush-v2-ci-policy
           NERDUSH_V2_MODEL_DIR: /tmp/nerdush-v2-ci-models
           NERDUSH_V2_STATE_DIR: /tmp/nerdush-v2-ci-state
+          NERDUSH_V2_COMPILED_DIR: /tmp/nerdush-v2-ci-compiled
           NERDUSH_V2_LIVE_DIR: /tmp/nerdush-v2-ci-live
         run: |
           mkdir -p "$NERDUSH_V2_OPERATOR_DIR"

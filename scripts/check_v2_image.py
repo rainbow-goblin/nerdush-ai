@@ -30,20 +30,21 @@ def main():
         if not shutil.which(binary):
             raise RuntimeError('required_container_binary_missing:' + binary)
     import nerdush
-    if Path(nerdush.__file__).resolve().parent != Path('/opt/nerdush-v2/src/nerdush'):
+    if Path(nerdush.__file__).resolve().parent != Path('/opt/nerdush/bot/code/src/nerdush'):
         raise RuntimeError('container_source_root_mismatch')
-    if Path('/opt/nerdush-v2/sources').exists():
+    if Path('/opt/nerdush/bot/code/sources').exists():
         raise RuntimeError('v1_must_not_be_in_v2_image')
     with TemporaryDirectory(prefix='nerdush-v2-image-') as directory:
         root = Path(directory)
         config = root / 'config'
-        shutil.copytree('/opt/nerdush-v2/config/v2', config)
+        shutil.copytree('/opt/nerdush/bot/code/config/v2', config)
         policy = json.loads((config / 'telegram.json').read_text())
         policy.update(tenant_id='image-smoke', bot_id=99, bot_username='image_smoke_bot', allowed_user_ids=[7])
         (root / 'telegram.json').write_text(canonical_json(policy))
         (root / 'inventory.json').write_text(canonical_json({'tenant_id': 'image-smoke',
             'assets': [{'name': 'image-smoke-host'}]}))
         application = {'schema_id': 'nerdush.application/v1', 'directory': str(root / 'state'),
+            'compiled_directory': str(root / 'nlp' / 'compiled'),
             'config_root': str(config), 'model_dir': str(args.model_dir),
             'inventory_file': str(root / 'inventory.json'), 'telegram_file': str(root / 'telegram.json'),
             'telegram_token_env': 'IMAGE_SMOKE_TOKEN', 'livestatus_socket': str(root / 'live')}
@@ -69,8 +70,10 @@ def main():
                     outputs.append(json.loads(output.getvalue()))
                 if outputs[0] != outputs[1] or outputs[0]['live_sources_verified'] is not False:
                     raise RuntimeError('container_restart_readiness_mismatch')
-                if not (root / 'state' / 'understanding.json').is_file():
+                if not (root / 'nlp' / 'compiled' / 'understanding.json').is_file():
                     raise RuntimeError('compiled_nlp_cache_missing')
+                if (root / 'state' / 'understanding.json').exists():
+                    raise RuntimeError('compiled_nlp_cache_in_wrong_directory')
     print(canonical_json({'status': 'passed', 'stanza_languages': 5,
         'startup_checks': 2, 'outbound_connections': 0, 'deployment_accepted': False}))
 
