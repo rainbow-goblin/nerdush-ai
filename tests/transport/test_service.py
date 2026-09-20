@@ -1,10 +1,8 @@
 from tests.redis_support import redis_backend
 import asyncio
-from datetime import timedelta
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
-from nerdush.app.telegram import TelegramIntake
 from nerdush.contracts.memory_runtime import SegmentBudget, dynamics
 from nerdush.transport.telegram.store import TelegramStore
 from tests.transport.fixtures import harness, update, policy

@@ -2,11 +2,11 @@
 from tests.redis_support import redis_backend
 
 import asyncio
-from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
-from nerdush.app.acquisition import acquisition_policy, prepare_acquisition
+from nerdush.app.acquisition import prepare_acquisition
+from nerdush.app.configuration import read_configuration
 from nerdush.app.engines import prepare_engines
 from nerdush.capabilities.registration import HandlerBinding, SchemaBinding
 from nerdush.contracts.acquisition import PageMergeBinding, SourceFact, SourcePage
@@ -79,7 +79,7 @@ def fixture(directory, engine="evidence_query", level=None):
         "functions": (*h.f.registration.resources.functions, FunctionSpec(function_id="monitoring.merge",
             kind="reducer", handler_id=merger.handler_id, input_schema=merger.input_schema, output_schema=merger.output_schema))})
     rebuild(h, resources=resources, handlers=handlers, schemas=schemas)
-    h.acquisition_policy = acquisition_policy(Path(__file__).resolve().parents[2] / "config/v2/acquisition.json")
+    h.acquisition_policy = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").acquisition
     h.acquisition_policy = h.acquisition_policy.model_copy(update={"page_mergers": (
         PageMergeBinding(tool_id="monitoring.collect", function_id="monitoring.merge"),
         PageMergeBinding(tool_id="monitoring.collect_fleet", function_id="monitoring.merge"))})
@@ -114,5 +114,5 @@ def acquisition_roots():
         envelope=ToolResult(invocation_id=call.invocation_id, turn_id=call.turn_id, scope=call.scope,
             status="ok", raw_refs=(ref,)), observations=tuple(EvidenceObservation(requirement_id=r.requirement_id,
             key=r.key, source=call.tool_id, status="present", observed_at=NOW, raw=ref) for r in requirements))
-    policy = acquisition_policy(Path(__file__).resolve().parents[2] / "config/v2/acquisition.json")
+    policy = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").acquisition
     return policy, receipt, index, projection, page, source, request, result

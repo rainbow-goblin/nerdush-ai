@@ -103,7 +103,7 @@ class SnmpInterfaceService:
                 interfaces = await self._collect_interfaces(engine, target)
         except TimeoutError:
             return {'error': 'snmp_timeout', 'host': host, 'address': target_address}
-        except Exception as exc:  # noqa: BLE001 - bounded transport failures
+        except Exception:  # noqa: BLE001 - bounded transport failures
             return {
                 'error': 'snmp_transport_error', 'host': host,
                 'address': target_address,
@@ -133,14 +133,14 @@ class SnmpInterfaceService:
             var_binds: list[ObjectType] = []
             references: list[tuple[int, str]] = []
             for index, _ in batch:
-                for field, oid in _COUNTERS:
+                for counter_name, oid in _COUNTERS:
                     var_binds.append(ObjectType(ObjectIdentity(f'{oid}.{index}')))
-                    references.append((index, field))
+                    references.append((index, counter_name))
             if not var_binds:
                 continue
             response = await _get(engine, target, self.settings, var_binds)
-            for (index, field), value in zip(references, response, strict=True):
-                values[index][field] = _integer(value)
+            for (index, counter_name), value in zip(references, response, strict=True):
+                values[index][counter_name] = _integer(value)
 
         return [
             {'index': index, 'name': name, **values[index]}

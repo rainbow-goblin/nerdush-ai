@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from nerdush.app.planning import planning_policy, prepare_plan_compiler
+from nerdush.app.planning import prepare_plan_compiler
 from nerdush.contracts.codec import decode, encode
 from nerdush.contracts.planning import ExecutionWave, PlanningPolicy
 from nerdush.contracts.policy import KnowledgePolicy
@@ -99,6 +99,6 @@ class PlanningContractTests(unittest.TestCase):
                          '{"schema_id":"x","schema_id":"y"}'):
                 path.write_text(text, encoding="utf-8")
                 with self.subTest(text=text), self.assertRaises(ValueError):
-                    planning_policy(path)
+                    PlanningPolicy.model_validate_json(path.read_text())
             path.write_text(encode(self.f.policy), encoding="utf-8")
-            self.assertIsInstance(planning_policy(path), PlanningPolicy)
+            self.assertIsInstance(PlanningPolicy.model_validate_json(path.read_text()), PlanningPolicy)

@@ -6,7 +6,6 @@ from unittest import IsolatedAsyncioTestCase
 
 from nerdush.capabilities.infrastructure.protocols import Asset
 from nerdush.capabilities.infrastructure.views import HARDWARE_COLUMNS
-from nerdush.contracts.base import JsonObject
 from nerdush.contracts.composition import AnswerTable, SemanticReview, SourceSelection, TableColumn
 from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
 from nerdush.contracts.intent import IntentResolution, FollowUp

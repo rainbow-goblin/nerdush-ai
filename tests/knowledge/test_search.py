@@ -8,7 +8,7 @@ from nerdush.app.knowledge import prepare_knowledge
 from nerdush.contracts.knowledge import DocumentAccess, EmbeddingProfile, KnowledgePassage
 from tests.contracts.fixtures import NOW
 from tests.engines.fixtures import replan
-from tests.knowledge.fixtures import document, Embeddings, fixture, hybrid_policy, policy
+from tests.knowledge.fixtures import document, Embeddings, fixture, hybrid_policy
 
 
 class SearchTests(IsolatedAsyncioTestCase):

@@ -12,7 +12,6 @@ from .linguistics import UDAnalysis
 from .memory import MemorySnapshot
 from .memory_runtime import CommitContext
 from .models import ModelOutput
-from .outcome import AnswerDraft, ValidationResult
 from .composition import OutcomeValidationRequest, OutcomeValidationResponse
 from .persistence import DeliveryState, PersistedTurn, TurnCommit
 from .plan import TurnPlan

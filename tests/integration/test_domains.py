@@ -1,12 +1,9 @@
-import asyncio
-from dataclasses import replace
 import json
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
 
 from nerdush.capabilities.infrastructure.protocols import Asset, SSHReader, CheckmkReader, safe_xml
-from nerdush.capabilities.infrastructure.inventory import hardware_rows, topology
+from nerdush.capabilities.infrastructure.inventory import hardware_rows
 from nerdush.capabilities.infrastructure.catalog import project
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.intent import ActionRequest, IntentResolution, FollowUp

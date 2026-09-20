@@ -1,9 +1,0 @@
-schema: nerdush-intent-dataset/v2
-action_id: host_logs_today
-language: he
-source: manual
-priority: 0
-phrases:
-  - הצג syslog של {host} להיום
-  - הצג את יומן המערכת של {host} להיום
-  - הצג לוגים של {host} מהיום

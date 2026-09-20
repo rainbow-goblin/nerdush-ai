@@ -1,13 +1,11 @@
 import asyncio
-from dataclasses import replace
 from datetime import timedelta
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
-from nerdush.contracts.base import JsonObject, digest
+from nerdush.contracts.base import digest
 from nerdush.contracts.identity import Problem
-from nerdush.contracts.memory_runtime import CommitContext, dynamics
+from nerdush.contracts.memory_runtime import dynamics
 from nerdush.contracts.persistence import DeliveryPart, DeliveryState
 from nerdush.memory.store import MemoryConflict
 from tests.memory.fixtures import append, commit_input, services

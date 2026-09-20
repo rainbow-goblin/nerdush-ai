@@ -7,13 +7,12 @@ from types import SimpleNamespace
 
 from pydantic import Field
 
-from nerdush.app.planning import planning_policy
+from nerdush.app.configuration import read_configuration
 from nerdush.capabilities.registration import CapabilityRegistration, SchemaBinding
 from nerdush.capabilities.runtime import RuntimeCatalog
 from nerdush.contracts.base import FrozenValue, Identifier, JsonObject
 from nerdush.contracts.catalog_resources import (
-    ActionArgument, ActionSpec, ActionStepSpec, CollectorSpec, DataPathSpec,
-    NlpDatasetSpec,
+    ActionArgument, ActionSpec, ActionStepSpec, CollectorSpec,
 )
 from nerdush.contracts.identity import TargetRef, TimeWindow
 from nerdush.contracts.intent import ActionRequest
@@ -83,7 +82,7 @@ def fixture():
     fleet = TargetRef(target_id="fleet:all", entity_type="fleet", kind="collection", canonical_name="monitoring.host_state",
         identity_source="test-registry", selector=JsonObject.from_value("monitoring.selector/v1", {"path": "monitoring.host_state"}))
     targets = (*f.targets, fleet)
-    policy = planning_policy(Path(__file__).resolve().parents[2] / "config/v2/planning.json")
+    policy = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").planning
     policy = policy.model_copy(update={"baselines": (
         BaselineRule(rule_id="monitoring.host_baseline", engines=("evidence_query", "investigation", "consultation"),
             entity_type="host", target_kind="entity", data_paths=("monitoring.host_state",)),

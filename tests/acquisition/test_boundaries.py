@@ -1,14 +1,10 @@
 """Failure/permission boundaries and optional retrieval integration."""
-from tests.redis_support import redis_backend
 
 import asyncio
-from dataclasses import replace
 from datetime import timedelta
-from pathlib import Path
 import tempfile
 from unittest import IsolatedAsyncioTestCase
 
-from nerdush.app.acquisition import prepare_acquisition
 from nerdush.contracts.acquisition import RetrievalResult, SourcePage, ToolExecutionRequest
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.context import KnowledgeBundle, KnowledgeItem, StyleExample

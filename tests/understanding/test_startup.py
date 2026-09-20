@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import unittest
 
-from nerdush.app.understanding import linguistic_settings, prepare_understanding
+from nerdush.app.understanding import prepare_understanding
+from nerdush.app.configuration import read_configuration
 from nerdush.nlp import linguistic_backend
 from nerdush.nlp.stanza import StanzaPool
 from tests.understanding.fixtures import settings, fixture
@@ -25,7 +26,7 @@ class StartupTests(unittest.TestCase):
 
     def test_checked_in_settings_keep_five_languages_reviewed_overrides_and_4_1_policy(self):
         root = Path(__file__).resolve().parents[2]
-        config = linguistic_settings(root / "config/v2/linguistics.json")
+        config = read_configuration(root / "sources/config.yml").linguistics
         self.assertEqual((config.torch_threads, config.torch_interop_threads), (4, 1))
         self.assertEqual({m.language for m in config.languages}, {"en", "es", "he", "pt", "ru"})
         russian = next(m for m in config.languages if m.language == "ru")

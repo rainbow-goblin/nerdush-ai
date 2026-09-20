@@ -36,4 +36,4 @@ xxhash==4.0.1
 zstandard==0.25.0
 
 # Shared Redis Stack persistence and RediSearch client.
-redis==8.1.0
+redis[hiredis]==8.1.0

@@ -5,7 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from nerdush.app.planning import planning_policy
+from nerdush.app.configuration import read_configuration
 from nerdush.contracts.intent import FollowUp
 from nerdush.contracts.lifecycle import ModelCallCounts, TurnRequest
 from nerdush.contracts.understanding import ExplicitUnderstanding
@@ -24,7 +24,7 @@ class BoundaryTests(GraphTestCase):
             h.f.catalog = u.catalog
             h.f.authority = h.f.authority.model_copy(update={"catalog_digest": u.catalog.fingerprint,
                                                              "targets": (u.first, u.second, u.collection)})
-            h.f.policy = planning_policy(Path(__file__).resolve().parents[2] / "config/v2/planning.json")
+            h.f.policy = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").planning
             h.f.compiler = PlanCompiler(u.catalog, h.f.policy)
             h.request = TurnRequest(input=h.f.turn, authority=h.f.authority)
             h.understanding = u.service

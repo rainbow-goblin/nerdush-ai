@@ -10,11 +10,9 @@ from unittest import IsolatedAsyncioTestCase
 from nerdush.app.acquisition import prepare_acquisition
 from nerdush.app.engines import prepare_engines
 from nerdush.capabilities.registration import HandlerBinding
-from nerdush.contracts.acquisition import CollectionReceipt, EvidenceIndex, EvidenceProjection, SourcePage, ToolExecutionRequest
+from nerdush.contracts.acquisition import EvidenceIndex, EvidenceProjection, ToolExecutionRequest
 from nerdush.contracts.base import JsonObject
-from nerdush.contracts.engines import ArtifactWrite
 from nerdush.contracts.execution import ToolInvocation
-from nerdush.contracts.identity import Problem
 from nerdush.planning.compiler import PlanCompiler
 from nerdush.tools.journal import OperationConflict, RedisOperationJournal
 from tests.acquisition.fixtures import Authority, Source, fixture, wire

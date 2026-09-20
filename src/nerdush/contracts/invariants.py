@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from .base import JsonObject, digest
+from .base import JsonObject
 from .catalog import RuntimeCatalogSnapshot
 from .execution import ExecutionResult, ToolInvocation, ToolResult
 from .input import TurnInput

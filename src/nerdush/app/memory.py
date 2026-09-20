@@ -1,9 +1,6 @@
 """Explicit memory wiring and artifact namespace dispatch; no live service startup."""
 
 from dataclasses import dataclass
-from pathlib import Path
-
-from nerdush.contracts.base import canonical_json, strict_json
 from nerdush.contracts.memory_runtime import MemoryPolicy
 from nerdush.memory.service import MemoryService
 from nerdush.memory.store import MemoryStore
@@ -31,10 +28,6 @@ class MemoryArtifacts:
 class MemoryServices:
     memory: MemoryService
     artifacts: MemoryArtifacts
-
-
-def memory_policy(path: Path):
-    return MemoryPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))))
 
 
 def prepare_memory(*, storage, artifacts, policy: MemoryPolicy, clock=None):

@@ -12,24 +12,24 @@ from nerdush.capabilities.infrastructure.snapshots import SnapshotStore
 from nerdush.capabilities.runtime import RuntimeCatalog
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.catalog_resources import CatalogBuildPolicy
-from nerdush.contracts.composition import AnswerDocument, SemanticReview, TextOutputBinding
+from nerdush.contracts.composition import AnswerDocument, TextOutputBinding
 from nerdush.contracts.memory_runtime import SegmentBudget
-from nerdush.contracts.planning import PlanningAuthority, BaselineRule
+from nerdush.contracts.planning import PlanningAuthority
 from nerdush.contracts.prompting import CacheLineage, DynamicBlock, PromptAssembly
 from nerdush.models.providers import UnderstandingHTTPClient
 from nerdush.models.understanding import StructuredUnderstanding
 from nerdush.turn.checkpoints import RedisCheckpointer
 from nerdush.turn.graph import LifecyclePorts
-from .acquisition import acquisition_policy, prepare_acquisition
-from .composition import composition_policy, prepare_answers
-from .engines import engine_policy, prepare_engines
-from .knowledge import knowledge_policy, prepare_knowledge, connect_knowledge
+from .acquisition import prepare_acquisition
+from .composition import prepare_answers
+from .engines import prepare_engines
+from .knowledge import prepare_knowledge, connect_knowledge
 from nerdush.capabilities.knowledge import registration as knowledge_registration
-from .lifecycle import lifecycle_policy, prepare_turn_lifecycle
-from .memory import memory_policy, prepare_memory
-from .planning import planning_policy, prepare_plan_compiler
+from .lifecycle import prepare_turn_lifecycle
+from .memory import prepare_memory
+from .planning import prepare_plan_compiler
 from .telegram import prepare_telegram
-from .understanding import linguistic_settings, prepare_understanding
+from .understanding import prepare_understanding
 
 
 class InventoryAuthority:
@@ -129,19 +129,31 @@ class Application:
         return tuple(report)
 
 
-async def prepare_application(*, storage, directory, config_root, model_dir, domain, providers, profiles,
-        classifier_candidates, telegram_policy, token=None, api=None, understanding=None, embeddings=None, web_search=None,
-        compiled_directory=None, clock=lambda: datetime.now(timezone.utc)):
-    directory, config_root = Path(directory), Path(config_root)
+async def prepare_application(*, storage, directory, model_dir, static_catalog_file,
+        domain, providers, profiles, classifier_candidates, telegram_policy,
+        acquisition_policy, composition_policy, engine_policy, knowledge_policy,
+        lifecycle_policy, memory_policy, planning_policy, linguistic_settings,
+        profiling, token=None, api=None, understanding=None, embeddings=None,
+        web_search=None, compiled_directory=None,
+        clock=lambda: datetime.now(timezone.utc)):
+    from nerdush.storage.redis import RedisBackend, RedisBackends
+    if isinstance(storage, RedisBackend):
+        # Test/application embedding may deliberately share one isolated DB.
+        storage = RedisBackends(storage, storage, storage, storage, storage)
+    if not isinstance(storage, RedisBackends):
+        raise ValueError('explicit_role_redis_backends_required')
+    directory = Path(directory)
+    static_catalog_file = Path(static_catalog_file)
     cache_directory = Path(compiled_directory) if compiled_directory is not None else directory
     if not cache_directory.is_absolute():
         raise ValueError('explicit_compiled_directory_required')
-    if not directory.is_absolute() or not config_root.is_absolute() or not telegram_policy.allowed_user_ids:
-        raise ValueError('explicit_runtime_directory_config_and_authorization_required')
+    if (not directory.is_absolute() or not static_catalog_file.is_absolute()
+            or not telegram_policy.allowed_user_ids):
+        raise ValueError('explicit_runtime_directory_catalog_and_authorization_required')
     if domain.tenant_id != telegram_policy.tenant_id:
         raise ValueError('runtime_domain_tenant_mismatch')
     if domain.queries is None:
-        domain.queries = InfrastructureQueries(domain,SnapshotStore(storage.child('infrastructure'),domain.tenant_id))
+        domain.queries = InfrastructureQueries(domain,SnapshotStore(storage.runtime.child('infrastructure'),domain.tenant_id))
     retained = domain.queries.store.read(domain.tenant_id)
     if retained:
         from nerdush.capabilities.infrastructure.protocols import Asset
@@ -154,22 +166,27 @@ async def prepare_application(*, storage, directory, config_root, model_dir, dom
         monitored = tuple(Asset(a['name'],address=a['address'],groups=tuple(a['groups'])) for a in previous.values()
             if a['name'] not in domain.assets and a['platform']=='checkmk')
         domain.replace_assets((*restored,*monitored))
-    settings = linguistic_settings(config_root / 'linguistics.json')
-    knowledge = prepare_knowledge(storage=storage, policy=knowledge_policy(config_root / 'knowledge.json'), embeddings=embeddings, clock=clock)
-    catalog = RuntimeCatalog((registration(domain, config_root / 'infra-nlp.json'), knowledge_registration(knowledge.source,web_search)), CatalogBuildPolicy(
-        code_revision='v2-integration-13', linguistic_revision=settings.revision, required_languages=LANGUAGES))
+    settings = linguistic_settings
+    knowledge = prepare_knowledge(storage=storage.vector, policy=knowledge_policy,
+                                  embeddings=embeddings, clock=clock)
+    catalog = RuntimeCatalog((registration(domain, static_catalog_file),
+        knowledge_registration(knowledge.source,web_search)), CatalogBuildPolicy(
+        code_revision='v2-main', linguistic_revision=settings.revision,
+        required_languages=LANGUAGES))
     authority = InventoryAuthority(domain, catalog, telegram_policy, clock=clock,web=web_search is not None)
-    acquisition = prepare_acquisition(catalog, storage=storage, authority=authority,
-        policy=acquisition_policy(config_root / 'acquisition.json'), clock=clock)
+    acquisition = prepare_acquisition(catalog, storage=storage.runtime,
+        authority=authority, policy=acquisition_policy, clock=clock)
     connect_knowledge(catalog, acquisition=acquisition, clock=clock)
-    memory = prepare_memory(storage=storage, artifacts=acquisition.artifacts, policy=memory_policy(config_root / 'memory.json'), clock=clock)
+    memory = prepare_memory(storage=storage.memory, artifacts=acquisition.artifacts,
+                            policy=memory_policy, clock=clock)
     if embeddings is not None and knowledge.source.policy.search.embedding is not None:
         from .archive_search import ArchiveSearch
-        memory.memory.archive_search = ArchiveSearch(storage, policy=knowledge.source.policy, embeddings=embeddings, clock=clock)
-    policy = composition_policy(config_root / 'composition.json').model_copy(update={'profiles': tuple(profiles),
+        memory.memory.archive_search = ArchiveSearch(storage.vector,
+            policy=knowledge.source.policy, embeddings=embeddings, clock=clock)
+    policy = composition_policy.model_copy(update={'profiles': tuple(profiles),
         'table_outputs': TABLE_BINDINGS,
         'text_outputs': tuple(TextOutputBinding(schema_ref='infrastructure.report/v1', language=lang, text_pointer='/' + lang) for lang in LANGUAGES)})
-    planning = planning_policy(config_root / 'planning.json')
+    planning = planning_policy
     expected = {(p.model.profile_class, p.model.consultation_level) for p in planning.engines if p.model.mode == 'plain'}
     if {(p.profile_class, p.consultation_level) for p in policy.profiles} != expected:
         raise ValueError('runtime_profiles_do_not_cover_engine_policy')
@@ -178,27 +195,32 @@ async def prepare_application(*, storage, directory, config_root, model_dir, dom
             (profile.profile_class, profile.consultation_level))
         if any(c.output_tokens < required for c in profile.candidates):
             raise ValueError('runtime_candidate_output_insufficient')
-    answers = prepare_answers(catalog, artifacts=memory.artifacts, storage=storage, providers=providers, policy=policy, clock=clock)
+    answers = prepare_answers(catalog, artifacts=memory.artifacts,
+        storage=storage.runtime, providers=providers, policy=policy, clock=clock)
     if understanding is None:
         adaptive = StructuredUnderstanding(UnderstandingHTTPClient(classifier_candidates, providers))
         understanding = await prepare_understanding(catalog, settings, Path(model_dir), cache_directory / 'understanding.json',
             domain.entities, adaptive=adaptive, default_collection_id=domain.fleet.target_id)
     compiler = prepare_plan_compiler(catalog, planning)
     engines = prepare_engines(catalog, acquisition=acquisition.broker, tools=acquisition.tools,
-        artifacts=memory.artifacts, policy=engine_policy(config_root / 'engines.json'), clock=clock)
+        artifacts=memory.artifacts, policy=engine_policy, clock=clock)
     lifecycle = prepare_turn_lifecycle(LifecyclePorts(memory.memory, CommandUnderstanding(understanding, domain), compiler,
         engines, answers.composer, answers.validator), catalog=catalog.manifest.summary, planning_policy=planning,
-        policy=lifecycle_policy(config_root / 'lifecycle.json'), checkpointer=RedisCheckpointer(storage.child('graph')), clock=clock)
-    telegram = prepare_telegram(storage=storage, policy=telegram_policy, memory=memory.memory, artifacts=memory.artifacts,
+        policy=lifecycle_policy,
+        checkpointer=RedisCheckpointer(storage.checkpoint.child('graph')), clock=clock)
+    telegram = prepare_telegram(storage=storage.session, policy=telegram_policy,
+        memory=memory.memory, artifacts=memory.artifacts,
         lifecycle=lifecycle, catalog_digest=catalog.fingerprint, authority=authority, budgets=AdmissionBudgets(policy, providers, memory.artifacts),
         api=api, token=token, clock=clock)
     telegram.transport.intake.turn_commands = COMMANDS
     from nerdush.observability.profiling import ProfilerService
     from nerdush.observability.requests import RequestTimings
     from .profiling import ProfileCommand
-    timings = RequestTimings(storage.child('timings'))
+    timings = RequestTimings(storage.runtime.child('timings'))
     telegram.transport.timings = timings
-    telegram.transport.intake.profile_command = ProfileCommand(ProfilerService(output_dir=directory/'profiles'),timings)
+    telegram.transport.intake.profile_command = ProfileCommand(ProfilerService(
+        enabled=profiling['enabled'], output_dir=profiling['output_dir'],
+        default_clock=profiling['default_clock'], default_top=profiling['default_top']), timings)
     telegram.transport.intake.system_notice = lambda command: (
         'V2 ready; catalog ' + catalog.fingerprint if command == 'system_health' else
         '\n'.join(t.tool_id for r in catalog.manifest.resources for t in r.tools) if command == 'system_tools' else

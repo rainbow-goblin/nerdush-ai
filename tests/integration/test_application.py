@@ -1,8 +1,6 @@
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
-from nerdush.app.runtime import CommandUnderstanding
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.intent import ActionRequest, IntentResolution, FollowUp
 from nerdush.contracts.policy import OutputPolicy

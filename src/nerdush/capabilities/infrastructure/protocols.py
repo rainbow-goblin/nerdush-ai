@@ -24,8 +24,10 @@ class Asset:
     ssh_user: str = ''
     ssh_port: int = 22
     private_key: str = field(default='', repr=False)
+    password: str = field(default='', repr=False)
     password_env: str = field(default='', repr=False)
     known_hosts: str = ''
+    ssh_common_args: str = field(default='', repr=False)
     groups: tuple[str, ...] = ()
     hardware: str = '{}'
     observed_at: str = ''
@@ -43,6 +45,8 @@ class Asset:
             raise ValueError('invalid_hardware_document')
         if self.password_env and not re.fullmatch('[A-Z_][A-Z0-9_]*', self.password_env):
             raise ValueError('invalid_password_environment_name')
+        if '\x00' in self.password or '\x00' in self.ssh_common_args:
+            raise ValueError('invalid_ssh_secret_or_arguments')
 
 
 async def process(argv, *, data=None, timeout=30, env=None, allowed_codes=(0,)):
@@ -61,6 +65,11 @@ async def process(argv, *, data=None, timeout=30, env=None, allowed_codes=(0,)):
     if child.returncode not in allowed_codes:
         raise OSError('read_only_process_failed')  # stderr may contain credentials/locators
     return stdout.decode('utf-8', errors='strict')
+
+
+def _bounded_output(value, maximum):
+    if len(value.encode('utf-8')) > maximum:
+        raise ValueError('source_output_exceeds_configured_limit')
 
 
 LINUX = {
@@ -84,23 +93,45 @@ JUNOS = {
 
 
 class SSHReader:
-    def __init__(self, *, execute=process, binary='ssh', environment=None):
-        self.execute, self.binary, self.environment = execute, binary, environment if environment is not None else os.environ
+    def __init__(self, *, execute=process, binary='ssh', environment=None,
+            connect_timeout_seconds=10, linux_timeout_seconds=60,
+            junos_timeout_seconds=60, pfsense_timeout_seconds=60,
+            linux_max_output_bytes=1048576, pfsense_max_bytes=4194304):
+        self.execute, self.binary = execute, binary
+        self.environment = environment if environment is not None else os.environ
+        self.connect_timeout_seconds = connect_timeout_seconds
+        self.linux_timeout_seconds = linux_timeout_seconds
+        self.junos_timeout_seconds = junos_timeout_seconds
+        self.pfsense_timeout_seconds = pfsense_timeout_seconds
+        self.linux_max_output_bytes = linux_max_output_bytes
+        self.pfsense_max_bytes = pfsense_max_bytes
 
     def argv(self, asset):
-        if not asset.address or not asset.ssh_user or not asset.known_hosts:
+        if not asset.address or not asset.ssh_user:
             raise ValueError('ssh_identity_not_configured')
-        result = [self.binary, '-o', 'BatchMode=no' if asset.password_env else 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
-            '-o', 'UserKnownHostsFile=' + asset.known_hosts, '-o', 'ConnectTimeout=10',
+        result = [self.binary, '-o', 'BatchMode=no' if asset.password or asset.password_env else 'BatchMode=yes']
+        if asset.known_hosts:
+            result += ['-o', 'StrictHostKeyChecking=yes',
+                       '-o', 'UserKnownHostsFile=' + asset.known_hosts]
+        else:
+            # This preserves the former Linux/Junos policy without requiring a
+            # new host-key file.  pfSense retains its configured strict file.
+            result += ['-o', 'StrictHostKeyChecking=accept-new',
+                       '-o', 'UserKnownHostsFile=/dev/null']
+        result += ['-o', 'ConnectTimeout=' + str(self.connect_timeout_seconds),
             '-p', str(asset.ssh_port)]
         if asset.private_key:
             result += ['-i', asset.private_key]
+        try:
+            result += shlex.split(asset.ssh_common_args)
+        except ValueError:
+            raise ValueError('invalid_ssh_common_arguments') from None
         return result + [asset.ssh_user + '@' + asset.address]
 
     async def execute_for(self, asset, argv, **options):
-        if not asset.password_env:
+        password = asset.password or self.environment.get(asset.password_env, '')
+        if not asset.password and not asset.password_env:
             return await self.execute(argv, **options)
-        password = self.environment.get(asset.password_env, '')
         if not password or '\x00' in password:
             raise ValueError('ssh_password_not_configured')
         # The helper contains no secret. No password file, argv, global environment
@@ -117,10 +148,12 @@ class SSHReader:
         if asset.platform == 'linux':
             if section not in LINUX:
                 raise ValueError('linux_operation_not_registered')
-            output = await self.execute_for(asset, self.argv(asset) + ['sh -c ' + shlex.quote('set -e; ' + LINUX[section])], timeout=60)
+            output = await self.execute_for(asset, self.argv(asset) + ['sh -c ' + shlex.quote('set -e; ' + LINUX[section])], timeout=self.linux_timeout_seconds)
+            _bounded_output(output, self.linux_max_output_bytes)
             return {'source': 'openssh-fixed-readonly', 'host': asset.name, 'section': section, 'stdout': output}
         if asset.platform == 'pfsense' and section == 'config':
-            output = await self.execute_for(asset, self.argv(asset) + ['cat /conf/config.xml'], timeout=60)
+            output = await self.execute_for(asset, self.argv(asset) + ['cat /conf/config.xml'], timeout=self.pfsense_timeout_seconds)
+            _bounded_output(output, self.pfsense_max_bytes)
             # Config contains secrets. Return a structural projection with secrets removed,
             # and retain that same safe source; never expose credential-bearing XML.
             from .pfsense_projection import parse_pfsense_config
@@ -132,7 +165,8 @@ class SSHReader:
             close = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"><close-session/></rpc>'
             frames = ']]>]]>'.join((hello, rpc, close, ''))
             argv = self.argv(asset)
-            output = await self.execute_for(asset, argv[:-1] + ['-s', argv[-1], 'netconf'], data=frames.encode(), timeout=60)
+            output = await self.execute_for(asset, argv[:-1] + ['-s', argv[-1], 'netconf'], data=frames.encode(), timeout=self.junos_timeout_seconds)
+            _bounded_output(output, self.linux_max_output_bytes)
             roots = [parse_xml(part.strip()) for part in output.split(']]>]]>') if part.strip()]
             if (not roots or roots[0].tag.rsplit('}',1)[-1] != 'hello'
                     or not any(e.tag.rsplit('}',1)[-1] == 'capability' and
@@ -229,23 +263,28 @@ class CheckmkReader:
 
 
 class NetworkReader:
-    def __init__(self, *, allowed_ports=(22, 80, 443), connect=asyncio.open_connection, execute=process):
+    def __init__(self, *, allowed_ports=(22, 80, 443), timeout_seconds=15,
+            max_count=3, max_hops=16, connect=asyncio.open_connection,
+            execute=process):
         self.ports, self.connect, self.execute = tuple(allowed_ports), connect, execute
+        self.timeout_seconds, self.max_count, self.max_hops = timeout_seconds, max_count, max_hops
 
     async def read(self, asset, operation):
         address = str(ipaddress.ip_address(asset.address))
         if operation == 'ping':
-            output = await self.execute(['ping', '-n', '-c', '3', '-W', '3', address], timeout=15)
+            output = await self.execute(['ping', '-n', '-c', str(self.max_count),
+                '-w', str(self.timeout_seconds), address], timeout=self.timeout_seconds)
             return {'source': 'icmp', 'address': address, 'output': output}
         if operation == 'trace':
-            output = await self.execute(['traceroute', '-n', '-m', '16', '-w', '2', address], timeout=45)
+            output = await self.execute(['traceroute', '-n', '-m', str(self.max_hops),
+                '-w', str(self.timeout_seconds), address], timeout=self.timeout_seconds)
             return {'source': 'traceroute', 'address': address, 'output': output}
         if operation != 'ports':
             raise ValueError('network_operation_not_registered')
         results = []
         for port in self.ports:
             try:
-                _, writer = await asyncio.wait_for(self.connect(address, port), 5)
+                _, writer = await asyncio.wait_for(self.connect(address, port), self.timeout_seconds)
                 writer.close()
                 await writer.wait_closed()
                 status = 'open'

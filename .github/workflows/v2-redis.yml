@@ -1,9 +1,25 @@
-name: V2 Redis Stack correction
+name: V2 Redis Stack durability
 
 on:
   push:
-    branches: [v2-rebuild]
-    paths: ['.github/workflows/v2-redis.yml']
+    branches: [main]
+    paths:
+      - 'src/nerdush/storage/**'
+      - 'src/nerdush/memory/**'
+      - 'src/nerdush/knowledge/**'
+      - 'tests/redis_storage/**'
+      - 'sources/config.yml'
+      - 'requirements-v2*.txt'
+      - '.github/workflows/v2-redis.yml'
+  pull_request:
+    paths:
+      - 'src/nerdush/storage/**'
+      - 'src/nerdush/memory/**'
+      - 'src/nerdush/knowledge/**'
+      - 'tests/redis_storage/**'
+      - 'sources/config.yml'
+      - 'requirements-v2*.txt'
+      - '.github/workflows/v2-redis.yml'
 
 permissions:
   contents: read
@@ -11,7 +27,7 @@ permissions:
 jobs:
   redis-storage:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     services:
       redis:
         image: redis/redis-stack-server:7.4.0-v8
@@ -22,36 +38,22 @@ jobs:
     env:
       PYTHONPATH: src
       NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
-      LANGSMITH_TRACING: 'false'
-      LANGCHAIN_TRACING_V2: 'false'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install pinned dependencies without NLP models
-        run: python -m pip install -r requirements-v2-graph.txt -r requirements-v2-network.txt
-      - name: Check architecture and contracts
-        run: |
-          python scripts/check_architecture.py
-          python scripts/contract_schemas.py --check
-          python scripts/check_v2_parity.py
-      - name: Verify runtime, archive leases and native RediSearch
-        run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
-      - name: Write state and native HNSW before hard Redis restart
-        run: python -m tests.redis_storage.restart_probe write
-      - name: Restart only the isolated CI Redis container
+      - run: python -m pip install -r requirements-v2-runtime.txt
+      - run: python -m unittest -v tests.redis_storage.test_transactions tests.redis_storage.test_archive_search
+      - run: python -m tests.redis_storage.restart_probe write
+      - name: Hard-restart isolated CI Redis
         run: |
           docker kill --signal KILL '${{ job.services.redis.id }}'
           docker start '${{ job.services.redis.id }}'
           for attempt in $(seq 1 30); do
-            if docker exec '${{ job.services.redis.id }}' redis-cli ping; then
-              exit 0
-            fi
+            docker exec '${{ job.services.redis.id }}' redis-cli ping && exit 0
             sleep 1
           done
           exit 1
-      - name: Verify AOF recovery and native search after restart
-        run: python -m tests.redis_storage.restart_probe verify
-      - name: Compile V2 source and checks
-        run: python -m compileall -q src scripts tests
+      - run: python -m tests.redis_storage.restart_probe verify
+

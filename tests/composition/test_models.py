@@ -1,9 +1,8 @@
 import asyncio
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
-from nerdush.contracts.composition import ModelProfile, SemanticReview
+from nerdush.contracts.composition import SemanticReview
 from nerdush.models.answer import RetryableModelFailure
 from tests.composition.fixtures import Provider, composed, fixture, wire
 

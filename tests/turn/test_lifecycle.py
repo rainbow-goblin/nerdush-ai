@@ -7,11 +7,10 @@ from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock
 
-from nerdush.app.lifecycle import lifecycle_policy, prepare_turn_lifecycle
-from nerdush.contracts.base import digest
+from nerdush.app.lifecycle import prepare_turn_lifecycle
+from nerdush.app.configuration import read_configuration
 from nerdush.contracts.invariants import check_outcome
-from nerdush.contracts.lifecycle import ModelCallCounts, RunIdentity, TurnRequest
-from nerdush.contracts.understanding import UnderstandingResult
+from nerdush.contracts.lifecycle import ModelCallCounts
 from nerdush.turn.checks import LifecycleViolation
 from nerdush.turn.graph import PHASES, LifecyclePorts, TurnLifecycle, development_checkpointer
 from tests.contracts.fixtures import ENGINES, NOW
@@ -356,7 +355,7 @@ class LifecycleTests(GraphTestCase):
         self.assertFalse(h.memory.commits)
 
     async def test_operator_config_is_explicit(self):
-        policy = lifecycle_policy(Path(__file__).resolve().parents[2] / "config/v2/lifecycle.json")
+        policy = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").lifecycle
         self.assertEqual(policy.max_investigation_rounds, 3)
         h = harness()
         self.graph(h)

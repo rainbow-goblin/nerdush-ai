@@ -2,10 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
-
 from nerdush.contracts.composition import CompositionPolicy
-from nerdush.contracts.base import canonical_json, strict_json
 from nerdush.evidence.material import MaterialLoader
 from nerdush.models.answer import AnswerModels, ModelJournal
 from nerdush.prompting.assembler import PromptAssembler
@@ -18,10 +15,6 @@ class AnswerServices:
     composer: AnswerComposer
     validator: OutcomeValidator
     models: AnswerModels
-
-
-def composition_policy(path: Path) -> CompositionPolicy:
-    return CompositionPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))))
 
 
 def prepare_answers(catalog, *, artifacts, storage, providers,

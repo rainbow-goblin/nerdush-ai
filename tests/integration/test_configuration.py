@@ -1,29 +1,68 @@
-import asyncio
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
+from pathlib import Path
 
 from nerdush.app.providers import load_providers
+from nerdush.app.configuration import read_configuration, read_inventory
+from nerdush.storage.redis import RedisBackends
 from nerdush.models.embeddings import HTTPEmbeddings
 from nerdush.models.providers import ProviderConnection
 from nerdush.contracts.knowledge import EmbeddingProfile
+from nerdush.capabilities.infrastructure.discovery import _snapshot_asset
+from nerdush.capabilities.infrastructure.protocols import Asset
 from tests.integration.fixtures import ROOT, application
 from tests.integration.test_providers import HTTP
 from tests.transport.fixtures import update
+from tests.config_support import relocated_configuration
 
 
 class ConfigurationTests(TestCase):
+    def test_inventory_credentials_are_never_persisted_in_topology_snapshots(self):
+        asset = Asset('fixture', address='192.0.2.1', platform='linux',
+            ssh_user='operator', private_key='/private/key',
+            password='fixture-password', ssh_common_args='-o IdentityAgent=/private/socket')
+        persisted = _snapshot_asset(asset)
+        self.assertEqual(persisted['name'], 'fixture')
+        self.assertNotIn('password', persisted)
+        self.assertNotIn('private_key', persisted)
+        self.assertNotIn('ssh_common_args', persisted)
+
+    def test_existing_ansible_inventory_vault_and_ssh_policy_are_resolved(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path, _, environment = relocated_configuration(root, create_inputs=True)
+            (root / 'vault-vars.yml').write_text(
+                'ansible_password: fixture-password\n', encoding='utf-8')
+            configured = read_configuration(path)
+            assets = read_inventory(root / 'ansible-hosts',
+                configured.values['topology'], environment=environment)
+            self.assertEqual(len(assets), 1)
+            self.assertEqual(assets[0].password, 'fixture-password')
+            self.assertIn('PubkeyAcceptedAlgorithms=+ssh-rsa',
+                          assets[0].ssh_common_args)
+            self.assertNotIn('fixture-password', repr(assets[0]))
+
     def test_current_provider_order_and_e2_e3_e4_stay_explicit(self):
         env={key:'fixture-key' for key in ('OPENAI_API_KEY','FIREWORKS_API_KEY','GEMINI_API_KEY')}
-        providers,profiles,classifier=load_providers(ROOT/'config/v2/providers.json',environment=env,http=HTTP({}))
-        self.assertEqual(classifier[0].model_id,'gpt-5.6-luna')
-        self.assertEqual(classifier[1].model_id,'accounts/fireworks/models/deepseek-v4p1-flash')
+        configured=read_configuration(ROOT/'sources/config.yml')
+        providers,profiles,classifier=load_providers(configured.values['llm'],environment=env,http=HTTP({}))
+        self.assertEqual([candidate.candidate_id for candidate in classifier],
+                         ['fireworks_nemotron_lightning_3p5_30b_a3b'])
         self.assertEqual([p.consultation_level for p in profiles if p.consultation_level],['E2','E3','E4'])
         for p in profiles:
             self.assertTrue(all(c.provider_id in providers for c in p.candidates))
             self.assertTrue(all(c.attempts==1 for c in p.candidates))
         with self.assertRaises(ValueError):
-            load_providers(ROOT/'config/v2/providers.json',environment={})
+            load_providers(configured.values['llm'],environment={})
+
+    def test_redis_roles_use_the_existing_databases_and_hiredis(self):
+        configured=read_configuration(ROOT/'sources/config.yml')
+        backends=RedisBackends.from_config(configured.values['redis'])
+        self.assertEqual([item.client.connection_pool.connection_kwargs['db'] for item in
+            (backends.runtime,backends.session,backends.memory,backends.vector,backends.checkpoint)],
+            [1,2,3,0,0])
+        import redis.utils
+        self.assertTrue(redis.utils.HIREDIS_AVAILABLE)
 
 
 class RuntimeIntegrationTests(IsolatedAsyncioTestCase):

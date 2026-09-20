@@ -1,9 +1,0 @@
-schema: nerdush-intent-dataset/v2
-action_id: fleet_resources
-language: ru
-source: manual
-priority: 0
-phrases:
-  - Покажи CPU память диски и GPU на всех серверах
-  - Составь полный отчёт ресурсов по всей инфраструктуре
-  - Покажи загрузку всех серверов

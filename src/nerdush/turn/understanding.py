@@ -7,7 +7,7 @@ from typing import Callable
 
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
-from nerdush.contracts.identity import Problem, Scope, TargetRef
+from nerdush.contracts.identity import Problem, Scope
 from nerdush.contracts.input import TurnInput
 from nerdush.contracts.intent import ActionRequest, FollowUp, IntentResolution
 from nerdush.contracts.invariants import check_intent

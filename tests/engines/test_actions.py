@@ -1,17 +1,16 @@
 """Execute real registered recipes; verify complete payloads and failure boundaries."""
 
 import asyncio
-from datetime import timedelta
 from unittest import IsolatedAsyncioTestCase
 
 from nerdush.capabilities.registration import HandlerBinding
 from nerdush.contracts.base import JsonObject, digest
-from nerdush.contracts.catalog_resources import ActionArgument, ActionSpec, ActionStepSpec
+from nerdush.contracts.catalog_resources import ActionArgument
 from nerdush.contracts.engine_checks import EngineViolation
 from nerdush.contracts.engines import ActionReceipt, ActionRunRequest
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.intent import ActionRequest
-from tests.contracts.fixtures import ACTIONS, NOW
+from tests.contracts.fixtures import ACTIONS
 from tests.engines.fixtures import fixture, replan, rebuild
 from tests.planning.fixtures import action_intent
 

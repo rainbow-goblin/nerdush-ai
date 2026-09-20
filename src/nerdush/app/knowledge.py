@@ -1,9 +1,6 @@
 """Explicit local knowledge wiring; loading configuration does not retrieve anything."""
 
 from dataclasses import dataclass
-from pathlib import Path
-
-from nerdush.contracts.base import canonical_json, strict_json
 from nerdush.contracts.knowledge import KnowledgeRuntimePolicy
 from nerdush.knowledge.index import KnowledgeIndexer
 from nerdush.knowledge.service import KnowledgeRetrievalService
@@ -18,10 +15,6 @@ class KnowledgeServices:
     store: RedisKnowledgeStore
     indexer: KnowledgeIndexer
     source: LocalKnowledgeSource
-
-
-def knowledge_policy(path: Path) -> KnowledgeRuntimePolicy:
-    return KnowledgeRuntimePolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))), strict=True)
 
 
 def prepare_knowledge(*, storage, policy: KnowledgeRuntimePolicy, embeddings=None, clock):
@@ -43,15 +36,15 @@ def connect_knowledge(catalog, *, acquisition, clock):
 
 
 def operator_knowledge(config_path, *, environment, clock):
-    """Use the same explicit Redis namespace and embedding profile as the app."""
+    """Use the same vector DB and embedding route as the running app."""
     from .configuration import read_configuration
     from .embeddings import load_embeddings
-    from nerdush.storage.redis import RedisBackend
+    from nerdush.storage.redis import RedisBackends
 
-    config = read_configuration(config_path).values
-    root = Path(config['config_root'])
-    policy = knowledge_policy(root / 'knowledge.json')
-    storage = RedisBackend.from_config(config['redis'], environment=environment)
-    storage.verify()
-    embeddings = load_embeddings(root, environment=environment) if policy.search.embedding else None
-    return prepare_knowledge(storage=storage, policy=policy, embeddings=embeddings, clock=clock)
+    inspected = read_configuration(config_path)
+    config, policy = inspected.values, inspected.knowledge
+    storage = RedisBackends.from_config(config['redis'])
+    storage.vector.verify(search=True)
+    embeddings = load_embeddings(config['llm'], environment=environment) if policy.search.embedding else None
+    return prepare_knowledge(storage=storage.vector, policy=policy,
+                             embeddings=embeddings, clock=clock)

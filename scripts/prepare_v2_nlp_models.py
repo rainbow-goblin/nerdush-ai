@@ -4,15 +4,15 @@ import argparse
 import importlib.metadata
 from pathlib import Path
 
-from nerdush.app.understanding import linguistic_settings
+from nerdush.app.configuration import read_configuration
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--settings", type=Path, default=Path("config/v2/linguistics.json"))
+    parser.add_argument("--config", type=Path, default=Path("sources/config.yml"))
     parser.add_argument("--model-dir", type=Path, required=True)
     args = parser.parse_args()
-    settings = linguistic_settings(args.settings)
+    settings = read_configuration(args.config).linguistics
     if importlib.metadata.version("stanza") != settings.stanza_version:
         raise RuntimeError("stanza_version_mismatch")
     import stanza

@@ -2,51 +2,109 @@
 
 import argparse
 import asyncio
-from contextlib import nullcontext
+import logging
 import os
 from pathlib import Path
 import signal
 
-from nerdush.contracts.base import canonical_json, strict_json
+from nerdush.contracts.base import canonical_json
 from nerdush.capabilities.infrastructure.catalog import Infrastructure
 from nerdush.capabilities.infrastructure.protocols import CheckmkReader, SSHReader, NetworkReader
 from nerdush.capabilities.infrastructure.livestatus import LivestatusClient
 from .providers import load_providers
 from .runtime import prepare_application
-from .configuration import read_configuration
+from .configuration import (merge_monitored_assets, read_configuration,
+                            read_inventory, telegram_policy)
 from .ownership import application_ownership
-from nerdush.storage.redis import RedisBackend, RedisError
+from nerdush.storage.redis import RedisBackends, RedisError
 
 
-async def load_application(path, *, environment, configuration=None):
+async def load_application(path, *, environment, configuration=None, api=None,
+                           checkmk=None):
     inspected = configuration if configuration is not None else read_configuration(path)
-    config, policy, assets = inspected.values, inspected.telegram, inspected.assets
-    storage = RedisBackend.from_config(config['redis'], environment)
+    config = inspected.values
+    storage = RedisBackends.from_config(config['redis'])
     await asyncio.to_thread(storage.verify)
-    domain = Infrastructure(assets, checkmk=CheckmkReader(LivestatusClient(config['livestatus_socket'])),
-        ssh=SSHReader(environment=environment), network=NetworkReader(), tenant_id=policy.tenant_id)
-    community = environment.get('NERDUSH_SNMP_COMMUNITY', '')
-    if community:
-        from nerdush.capabilities.infrastructure.snmp import SnmpInterfaceService, TopologySettings
-        domain.snmp = SnmpInterfaceService(TopologySettings(snmp_community=community))
-    providers, profiles, classifier = load_providers(Path(config['config_root']) / 'providers.json', environment=environment)
+    checkmk_config = config['checkmk']
+    source = checkmk or CheckmkReader(LivestatusClient(
+        checkmk_config['livestatus_socket'],
+        timeout_seconds=checkmk_config['query_timeout_seconds'],
+        max_concurrent_queries=checkmk_config['max_concurrent_queries']))
+    topology = config['topology']
+    inventory = read_inventory(Path(topology['runtime_inventory_path']), topology,
+                               environment=environment)
+    monitored = await source.inventory()
+    assets = merge_monitored_assets(inventory, monitored['hosts'])
+
+    token = environment.get(inspected.telegram['token_env'], '')
+    policy = telegram_policy(inspected.telegram, token, 'pending_bot')
+    if api is None:
+        from nerdush.transport.telegram.wire import BotAPI
+        api = BotAPI(token=token, policy=policy)
+        await api.verify_identity()
+        policy = api.policy
+    else:
+        # Injected test adapters do not own identity; the caller supplies a
+        # policy-compatible API and the token still binds the configured bot id.
+        username = getattr(getattr(api, 'policy', None), 'bot_username', 'fixture_bot')
+        policy = telegram_policy(inspected.telegram, token, username)
+
+    domain = Infrastructure(assets, checkmk=source,
+        ssh=SSHReader(binary=topology['linux_ssh_binary'], environment=environment,
+            connect_timeout_seconds=topology['linux_ssh_connect_timeout_seconds'],
+            linux_timeout_seconds=topology['linux_proc_tool_timeout_seconds'],
+            junos_timeout_seconds=topology['juniper_netconf_timeout_seconds'],
+            pfsense_timeout_seconds=topology['pfsense_config_timeout_seconds'],
+            linux_max_output_bytes=topology['linux_ssh_max_output_bytes'],
+            pfsense_max_bytes=topology['pfsense_config_max_bytes']),
+        network=NetworkReader(
+            allowed_ports=topology['network_probe_allowed_ports'],
+            timeout_seconds=topology['network_probe_timeout_seconds'],
+            max_count=topology['network_probe_max_count'],
+            max_hops=topology['network_probe_max_hops']), tenant_id=policy.tenant_id)
+    from nerdush.capabilities.infrastructure.snmp import SnmpInterfaceService, TopologySettings
+    domain.snmp = SnmpInterfaceService(TopologySettings(
+        snmp_community=topology['snmp_community'], snmp_version=topology['snmp_version'],
+        snmp_port=topology['snmp_port'],
+        snmp_tool_timeout_seconds=topology['snmp_tool_timeout_seconds'],
+        snmp_tool_retries=topology['snmp_tool_retries'],
+        snmp_tool_global_concurrency=topology['snmp_tool_global_concurrency'],
+        snmp_tool_batch_size=topology['snmp_tool_batch_size']))
+    providers, profiles, classifier = load_providers(config['llm'], environment=environment)
     from .embeddings import load_embeddings
-    embeddings = load_embeddings(Path(config['config_root']), environment=environment)
-    token = environment.get(config['telegram_token_env'], '')
-    from nerdush.knowledge.web import WebSearchPolicy, TavilySearch
+    embeddings = load_embeddings(config['llm'], environment=environment)
+    from nerdush.knowledge.web import TavilySearch
     from nerdush.models.providers import JsonHTTP
-    web_policy = WebSearchPolicy(**strict_json((Path(config['config_root'])/'web-search.json').read_text(encoding='utf-8')))
-    web = TavilySearch(backend=storage.child('web'),policy=web_policy,http=JsonHTTP(),
+    web_policy = inspected.web_search
+    web = TavilySearch(backend=storage.runtime.child('web'),policy=web_policy,http=JsonHTTP(),
         api_key=environment.get(web_policy.api_key_env,'')) if web_policy.enabled else None
-    app = await prepare_application(storage=storage, directory=Path(config['directory']), config_root=Path(config['config_root']),
-        model_dir=Path(config['model_dir']), domain=domain, providers=providers, profiles=profiles,
-        classifier_candidates=classifier, telegram_policy=policy, token=token,web_search=web, embeddings=embeddings,
-        compiled_directory=Path(config['compiled_directory']) if 'compiled_directory' in config else None)
-    from nerdush.capabilities.infrastructure.discovery import DiscoveryPolicy, Network, InventoryRefresh, AnsibleFacts
-    discovery = strict_json((Path(config['config_root'])/'discovery.json').read_text(encoding='utf-8'))
-    settings = DiscoveryPolicy(**{**discovery,'networks':tuple(Network(**n) for n in discovery.get('networks',()))})
+    runtime = config['runtime']
+    app = await prepare_application(storage=storage,
+        directory=Path(runtime['state_directory']),
+        compiled_directory=Path(runtime['compiled_directory']),
+        model_dir=Path(runtime['model_directory']),
+        static_catalog_file=Path(runtime['static_catalog_file']),
+        domain=domain, providers=providers, profiles=profiles,
+        classifier_candidates=classifier, telegram_policy=policy, api=api,
+        web_search=web, embeddings=embeddings,
+        acquisition_policy=inspected.acquisition,
+        composition_policy=inspected.composition,
+        engine_policy=inspected.engines,
+        knowledge_policy=inspected.knowledge,
+        lifecycle_policy=inspected.lifecycle,
+        memory_policy=inspected.memory,
+        planning_policy=inspected.planning,
+        linguistic_settings=inspected.linguistics,
+        profiling=config['profiling'])
+    from nerdush.capabilities.infrastructure.discovery import InventoryRefresh, AnsibleFacts
+    settings = inspected.discovery
     domain.queries.retired_dns_zones = tuple(zone.casefold().strip('.') for zone in settings.retired_dns_zones)
-    domain.discovery = InventoryRefresh(domain,domain.queries.store,settings,facts=AnsibleFacts(environment=environment))
+    domain.discovery = InventoryRefresh(domain, domain.queries.store, settings,
+        facts=AnsibleFacts(environment=environment,
+            binary=topology['ansible_inventory_binary'].removesuffix('-inventory'),
+            timeout_seconds=topology['ansible_facts_timeout_seconds'],
+            forks=topology['ansible_forks'],
+            gather_subset=topology['ansible_gather_subset']))
     return app
 
 
@@ -104,9 +162,10 @@ async def main_async(args):
         return
     # Lock BEFORE constructing stores or the compiled NLP cache, including `check`.
     inspected = read_configuration(args.config)
-    cache_ownership = (application_ownership(Path(inspected.values['compiled_directory']))
-        if 'compiled_directory' in inspected.values else nullcontext())
-    with application_ownership(Path(inspected.values['directory'])), cache_ownership:
+    logging.basicConfig(level=getattr(logging, inspected.values['logging']['level']))
+    runtime = inspected.values['runtime']
+    cache_ownership = application_ownership(Path(runtime['compiled_directory']))
+    with application_ownership(Path(runtime['state_directory'])), cache_ownership:
         app = await load_application(args.config, environment=os.environ, configuration=inspected)
         if args.command == 'check':
             print(canonical_json({'status':'configured','catalog_digest':app.catalog.fingerprint,

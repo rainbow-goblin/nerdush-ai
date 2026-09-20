@@ -2,11 +2,10 @@
 from tests.redis_support import redis_backend
 
 from pathlib import Path
-from types import SimpleNamespace
 
-from nerdush.app.telegram import prepare_telegram, telegram_policy
+from nerdush.app.telegram import prepare_telegram
 from nerdush.contracts.intent import FollowUp
-from nerdush.contracts.transport import TransportAdmission
+from nerdush.contracts.transport import TelegramPolicy, TransportAdmission
 from nerdush.contracts.understanding import UnderstandingResult
 from nerdush.transport.telegram.intake import normalize
 from tests.contracts.fixtures import NOW
@@ -15,9 +14,13 @@ from tests.memory.test_integration import real_services
 
 
 def policy(**changes):
-    value = telegram_policy(Path(__file__).resolve().parents[2] / 'config/v2/telegram.json')
-    return value.model_copy(update={'tenant_id': 'test-tenant', 'bot_id': 99, 'bot_username': 'nerdush_test_bot',
-        'allowed_user_ids': (7, 8), 'allowed_chat_ids': (-100,), 'default_language': 'en', **changes})
+    value = TelegramPolicy(revision='fixture', tenant_id='test-tenant', bot_id=99,
+        bot_username='nerdush_test_bot', allowed_user_ids=(7, 8),
+        allowed_chat_ids=(-100,), allow_any_group=False, default_language='en',
+        request_timeout_seconds=30, poll_timeout_seconds=20,
+        poll_lease_seconds=60, progress_interval_seconds=4,
+        approval_ttl_seconds=300)
+    return value.model_copy(update=changes)
 
 
 def update(n=1, text='Exact user question', *, user=7, chat=7, topic=None, language='en', **extra):

@@ -1,9 +1,7 @@
 """Explicit stage-12 composition; no token lookup, live registration or startup."""
 
 from dataclasses import dataclass
-from pathlib import Path
-
-from nerdush.contracts.base import canonical_json, digest, strict_json
+from nerdush.contracts.base import digest
 from nerdush.contracts.input import TurnInput
 from nerdush.contracts.lifecycle import TurnRequest
 from nerdush.contracts.memory_runtime import SegmentBudget, dynamics
@@ -60,10 +58,6 @@ class TelegramServices:
     transport: TelegramTransport
     delivery: TelegramDelivery
     runner: TelegramRunner
-
-
-def telegram_policy(path: Path):
-    return TelegramPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))))
 
 
 def prepare_telegram(*, storage, policy, memory, artifacts, lifecycle, catalog_digest,

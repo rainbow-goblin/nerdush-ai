@@ -1,11 +1,9 @@
-import asyncio
-from dataclasses import replace
 from unittest import IsolatedAsyncioTestCase, TestCase
 
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.composition import AnswerDocument
 from nerdush.contracts.prompting import CacheLineage, DynamicBlock, PromptAssembly
-from nerdush.models.providers import ProviderConnection, StructuredHTTPProvider, strict_schema
+from nerdush.models.providers import ProviderConnection, StructuredHTTPProvider
 from tests.contracts.fixtures import fixture
 
 

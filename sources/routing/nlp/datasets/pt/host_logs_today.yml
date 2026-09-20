@@ -1,9 +1,0 @@
-schema: nerdush-intent-dataset/v2
-action_id: host_logs_today
-language: pt
-source: manual
-priority: 0
-phrases:
-  - Mostre o syslog de {host} de hoje
-  - Mostre o log do sistema de {host} de hoje
-  - Exiba os logs de {host} de hoje

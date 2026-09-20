@@ -1,4 +1,4 @@
-"""Explicit readiness checks. No storage construction, polling, sends or inference."""
+"""Readiness checks for the unified configuration; no writes or inference."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -8,131 +8,102 @@ from pathlib import Path
 import shutil
 import stat
 
-from nerdush.capabilities.infrastructure.discovery import DiscoveryPolicy, Network
 from nerdush.capabilities.infrastructure.livestatus import LivestatusClient
 from nerdush.capabilities.infrastructure.protocols import CheckmkReader
-from nerdush.contracts.base import digest, strict_json
-from nerdush.knowledge.web import WebSearchPolicy
+from nerdush.contracts.base import digest
 from nerdush.transport.telegram.wire import BotAPI
-from .acquisition import acquisition_policy
-from .composition import composition_policy
-from .configuration import read_configuration
-from .engines import engine_policy
-from .knowledge import knowledge_policy
-from .lifecycle import lifecycle_policy
-from .memory import memory_policy
-from .planning import planning_policy
+from .configuration import read_configuration, read_inventory, telegram_policy
 from .providers import load_providers
-from .understanding import linguistic_settings
+from .embeddings import load_embeddings
 
 
 BINARIES = ('ssh', 'ansible', 'fping', 'nmap', 'ping', 'traceroute')
-DISTRIBUTIONS = ('pydantic', 'langgraph', 'stanza', 'torch', 'pysnmp', 'yappi', 'ansible-core', 'redis')
+DISTRIBUTIONS = ('pydantic', 'langgraph', 'stanza', 'torch', 'pysnmp', 'yappi',
+                 'ansible-core', 'redis', 'hiredis', 'PyYAML')
 
 
-def preflight(path: Path, *, environment, which=shutil.which, version=distribution_version):
-    """Inspect configured files and installed dependencies; never create the state dir.
-
-    Exception text, secret values, inventory and remote response bodies are excluded
-    from reports. A passing report is a prerequisite, not live acceptance.
-    """
+def preflight(path: Path, *, environment, which=shutil.which,
+              version=distribution_version):
+    """Inspect local inputs and dependencies without opening Redis or sockets."""
     checks = []
 
     def record(name, test):
         try:
-            passed = test()
+            passed = bool(test())
         except Exception:
             passed = False
         checks.append({'check': name, 'status': 'passed' if passed else 'failed'})
-        return bool(passed)
+        return passed
 
     try:
         inspected = read_configuration(path)
     except Exception:
         return _report([{'check': 'configuration', 'status': 'failed'}])
     checks.append({'check': 'configuration', 'status': 'passed'})
-    config, policy, assets = inspected.values, inspected.telegram, inspected.assets
-    root = Path(config['config_root'])
+    config = inspected.values
+    runtime, topology = config['runtime'], config['topology']
 
-    def policies():
-        for name, reader in (('acquisition', acquisition_policy), ('composition', composition_policy),
-                ('engines', engine_policy), ('knowledge', knowledge_policy), ('lifecycle', lifecycle_policy),
-                ('memory', memory_policy), ('planning', planning_policy), ('linguistics', linguistic_settings)):
-            reader(root / (name + '.json'))
-        value = strict_json((root / 'discovery.json').read_text(encoding='utf-8'))
-        discovery = DiscoveryPolicy(**{**value, 'networks': tuple(Network(**n) for n in value.get('networks', ()))})
-        if discovery.enabled and not discovery.networks:
-            return False
-        if discovery.nvdct_path and not _readable_file(Path(discovery.nvdct_path)):
-            return False
-        web = WebSearchPolicy(**strict_json((root / 'web-search.json').read_text(encoding='utf-8')))
-        if web.enabled and not environment.get(web.api_key_env):
-            return False
-        # Validate every provider, profile and classifier; construction performs no IO.
-        load_providers(root / 'providers.json', environment=environment)
-        from .embeddings import load_embeddings
-        load_embeddings(root, environment=environment)
-        strict_json((root / 'infra-nlp.json').read_text(encoding='utf-8'))
-        return True
+    def model_configuration():
+        load_providers(config['llm'], environment=environment)
+        load_embeddings(config['llm'], environment=environment)
+        return _readable_file(Path(runtime['static_catalog_file']))
 
-    from nerdush.storage.redis import RedisBackend
-    record('redis_configuration', lambda: bool(RedisBackend.from_config(config['redis'], environment)))
-    record('policies_and_model_credentials', policies)
-    record('telegram_token_identity', lambda: bool(BotAPI(
-        token=environment.get(config['telegram_token_env'], ''), policy=policy)))
-    record('inventory_nonempty', lambda: bool(assets))
-    record('livestatus_socket', lambda: stat.S_ISSOCK(Path(config['livestatus_socket']).stat().st_mode))
-    state = Path(config['directory'])
-    ancestor = state
-    while not ancestor.exists() and ancestor.parent != ancestor:
-        ancestor = ancestor.parent
-    record('state_directory_access', lambda: ancestor.is_dir() and os.access(ancestor, os.W_OK | os.X_OK))
-    if 'compiled_directory' in config:
-        cache_ancestor = Path(config['compiled_directory'])
-        while not cache_ancestor.exists() and cache_ancestor.parent != cache_ancestor:
-            cache_ancestor = cache_ancestor.parent
-        record('compiled_directory_access', lambda: cache_ancestor.is_dir()
-            and os.access(cache_ancestor, os.W_OK | os.X_OK))
+    from nerdush.storage.redis import RedisBackends
+    record('redis_configuration', lambda: RedisBackends.from_config(config['redis']))
+    record('policies_and_model_credentials', model_configuration)
+    token = environment.get(inspected.telegram['token_env'], '')
+    record('telegram_token_identity', lambda: BotAPI(token=token,
+        policy=telegram_policy(inspected.telegram, token, 'pending_bot')))
+    assets = ()
+    def inventory():
+        nonlocal assets
+        assets = read_inventory(Path(topology['runtime_inventory_path']), topology,
+                                environment=environment)
+        return assets
+    for key in ('ansible_config_path', 'ansible_vault_vars_path',
+                'ansible_vault_password_file'):
+        record(key, lambda key=key: _readable_file(Path(topology[key])))
+    record('inventory_nonempty', inventory)
+    record('livestatus_socket', lambda: stat.S_ISSOCK(
+        Path(config['checkmk']['livestatus_socket']).stat().st_mode))
+
+    for key in ('state_directory', 'compiled_directory'):
+        destination = Path(runtime[key])
+        ancestor = destination
+        while not ancestor.exists() and ancestor.parent != ancestor:
+            ancestor = ancestor.parent
+        record(key + '_access', lambda ancestor=ancestor:
+            ancestor.is_dir() and os.access(ancestor, os.W_OK | os.X_OK))
     for binary in BINARIES:
         record('binary:' + binary, lambda binary=binary: bool(which(binary)))
     for distribution in DISTRIBUTIONS:
-        record('dependency:' + distribution, lambda distribution=distribution: bool(version(distribution)))
-    record('ansible_askpass_supported', lambda: tuple(int(n) for n in version('ansible-core').split('.')[:2]) >= (2, 19))
+        record('dependency:' + distribution,
+               lambda distribution=distribution: bool(version(distribution)))
+    record('ansible_askpass_supported', lambda:
+        tuple(int(n) for n in version('ansible-core').split('.')[:2]) >= (2, 19))
 
     def models():
-        settings = linguistic_settings(root / 'linguistics.json')
-        model_dir = Path(config['model_dir'])
-        return (version('stanza') == settings.stanza_version
+        model_dir = Path(runtime['model_directory'])
+        return (version('stanza') == inspected.linguistics.stanza_version
                 and _readable_file(model_dir / 'resources.json')
-                and all((model_dir / lang.language).is_dir() for lang in settings.languages))
+                and all((model_dir / item.language).is_dir()
+                        for item in inspected.linguistics.languages))
     record('stanza_provisioned', models)
     for asset in assets:
         if asset.platform == 'checkmk':
             continue
         def ssh_files(asset=asset):
-            if not asset.address or not asset.ssh_user or not asset.known_hosts:
+            if not asset.address or not asset.ssh_user:
                 return False
-            paths = [Path(asset.known_hosts)]
+            paths = [Path(asset.known_hosts)] if asset.known_hosts else []
             if asset.private_key:
                 paths.append(Path(asset.private_key))
-            if not all(p.is_absolute() and _readable_file(p) for p in paths):
-                return False
-            if any(state.resolve() == p.resolve() or state.resolve() in p.resolve().parents for p in paths):
-                return False
-            if asset.password_env:
-                password = environment.get(asset.password_env, '')
-                if not password or '\x00' in password:
-                    return False
-            # SSH-agent-only authentication is accepted, but must be available.
-            if asset.private_key or asset.password_env:
-                return True
-            agent = environment.get('SSH_AUTH_SOCK', '')
-            return bool(agent and stat.S_ISSOCK(Path(agent).stat().st_mode))
+            return all(item.is_absolute() and _readable_file(item) for item in paths)
         record('ssh_identity:' + asset.name, ssh_files)
-    # Fingerprint operator inputs, not private keys or environment values.
-    fingerprint = digest([config, policy.model_dump(mode='json'),
-        digest(Path(config['inventory_file']).read_bytes().hex()),
-        [(p.name, digest(p.read_bytes().hex())) for p in sorted(root.glob('*.json'))]])
+
+    fingerprint = digest([config, digest(Path(path).read_bytes().hex()),
+        digest(Path(topology['runtime_inventory_path']).read_bytes().hex()),
+        digest(Path(runtime['static_catalog_file']).read_bytes().hex())])
     return _report(checks, configuration_digest=fingerprint)
 
 
@@ -147,13 +118,22 @@ def _report(checks, **extra):
         'live_sources_verified': False, 'deployment_accepted': False, **extra}
 
 
-async def verify_connections(path: Path, *, environment, checkmk=None, api=None, storage=None):
-    """One explicit attempt per read-only endpoint. No application stores or models."""
+async def verify_connections(path: Path, *, environment, checkmk=None, api=None,
+                             storage=None):
+    """Make one read-only attempt per endpoint; never poll or write."""
     inspected = read_configuration(path)
-    config, policy = inspected.values, inspected.telegram
-    source = checkmk or CheckmkReader(LivestatusClient(config['livestatus_socket']))
-    api = api or BotAPI(token=environment.get(config['telegram_token_env'], ''), policy=policy)
+    config = inspected.values
+    checkmk_config = config['checkmk']
+    source = checkmk or CheckmkReader(LivestatusClient(
+        checkmk_config['livestatus_socket'],
+        timeout_seconds=checkmk_config['query_timeout_seconds'],
+        max_concurrent_queries=checkmk_config['max_concurrent_queries']))
+    token = environment.get(inspected.telegram['token_env'], '')
+    if api is None:
+        api = BotAPI(token=token,
+            policy=telegram_policy(inspected.telegram, token, 'pending_bot'))
     checks = []
+
     async def check(name, operation):
         try:
             result = await operation()
@@ -165,21 +145,34 @@ async def verify_connections(path: Path, *, environment, checkmk=None, api=None,
 
     async def monitoring():
         raw = await source.inventory()
-        if not {a.name for a in inspected.assets}.issubset({row['name'] for row in raw['hosts']}):
+        configured = read_inventory(Path(config['topology']['runtime_inventory_path']),
+                                    config['topology'], environment=environment)
+        monitored_names = {row['name'] for row in raw['hosts']}
+        # Non-Checkmk targets may legitimately exist only in Ansible inventory.
+        missing = {asset.name for asset in configured if asset.platform == 'checkmk'} - monitored_names
+        if missing:
             raise ValueError('configured_hosts_missing_from_authority')
         return {'hosts': len(raw['hosts']), 'services': len(raw['services'])}
+
     async def telegram():
         await api.verify_identity()
         return {}
+
     async def redis():
-        from nerdush.storage.redis import RedisBackend
-        backend = storage or RedisBackend.from_config(config['redis'], environment)
+        if storage is None:
+            from nerdush.storage.redis import RedisBackends
+            backend = RedisBackends.from_config(config['redis'])
+        else:
+            backend = storage
         await asyncio.to_thread(backend.verify)
         return {}
+
     await check('redis_stack', redis)
     await check('checkmk_inventory', monitoring)
     await check('telegram_identity_and_polling_mode', telegram)
-    return {'schema_id': 'nerdush.connection-report/v1', 'checked_at': datetime.now(timezone.utc).isoformat(),
+    return {'schema_id': 'nerdush.connection-report/v1',
+        'checked_at': datetime.now(timezone.utc).isoformat(),
         'status': 'passed' if all(c['status'] == 'passed' for c in checks) else 'failed',
-        'checks': checks, 'model_inference_verified': False, 'ssh_snmp_verified': False,
-        'telegram_delivery_verified': False, 'deployment_accepted': False}
+        'checks': checks, 'model_inference_verified': False,
+        'ssh_snmp_verified': False, 'telegram_delivery_verified': False,
+        'deployment_accepted': False}

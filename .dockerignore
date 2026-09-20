@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!container-files/
+!container-files/**
+!requirements-v2.txt
+!requirements-v2-graph.txt
+!requirements-v2-network.txt
+!requirements-v2-nlp.txt
+!requirements-v2-runtime.txt

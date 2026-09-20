@@ -1,11 +1,8 @@
 """Explicit Stage 8 construction. No implicit paths, clients, credentials or startup."""
 
 from dataclasses import dataclass
-from pathlib import Path
-
 from nerdush.context.broker import ContextBroker
 from nerdush.contracts.acquisition import AcquisitionPolicy
-from nerdush.contracts.base import canonical_json, strict_json
 from nerdush.evidence.store import RedisArtifactStore
 from nerdush.tools.journal import RedisOperationJournal
 from nerdush.tools.runtime import ToolRuntime
@@ -17,10 +14,6 @@ class AcquisitionServices:
     tools: ToolRuntime
     artifacts: RedisArtifactStore
     journal: RedisOperationJournal
-
-
-def acquisition_policy(path: Path) -> AcquisitionPolicy:
-    return AcquisitionPolicy.model_validate_json(canonical_json(strict_json(path.read_text(encoding="utf-8"))), strict=True)
 
 
 def prepare_acquisition(catalog, *, storage, authority, policy: AcquisitionPolicy, retrieval=None, clock=None):

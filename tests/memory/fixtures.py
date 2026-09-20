@@ -1,9 +1,9 @@
 from tests.redis_support import redis_backend
-from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from nerdush.app.memory import memory_policy, prepare_memory
+from nerdush.app.memory import prepare_memory
+from nerdush.app.configuration import read_configuration
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.cache import CacheObservation, CacheReport
 from nerdush.contracts.engines import ArtifactWrite
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def policy(**changes):
-    value = memory_policy(ROOT / 'config/v2/memory.json')
+    value = read_configuration(ROOT / 'sources/config.yml').memory
     return value.model_copy(update=changes)
 
 

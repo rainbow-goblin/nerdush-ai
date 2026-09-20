@@ -1,0 +1,82 @@
+# Deployment
+
+## Filesystem contract
+
+The V2 deployment uses the existing production tree. It does not introduce an
+`/opt/nerdush-v2` tree.
+
+| Purpose | Path |
+| --- | --- |
+| Git checkout | `/opt/nerdush/bot/code` |
+| Rendered Compose file | `/opt/nerdush/docker-compose.yml` |
+| Unified application config | `/opt/nerdush/bot/code/sources/config.yml` |
+| Stanza models | `/opt/nerdush/nlp/stanza` |
+| Compiled NLP catalogue | `/opt/nerdush/nlp/compiled` |
+| Writable application state | `/opt/nerdush/state` |
+| Redis persistence | `/opt/redis-stack-data` |
+| Ansible inventory | `/opt/nerdush/ansible-hosts` |
+| Livestatus in container | `/var/run/live` |
+
+The Compose project retains the service/container names `nerdush-ai`,
+`redis-stack`, and `redis-config-init`, port 88 for the application, Redis ports
+6379/8001, the whole-tree `/opt/nerdush` bind, and the Checkmk/NVDCT mounts.
+
+## Ansible template
+
+`deploy/docker-compose.yml.j2` is the file to copy into the existing Ansible role.
+It uses the existing variables `nerdush_dir`, `nerdush_code_dir`,
+`nerdush_recipes_dir`, `redis_max_memory`, `livestatus_socket_dir`, `omd_site`,
+`nvdct_data_dir`, `ollama_dir`, `INSTALL_OLLAMA`, and the existing
+`nerdush_build_context`, which resolves to the checkout containing the root
+`Dockerfile`.
+
+The V2-specific difference is `PYTHONPATH={{ nerdush_code_dir }}/src`. The
+Supervisor program inside the image starts:
+
+```text
+/usr/local/bin/python3 -m nerdush.app run --config /opt/nerdush/bot/code/sources/config.yml
+```
+
+Bridge networking is retained so the configured Redis endpoint
+`redis://redis-stack:6379` resolves by Compose service name. No Redis URL is
+duplicated in the Compose environment.
+
+## Image and update cycle
+
+The root `Dockerfile` installs dependencies and copies only `container-files` and
+requirements manifests. It does not copy `src`, `sources/config.yml`, models or
+compiled NLP data.
+
+Build the image after a dependency, base-image, system-package, Supervisor or
+bootstrap change:
+
+```sh
+cd /opt/nerdush
+docker compose build nerdush-ai
+docker compose up -d
+```
+
+For an ordinary source or configuration update:
+
+```sh
+cd /opt/nerdush/bot/code
+git pull --ff-only origin main
+cd /opt/nerdush
+docker compose restart nerdush-ai
+```
+
+Restarting reconstructs the process and reloads the complete `config.yml`.
+
+## Preflight
+
+The application provides a local configuration preflight and a read-only live
+connection check:
+
+```sh
+cd /opt/nerdush/bot/code
+PYTHONPATH=src python3 -m nerdush.app preflight --config sources/config.yml
+PYTHONPATH=src python3 -m nerdush.app verify-connections --config sources/config.yml
+```
+
+The first command performs no network I/O. The second reads Redis, Checkmk and
+Telegram identity/webhook state without modifying application data.

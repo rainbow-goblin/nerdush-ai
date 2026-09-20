@@ -200,7 +200,9 @@
         "compatibility",
         "storage"
       ],
-      "external_imports": []
+      "external_imports": [
+        "yaml"
+      ]
     },
     "storage": {
       "owner": "Redis transactions and versioned RediSearch indexes. No routing or provider calls.",

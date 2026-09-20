@@ -9,6 +9,6 @@ from nerdush.contracts.catalog_resources import CatalogBuildPolicy
 def corpus_catalog(settings):
     domain = Infrastructure((Asset('node1'), Asset('node2')), checkmk=None, ssh=None, network=None, tenant_id='test')
     root = Path(__file__).resolve().parents[2]
-    return RuntimeCatalog((registration(domain, root / 'config/v2/infra-nlp.json'),), CatalogBuildPolicy(
+    return RuntimeCatalog((registration(domain, root / 'resources/infra-nlp.json'),), CatalogBuildPolicy(
         code_revision='v2-integration-13', linguistic_revision=settings.revision,
         required_languages=('en','es','he','pt','ru')))

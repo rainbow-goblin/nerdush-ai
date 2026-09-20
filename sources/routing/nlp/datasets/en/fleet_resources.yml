@@ -1,9 +1,0 @@
-schema: nerdush-intent-dataset/v2
-action_id: fleet_resources
-language: en
-source: manual
-priority: 0
-phrases:
-  - Show CPU memory storage and GPU on all servers
-  - Build a complete resource report for the entire infrastructure
-  - Show utilization across all servers

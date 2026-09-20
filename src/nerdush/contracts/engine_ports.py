@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Protocol
 
-from .base import FrozenValue, JsonObject
+from .base import FrozenValue
 from .catalog_resources import HandlerSpec
 from .engines import (AcquisitionRequest, AcquisitionResult, ActionRunRequest,
                       ActionRunResult, ActionToolRequest, ActionToolResult, ArtifactWrite)

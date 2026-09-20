@@ -7,7 +7,7 @@ from unittest.mock import patch
 from redis.exceptions import ConnectionError
 from nerdush.storage.redis import StorageConflict
 from tests.redis_support import redis_backend
-from tests.transport.fixtures import harness, update
+from tests.transport.fixtures import harness
 from tests.acquisition.fixtures import fixture
 from tests.acquisition.test_boundaries import tool_request
 

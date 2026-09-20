@@ -32,7 +32,7 @@ from nerdush.contracts.lifecycle import (
 from nerdush.contracts.lifecycle_ports import CompositionPort, RoundExecutionPort, TurnUnderstandingPort
 from nerdush.contracts.memory import MemorySnapshot
 from nerdush.contracts.memory_runtime import CommitContext, dynamics, next_sequence
-from nerdush.contracts.outcome import ValidatedOutcome, ValidationResult
+from nerdush.contracts.outcome import ValidatedOutcome
 from nerdush.contracts.persistence import PersistedTurn, TurnCommit
 from nerdush.contracts.planning import CompiledTurnPlan, PlanningPolicy
 from nerdush.contracts.ports import MemoryPort, PlanCompilerPort, ValidationPort

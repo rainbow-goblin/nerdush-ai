@@ -12,10 +12,6 @@ from nerdush.nlp.stanza import StanzaPool
 from nerdush.turn.understanding import UnderstandingService
 
 
-def linguistic_settings(path: Path) -> LinguisticSettings:
-    return LinguisticSettings.model_validate_json(path.read_text(encoding="utf-8"), strict=True)
-
-
 async def prepare_understanding(catalog: RuntimeCatalog, settings: LinguisticSettings,
         model_dir: Path, cache_file: Path, entity_source: Callable[[Scope], EntitySnapshot],
         *, adaptive: AdaptiveUnderstandingPort | None = None,

@@ -2,7 +2,7 @@ from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
 from nerdush.contracts.base import FrozenValue, JsonObject
-from nerdush.contracts.composition import (AnswerDocument, AnswerTable, SemanticReview, SourceSelection,
+from nerdush.contracts.composition import (AnswerTable, SemanticReview, SourceSelection,
                                          TableColumn, TableOutputBinding)
 from nerdush.contracts.engines import ArtifactWrite
 from nerdush.contracts.lifecycle import CompositionRequest

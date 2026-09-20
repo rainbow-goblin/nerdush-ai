@@ -113,12 +113,25 @@ class BotAPI:
         value = await self.call("getMe", {})
         if (not isinstance(value, dict) or type(value.get("id")) is not int
                 or value['id'] != self.policy.bot_id or value.get('is_bot') is not True
-                or not isinstance(value.get('username'), str)
-                or value['username'].casefold() != self.policy.bot_username.casefold()):
+                or not isinstance(value.get('username'), str)):
+            raise ValueError('telegram_remote_identity_mismatch')
+        if self.policy.bot_username == 'pending_bot':
+            self.policy = self.policy.model_copy(update={"bot_username": value["username"]})
+        elif value['username'].casefold() != self.policy.bot_username.casefold():
             raise ValueError('telegram_remote_identity_mismatch')
         webhook = await self.call('getWebhookInfo', {})
         if not isinstance(webhook, dict) or webhook.get('url') != '':
             raise ValueError('telegram_polling_requires_no_webhook')
+
+    async def resolve_identity(self):
+        """Resolve the non-secret username; bot id is already bound to the token."""
+        value = await self.call("getMe", {})
+        if (not isinstance(value, dict) or value.get("id") != self.policy.bot_id
+                or value.get("is_bot") is not True
+                or not isinstance(value.get("username"), str)):
+            raise ValueError("telegram_remote_identity_mismatch")
+        self.policy = self.policy.model_copy(update={"bot_username": value["username"]})
+        return self.policy
 
     async def updates(self, offset):
         value = await self.call("getUpdates", {"offset": offset, "timeout": self.policy.poll_timeout_seconds,

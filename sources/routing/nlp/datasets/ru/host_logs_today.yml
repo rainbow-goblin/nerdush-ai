@@ -1,9 +1,0 @@
-schema: nerdush-intent-dataset/v2
-action_id: host_logs_today
-language: ru
-source: manual
-priority: 0
-phrases:
-  - Покажи syslog {host} за сегодня
-  - Покажи системный журнал {host} за сегодня
-  - Выведи логи {host} за сегодня

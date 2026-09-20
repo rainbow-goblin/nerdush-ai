@@ -6,6 +6,7 @@ operation. No key expiry, database clearing, SQL engine, or local fallback.
 """
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import wraps
 import json
 import re
@@ -16,6 +17,10 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from nerdush.contracts.base import canonical_json, digest
+
+
+__all__ = ("RedisBackend", "RedisBackends", "RedisError", "StorageConflict",
+           "atomic", "require_backend")
 
 
 class StorageConflict(ValueError):
@@ -45,25 +50,26 @@ class RedisBackend:
         self.transaction_attempts = transaction_attempts
 
     @classmethod
-    def from_config(cls, config, environment):
-        required = {"url_env", "namespace", "socket_timeout_seconds", "connect_timeout_seconds", "transaction_attempts"}
+    def from_config(cls, config, database):
+        """Construct one role backend from the explicit URL and configured DB."""
+        required = {"url", "namespace", "runtime_db", "session_db", "memory_db",
+            "vector_db", "checkpoint_db", "socket_timeout_seconds",
+            "connect_timeout_seconds", "transaction_attempts"}
         if not isinstance(config, dict) or set(config) != required:
             raise ValueError("explicit_redis_configuration_required")
-        if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", config["url_env"]):
-            raise ValueError("invalid_redis_url_environment")
-        url = environment.get(config["url_env"], "")
-        if not url:
-            raise ValueError("redis_url_missing")
-        for name in ("socket_timeout_seconds", "connect_timeout_seconds"):
-            if type(config[name]) not in (int, float) or config[name] <= 0:
-                raise ValueError("invalid_redis_timeout")
-        client = Redis.from_url(url, decode_responses=False,
+        if database not in {"runtime_db", "session_db", "memory_db", "vector_db", "checkpoint_db"}:
+            raise ValueError("unknown_redis_database_role")
+        client = Redis.from_url(config["url"], db=config[database],
+            decode_responses=False,
             socket_timeout=config["socket_timeout_seconds"],
             socket_connect_timeout=config["connect_timeout_seconds"],
             retry=Retry(NoBackoff(), 0), protocol=2)
-        if client.connection_pool.connection_kwargs.get("db", 0) != 0:
+        if database in {"vector_db", "checkpoint_db"} and (
+                config[database] != 0
+                or client.connection_pool.connection_kwargs.get("db", 0) != 0):
             raise ValueError("redis_search_requires_database_zero")
-        return cls(client, config["namespace"], transaction_attempts=config["transaction_attempts"])
+        return cls(client, config["namespace"],
+                   transaction_attempts=config["transaction_attempts"])
 
     def child(self, name):
         return RedisBackend(self.client, self.namespace + ":" + name,
@@ -110,9 +116,34 @@ class RedisBackend:
             pipe.ping()
             pipe.execute()
 
-    def verify(self):
+    def verify(self, *, search=False):
         self.client.ping()
-        self.client.execute_command("FT._LIST")
+        if search:
+            self.client.execute_command("FT._LIST")
+
+
+@dataclass(frozen=True, slots=True)
+class RedisBackends:
+    """Role-specific Redis clients; only vector/checkpoint roles use DB 0."""
+
+    runtime: RedisBackend
+    session: RedisBackend
+    memory: RedisBackend
+    vector: RedisBackend
+    checkpoint: RedisBackend
+
+    @classmethod
+    def from_config(cls, config):
+        return cls(*(RedisBackend.from_config(config, role + "_db") for role in
+            ("runtime", "session", "memory", "vector", "checkpoint")))
+
+    def verify(self):
+        # Redis connections are intentionally independent because SELECT is
+        # connection state.  Search modules are checked only on DB 0.
+        for backend in (self.runtime, self.session, self.memory):
+            backend.verify()
+        self.vector.verify(search=True)
+        self.checkpoint.verify(search=True)
 
 
 

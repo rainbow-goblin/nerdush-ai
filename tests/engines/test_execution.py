@@ -7,7 +7,6 @@ from unittest import IsolatedAsyncioTestCase
 from nerdush.contracts.base import digest
 from nerdush.contracts.context import KnowledgeBundle
 from nerdush.contracts.engine_checks import EngineViolation
-from nerdush.contracts.engines import AcquisitionRequest, AcquisitionResult
 from nerdush.contracts.identity import Problem, TargetRef, TimeWindow
 from nerdush.contracts.invariants import check_execution
 from nerdush.contracts.lifecycle import ModelCallCounts

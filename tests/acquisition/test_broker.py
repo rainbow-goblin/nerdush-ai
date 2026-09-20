@@ -2,11 +2,10 @@
 
 import asyncio
 from datetime import timedelta
-from pathlib import Path
 import tempfile
 from unittest import IsolatedAsyncioTestCase
 
-from nerdush.contracts.acquisition import CollectionReceipt, EvidenceProjection, SourcePage
+from nerdush.contracts.acquisition import CollectionReceipt, SourcePage
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.engines import AcquisitionRequest
 from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
@@ -14,7 +13,6 @@ from nerdush.contracts.identity import Problem, TimeWindow
 from tests.acquisition.fixtures import fixture, wire
 from tests.contracts.fixtures import NOW
 from tests.engines.fixtures import replan
-from tests.planning.fixtures import with_engine_policy
 
 
 class BrokerTests(IsolatedAsyncioTestCase):

@@ -247,7 +247,7 @@ class BoundaryTests(unittest.TestCase):
 class RepositoryTests(unittest.TestCase):
     def test_readable_ownership_table_matches_policy(self) -> None:
         policy = json.loads((REPO_ROOT / "architecture/v2-boundaries.json").read_text())
-        document = (REPO_ROOT / "docs/v2/architecture.md").read_text()
+        document = (REPO_ROOT / "docs/architecture.md").read_text()
         for name, spec in policy["components"].items():
             dependencies = ", ".join(f"`{item}`" for item in spec["depends_on"]) or "None"
             self.assertIn(f"| `{name}/` | {spec['owner']} | {dependencies} |", document)

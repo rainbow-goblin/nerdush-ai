@@ -3,7 +3,8 @@ from tests.redis_support import redis_backend
 
 from pathlib import Path
 
-from nerdush.app.composition import composition_policy, prepare_answers
+from nerdush.app.composition import prepare_answers
+from nerdush.app.configuration import read_configuration
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.composition import (AnswerDocument, AnswerMaterial, CompositionReceipt, ModelCandidate,
     ModelProfile, ModelRun, ModelTask, OutcomeValidationRequest, OutcomeValidationResponse,
@@ -55,7 +56,7 @@ class Provider:
 
 
 def policy():
-    return composition_policy(ROOT / "config/v2/composition.json")
+    return read_configuration(ROOT / "sources/config.yml").composition
 
 
 def wire(h, directory):

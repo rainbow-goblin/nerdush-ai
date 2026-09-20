@@ -5,7 +5,6 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, IsolatedAsyncioTestCase
 
-from nerdush.contracts.base import digest
 from nerdush.contracts.models import ModelUsage
 from nerdush.models.answer import ModelJournal
 from tests.contracts.fixtures import fixture

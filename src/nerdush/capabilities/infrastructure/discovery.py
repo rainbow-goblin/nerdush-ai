@@ -37,6 +37,11 @@ class Network:
 class DiscoveryPolicy:
     enabled: bool = False
     networks: tuple[Network, ...] = ()
+    fping_binary: str = 'fping'
+    nmap_enabled: bool = True
+    nmap_binary: str = 'nmap'
+    nmap_reverse_dns: bool = True
+    nmap_dns_servers: tuple[str, ...] = ()
     refresh_seconds: int = 604800
     fping_ttl: int = 1209600
     fast_ttl: int = 1209600
@@ -54,8 +59,15 @@ class DiscoveryPolicy:
     nvdct_path: str = ''
 
     def __post_init__(self):
-        if any(type(getattr(self,key)) is not bool for key in ('enabled','collect_hardware','service_probes')):
+        if any(type(getattr(self,key)) is not bool for key in
+               ('enabled','nmap_enabled','nmap_reverse_dns','collect_hardware','service_probes')):
             raise ValueError('invalid_discovery_switch')
+        if (not self.fping_binary or not self.nmap_binary
+                or any(char.isspace() for char in self.fping_binary + self.nmap_binary)):
+            raise ValueError('invalid_discovery_binary')
+        for server in self.nmap_dns_servers:
+            if ipaddress.ip_address(server).version != 4:
+                raise ValueError('invalid_discovery_resolver')
         for key in ('refresh_seconds','fping_ttl','fast_ttl','deep_ttl','fping_timeout_ms',
                     'fping_process_seconds','nmap_process_seconds','fast_ports','batch_size','concurrency'):
             if type(getattr(self,key)) is not int or getattr(self,key) <= 0:
@@ -87,7 +99,7 @@ class NetworkDiscovery:
         key = 'fping:' + spec
         live = None if force else self.store.cached(tenant,key,now,self.policy.fping_ttl)
         if live is None:
-            wire = await self.execute(['fping','-4','-a','-A','-r','0','-t',str(self.policy.fping_timeout_ms),'-g',network.cidr],
+            wire = await self.execute([self.policy.fping_binary,'-4','-a','-A','-r','0','-t',str(self.policy.fping_timeout_ms),'-g',network.cidr],
                 timeout=self.policy.fping_process_seconds, allowed_codes=(0,1))
             addresses = set()
             for line in wire.splitlines():
@@ -99,6 +111,8 @@ class NetworkDiscovery:
             self.store.observe(tenant,key,live,now)
         if stage == 'fping':
             return {'network_id':network.id,'cidr':network.cidr,**live,'host_count':len(live['addresses'])}
+        if not self.policy.nmap_enabled:
+            raise ValueError('nmap_discovery_disabled')
         protocols = ('fast',) if stage == 'fast' else ('tcp','udp') if self.policy.udp_ports else ('tcp',)
         records = {}
         for protocol in protocols:
@@ -112,9 +126,11 @@ class NetworkDiscovery:
                     cached[ip] = value
             for offset in range(0,len(missing),self.policy.batch_size):
                 batch = missing[offset:offset+self.policy.batch_size]
-                args = ['nmap','-Pn','-R' if network.dns_servers else '-n']
-                if network.dns_servers:
-                    args += ['--dns-servers',','.join(network.dns_servers)]
+                resolvers = network.dns_servers or self.policy.nmap_dns_servers
+                args = [self.policy.nmap_binary,'-Pn',
+                        '-R' if self.policy.nmap_reverse_dns else '-n']
+                if self.policy.nmap_reverse_dns and resolvers:
+                    args += ['--dns-servers',','.join(resolvers)]
                 if protocol == 'fast':
                     args += ['-sS','--top-ports',str(self.policy.fast_ports),'--open','--reason','-T4']
                 elif protocol == 'tcp':
@@ -154,29 +170,45 @@ class NetworkDiscovery:
 
 class AnsibleFacts:
     """Fixed setup module against already authorized inventory, no arbitrary playbook."""
-    def __init__(self, *, execute=process, environment=None):
+    def __init__(self, *, execute=process, environment=None, binary='ansible',
+            timeout_seconds=300, forks=10,
+            gather_subset=('all', '!facter', '!ohai')):
         self.execute, self.environment = execute, environment if environment is not None else os.environ
+        self.binary, self.timeout_seconds, self.forks = binary, timeout_seconds, forks
+        self.gather_subset = tuple(gather_subset)
 
     async def read(self, asset):
-        if asset.platform != 'linux' or not asset.address or not asset.ssh_user or not asset.known_hosts:
+        if asset.platform != 'linux' or not asset.address or not asset.ssh_user:
             raise ValueError('ansible_inventory_identity_missing')
         import shlex
+        host_key_args = ('-o StrictHostKeyChecking=yes -o UserKnownHostsFile=' +
+                         shlex.quote(asset.known_hosts) if asset.known_hosts else
+                         '-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null')
         variables = {'ansible_host':asset.address, 'ansible_user':asset.ssh_user, 'ansible_port':asset.ssh_port,
-            'ansible_ssh_common_args':'-o StrictHostKeyChecking=yes -o UserKnownHostsFile=' + shlex.quote(asset.known_hosts)}
+            'ansible_ssh_common_args':' '.join(item for item in
+                (host_key_args, asset.ssh_common_args) if item)}
         if asset.private_key:
             variables['ansible_ssh_private_key_file'] = asset.private_key
-        if asset.password_env:
-            if not self.environment.get(asset.password_env):
+        password = asset.password or self.environment.get(asset.password_env, '')
+        password_name = asset.password_env or 'NERDUSH_RESOLVED_ANSIBLE_PASSWORD'
+        if asset.password or asset.password_env:
+            if not password:
                 raise ValueError('ansible_password_not_configured')
-            variables['ansible_password'] = "{{ lookup('ansible.builtin.env', '" + asset.password_env + "') }}"
+            variables['ansible_password'] = "{{ lookup('ansible.builtin.env', '" + password_name + "') }}"
             variables['ansible_ssh_password_mechanism'] = 'ssh_askpass'
         with TemporaryDirectory(prefix='nerdush-facts-') as directory:
             root = Path(directory)
             inventory = root/'inventory.json'
             inventory.write_text(canonical_json({'all':{'hosts':{asset.name:variables}}}),encoding='utf-8')
-            await self.execute(['ansible',asset.name,'-i',str(inventory),'-m','ansible.builtin.setup',
-                '-a','gather_subset=all,!facter,!ohai','--tree',str(root/'facts')],timeout=300,
-                env={**os.environ,**self.environment,'ANSIBLE_HOST_KEY_CHECKING':'True'})
+            environment = {**os.environ, **self.environment,
+                'ANSIBLE_HOST_KEY_CHECKING':'True'}
+            if password:
+                environment[password_name] = password
+            await self.execute([self.binary,asset.name,'-i',str(inventory),
+                '-f',str(self.forks),'-m','ansible.builtin.setup',
+                '-a','gather_subset=' + ','.join(self.gather_subset),
+                '--tree',str(root/'facts')],timeout=self.timeout_seconds,
+                env=environment)
             value = strict_json((root/'facts'/asset.name).read_text(encoding='utf-8'))
             if value.get('failed') or value.get('unreachable') or not isinstance(value.get('ansible_facts'),dict):
                 raise ValueError('ansible_facts_unavailable')
@@ -262,7 +294,8 @@ class InventoryRefresh:
                     inventory_hosts={a.name:{'ansible_host':a.address} for a in updated},pfsense_configs=pfconfigs,service_probes=probe_results,
                     source_status={'checkmk':{'state':'completed'},'errors':errors})
                 snapshot = {'tenant_id':tenant,'observed_at':now.isoformat(),'run_id':run_id,
-                    'status':'partial' if errors else 'completed','graph':graph,'assets':[asdict(a) for a in updated],
+                    'status':'partial' if errors else 'completed','graph':graph,
+                    'assets':[_snapshot_asset(a) for a in updated],
                     'checkmk':checkmk,'network':network,'nvdct':nvdct,'raw':raw,'probes':probe_results,'errors':errors}
                 self.store.publish(tenant,snapshot,expected=previous)
                 self.domain.replace_assets(updated)
@@ -288,3 +321,15 @@ class InventoryRefresh:
                 await asyncio.wait_for(stop.wait(),delay)
             except TimeoutError:
                 pass
+
+def _snapshot_asset(asset):
+    """Persist observations and public identity, never connection credentials."""
+    return {
+        'name': asset.name,
+        'aliases': list(asset.aliases),
+        'address': asset.address,
+        'platform': asset.platform,
+        'groups': list(asset.groups),
+        'hardware': asset.hardware,
+        'observed_at': asset.observed_at,
+    }

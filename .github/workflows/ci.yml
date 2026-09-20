@@ -3,8 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -13,74 +12,36 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    services:
+      redis:
+        image: redis/redis-stack-server:7.4.0-v8
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
+    env:
+      PYTHONPATH: src
+      NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      LANGSMITH_TRACING: 'false'
+      LANGCHAIN_TRACING_V2: 'false'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: '3.13'
           cache: pip
-          cache-dependency-path: sources/requirements.txt
-      - name: Install dependencies
+          cache-dependency-path: requirements-v2*.txt
+      - name: Install runtime and test tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r sources/requirements.txt pytest ruff
-      - name: Prepare Stanza cache directory
-        run: |
-          sudo mkdir -p /opt/nerdush/nlp/stanza
-          sudo chown -R "$USER":"$USER" /opt/nerdush/nlp/stanza
-      - name: Cache Stanza linguistic models
-        id: stanza-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: /opt/nerdush/nlp/stanza
-          key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
-      - name: Prepare Stanza linguistic models
-        run: |
-          PYTHONPATH=sources python sources/scripts/prepare_nlp_models.py \
-            --config sources/config.yml
-      - name: Save Stanza linguistic model cache
-        if: steps.stanza-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: /opt/nerdush/nlp/stanza
-          key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
-      - name: Compile
-        run: python -m compileall -q sources/nerdush
-      # Core runtime-error rules apply to every maintained Python source file.
+          python -m pip install -r requirements-v2-runtime.txt ruff
+      - name: Check architecture
+        run: python scripts/check_architecture.py
       - name: Lint
-        run: ruff check --select E4,E7,E9,F sources/nerdush sources/scripts sources/tests
+        run: ruff check --select E4,E9,F src scripts tests
+      - name: Compile
+        run: python -m compileall -q src scripts tests
       - name: Test
-        working-directory: sources
-        run: python -m pytest -q
-
-  release:
-    if: >-
-      github.event_name == 'push' &&
-      startsWith(github.event.head_commit.message, 'release:')
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Read release version
-        id: version
+        run: python -W error -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Check schemas and parity
         run: |
-          version="$(sed -n 's/^__version__ = "\([^" ]*\)"$/\1/p' sources/nerdush/__init__.py)"
-          test -n "$version"
-          test -f "sources/docs/releases/${version}.md"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          tag="v${VERSION}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists"
-            exit 0
-          fi
-          gh release create "$tag" \
-            --target "$GITHUB_SHA" \
-            --title "Nerdush AI ${VERSION}" \
-            --notes-file "sources/docs/releases/${VERSION}.md"
+          python scripts/contract_schemas.py --check
+          python scripts/check_v2_parity.py

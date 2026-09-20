@@ -2,7 +2,8 @@ from tests.redis_support import redis_backend
 from datetime import timedelta
 from pathlib import Path
 
-from nerdush.app.knowledge import connect_knowledge, knowledge_policy, prepare_knowledge
+from nerdush.app.knowledge import connect_knowledge, prepare_knowledge
+from nerdush.app.configuration import read_configuration
 from nerdush.capabilities.registration import HandlerBinding, SchemaBinding
 from nerdush.contracts.base import digest
 from nerdush.contracts.catalog_resources import HandlerSpec
@@ -16,7 +17,7 @@ from tests.planning.fixtures import fixture as planning_fixture, with_engine_pol
 
 
 def policy(**changes):
-    result = knowledge_policy(Path(__file__).resolve().parents[2] / "config/v2/knowledge.json")
+    result = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").knowledge
     result = result.model_copy(update={'search': result.search.model_copy(update={'mode':'lexical', 'semantic_weight':0.0, 'embedding':None})})
     return result.model_copy(update=changes)
 

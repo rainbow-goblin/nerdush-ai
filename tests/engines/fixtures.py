@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nerdush.actions.runtime import ActionRuntime
-from nerdush.app.engines import engine_policy, prepare_engines
+from nerdush.app.engines import prepare_engines
+from nerdush.app.configuration import read_configuration
 from nerdush.capabilities.registration import HandlerBinding
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.context import KnowledgeBundle, KnowledgeItem, StyleExample
@@ -141,7 +142,7 @@ def fixture(engine="evidence_query", level=None):
     request = ExecutionRoundRequest(plan=plan, memory=f.f.memory, round_index=0, operation_key="execute:stage7",
         deadline_at=NOW + timedelta(milliseconds=plan.limits.deadline_ms),
         model_remaining=ModelCallCounts(calls=plan.model.max_calls, tool_calls=plan.model.max_tool_calls))
-    policy = engine_policy(Path(__file__).resolve().parents[2] / "config/v2/engines.json")
+    policy = read_configuration(Path(__file__).resolve().parents[2] / "sources/config.yml").engines
     artifacts = Artifacts()
     tools, acquisition = Tools(artifacts), Acquisition(artifacts)
     actions = ActionRuntime(catalog, tools=tools, artifacts=artifacts, clock=lambda: NOW)
