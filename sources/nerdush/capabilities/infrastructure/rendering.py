@@ -1,6 +1,7 @@
 """Complete deterministic reports. Raw payloads stay in scoped evidence storage."""
 
 import json
+import time
 
 LABELS = {
     'en': ('Records', 'Host', 'State', 'Group', 'Service', 'Details', 'unavailable', 'Monitoring'),
@@ -9,6 +10,72 @@ LABELS = {
     'pt': ('Registos', 'Host', 'Estado', 'Grupo', 'Serviço', 'Detalhes', 'indisponível', 'Monitorização'),
     'he': ('רשומות', 'מארח', 'מצב', 'קבוצה', 'שירות', 'פרטים', 'לא זמין', 'ניטור'),
 }
+
+CRITICAL_LABELS = {
+    'en': ('Critical Check_MK problems', 'Filters: HARD, unacknowledged, outside scheduled downtime',
+           'Services', 'Hosts', '✅ No actionable CRIT services.', '✅ No actionable host outages.',
+           'Specify one verified host.', 'Check_MK Livestatus query failed.'),
+    'ru': ('Критические проблемы Check_MK', 'Фильтры: HARD, без подтверждения, вне планового downtime',
+           'Сервисы', 'Хосты', '✅ Нет сервисов CRIT, требующих реакции.', '✅ Нет недоступных хостов, требующих реакции.',
+           'Укажите один известный хост.', 'Запрос Check_MK Livestatus не выполнен.'),
+    'es': ('Problemas críticos de Check_MK', 'Filtros: HARD, sin confirmar, fuera del tiempo de inactividad programado',
+           'Servicios', 'Hosts', '✅ No hay servicios CRIT que requieran acción.', '✅ No hay hosts caídos que requieran acción.',
+           'Especifica un host verificado.', 'Falló la consulta a Check_MK Livestatus.'),
+    'pt': ('Problemas críticos do Check_MK', 'Filtros: HARD, não reconhecidos, fora da indisponibilidade programada',
+           'Serviços', 'Hosts', '✅ Nenhum serviço CRIT requer ação.', '✅ Nenhum host indisponível requer ação.',
+           'Indique um host verificado.', 'A consulta ao Check_MK Livestatus falhou.'),
+    'he': ('בעיות קריטיות ב-Check_MK', 'מסננים: HARD, ללא אישור, מחוץ להשבתה מתוזמנת',
+           'שירותים', 'מארחים', '✅ אין שירותי CRIT הדורשים טיפול.', '✅ אין מארחים מושבתים הדורשים טיפול.',
+           'יש לציין מארח מאומת אחד.', 'שאילתת Check_MK Livestatus נכשלה.'),
+}
+
+
+def _age_text(last_state_change):
+    try:
+        seconds = max(0, int(time.time()) - int(last_state_change))
+    except (TypeError, ValueError):
+        return 'n/a'
+    if seconds < 60:
+        return f'{seconds}s'
+    if seconds < 3600:
+        return f'{seconds // 60}m'
+    if seconds < 86_400:
+        return f'{seconds // 3600}h'
+    return f'{seconds // 86_400}d'
+
+
+def critical_notice(data, language, *, problem=None):
+    """Preserve the direct V1 /live_crit report without model composition."""
+    labels = CRITICAL_LABELS.get(language, CRITICAL_LABELS['en'])
+    title, filters, services_label, hosts_label, no_services, no_hosts, target_error, source_error = labels
+    if problem is not None:
+        return target_error if problem == 'target' else source_error
+    services, hosts = data.get('services', []), data.get('hosts', [])
+    service_lines = [f'{services_label} ({len(services)}):']
+    service_lines.extend(f'❗ CRIT {item.get("host_name", "?")} — {item.get("description", "?")} '
+        f'({_age_text(item.get("last_state_change"))}): '
+        f'{str(item.get("plugin_output") or item.get("long_plugin_output") or "").replace(chr(13), "").replace(chr(10), " / ")}'
+        for item in services)
+    if not services:
+        service_lines.append(no_services)
+    host_lines = [f'{hosts_label} ({len(hosts)}):']
+    host_lines.extend(f'🚨 {item.get("state_name", item.get("state", "?"))} {item.get("name", "?")} '
+        f'({_age_text(item.get("last_state_change"))}): '
+        f'{str(item.get("plugin_output") or "").replace(chr(13), "").replace(chr(10), " / ")}'
+        for item in hosts)
+    if not hosts:
+        host_lines.append(no_hosts)
+    blocks = [*service_lines, '', *host_lines]
+    lines = [title, filters, '']
+    omitted = 0
+    for index, block in enumerate(blocks):
+        if len('\n'.join((*lines, block))) > 3600:
+            omitted = len(blocks) - index
+            break
+        lines.append(block)
+    if omitted:
+        lines.append(f'… {omitted} more entries omitted')
+    return '\n'.join(lines)
 
 
 def cell(value):
