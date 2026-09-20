@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from nerdush.capabilities.infrastructure.catalog import registration, LANGUAGES
-from nerdush.capabilities.infrastructure.commands import COMMANDS, command_intent
+from nerdush.capabilities.infrastructure.commands import TURN_COMMANDS, FAST_COMMANDS, command_intent, fast_command
 from nerdush.capabilities.infrastructure.views import TABLE_BINDINGS
 from nerdush.capabilities.infrastructure.query import InfrastructureQueries
 from nerdush.capabilities.infrastructure.snapshots import SnapshotStore
@@ -212,7 +212,10 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
         memory=memory.memory, artifacts=memory.artifacts,
         lifecycle=lifecycle, catalog_digest=catalog.fingerprint, authority=authority, budgets=AdmissionBudgets(policy, providers, memory.artifacts),
         api=api, token=token, clock=clock)
-    telegram.transport.intake.turn_commands = COMMANDS
+    telegram.transport.intake.turn_commands = TURN_COMMANDS
+    telegram.transport.intake.fast_commands = FAST_COMMANDS
+    telegram.transport.intake.fast_command = lambda command, argument, language: fast_command(
+        command, argument, language, domain)
     from nerdush.observability.profiling import ProfilerService
     from nerdush.observability.requests import RequestTimings
     from .profiling import ProfileCommand
