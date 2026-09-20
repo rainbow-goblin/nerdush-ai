@@ -1,8 +1,11 @@
 import json
+import sys
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
 
-from nerdush.capabilities.infrastructure.protocols import Asset, SSHReader, CheckmkReader, safe_xml
+from nerdush.capabilities.infrastructure.protocols import (
+    Asset, SSHReader, CheckmkReader, netconf_session, safe_xml,
+)
 from nerdush.capabilities.infrastructure.inventory import hardware_rows
 from nerdush.capabilities.infrastructure.catalog import project
 from nerdush.contracts.base import JsonObject
@@ -99,6 +102,69 @@ class DomainTests(IsolatedAsyncioTestCase):
         self.assertNotIn('credential',str(result))
         self.assertIn(b'<get-interface-information>',calls[0][1]['data'])
         self.assertNotIn(b'<edit-config>',calls[0][1]['data'])
+
+    async def test_netconf_transport_orders_hello_rpc_and_close(self):
+        program = r'''
+import sys
+
+end = b']]>]]>'
+
+def receive():
+    value = bytearray()
+    while end not in value:
+        chunk = sys.stdin.buffer.read(1)
+        if not chunk:
+            raise SystemExit(2)
+        value.extend(chunk)
+    return bytes(value[:-len(end)])
+
+if b'<hello' not in receive():
+    raise SystemExit(3)
+sys.stdout.buffer.write(b'<hello><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>' + end)
+sys.stdout.buffer.flush()
+if b'message-id="1"' not in receive():
+    raise SystemExit(4)
+sys.stdout.buffer.write(b'<rpc-reply message-id="1"><ok/></rpc-reply>' + end)
+sys.stdout.buffer.flush()
+if b'<close-session' not in receive():
+    raise SystemExit(5)
+sys.stdout.buffer.write(b'<rpc-reply message-id="2">')
+sys.stdout.buffer.flush()
+'''
+        result = await netconf_session([sys.executable, '-c', program],
+            hello='<hello/>', rpc='<rpc message-id="1"><get/></rpc>',
+            close='<rpc message-id="2"><close-session/></rpc>', timeout=5,
+            maximum=65536)
+        self.assertEqual(len(result), 2)
+        self.assertIn('message-id="1"', result[1])
+
+    async def test_netconf_retries_one_truncated_session(self):
+        calls = []
+        hello = '<hello><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>'
+        reply = '<rpc-reply message-id="1"><system-information/></rpc-reply>'
+        close = '<rpc-reply message-id="2"><ok/></rpc-reply>'
+
+        async def exchange(argv, **options):
+            calls.append((argv, options))
+            if len(calls) == 1:
+                raise ValueError('netconf_frame_incomplete')
+            return hello, reply, close
+
+        asset = Asset('switch', platform='junos', address='192.0.2.3',
+            ssh_user='reader', known_hosts='/fixture/known_hosts')
+        result = await SSHReader(netconf_execute=exchange).read(asset, 'system')
+        self.assertEqual(result['host'], 'switch')
+        self.assertEqual(len(calls), 2)
+
+    async def test_netconf_invalid_xml_is_a_sanitized_source_failure(self):
+        async def exchange(argv, **options):
+            return ('<hello><capabilities>', '<rpc-reply message-id="1"/>',
+                '<rpc-reply message-id="2"/>')
+
+        asset = Asset('switch', platform='junos', address='192.0.2.3',
+            ssh_user='reader', known_hosts='/fixture/known_hosts')
+        with self.assertRaisesRegex(ValueError, 'invalid_xml_response'):
+            await SSHReader(netconf_execute=exchange).read(asset, 'system')
 
 
 class InventoryTests(TestCase):

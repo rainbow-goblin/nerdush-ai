@@ -67,6 +67,78 @@ async def process(argv, *, data=None, timeout=30, env=None, allowed_codes=(0,)):
     return stdout.decode('utf-8', errors='strict')
 
 
+_NETCONF_END = b']]>]]>'
+
+
+async def _netconf_frame(reader, buffer, maximum):
+    """Read one complete NETCONF 1.0 frame without StreamReader's line limit."""
+    while True:
+        boundary = buffer.find(_NETCONF_END)
+        if boundary >= 0:
+            if boundary > maximum:
+                raise ValueError('source_output_exceeds_configured_limit')
+            frame = bytes(buffer[:boundary])
+            del buffer[:boundary + len(_NETCONF_END)]
+            if not frame.strip():
+                raise ValueError('netconf_empty_frame')
+            return frame
+        chunk = await reader.read(65536)
+        if not chunk:
+            raise ValueError('netconf_frame_incomplete')
+        buffer.extend(chunk)
+        if len(buffer) > maximum + len(_NETCONF_END):
+            raise ValueError('source_output_exceeds_configured_limit')
+
+
+async def netconf_session(argv, *, hello, rpc, close, timeout, maximum, env=None):
+    """Exchange NETCONF frames in protocol order over one interactive SSH session."""
+    child = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
+        start_new_session=True)
+    stderr_task = asyncio.create_task(child.stderr.read())
+
+    async def exchange():
+        buffer = bytearray()
+        child.stdin.write(hello.encode('utf-8') + _NETCONF_END)
+        await child.stdin.drain()
+        server_hello = await _netconf_frame(child.stdout, buffer, maximum)
+
+        child.stdin.write(rpc.encode('utf-8') + _NETCONF_END)
+        await child.stdin.drain()
+        rpc_reply = await _netconf_frame(child.stdout, buffer, maximum)
+
+        try:
+            child.stdin.write(close.encode('utf-8') + _NETCONF_END)
+            await child.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        child.stdin.close()
+        try:
+            await child.stdin.wait_closed()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        # The requested data is already complete. Drain, but do not parse or
+        # require, the close-session reply: some Junos releases close SSH after
+        # emitting only a partial final frame.
+        await child.stdout.read()
+        await child.wait()
+        await stderr_task
+        return tuple(frame.decode('utf-8', errors='strict') for frame in
+                     (server_hello, rpc_reply))
+
+    try:
+        return await asyncio.wait_for(exchange(), timeout)
+    except BaseException:
+        if child.returncode is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await child.wait()
+        await stderr_task
+        raise
+
+
 def _bounded_output(value, maximum):
     if len(value.encode('utf-8')) > maximum:
         raise ValueError('source_output_exceeds_configured_limit')
@@ -96,7 +168,8 @@ class SSHReader:
     def __init__(self, *, execute=process, binary='ssh', environment=None,
             connect_timeout_seconds=10, linux_timeout_seconds=60,
             junos_timeout_seconds=60, pfsense_timeout_seconds=60,
-            linux_max_output_bytes=1048576, pfsense_max_bytes=4194304):
+            linux_max_output_bytes=1048576, pfsense_max_bytes=4194304,
+            netconf_execute=None):
         self.execute, self.binary = execute, binary
         self.environment = environment if environment is not None else os.environ
         self.connect_timeout_seconds = connect_timeout_seconds
@@ -105,6 +178,10 @@ class SSHReader:
         self.pfsense_timeout_seconds = pfsense_timeout_seconds
         self.linux_max_output_bytes = linux_max_output_bytes
         self.pfsense_max_bytes = pfsense_max_bytes
+        # Preserve the lightweight injected executor used by existing tests.
+        # Production uses the ordered interactive NETCONF transport.
+        self.netconf_execute = (netconf_session if execute is process
+            and netconf_execute is None else netconf_execute)
 
     def argv(self, asset):
         if not asset.address or not asset.ssh_user:
@@ -144,6 +221,66 @@ class SSHReader:
                 'DISPLAY':'nerdush-askpass', 'NERDUSH_SSH_PASSWORD':password}
             return await self.execute(argv, env=environment, **options)
 
+    async def _netconf_frames(self, asset, argv, hello, rpc, close):
+        if self.netconf_execute is None:
+            frames = ']]>]]>'.join((hello, rpc, close, ''))
+            output = await self.execute_for(asset, argv, data=frames.encode(),
+                timeout=self.junos_timeout_seconds)
+            _bounded_output(output, self.linux_max_output_bytes)
+            return tuple(part.strip() for part in output.split(']]>]]>'))
+        options = {'hello':hello, 'rpc':rpc, 'close':close,
+            'timeout':self.junos_timeout_seconds,
+            'maximum':self.linux_max_output_bytes}
+        password = asset.password or self.environment.get(asset.password_env, '')
+        if not asset.password and not asset.password_env:
+            return await self.netconf_execute(argv, **options)
+        if not password or '\x00' in password:
+            raise ValueError('ssh_password_not_configured')
+        with TemporaryDirectory(prefix='nerdush-askpass-') as directory:
+            helper = Path(directory) / 'askpass'
+            helper.write_text('#!/bin/sh\nprintf \'%s\\n\' "$NERDUSH_SSH_PASSWORD"\n', encoding='utf-8')
+            helper.chmod(0o700)
+            environment = {**os.environ, 'SSH_ASKPASS':str(helper),
+                'SSH_ASKPASS_REQUIRE':'force', 'DISPLAY':'nerdush-askpass',
+                'NERDUSH_SSH_PASSWORD':password}
+            return await self.netconf_execute(argv, env=environment, **options)
+
+    async def _read_junos_once(self, asset, section):
+        hello = '<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>'
+        rpc = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1">' + JUNOS[section] + '</rpc>'
+        close = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"><close-session/></rpc>'
+        argv = self.argv(asset)
+        frames = await self._netconf_frames(asset,
+            argv[:-1] + ['-s', argv[-1], 'netconf'], hello, rpc, close)
+        frames = tuple(part.strip() for part in frames if part.strip())
+        if len(frames) < 2:
+            raise ValueError('netconf_reply_incomplete')
+        server_hello, reply = parse_xml(frames[0]), parse_xml(frames[1])
+        if (server_hello.tag.rsplit('}',1)[-1] != 'hello'
+                or not any(e.tag.rsplit('}',1)[-1] == 'capability' and
+                    e.text == 'urn:ietf:params:netconf:base:1.0'
+                    for e in server_hello.iter())):
+            raise ValueError('netconf_base_1_0_not_negotiated')
+        if (reply.tag.rsplit('}',1)[-1] != 'rpc-reply'
+                or reply.attrib.get('message-id') != '1'
+                or any(e.tag.rsplit('}',1)[-1] == 'rpc-error'
+                       for e in reply.iter())):
+            raise ValueError('netconf_reply_failed')
+        from .junos_projection import _first_text, _parse_chassis_inventory, _parse_interfaces, _parse_lldp_neighbors
+        facts = {}
+        if section == 'system':
+            facts = {key:_first_text(reply,tag) for key,tag in (
+                ('ansible_net_hostname','host-name'),('ansible_net_model','hardware-model'),
+                ('ansible_net_serialnum','serial-number'),('ansible_net_system','os-name'),('ansible_net_version','os-version'))}
+        elif section == 'chassis':
+            facts = {'ansible_net_chassis_inventory':_parse_chassis_inventory(reply)}
+        elif section == 'interfaces':
+            facts = _parse_interfaces(reply)
+        elif section == 'lldp':
+            facts = {'ansible_net_neighbors':_parse_lldp_neighbors(reply)}
+        return {'source': 'netconf-readonly', 'host': asset.name,
+            'section': section, 'data': xml_value(reply), 'facts':facts}
+
     async def read(self, asset, section):
         if asset.platform == 'linux':
             if section not in LINUX:
@@ -160,42 +297,22 @@ class SSHReader:
             return {'source': 'pfsense-config', 'host': asset.name, 'config': safe_xml(output),
                 'projection':parse_pfsense_config(output,source_host=asset.name)}
         if asset.platform == 'junos' and section in JUNOS:
-            hello = '<hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities></hello>'
-            rpc = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1">' + JUNOS[section] + '</rpc>'
-            close = '<rpc xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="2"><close-session/></rpc>'
-            frames = ']]>]]>'.join((hello, rpc, close, ''))
-            argv = self.argv(asset)
-            output = await self.execute_for(asset, argv[:-1] + ['-s', argv[-1], 'netconf'], data=frames.encode(), timeout=self.junos_timeout_seconds)
-            _bounded_output(output, self.linux_max_output_bytes)
-            roots = [parse_xml(part.strip()) for part in output.split(']]>]]>') if part.strip()]
-            if (not roots or roots[0].tag.rsplit('}',1)[-1] != 'hello'
-                    or not any(e.tag.rsplit('}',1)[-1] == 'capability' and
-                        e.text == 'urn:ietf:params:netconf:base:1.0' for e in roots[0].iter())):
-                raise ValueError('netconf_base_1_0_not_negotiated')
-            replies = [root for root in roots if root.tag.rsplit('}',1)[-1] == 'rpc-reply' and root.attrib.get('message-id') == '1']
-            if len(replies) != 1 or any(e.tag.rsplit('}',1)[-1] == 'rpc-error' for e in replies[0].iter()):
-                raise ValueError('netconf_reply_failed')
-            # Config and system data follow the same redaction policy.
-            from .junos_projection import _first_text, _parse_chassis_inventory, _parse_interfaces, _parse_lldp_neighbors
-            facts = {}
-            if section == 'system':
-                facts = {key:_first_text(replies[0],tag) for key,tag in (
-                    ('ansible_net_hostname','host-name'),('ansible_net_model','hardware-model'),
-                    ('ansible_net_serialnum','serial-number'),('ansible_net_system','os-name'),('ansible_net_version','os-version'))}
-            elif section == 'chassis':
-                facts = {'ansible_net_chassis_inventory':_parse_chassis_inventory(replies[0])}
-            elif section == 'interfaces':
-                facts = _parse_interfaces(replies[0])
-            elif section == 'lldp':
-                facts = {'ansible_net_neighbors':_parse_lldp_neighbors(replies[0])}
-            return {'source': 'netconf-readonly', 'host': asset.name, 'section': section, 'data': xml_value(replies[0]), 'facts':facts}
+            for attempt in range(2):
+                try:
+                    return await self._read_junos_once(asset, section)
+                except (ValueError, OSError, TimeoutError, UnicodeError):
+                    if attempt:
+                        raise
         raise ValueError('source_operation_not_supported')
 
 
 def parse_xml(text):
     if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
         raise ValueError('xml_declarations_forbidden')
-    return ET.fromstring(text)
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError:
+        raise ValueError('invalid_xml_response') from None
 
 
 def secret_name(name):
