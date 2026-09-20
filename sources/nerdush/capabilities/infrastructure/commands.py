@@ -1,14 +1,36 @@
 """Explicit slash aliases become ordinary intent contracts inside understanding."""
 
-from nerdush.contracts.base import JsonObject
-from nerdush.contracts.intent import ActionRequest, IntentResolution, FollowUp
+from nerdush.contracts.base import JsonObject, canonical_json, strict_json
+from nerdush.contracts.identity import Problem
+from nerdush.contracts.intent import ActionRequest, FollowUp, IntentResolution
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import UnderstandingResult
-from nerdush.contracts.identity import Problem
-from nerdush.contracts.base import strict_json, canonical_json
+
+from .livestatus import LivestatusError
 from .query import Query
+from .rendering import critical_notice
 
 COMMANDS = frozenset({'live_summary', 'live_host', 'live_crit', 'infra_query'})
+FAST_COMMANDS = frozenset({'live_crit'})
+TURN_COMMANDS = COMMANDS - FAST_COMMANDS
+
+
+async def fast_command(command, argument, language, domain):
+    """Run literal read-only operator commands without model/memory admission."""
+    if command != 'live_crit':
+        raise ValueError('fast_command_not_registered')
+    names = tuple(domain.assets)
+    if argument:
+        matches = tuple(t.canonical_name for t in domain.hosts
+                        if argument in (t.canonical_name, *domain.assets[t.canonical_name].aliases))
+        if len(matches) != 1:
+            return critical_notice(None, language, problem='target')
+        names = matches
+    try:
+        value = await domain.checkmk.read('critical', names)
+    except (LivestatusError, ValueError, OSError, TimeoutError):
+        return critical_notice(None, language, problem='source')
+    return critical_notice(value, language)
 
 
 def command_intent(turn, domain):

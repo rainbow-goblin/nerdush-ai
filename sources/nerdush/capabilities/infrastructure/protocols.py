@@ -355,6 +355,8 @@ class CheckmkReader:
         return {'source':'checkmk_livestatus','hosts':hosts,'services':services}
 
     async def read(self, section, names):
+        if section == 'critical':
+            return await self._critical(names)
         # Independent exact equality requests avoid regex injection and selection caps.
         async def rows(table, columns, key):
             batches = await asyncio.gather(*(self.client.query(table, columns,
@@ -377,6 +379,31 @@ class CheckmkReader:
         if section == 'groups' and any(not isinstance(h.get('groups'), list) for h in hosts):
             raise ValueError('checkmk_membership_unavailable')
         return {'source': 'checkmk_livestatus', 'hosts': hosts, 'services': services, 'summary': summary}
+
+    async def _critical(self, names):
+        """Fetch actionable CRIT rows with two concurrent, exactly scoped requests."""
+        allowed = set(names)
+        host_scope = ['name = ' + self.client.safe_value(name) for name in names]
+        service_scope = ['host_name = ' + self.client.safe_value(name) for name in names]
+        combine = len(names) if len(names) > 1 else None
+        hosts, services = await asyncio.gather(
+            self.client.query('hosts', HOST_COLUMNS,
+                ['state != 0', 'state_type = 1', 'acknowledged = 0', 'scheduled_downtime_depth = 0', *host_scope],
+                filter_or=combine, limit=100, order_by=['last_state_change desc']),
+            self.client.query('services', SERVICE_COLUMNS,
+                ['state = 2', 'state_type = 1', 'acknowledged = 0', 'scheduled_downtime_depth = 0', *service_scope],
+                filter_or=combine, limit=100, order_by=['last_state_change desc']),
+        )
+        if any(h['name'] not in allowed for h in hosts) or any(s['host_name'] not in allowed for s in services):
+            raise ValueError('checkmk_returned_unrequested_host')
+        hosts = [h for h in hosts if h['state'] in (1, 2)]
+        services = [s for s in services if s['state'] == 2]
+        for host in hosts:
+            host['state_name'] = {1:'DOWN', 2:'UNREACHABLE'}.get(host['state'], 'UNKNOWN')
+        summary = {'hosts':len(hosts), 'services':len(services),
+            'host_states':{str(state):sum(h['state'] == state for h in hosts) for state in range(4)},
+            'service_states':{str(state):sum(s['state'] == state for s in services) for state in range(4)}}
+        return {'source':'checkmk_livestatus', 'hosts':hosts, 'services':services, 'summary':summary}
 
 
 class NetworkReader:

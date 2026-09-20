@@ -35,17 +35,37 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             self.assertEqual(result.status, 'done')
             self.assertFalse(h.source.calls)
 
-    async def test_critical_alias_optional_host_keeps_exact_scope(self):
+    async def test_critical_alias_optional_host_uses_fast_path_and_keeps_exact_scope(self):
         with TemporaryDirectory() as directory:
             h=await application(directory)
             item=h.app.telegram.transport.ingest(update(text='/live_crit host-1'))
             result=await h.app.telegram.transport.process(item.message.request_key)
             self.assertEqual(result.status,'done')
-            self.assertEqual(result.state.execution.status,'completed')
-            self.assertEqual(result.state.plan.targets,(h.domain.hosts[1],))
+            self.assertIsNone(result.request)
+            self.assertIsNone(result.receipt)
+            self.assertIn('host-1', h.source.calls[0][2][-1])
+            self.assertNotIn('|', result.notice)
             self.assertEqual(len(h.source.calls),2)
-            self.assertTrue(all(filters==('name = host-1',) or filters==('host_name = host-1',)
+            self.assertTrue(all(filters[-1] in ('name = host-1', 'host_name = host-1')
                                 for _,_,filters,_ in h.source.calls))
+
+    async def test_fleet_critical_alias_uses_two_livestatus_requests_and_no_attachment(self):
+        with TemporaryDirectory() as directory:
+            h=await application(directory,count=31)
+            item=h.app.telegram.transport.ingest(update(text='/live_crit'))
+            result=await h.app.telegram.transport.process(item.message.request_key)
+            self.assertEqual(result.status,'done')
+            self.assertIsNone(result.request)
+            self.assertIsNone(result.receipt)
+            self.assertEqual(len(h.source.calls),2)
+            self.assertIn('Critical Check_MK problems',result.notice)
+            self.assertIn('Services (0)',result.notice)
+            self.assertIn('Hosts (0)',result.notice)
+            self.assertNotIn('Sources:',result.notice)
+            self.assertNotIn('|',result.notice)
+            await h.app.telegram.transport.flush_notice()
+            self.assertEqual(len(h.api.sends),1)
+            self.assertIsNone(h.api.sends[0][1].data)
 
     async def test_complete_fleet_31_records_and_no_collection_limits(self):
         with TemporaryDirectory() as directory:

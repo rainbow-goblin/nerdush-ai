@@ -27,6 +27,8 @@ class Checkmk:
 
     async def query(self, table, columns, filters=None, **kwargs):
         self.calls.append((table, tuple(columns), tuple(filters or ()), kwargs))
+        if filters and not filters[0].startswith(('name = ', 'host_name = ')):
+            return []
         name = filters[0].split(' = ', 1)[1]
         if name == self.fail:
             raise OSError('fixture_unavailable')
