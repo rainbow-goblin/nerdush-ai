@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import yaml
@@ -31,7 +32,20 @@ from nerdush.contracts.memory_runtime import MemoryPolicy
 from nerdush.contracts.planning import PlanningPolicy
 from nerdush.contracts.transport import TelegramPolicy
 from nerdush.contracts.understanding import LinguisticSettings
-from nerdush.knowledge.web import WebSearchPolicy
+
+if TYPE_CHECKING:
+    from nerdush.knowledge.web import WebSearchPolicy
+
+
+_ROOT_FIELDS = {
+    "schema_version", "runtime", "telegram", "redis", "checkmk",
+    "web_search", "network_discovery", "topology", "profiling", "llm",
+    "agent", "logging",
+}
+_AGENT_FIELDS = {
+    "acquisition", "engines", "lifecycle", "planning", "composition",
+    "knowledge", "memory", "linguistics",
+}
 
 
 class _UniqueLoader(yaml.SafeLoader):
@@ -108,16 +122,24 @@ def _read_yaml(path: Path):
     return _object(value, "root")
 
 
+def _read_root_configuration(path: Path):
+    config = _exact(_read_yaml(Path(path)), _ROOT_FIELDS, "root")
+    if config["schema_version"] != 2:
+        raise ValueError("unsupported_configuration_schema")
+    return config
+
+
+def read_linguistic_settings(path: Path) -> LinguisticSettings:
+    """Read the NLP policy without importing network or persistence drivers."""
+    config = _read_root_configuration(path)
+    agent = _exact(config["agent"], _AGENT_FIELDS, "agent")
+    return _model(LinguisticSettings, agent["linguistics"], "agent.linguistics")
+
+
 def read_configuration(path: Path) -> ApplicationConfiguration:
     """Read and validate the complete operator configuration without live I/O."""
     path = Path(path)
-    config = _exact(_read_yaml(path), {
-        "schema_version", "runtime", "telegram", "redis", "checkmk",
-        "web_search", "network_discovery", "topology", "profiling", "llm",
-        "agent", "logging",
-    }, "root")
-    if config["schema_version"] != 2:
-        raise ValueError("unsupported_configuration_schema")
+    config = _read_root_configuration(path)
 
     runtime = _exact(config["runtime"], {
         "state_directory", "compiled_directory", "model_directory",
@@ -202,6 +224,7 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
         "default_max_results", "default_search_depth", "include_domains",
         "exclude_domains",
     }, "web_search")
+    from nerdush.knowledge.web import WebSearchPolicy
     web_search = WebSearchPolicy(enabled=web["enabled"], base_url=web["base_url"],
         api_key_env=web["api_key_env"], timeout_seconds=web["timeout_seconds"],
         max_results=web["default_max_results"], search_depth=web["default_search_depth"],
@@ -315,10 +338,7 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     if logging["level"] not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
         raise ValueError("invalid_log_level")
 
-    agent = _exact(config["agent"], {
-        "acquisition", "engines", "lifecycle", "planning", "composition",
-        "knowledge", "memory", "linguistics",
-    }, "agent")
+    agent = _exact(config["agent"], _AGENT_FIELDS, "agent")
     acquisition = _model(AcquisitionPolicy, agent["acquisition"], "agent.acquisition")
     composition = _model(CompositionPolicy, agent["composition"], "agent.composition")
     engines = _model(EnginePolicy, agent["engines"], "agent.engines")

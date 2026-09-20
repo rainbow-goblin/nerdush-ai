@@ -10,7 +10,7 @@ import statistics
 import tempfile
 import time
 
-from nerdush.app.configuration import read_configuration
+from nerdush.app.configuration import read_linguistic_settings
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.identity import TargetRef
 from nerdush.contracts.understanding import EntityAlias, EntitySnapshot
@@ -33,7 +33,7 @@ class CountedPool(StanzaPool):
 
 
 async def check(args, report):
-    settings = read_configuration(args.config).linguistics
+    settings = read_linguistic_settings(args.config)
     catalog = corpus_catalog(settings)
     pool = CountedPool(settings, args.model_dir)
     started = time.perf_counter()

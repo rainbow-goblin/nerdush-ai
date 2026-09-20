@@ -81,6 +81,6 @@ async def application(directory, count=2, *, assets=None, provider=None,
         memory_policy=configured.memory,
         planning_policy=planning_override or configured.planning,
         linguistic_settings=configured.linguistics,
-        profiling={"enabled": False, "output_dir": str(Path(directory) / 'profiles'),
-                   "default_clock": "wall", "default_top": 30})
+        profiling={**configured.values['profiling'],
+                   "output_dir": str(Path(directory) / 'profiles')})
     return SimpleNamespace(app=app, source=source, api=api, provider=provider, domain=domain)

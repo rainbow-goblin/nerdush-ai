@@ -19,7 +19,7 @@ jobs:
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
     env:
       PYTHONPATH: src
-      NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      NERDUSH_TEST_REDIS_URL: redis://127.0.0.1:6379
       LANGSMITH_TRACING: 'false'
       LANGCHAIN_TRACING_V2: 'false'
     steps:
