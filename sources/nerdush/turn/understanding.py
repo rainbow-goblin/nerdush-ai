@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
@@ -21,8 +21,14 @@ from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.runtime_catalog import RuntimeCatalogManifest
 from nerdush.contracts.target_bindings import bound_targets, target_value
 from nerdush.contracts.understanding import (
-    AdaptiveMeaning, AdaptiveUnderstandingPort, CompiledUnderstandingCatalog, EntitySnapshot,
-    ExplicitUnderstanding, LinguisticSettings, UnderstandingRequest, UnderstandingResult,
+    AdaptiveMeaning,
+    AdaptiveUnderstandingPort,
+    CompiledUnderstandingCatalog,
+    EntitySnapshot,
+    ExplicitUnderstanding,
+    LinguisticSettings,
+    UnderstandingRequest,
+    UnderstandingResult,
 )
 from nerdush.nlp.analysis import canonical_analysis, matcher_tokens
 from nerdush.nlp.catalog import CatalogInputs, verify_catalog
@@ -131,9 +137,11 @@ class UnderstandingService:
             logger.debug("UNDERSTANDING_INPUT language=%s user_text=%s%s",
                          turn.language, safe_diagnostic_payload(turn.user_text), request_context)
         explicit = explicit or ExplicitUnderstanding()
-        if prior_intent is not None:
-            if prior_intent.scope != turn.scope or not parent_matches(memory, prior_intent.turn_id, prior_intent.fingerprint()):
-                raise ValueError("follow_up_parent_not_in_current_memory")
+        if (prior_intent is not None
+                and (prior_intent.scope != turn.scope
+                     or not parent_matches(memory, prior_intent.turn_id,
+                                           prior_intent.fingerprint()))):
+            raise ValueError("follow_up_parent_not_in_current_memory")
         output = explicit.output or OutputPolicy(shape="text", language=turn.language)
         mentioned_targets = {m.candidates[0].target_id: m.candidates[0]
                              for m in prepared.mentions if len(m.candidates) == 1}
@@ -315,8 +323,6 @@ class UnderstandingService:
 
         if collision:
             return finish("ambiguous", "clarification", "ambiguous_asset", unresolved=collision)
-        if not candidates and "asset_not_verified" in match_diagnostics.get("reason_counts", {}):
-            return finish("ambiguous", "clarification", "asset_not_verified")
         blocked = {self._inputs.datasets[self._rules[rid].dataset_id].action_id
                    for rid, reason in match_diagnostics.get("rule_reasons", {}).items()
                    if reason in {"negation_mismatch", "extra_predicate", "unmatched_content"}

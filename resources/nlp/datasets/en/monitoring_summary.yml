@@ -22,11 +22,8 @@ phrases:
   - Show the summary
   - Give me a summary
   - What do we have?
-  - How are things?
-  - What's new?
   - What's on fire?
   - Any issues?
-  - Is everything okay?
   - Is everything alive?
   - Is everything working?
   - What's up with monitoring?
@@ -169,7 +166,6 @@ phrases:
   - Current summary
   - Current status
   - Current situation
-  - Briefly, how are things?
   - In short, what do we have?
   - The full picture
   - Give me the full status
@@ -177,9 +173,4 @@ phrases:
   - How is prod doing?
   - Show a short monitoring summary
   - Display the current monitoring state
-  - So, how are things on our side?
-  - What's up?
-  - How are we doing?
-  - How are we doing today?
   - Show the servers
-  - So, what's going on?

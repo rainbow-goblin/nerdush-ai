@@ -17,11 +17,8 @@ phrases:
   - Muestra el resumen
   - Dame un resumen
   - ¿Qué tenemos?
-  - ¿Cómo van las cosas?
-  - ¿Qué hay de nuevo?
   - ¿Qué está ardiendo?
   - ¿Hay problemas?
-  - ¿Todo bien?
   - ¿Todo está vivo?
   - ¿Todo funciona?
   - ¿Qué tal el monitoreo?
@@ -164,7 +161,6 @@ phrases:
   - Resumen actual
   - Estado actual
   - Situación actual
-  - Brevemente, ¿cómo van las cosas?
   - En resumen, ¿qué tenemos?
   - El panorama completo
   - Dame el estado completo
@@ -172,9 +168,4 @@ phrases:
   - ¿Cómo va producción?
   - Muestra un resumen corto de monitoreo
   - Muestra el estado actual del monitoreo
-  - Entonces, ¿cómo vamos?
-  - ¿Qué tal?
-  - ¿Cómo estamos?
-  - ¿Cómo estamos hoy?
   - Muestra los servidores
-  - Entonces, ¿qué pasa?

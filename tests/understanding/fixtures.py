@@ -1,23 +1,32 @@
 """Synthetic UD trees and spy-only capabilities; never infrastructure or models."""
 
-from dataclasses import replace
 import re
+from dataclasses import replace
 from types import SimpleNamespace
-from pydantic import Field
 
 from nerdush.capabilities.registration import SchemaBinding
 from nerdush.capabilities.runtime import RuntimeCatalog
 from nerdush.contracts.base import FrozenValue, Identifier, JsonObject
-from nerdush.contracts.catalog_resources import ActionArgument, ActionStepSpec, NlpDatasetSpec
+from nerdush.contracts.catalog_resources import (
+    ActionArgument,
+    ActionStepSpec,
+    NlpDatasetSpec,
+)
 from nerdush.contracts.identity import TargetRef
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import (
-    AdaptiveMeaning, EntityAlias, EntitySnapshot, LanguageModel, LinguisticSettings,
+    AdaptiveMeaning,
+    EntityAlias,
+    EntitySnapshot,
+    LanguageModel,
+    LinguisticSettings,
 )
 from nerdush.nlp.catalog import compile_catalog
 from nerdush.nlp.entities import normalized
 from nerdush.nlp.linguistic_backend import AnalysisDocument, AnalyzedToken
 from nerdush.turn.understanding import UnderstandingService
+from pydantic import Field
+
 from tests.catalog.fixtures import fixture as catalog_fixture
 from tests.contracts.fixtures import fixture as contract_fixture
 
@@ -55,7 +64,9 @@ def runtime():
     paths = f.resources.data_paths + (f.path.model_copy(update={"path_id": "monitoring.logs"}),)
     collectors = (f.collector.model_copy(update={"data_paths": tuple(p.path_id for p in paths)}),)
     datasets = tuple(NlpDatasetSpec(dataset_id=f"monitoring.host_status:{lang}", group_id=f.action.action_id,
-        language=lang, kind="action", action_id=f.action.action_id, phrases=(SHOW[lang] + " {target}",))
+        language=lang, kind="action", action_id=f.action.action_id,
+        phrases=((SHOW[lang] + " {target}", "How is {target}")
+                 if lang == "en" else (SHOW[lang] + " {target}",)))
         for lang in LANGUAGES)
     datasets += tuple(NlpDatasetSpec(dataset_id=f"monitoring.compare:{lang}", group_id=compare.action_id,
         language=lang, kind="action", action_id=compare.action_id, phrases=(COMPARE[lang] + " {first} {second}",))

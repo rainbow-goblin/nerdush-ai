@@ -1,13 +1,14 @@
-from dataclasses import replace
-from pathlib import Path
 import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
 
 from nerdush.contracts.base import canonical_json
 from nerdush.nlp.catalog import compile_catalog, ensure_catalog, verify_catalog
 from nerdush.nlp.entities import EntityIndex, normalized
 from nerdush.nlp.grammar_frames import GrammarFrameMatcher
-from tests.understanding.fixtures import FakeParser, LANGUAGES, fixture, runtime
+
+from tests.understanding.fixtures import LANGUAGES, FakeParser, fixture, runtime
 
 
 class CompilationTests(unittest.TestCase):
@@ -25,8 +26,8 @@ class CompilationTests(unittest.TestCase):
     def test_every_registered_source_is_compiled_once_and_self_matches_in_five_languages(self):
         compiled = compile_catalog(self.catalog.manifest, self.parser)
         self.assertEqual(set(compiled.languages), set(LANGUAGES))
-        self.assertEqual(len(compiled.rules), 15)
-        self.assertEqual(len(self.parser.calls), 15)
+        self.assertEqual(len(compiled.rules), 16)
+        self.assertEqual(len(self.parser.calls), 16)
         for rule in compiled.rules:
             frame = rule.grammar_frame.unpack()
             tokens = self.parser.parse(rule.language, rule.protected_text).tokens

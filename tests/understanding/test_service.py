@@ -1,16 +1,22 @@
 import asyncio
-from unittest.mock import Mock
 import unittest
+from unittest.mock import Mock
 
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
 from nerdush.contracts.identity import TargetRef
 from nerdush.contracts.intent import ActionRequest, FollowUp
 from nerdush.contracts.policy import OutputPolicy
-from nerdush.contracts.understanding import AdaptiveMeaning, EntityAlias, ExplicitUnderstanding, InformationNeed
+from nerdush.contracts.understanding import (
+    AdaptiveMeaning,
+    EntityAlias,
+    ExplicitUnderstanding,
+    InformationNeed,
+)
 from nerdush.observability import logging as runtime_logging
 from nerdush.observability.logging import DiagnosticPolicy
-from tests.understanding.fixtures import AdaptiveSpy, COMPARE, LANGUAGES, SHOW, fixture
+
+from tests.understanding.fixtures import COMPARE, LANGUAGES, SHOW, AdaptiveSpy, fixture
 
 
 class UnderstandingTests(unittest.TestCase):
@@ -79,12 +85,48 @@ class UnderstandingTests(unittest.TestCase):
         self.assertEqual(result.intent.problems[0].code, "ambiguous_asset")
         self.assertEqual(adaptive.calls, [])
 
-    def test_unknown_asset_is_not_guessed_by_model(self):
+    def test_unknown_asset_falls_back_without_granting_model_identity_authority(self):
+        adaptive = AdaptiveSpy(AdaptiveMeaning(
+            status="ambiguous", kind="clarification", objective="Clarify the requested host",
+            confidence=1.0, unresolved_mentions=("unknown_server",),
+            output=OutputPolicy(language="en")))
+        f = fixture(adaptive)
+        result = self.resolve(f, "How is unknown_server")
+        self.assertEqual((result.intent.source, result.intent.status, result.intent.kind),
+                         ("adaptive", "ambiguous", "clarification"))
+        self.assertEqual(result.intent.problems[0].code, "adaptive_meaning_unresolved")
+        self.assertEqual(len(adaptive.calls), 1)
+        self.assertNotIn("host:unknown_server",
+                         {target.target_id for target in adaptive.calls[0].allowed_targets})
+
+    def test_verified_asset_still_uses_deterministic_rule_without_model(self):
         adaptive = AdaptiveSpy()
         f = fixture(adaptive)
-        result = self.resolve(f, "Show unknown_server")
-        self.assertEqual(result.intent.problems[0].code, "asset_not_verified")
+        result = self.resolve(f, "How is node1")
+        self.assertEqual((result.intent.source, result.intent.status, result.intent.kind),
+                         ("ud", "resolved", "action"))
+        self.assertEqual(result.intent.actions[0].arguments.unpack(), {"target": "node1"})
         self.assertEqual(adaptive.calls, [])
+
+    def test_rejected_asset_rule_is_diagnostic_and_does_not_block_fallback(self):
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive)
+
+        def rejected_asset_rule(tokens, *, diagnostics, **kwargs):
+            diagnostics.update({
+                "reason_counts": {"asset_not_verified": 1},
+                "rule_reasons": {
+                    "monitoring.host_status:en:phrase:37": "asset_not_verified"
+                },
+                "pruned_by_index": 0,
+            })
+            return []
+
+        f.service._matchers["en"] = rejected_asset_rule
+        result = self.resolve(f, "Hey, how are you?")
+        self.assertEqual((result.intent.source, result.intent.kind, result.adaptive_used),
+                         ("adaptive", "conversation", True))
+        self.assertEqual(len(adaptive.calls), 1)
 
     def test_repeated_marker_collision_fails_closed(self):
         f = fixture()

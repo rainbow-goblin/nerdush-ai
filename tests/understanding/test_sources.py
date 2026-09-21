@@ -1,12 +1,12 @@
-from pathlib import Path
 import shutil
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from nerdush.nlp.catalog import compile_catalog
+
 from tests.understanding.fixtures import FakeParser, settings
 from tests.understanding.real_corpus import corpus_catalog
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,11 +21,11 @@ class NlpSourceTests(TestCase):
                                   if item.kind == "evidence")
         self.assertEqual(len(action_datasets), 30)
         self.assertEqual(len(evidence_datasets), 5)
-        self.assertEqual(sum(len(item.phrases) for item in action_datasets), 1946)
+        self.assertEqual(sum(len(item.phrases) for item in action_datasets), 1908)
         self.assertTrue(all(item.source_digest for item in resources.datasets))
         policies = tuple(policy for item in action_datasets
                          for policy in item.phrase_policies)
-        self.assertEqual(len(policies), 1946)
+        self.assertEqual(len(policies), 1908)
         self.assertEqual(sum(policy.allow_short_anchor for policy in policies), 12)
         self.assertTrue(all(policy.match_scope == "full_utterance"
                             for policy in policies if policy.allow_short_anchor))
@@ -42,10 +42,26 @@ class NlpSourceTests(TestCase):
         compiled = compile_catalog(catalog.manifest, FakeParser())
         scopes = [rule.grammar_frame.unpack()["match_scope"]
                   for rule in compiled.rules]
-        self.assertEqual(len(compiled.rules), 1956)
+        self.assertEqual(len(compiled.rules), 1918)
         self.assertEqual(scopes.count("full_clause"), 0)
-        self.assertEqual(scopes.count("full_utterance"), 1946)
+        self.assertEqual(scopes.count("full_utterance"), 1908)
         self.assertEqual(scopes.count("evidence"), 10)
+
+    def test_standalone_small_talk_is_not_registered_as_monitoring_action(self):
+        catalog = corpus_catalog(settings())
+        resources = catalog.manifest.resources[0]
+        datasets = {item.language: item for item in resources.datasets
+                    if item.action_id == "monitoring.monitoring_summary"}
+        ambiguous = {
+            "en": {"What's up?", "How are we doing?"},
+            "es": {"¿Qué tal?", "¿Cómo estamos?"},
+            "he": {"מה קורה?", "איך אנחנו?"},
+            "pt": {"E aí?", "Como estamos?"},
+            "ru": {"Как дела?", "Что нового?"},
+        }
+        for language, phrases in ambiguous.items():
+            with self.subTest(language=language):
+                self.assertTrue(phrases.isdisjoint(datasets[language].phrases))
 
     def test_missing_translation_fails_closed(self):
         with TemporaryDirectory() as directory:
