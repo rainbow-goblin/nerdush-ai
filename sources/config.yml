@@ -761,7 +761,7 @@ logging:
   level: DEBUG
   format: text
   components:
-    telegram: WARNING
+    telegram: DEBUG
     lifecycle: DEBUG
     memory: DEBUG
     nlp: DEBUG
