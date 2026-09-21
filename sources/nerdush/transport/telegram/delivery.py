@@ -13,6 +13,7 @@ from .intake import destination
 from .wire import SendRejected, WirePart, split_text
 
 logger = logging.getLogger(__name__)
+_PUBLIC_ATTACHMENT_TYPES = {"answer_file"}
 
 
 def aggregate(parts):
@@ -38,6 +39,10 @@ class TelegramDelivery:
         destination(turn.delivery_target, self.policy.bot_id)
         wire = [WirePart(text=t) for t in split_text(receipt.canonical.assistant_text)]
         for index, ref in enumerate(receipt.canonical.attachment_refs):
+            # Composition receipts are internal integrity evidence. Only artifacts
+            # explicitly produced as user-facing files may cross the transport boundary.
+            if ref.data_type not in _PUBLIC_ATTACHMENT_TYPES:
+                continue
             if ref.scope != turn.scope:
                 raise ValueError("delivery_attachment_scope_mismatch")
             value = await self.artifacts.read(turn.scope, ref)
