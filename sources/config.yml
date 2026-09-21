@@ -333,13 +333,12 @@ llm:
     - fireworks_kimi_k3
   classifier:
     candidates:
-    - fireworks_nemotron_lightning_3p5_30b_a3b
+    - fireworks_qwen3p7_plus
     comparison:
       enabled: true
       candidates:
-      - fireworks_deepseek-v4p1-flash
-      - gemini_37_flash
-      - openai_gpt56_luna
+      - fireworks_minimax_m3
+      - openai_gpt56_terra
       max_pending_requests: 4
   embedding_route: embedding_qwen_fireworks
 agent:
