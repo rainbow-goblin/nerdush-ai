@@ -759,30 +759,30 @@ agent:
       - surface: доступен
         lemma: доступный
 logging:
-  level: DEBUG
+  level: WARNING
   format: text
   components:
-    telegram: DEBUG
-    lifecycle: DEBUG
-    memory: DEBUG
+    telegram: INFO
+    lifecycle: WARNING
+    memory: WARNING
     nlp: DEBUG
     understanding: DEBUG
-    planning: DEBUG
-    execution: DEBUG
-    tools: DEBUG
+    planning: WARNING
+    execution: WARNING
+    tools: WARNING
     llm: DEBUG
-    cache: DEBUG
-    validation: DEBUG
-    delivery: DEBUG
+    cache: WARNING
+    validation: WARNING
+    delivery: WARNING
   diagnostics:
-    stage_events: true
+    stage_events: false
     timings: true
     request_ids: true
     model_usage: true
-    cache_usage: true
-    tool_calls: true
-    tool_arguments: true
-    tool_results: true
+    cache_usage: false
+    tool_calls: false
+    tool_arguments: false
+    tool_results: false
     exception_tracebacks: true
     user_text: true
     model_payloads: true
