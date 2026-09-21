@@ -1,5 +1,7 @@
 """Construct model providers from the unified operator configuration."""
 
+from dataclasses import dataclass
+
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.composition import ModelCandidate, ModelProfile
 from nerdush.models.providers import ProviderConnection, StructuredHTTPProvider
@@ -11,6 +13,13 @@ _DRIVERS = {
     "google": "google_interactions",
     "ollama": "ollama",
 }
+
+
+@dataclass(frozen=True)
+class ClassifierRoute:
+    candidates: tuple[ModelCandidate, ...]
+    comparison_candidates: tuple[ModelCandidate, ...]
+    comparison_max_pending: int
 
 
 def load_providers(value, *, environment, http=None):
@@ -45,5 +54,12 @@ def load_providers(value, *, environment, http=None):
         consultation_level=item["consultation_level"],
         candidates=tuple(candidate(alias) for alias in item["candidates"]))
         for item in value["profiles"])
-    classifier = tuple(candidate(alias) for alias in value["classifier"])
+    configured_classifier = value["classifier"]
+    comparison = configured_classifier["comparison"]
+    classifier = ClassifierRoute(
+        candidates=tuple(candidate(alias) for alias in configured_classifier["candidates"]),
+        comparison_candidates=(tuple(candidate(alias) for alias in comparison["candidates"])
+                               if comparison["enabled"] else ()),
+        comparison_max_pending=comparison["max_pending_requests"],
+    )
     return providers, profiles, classifier

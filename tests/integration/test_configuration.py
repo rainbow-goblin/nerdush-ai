@@ -48,8 +48,12 @@ class ConfigurationTests(TestCase):
         env={key:'fixture-key' for key in ('OPENAI_API_KEY','FIREWORKS_API_KEY','GEMINI_API_KEY')}
         configured=read_configuration(ROOT/'sources/config.yml')
         providers,profiles,classifier=load_providers(configured.values['llm'],environment=env,http=HTTP({}))
-        self.assertEqual([candidate.candidate_id for candidate in classifier],
+        self.assertEqual([candidate.candidate_id for candidate in classifier.candidates],
                          ['fireworks_nemotron_lightning_3p5_30b_a3b'])
+        self.assertEqual([candidate.candidate_id for candidate in classifier.comparison_candidates],
+                         ['fireworks_deepseek-v4p1-flash', 'gemini_37_flash',
+                          'openai_gpt56_luna'])
+        self.assertEqual(classifier.comparison_max_pending, 4)
         self.assertEqual([p.consultation_level for p in profiles if p.consultation_level],['E2','E3','E4'])
         for p in profiles:
             self.assertTrue(all(c.provider_id in providers for c in p.candidates))

@@ -163,7 +163,7 @@ llm:
       timeout_seconds: 120
       attempts: 1
       provider_options:
-        temperature: 1.0
+        temperature: 0.0
         top_p: 0.95
         chat_template_kwargs:
           enable_thinking: false
@@ -332,7 +332,15 @@ llm:
     - fireworks_qwen38_max
     - fireworks_kimi_k3
   classifier:
-  - fireworks_nemotron_lightning_3p5_30b_a3b
+    candidates:
+    - fireworks_nemotron_lightning_3p5_30b_a3b
+    comparison:
+      enabled: true
+      candidates:
+      - fireworks_deepseek-v4p1-flash
+      - gemini_37_flash
+      - openai_gpt56_luna
+      max_pending_requests: 4
   embedding_route: embedding_qwen_fireworks
 agent:
   acquisition:

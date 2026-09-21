@@ -427,9 +427,21 @@ def _validate_llm(value):
                                                         for name in item["candidates"]):
             raise ValueError("invalid_llm_profile")
         seen.add(key)
-    if (not isinstance(value["classifier"], list) or not value["classifier"]
-            or any(name not in models or models[name]["capability"] != "chat" for name in value["classifier"])):
+    classifier = _exact(value["classifier"], {"candidates", "comparison"}, "llm.classifier")
+    comparison = _exact(classifier["comparison"], {"enabled", "candidates", "max_pending_requests"},
+                        "llm.classifier.comparison")
+    primary = classifier["candidates"]
+    compared = comparison["candidates"]
+    if (not isinstance(primary, list) or not primary
+            or any(name not in models or models[name]["capability"] != "chat" for name in primary)
+            or not isinstance(comparison["enabled"], bool)
+            or not isinstance(compared, list)
+            or any(name not in models or models[name]["capability"] != "chat" for name in compared)
+            or len(set(primary)) != len(primary) or len(set(compared)) != len(compared)
+            or set(primary) & set(compared)):
         raise ValueError("invalid_llm_classifier")
+    _positive(comparison["max_pending_requests"], "llm.classifier.comparison.max_pending_requests",
+              integer=True)
     if value["embedding_route"] not in models or models[value["embedding_route"]]["capability"] != "embedding":
         raise ValueError("invalid_embedding_route")
 

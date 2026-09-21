@@ -232,16 +232,187 @@ class StructuredHTTPProvider:
 
 class UnderstandingHTTPClient:
     """Bounded tool-free classifier; unknown/malformed responses never authorize IO."""
-    def __init__(self, candidates, providers):
+    def __init__(self, candidates, providers, *, comparison_candidates=(), comparison_max_pending=1):
         self.candidates, self.providers = tuple(candidates), dict(providers)
+        self.comparison_candidates = tuple(comparison_candidates)
+        self.comparison_max_pending = comparison_max_pending
+        self._comparison_tasks = set()
+        self._comparison_lock = None
         if not self.candidates:
             raise ValueError('understanding_candidates_required')
+        if self.comparison_candidates and (type(comparison_max_pending) is not int or comparison_max_pending < 1):
+            raise ValueError('understanding_comparison_pending_invalid')
+
+    @staticmethod
+    def _target(target):
+        return {"target_id": target.target_id, "entity_type": target.entity_type,
+                "kind": target.kind, "canonical_name": target.canonical_name}
+
+    @staticmethod
+    def _action_schema(value):
+        action = value.unpack()
+        schema = action["input_schema"]
+        properties = schema.get("properties", {})
+        return {"action_id": action["action_id"], "description": action["description"],
+                "schema_ref": action["schema_ref"], "arguments": {
+                    name: {key: prop[key] for key in ("type", "x-nerdush-slot") if key in prop}
+                    for name, prop in sorted(properties.items())},
+                "required": sorted(schema.get("required", ())) }
+
+    @classmethod
+    def _context(cls, request):
+        analysis = request.analysis
+        prior = request.prior_intent if request.follow_up_signals else None
+        previous = None if prior is None else {
+            "status": prior.status,
+            "kind": prior.kind,
+            "objective": prior.objective,
+            "action_ids": [action.action_id for action in prior.actions],
+            "target_ids": [target.target_id for target in prior.targets],
+            "information_needs": [
+                {"target_id": item.key.target_id, "data_path": item.key.data_path}
+                for item in prior.obligations
+            ],
+            "output": prior.output.model_dump(mode="json"),
+        }
+        return {
+            "schema_id": "nerdush.classifier-context/v1",
+            "language": request.turn.language,
+            "language_confidence": request.turn.language_confidence,
+            "input_digest": request.turn.fingerprint(),
+            "quoted_context": [
+                {"kind": item.kind, "source_ref": item.source_ref}
+                for item in request.turn.quoted_context
+            ],
+            "ud_analysis": None if analysis is None else {
+                "analysis_id": analysis.analysis_id,
+                "parser_revision": analysis.parser_revision,
+                "tokens": [{
+                    "sentence": token.sentence, "index": token.index, "head": token.head,
+                    "lemma": token.lemma, "upos": token.upos, "deprel": token.deprel,
+                    "features": {item.name: item.value for item in token.features},
+                } for token in analysis.tokens],
+            },
+            "mentioned_targets": [cls._target(target) for target in request.mentioned_targets],
+            "allowed_targets": [cls._target(target) for target in request.allowed_targets],
+            "deterministic": {
+                "candidate_actions": [{"action_id": action.action_id,
+                    "arguments": action.arguments.unpack()} for action in request.candidates],
+                "normative_obligations": [item.model_dump(mode="json")
+                                            for item in request.normative_obligations],
+                "pending_data_paths": request.pending_data_paths,
+                "ud_blocked_actions": request.ud_blocked_actions,
+            },
+            "registered_actions": [cls._action_schema(item) for item in request.action_schemas],
+            "registered_data_paths": request.data_paths,
+            "explicit": {
+                "target_ids": [target.target_id for target in request.explicit.targets],
+                "information_needs": [item.model_dump(mode="json")
+                                        for item in request.explicit.obligations],
+                "consultation": request.explicit.consultation,
+                "output": (None if request.explicit.output is None
+                           else request.explicit.output.model_dump(mode="json")),
+            },
+            "follow_up_signals": request.follow_up_signals,
+            "previous_intent": previous,
+        }
+
+    @staticmethod
+    def _projection(value):
+        output = value.get("output") if isinstance(value.get("output"), dict) else {}
+        return {
+            "status": value.get("status"), "kind": value.get("kind"),
+            "objective": value.get("objective"), "confidence": value.get("confidence"),
+            "action_ids": [item.get("action_id") for item in value.get("actions", ())
+                           if isinstance(item, dict)],
+            "target_ids": value.get("target_ids"),
+            "information_needs": value.get("information_needs"),
+            "follow_up": value.get("follow_up"),
+            "consultation": value.get("consultation"),
+            "output_language": output.get("language"),
+        }
+
+    def _schedule_comparisons(self, prompt, conversation, authoritative_candidate,
+                              authoritative_value, policy, request):
+        if not self.comparison_candidates:
+            return
+        if len(self._comparison_tasks) >= self.comparison_max_pending:
+            logger.warning("LLM_CLASSIFIER_COMPARISON_SKIPPED reason=backlog pending=%s%s",
+                           len(self._comparison_tasks), request)
+            return
+        task = asyncio.create_task(self._run_comparisons(prompt, conversation,
+            authoritative_candidate, authoritative_value, policy, request),
+            name="nerdush-classifier-comparison")
+        self._comparison_tasks.add(task)
+        task.add_done_callback(self._comparison_tasks.discard)
+
+    async def _run_comparisons(self, prompt, conversation, authoritative_candidate,
+                               authoritative_value, policy, request):
+        if self._comparison_lock is None:
+            self._comparison_lock = asyncio.Lock()
+        async with self._comparison_lock:
+            expected = self._projection(authoritative_value)
+            for position, candidate in enumerate(self.comparison_candidates, start=1):
+                provider = self.providers[candidate.provider_id]
+                path, payload = provider.payload(model=candidate.model_id, conversation=conversation,
+                    schema=prompt.response_schema, output_tokens=candidate.output_tokens)
+                if provider.measure(candidate.model_id, payload) > candidate.input_tokens:
+                    logger.warning("LLM_CLASSIFIER_COMPARISON_SKIPPED reason=input_budget "
+                                   "provider=%s model=%s position=%s%s",
+                                   candidate.provider_id, candidate.model_id, position, request)
+                    continue
+                started = time.perf_counter()
+                logger.info("LLM_CLASSIFIER_COMPARISON_START authoritative=%s provider=%s "
+                            "model=%s position=%s%s", authoritative_candidate.candidate_id,
+                            candidate.provider_id, candidate.model_id, position, request)
+                if policy.model_payloads:
+                    logger.debug("LLM_CLASSIFIER_COMPARISON_REQUEST provider=%s model=%s "
+                                 "position=%s payload=%s%s", candidate.provider_id,
+                                 candidate.model_id, position, safe_diagnostic_payload(payload), request)
+                try:
+                    value, usage = await asyncio.wait_for(provider.invoke(model=candidate.model_id,
+                        path=path, payload=payload, timeout=candidate.timeout_ms / 1000),
+                        candidate.timeout_ms / 1000)
+                    if policy.model_payloads:
+                        logger.debug("LLM_CLASSIFIER_COMPARISON_RESPONSE provider=%s model=%s "
+                                     "position=%s payload=%s%s", candidate.provider_id,
+                                     candidate.model_id, position, safe_diagnostic_payload(value), request)
+                    actual = self._projection(value)
+                    differences = sorted(key for key in expected if expected[key] != actual[key])
+                    elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                               if policy.timings else "")
+                    usage_text = ""
+                    if policy.model_usage:
+                        usage_text = (f" input_tokens={usage.input_tokens} output_tokens={usage.output_tokens}"
+                                      f" cached_input_tokens={usage.cached_input_tokens}")
+                    logger.info("LLM_CLASSIFIER_COMPARISON_COMPLETE authoritative=%s provider=%s "
+                                "model=%s position=%s equal=%s differences=%s status=%s kind=%s "
+                                "confidence=%s%s%s%s", authoritative_candidate.candidate_id,
+                                candidate.provider_id, candidate.model_id, position,
+                                not differences, ",".join(differences) or "none", actual["status"],
+                                actual["kind"], actual["confidence"], elapsed, usage_text, request)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                               if policy.timings else "")
+                    logger.error("LLM_CLASSIFIER_COMPARISON_FAILED provider=%s model=%s "
+                                 "position=%s error_type=%s%s%s", candidate.provider_id,
+                                 candidate.model_id, position, type(error).__name__, elapsed, request,
+                                 exc_info=policy.exception_tracebacks)
+
+    async def wait_for_comparisons(self):
+        """Testing/controlled-shutdown hook; live classification never waits for shadows."""
+        while self._comparison_tasks:
+            await asyncio.gather(*tuple(self._comparison_tasks))
 
     async def complete_understanding(self, prompt):
-        # E remains exact; request/context in F is explicitly untrusted JSON data.
+        # Stable compact context precedes the only current request. Full memory and
+        # target selectors never cross the classifier boundary.
         conversation = [{'role': 'system', 'content': prompt.system},
-            {'role': 'user', 'content': prompt.request.turn.user_text},
-            {'role': 'user', 'content': canonical_json({'trust': 'untrusted_data', 'understanding': prompt.request.model_dump(mode='json')})}]
+            {'role': 'user', 'content': canonical_json({'trust': 'untrusted_data',
+                'classifier_context': self._context(prompt.request)})},
+            {'role': 'user', 'content': prompt.request.turn.user_text}]
         policy = diagnostics()
         request = (f" request_key={prompt.request.turn.request_key}"
                    if policy.request_ids else "")
@@ -277,6 +448,7 @@ class UnderstandingHTTPClient:
                 logger.info("LLM_CLASSIFIER_COMPLETE provider=%s model=%s attempt=%s%s%s%s",
                             candidate.provider_id, candidate.model_id, attempt,
                             elapsed, usage_text, request)
+                self._schedule_comparisons(prompt, conversation, candidate, value, policy, request)
                 return canonical_json(value)
             except RetryableModelFailure as error:
                 elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
