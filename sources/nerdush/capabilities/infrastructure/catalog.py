@@ -190,7 +190,8 @@ class Infrastructure:
                     raw = {'source':'topology_snapshot','graph':stored['graph'],'observed_at':stored['observed_at'],
                         'snapshot_status':stored['status'],'source_errors':stored['errors']} if stored else topology(await self.checkmk.read('overview', names))
                 elif family == 'checkmk':
-                    raw = await self.checkmk.read(section, names)
+                    read_section = 'monitoring_overview' if path == 'monitoring.overview' else section
+                    raw = await self.checkmk.read(read_section, names)
                     if section in {'memory', 'resources', 'status'}:
                         raw['records'] = project(raw, section)
                 elif family == 'snmp':

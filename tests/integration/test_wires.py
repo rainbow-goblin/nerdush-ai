@@ -115,7 +115,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 
         client = Client()
         value = await CheckmkReader(client).read(
-            'overview', ('node1', 'retired-host'))
+            'monitoring_overview', ('node1', 'retired-host'))
         self.assertEqual(len(client.calls), 2)
         self.assertTrue(all(call[2] == {'filter_or': 2}
                             for call in client.calls))

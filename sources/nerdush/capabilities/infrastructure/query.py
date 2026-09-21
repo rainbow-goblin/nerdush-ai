@@ -91,7 +91,8 @@ class InfrastructureQueries:
         if q.operation in {'monitoring_overview','group','evidence','fleet_evidence'} or (q.operation in {'fields','compare'} and any(p.startswith('checkmk.') for p in q.paths)):
             if q.generation:
                 raise ValueError('live_query_cannot_use_historical_generation')
-            raw = await self.domain.checkmk.read('overview',names)
+            read_section = 'monitoring_overview' if q.operation == 'monitoring_overview' else 'overview'
+            raw = await self.domain.checkmk.read(read_section,names)
             if q.operation == 'group':
                 if q.query.startswith('monitoring.'):
                     return monitoring_groups(raw,q.query)

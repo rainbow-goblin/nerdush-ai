@@ -81,7 +81,7 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             self.assertEqual(result.status, 'done')
             self.assertIsNone(result.request)
             self.assertIsNone(result.receipt)
-            self.assertIn('Nerdush AI работает', result.notice)
+            self.assertIn('Nerdush AI V2 работает', result.notice)
             self.assertIn('Redis доступен', result.notice)
             self.assertIn('NLP скомпилирован и готов', result.notice)
             self.assertFalse(h.source.calls)

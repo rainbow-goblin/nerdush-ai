@@ -357,7 +357,7 @@ class CheckmkReader:
     async def read(self, section, names):
         if section == 'critical':
             return await self._critical(names)
-        if section == 'overview':
+        if section == 'monitoring_overview':
             return await self._overview(names)
         # Independent exact equality requests avoid regex injection and selection caps.
         async def rows(table, columns, key):
