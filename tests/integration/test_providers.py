@@ -37,7 +37,9 @@ class ProviderTests(IsolatedAsyncioTestCase):
                 'usage':{'input_tokens':20,'output_tokens':10,'input_tokens_details':{'cached_tokens':5}}},
             'fireworks': {'model':'model','choices':[{'finish_reason':'stop','message':{'content':ANSWER}}],
                 'usage':{'prompt_tokens':20,'completion_tokens':10,'prompt_tokens_details':{'cached_tokens':5}}},
-            'google_interactions': {'model':'model','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':ANSWER}]}],
+            'google_interactions': {'model':'model','status':'completed','steps':[
+                {'type':'thought','content':[{'type':'thought','text':'private reasoning'}]},
+                {'type':'model_output','content':[{'type':'text','text':ANSWER}]}],
                 'usage':{'total_input_tokens':20,'total_output_tokens':7,'total_thought_tokens':3,'total_cached_tokens':5}},
             'ollama': {'model':'model','done':True,'done_reason':'stop','message':{'content':ANSWER},'prompt_eval_count':20,'eval_count':10},
         }

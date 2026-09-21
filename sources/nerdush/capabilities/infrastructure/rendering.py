@@ -127,9 +127,20 @@ def report(data, language):
         result = f"{title}\n{host_label}: {summary.get('hosts', len(hosts))}; {service_label}: {summary.get('services', len(services))}"
         if summary:
             result += '\n' + table([state_label, host_label, service_label], [[s, summary['host_states'][s], summary['service_states'][s]] for s in ('0','1','2','3')])
-        problems = [s for s in services if s['state'] == 2]
-        result += f'\n\nCRIT: {len(problems)}\n' + table([host_label, service_label, details],
-            [[s['host_name'], s['description'], s['plugin_output']] for s in problems])
+        problem_states = (1, 2) if section == 'overview' else (2,)
+        problems = [service for service in services
+                    if service['state'] in problem_states]
+        problem_label = 'WARN/CRIT' if section == 'overview' else 'CRIT'
+        state_names = {0:'OK',1:'WARN',2:'CRIT',3:'UNKNOWN'}
+        result += f'\n\n{problem_label}: {len(problems)}\n' + table(
+            [host_label, service_label, state_label, details],
+            [[service['host_name'], service['description'],
+              state_names.get(service['state'], str(service['state'])),
+              service['plugin_output']] for service in problems])
+        missing = data.get('missing_hosts', [])
+        if missing:
+            result += f'\n\n{unavailable}: {len(missing)}\n' + '\n'.join(
+                f'- {cell(host)}' for host in missing)
         outages = [h for h in hosts if h['state'] in (1,2)]
         if outages:
             result += '\n\n' + table([host_label, state_label, details], [[h['name'],h['state'],h['plugin_output']] for h in outages])

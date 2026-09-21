@@ -7,6 +7,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from nerdush.capabilities.infrastructure.livestatus import LivestatusClient, LivestatusError
+from nerdush.capabilities.infrastructure.protocols import CheckmkReader
 from nerdush.capabilities.infrastructure.snmp import SnmpInterfaceService, TopologySettings, IF_NAME_OID, _COUNTERS
 import nerdush.capabilities.infrastructure.snmp as snmp
 
@@ -87,6 +88,40 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                     'socat exited with status 17: connection refused'):
                 await LivestatusClient('/unused',socat_binary=str(binary)).query(
                     'hosts',['name'])
+
+    async def test_monitoring_overview_uses_two_aggregate_queries_and_isolates_missing_hosts(self):
+        class Client:
+            def __init__(self):
+                self.calls = []
+
+            @staticmethod
+            def safe_value(value):
+                return value
+
+            async def query(self, table, columns, filters, **options):
+                self.calls.append((table, tuple(filters), options))
+                if table == 'hosts':
+                    row = {column: 0 for column in columns}
+                    row.update({'name':'node1','state':0,'groups':[],
+                                'plugin_output':'UP'})
+                    return [row]
+                warn = {column: 0 for column in columns}
+                warn.update({'host_name':'node1','description':'Disk',
+                             'state':1,'plugin_output':'WARN'})
+                critical = {column: 0 for column in columns}
+                critical.update({'host_name':'node1','description':'Memory',
+                                 'state':2,'plugin_output':'CRIT'})
+                return [warn, critical]
+
+        client = Client()
+        value = await CheckmkReader(client).read(
+            'overview', ('node1', 'retired-host'))
+        self.assertEqual(len(client.calls), 2)
+        self.assertTrue(all(call[2] == {'filter_or': 2}
+                            for call in client.calls))
+        self.assertEqual(value['missing_hosts'], ['retired-host'])
+        self.assertEqual(value['summary']['service_states']['1'], 1)
+        self.assertEqual(value['summary']['service_states']['2'], 1)
 
 
 class SNMPTests(IsolatedAsyncioTestCase):

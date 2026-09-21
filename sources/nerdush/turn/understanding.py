@@ -501,8 +501,18 @@ class UnderstandingService:
                     raise ValueError("adaptive_action_not_registered")
                 if action.action_id in blocked:
                     raise ValueError("adaptive_cannot_override_ud_action_rejection")
-                validated = self._validate_payload(action_request.arguments)
                 schema = self._inputs.schemas[action.input_schema]
+                arguments = action_request.arguments.unpack()
+                for name, prop in schema.get("properties", {}).items():
+                    value = arguments.get(name)
+                    matched = tuple(target for target in selected_targets.values()
+                                    if value == target.target_id)
+                    if matched:
+                        if len(matched) != 1:
+                            raise ValueError("adaptive_action_asset_not_canonical")
+                        arguments[name] = target_value(prop, matched[0])
+                validated = self._validate_payload(JsonObject.from_value(
+                    action.input_schema, arguments))
                 action_targets = {}
                 for name, prop in schema.get("properties", {}).items():
                     compatible = bound_targets(prop, validated.model_dump(mode="json").get(name),

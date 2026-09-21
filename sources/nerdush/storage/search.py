@@ -110,7 +110,7 @@ class SearchIndex:
             raise ValueError('redis_search_nearest_count_invalid')
         self.ensure(profile)
         query = ('(@document:{' + document + '})=>[KNN ' + str(count)
-                 + ' @vector $v AS distance EF_RUNTIME ' + str(self.ef_runtime) + ']')
+                 + ' @vector $v EF_RUNTIME ' + str(self.ef_runtime) + ' AS distance]')
         packed = struct.pack('<' + 'f' * len(vector), *vector)
         result = self.backend.client.execute_command(
             'FT.SEARCH', self.name(profile), query,

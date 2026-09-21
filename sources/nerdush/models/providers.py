@@ -16,6 +16,14 @@ from .answer import RetryableModelFailure
 logger = logging.getLogger(__name__)
 
 
+def _failure_details(error):
+    message = str(error).strip()
+    return safe_diagnostic_payload({
+        "message": message,
+        "error_type": type(error).__name__,
+    })
+
+
 @dataclass(frozen=True)
 class ProviderConnection:
     provider_id: str
@@ -205,12 +213,24 @@ class StructuredHTTPProvider:
                 raise ValueError('provider_response_incomplete')
             parts = result.get('outputs', [])
             if 'steps' in result:
-                if any(step.get('type') != 'model_output' for step in result['steps']):
+                steps = result['steps']
+                if (not isinstance(steps, list)
+                        or any(not isinstance(step, dict)
+                               or step.get('type') not in {'thought', 'model_output'}
+                               for step in steps)):
                     raise ValueError('unexpected_provider_output')
-                parts = [part for step in result['steps'] for part in step.get('content', [])]
-            if not parts or any(p.get('type') not in {'text', 'thought'} for p in parts):
+                model_outputs = [step for step in steps
+                                 if step.get('type') == 'model_output']
+                if not model_outputs:
+                    raise ValueError('unexpected_provider_output')
+                parts = [part for step in model_outputs
+                         for part in step.get('content', [])]
+            if (not parts or any(not isinstance(part, dict)
+                                 or part.get('type') != 'text'
+                                 or not isinstance(part.get('text'), str)
+                                 for part in parts)):
                 raise ValueError('unexpected_provider_output')
-            raw = ''.join(p['text'] for p in parts if p['type'] == 'text')
+            raw = ''.join(part['text'] for part in parts)
             usage = result.get('usage') or {}
             measured = ModelUsage(input_tokens=usage.get('total_input_tokens'), output_tokens=(usage['total_output_tokens'] + usage.get('total_thought_tokens', 0)) if 'total_output_tokens' in usage else None,
                                   cached_input_tokens=usage.get('total_cached_tokens'))
@@ -566,8 +586,8 @@ class UnderstandingHTTPClient:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                logger.error("LLM_CLASSIFIER_CACHE_FAILED phase=lookup error_type=%s%s",
-                             type(error).__name__, request,
+                logger.error("LLM_CLASSIFIER_CACHE_FAILED phase=lookup error_type=%s details=%s%s",
+                             type(error).__name__, _failure_details(error), request,
                              exc_info=policy.exception_tracebacks)
         for attempt, candidate in enumerate(self.candidates, start=1):
             provider = self.providers[candidate.provider_id]
@@ -621,8 +641,8 @@ class UnderstandingHTTPClient:
                     except asyncio.CancelledError:
                         raise
                     except Exception as error:
-                        logger.error("LLM_CLASSIFIER_CACHE_FAILED phase=store error_type=%s%s",
-                                     type(error).__name__, request,
+                        logger.error("LLM_CLASSIFIER_CACHE_FAILED phase=store error_type=%s details=%s%s",
+                                     type(error).__name__, _failure_details(error), request,
                                      exc_info=policy.exception_tracebacks)
                 self._schedule_comparisons(prompt, conversation, candidate, value, policy, request)
                 return canonical_json(value)
@@ -630,17 +650,17 @@ class UnderstandingHTTPClient:
                 elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                            if policy.timings else "")
                 logger.warning(
-                    "LLM_CLASSIFIER_FAILED status=retryable provider=%s model=%s attempt=%s error_type=%s%s%s",
+                    "LLM_CLASSIFIER_FAILED status=retryable provider=%s model=%s attempt=%s error_type=%s details=%s%s%s",
                     candidate.provider_id, candidate.model_id, attempt,
-                    type(error).__name__, elapsed, request)
+                    type(error).__name__, _failure_details(error), elapsed, request)
                 continue
             except Exception as error:
                 elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                            if policy.timings else "")
                 logger.error(
-                    "LLM_CLASSIFIER_FAILED status=failover provider=%s model=%s attempt=%s error_type=%s%s%s",
+                    "LLM_CLASSIFIER_FAILED status=failover provider=%s model=%s attempt=%s error_type=%s details=%s%s%s",
                     candidate.provider_id, candidate.model_id, attempt,
-                    type(error).__name__, elapsed, request,
+                    type(error).__name__, _failure_details(error), elapsed, request,
                     exc_info=policy.exception_tracebacks)
                 continue
         raise ValueError('understanding_candidates_exhausted')

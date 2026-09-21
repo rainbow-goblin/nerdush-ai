@@ -357,6 +357,8 @@ class CheckmkReader:
     async def read(self, section, names):
         if section == 'critical':
             return await self._critical(names)
+        if section == 'overview':
+            return await self._overview(names)
         # Independent exact equality requests avoid regex injection and selection caps.
         async def rows(table, columns, key):
             batches = await asyncio.gather(*(self.client.query(table, columns,
@@ -379,6 +381,46 @@ class CheckmkReader:
         if section == 'groups' and any(not isinstance(h.get('groups'), list) for h in hosts):
             raise ValueError('checkmk_membership_unavailable')
         return {'source': 'checkmk_livestatus', 'hosts': hosts, 'services': services, 'summary': summary}
+
+    async def _overview(self, names):
+        """Fetch the fleet overview with two aggregate, exactly scoped requests."""
+        if not names or len(set(names)) != len(names):
+            raise ValueError('checkmk_overview_scope_invalid')
+        allowed = set(names)
+        host_scope = ['name = ' + self.client.safe_value(name) for name in names]
+        service_scope = ['host_name = ' + self.client.safe_value(name) for name in names]
+        combine = len(names) if len(names) > 1 else None
+        hosts, services = await asyncio.gather(
+            self.client.query('hosts', HOST_COLUMNS, host_scope, filter_or=combine),
+            self.client.query('services', SERVICE_COLUMNS, service_scope,
+                              filter_or=combine),
+        )
+        present = [host['name'] for host in hosts]
+        if (len(set(present)) != len(present)
+                or any(name not in allowed for name in present)
+                or any(service['host_name'] not in set(present)
+                       for service in services)):
+            raise ValueError('checkmk_overview_identity_mismatch')
+        for host in hosts:
+            host['state_name'] = {0:'UP',1:'DOWN',2:'UNREACHABLE',3:'PENDING'}.get(
+                host['state'], 'UNKNOWN')
+        summary = {
+            'hosts': len(hosts),
+            'services': len(services),
+            'host_states': {str(state): sum(host['state'] == state
+                                            for host in hosts)
+                            for state in range(4)},
+            'service_states': {str(state): sum(service['state'] == state
+                                               for service in services)
+                               for state in range(4)},
+        }
+        return {
+            'source': 'checkmk_livestatus',
+            'hosts': hosts,
+            'services': services,
+            'summary': summary,
+            'missing_hosts': sorted(allowed - set(present)),
+        }
 
     async def _critical(self, names):
         """Fetch actionable CRIT rows with two concurrent, exactly scoped requests."""

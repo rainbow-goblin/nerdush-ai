@@ -77,6 +77,21 @@ class UnderstandingTests(unittest.TestCase):
         self.assertEqual(result.intent.actions[0].arguments.unpack(), {"target": "node1"})
         self.assertEqual(f.parser.calls[0][1], "Show srv001")
 
+    def test_adaptive_target_id_is_encoded_as_registered_canonical_name(self):
+        action = ActionRequest(action_id="monitoring.host_status",
+            arguments=JsonObject.from_value("monitoring.args/v1",
+                                             {"target": "host:A"}))
+        adaptive = AdaptiveSpy(AdaptiveMeaning(
+            status="resolved", kind="action", objective="Inspect node1",
+            confidence=1.0, target_ids=("host:A",), actions=(action,),
+            output=OutputPolicy(language="en")))
+        f = fixture(adaptive)
+        result = self.resolve(f, "Inspect node1")
+        self.assertEqual((result.intent.status, result.intent.kind),
+                         ("resolved", "action"))
+        self.assertEqual(result.intent.actions[0].arguments.unpack(),
+                         {"target": "node1"})
+
     def test_asset_ambiguity_never_selects_first_alias_or_calls_model(self):
         other = TargetRef(target_id="host:C", entity_type="host", identity_source="test", canonical_name="node3")
         adaptive = AdaptiveSpy()

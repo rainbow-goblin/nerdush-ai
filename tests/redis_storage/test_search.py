@@ -26,7 +26,7 @@ class SearchIndexTests(TestCase):
         self.assertEqual(rows, (("cache:key:one", 0.98), ("cache:key:two", 0.8)))
         command = client.calls[0]
         self.assertIn("@document:{" + "a" * 64 + "}", command[2])
-        self.assertIn("distance", command)
+        self.assertIn("@vector $v EF_RUNTIME 50 AS distance", command[2])
 
     def test_nearest_rejects_unescaped_partition_or_wrong_vector(self):
         index = SearchIndex(RedisBackend(Client(), "nerdush:test:search"), candidate_k=5)

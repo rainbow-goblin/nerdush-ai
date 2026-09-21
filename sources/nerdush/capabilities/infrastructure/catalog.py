@@ -5,6 +5,7 @@ No imports from the graph, providers, generic tool executor or legacy runtime.
 
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 from pydantic import Field
 
@@ -17,6 +18,7 @@ from nerdush.contracts.catalog_resources import (ActionArgument, ActionSpec, Act
 from nerdush.contracts.identity import Problem, TargetRef
 from nerdush.contracts.understanding import EntityAlias, EntitySnapshot
 from nerdush.nlp.sources import load_nlp_sources
+from nerdush.observability.logging import diagnostics, safe_diagnostic_payload
 from .extractors import PathRegistry, NORMALIZERS, HANDLERS
 from .rendering import report
 from .inventory import hardware_rows, topology, physical_kind
@@ -63,6 +65,8 @@ class Report(FrozenValue):
     pt: Text
     ru: Text
 
+
+logger = logging.getLogger(__name__)
 
 LANGUAGES = ('en', 'es', 'he', 'pt', 'ru')
 PATHS = {
@@ -209,8 +213,19 @@ class Infrastructure:
                 return SourcePage(request_digest=request.fingerprint(), status='ok', value=value,
                     facts=tuple(SourceFact(key=r.key, status='present', value=value, observed_at=observed,
                         fresh_until=observed + timedelta(seconds=ttl)) for r in request.requirements))
-            except (ValueError, KeyError, OSError, TimeoutError):
+            except (ValueError, KeyError, OSError, TimeoutError) as error:
                 # Per-target source failure; no empty success and no cross-target substitution.
+                log_policy = diagnostics()
+                logger.error(
+                    'INFRASTRUCTURE_SOURCE_FAILED path=%s section=%s targets=%s '
+                    'error_type=%s details=%s',
+                    path, section, ','.join(names), type(error).__name__,
+                    safe_diagnostic_payload({
+                        'message': str(error).strip(),
+                        'error_type': type(error).__name__,
+                    }),
+                    exc_info=log_policy.exception_tracebacks,
+                )
                 problem = Problem(code='domain_source_failed', message='Requested source is unavailable or did not prove the requested identity.')
                 return SourcePage(request_digest=request.fingerprint(), status='error', problem=problem)
         return collect
