@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import http.client
 import re
+import secrets
 import uuid
 from dataclasses import dataclass
 
@@ -32,6 +33,12 @@ class WirePart:
     def fingerprint(self):
         return hashlib.sha256(canonical_json([self.text, self.filename,
             None if self.data is None else hashlib.sha256(self.data).hexdigest()]).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class ProgressHandle:
+    kind: str
+    identifier: int
 
 
 def split_text(text):
@@ -82,7 +89,9 @@ class BotAPI:
 
     async def call(self, method, parameters, document=None):
         if method not in {"getMe", "getWebhookInfo", "getMyCommands", "setMyCommands",
-                          "getUpdates", "sendMessage", "sendDocument", "sendChatAction"}:
+                          "getUpdates", "sendMessage", "sendDocument", "sendChatAction",
+                          "sendMessageDraft", "editEphemeralMessageText",
+                          "deleteEphemeralMessage"}:
             raise ValueError("unsupported_telegram_method")
         if document:
             body, content_type = multipart(parameters, document)
@@ -176,3 +185,47 @@ class BotAPI:
         parameters.pop("reply_parameters")
         parameters["action"] = "typing"
         await self.call("sendChatAction", parameters)
+
+    async def begin_progress(self, message, text):
+        if message.chat_type == "private":
+            identifier = secrets.randbelow(2_147_483_646) + 1
+            parameters = {"chat_id": message.chat_id, "draft_id": identifier,
+                          "text": text}
+            if message.topic_id is not None:
+                parameters["message_thread_id"] = message.topic_id
+            await self.call("sendMessageDraft", parameters)
+            return ProgressHandle("draft", identifier)
+        parameters = {
+            "chat_id": message.chat_id,
+            "ephemeral_message_parameters": {"receiver_user_id": message.user_id},
+            "text": text,
+            "disable_notification": True,
+        }
+        if message.topic_id is not None:
+            parameters["message_thread_id"] = message.topic_id
+        value = await self.call("sendMessage", parameters)
+        identifier = value.get("ephemeral_message_id") if isinstance(value, dict) else None
+        return (ProgressHandle("ephemeral", identifier)
+                if type(identifier) is int and identifier > 0 else ProgressHandle("transient", 0))
+
+    async def update_progress(self, message, handle, text):
+        if handle.kind == "draft":
+            parameters = {"chat_id": message.chat_id, "draft_id": handle.identifier,
+                          "text": text}
+            if message.topic_id is not None:
+                parameters["message_thread_id"] = message.topic_id
+            await self.call("sendMessageDraft", parameters)
+            return True
+        if handle.kind == "ephemeral":
+            await self.call("editEphemeralMessageText", {
+                "chat_id": message.chat_id, "receiver_user_id": message.user_id,
+                "ephemeral_message_id": handle.identifier, "text": text})
+            return True
+        return False
+
+    async def end_progress(self, message, handle):
+        if handle.kind != "ephemeral":
+            return
+        await self.call("deleteEphemeralMessage", {
+            "chat_id": message.chat_id, "receiver_user_id": message.user_id,
+            "ephemeral_message_id": handle.identifier})

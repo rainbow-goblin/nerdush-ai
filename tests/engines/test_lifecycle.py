@@ -8,14 +8,28 @@ from unittest import IsolatedAsyncioTestCase
 from nerdush.app.engines import prepare_engines
 from nerdush.app.lifecycle import prepare_turn_lifecycle
 from nerdush.contracts.identity import Problem
-from nerdush.contracts.lifecycle import LifecyclePolicy, ModelCallCounts, RunIdentity, TurnRequest
+from nerdush.contracts.lifecycle import (
+    LifecyclePolicy,
+    ModelCallCounts,
+    RunIdentity,
+    TurnRequest,
+)
+from nerdush.observability.progress import progress_scope
+from nerdush.planning.compiler import PlanCompiler
 from nerdush.turn.checks import LifecycleViolation
 from nerdush.turn.graph import PHASES, LifecyclePorts, development_checkpointer
+
 from tests.contracts.fixtures import ENGINES, NOW
 from tests.engines.fixtures import Acquisition, Artifacts, Tools, fixture
 from tests.planning.fixtures import changed_catalog
-from nerdush.planning.compiler import PlanCompiler
-from tests.turn.fixtures import Composer, Memory, Understanding, Validator, mutation_harness, resume_reply
+from tests.turn.fixtures import (
+    Composer,
+    Memory,
+    Understanding,
+    Validator,
+    mutation_harness,
+    resume_reply,
+)
 
 
 def lifecycle(h):
@@ -56,6 +70,22 @@ def mutation(*, clock=None, independent_second_step=False):
 
 
 class EngineLifecycleTests(IsolatedAsyncioTestCase):
+    async def test_graph_emits_advisory_phase_progress(self):
+        h = fixture()
+        life = lifecycle(h)
+        events = []
+        with progress_scope(events.append):
+            state = await graph(life).run(life.request)
+        self.assertEqual(state.status, "completed")
+        self.assertEqual(
+            tuple(event.phase for event in events if event.status == "started"),
+            PHASES,
+        )
+        self.assertEqual(
+            tuple(event.phase for event in events if event.status == "completed"),
+            PHASES,
+        )
+
     async def test_seven_real_strategies_use_unchanged_graph_and_finalization(self):
         topology = None
         for engine in ENGINES:

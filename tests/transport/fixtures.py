@@ -1,6 +1,4 @@
 """Real graph, memory, planning and engines; controlled Telegram/provider IO."""
-from tests.redis_support import redis_backend
-
 from pathlib import Path
 
 from nerdush.app.telegram import prepare_telegram
@@ -8,9 +6,11 @@ from nerdush.contracts.intent import FollowUp
 from nerdush.contracts.transport import TelegramPolicy, TransportAdmission
 from nerdush.contracts.understanding import UnderstandingResult
 from nerdush.transport.telegram.intake import normalize
+
 from tests.contracts.fixtures import NOW
 from tests.engines.test_lifecycle import graph, lifecycle
 from tests.memory.test_integration import real_services
+from tests.redis_support import redis_backend
 
 
 def policy(**changes):
@@ -34,7 +34,8 @@ def update(n=1, text='Exact user question', *, user=7, chat=7, topic=None, langu
 class API:
     def __init__(self):
         self.sends, self.typings, self.polls = [], [], []
-        self.send_hook, self.typing_hook = None, None
+        self.progress_starts, self.progress_updates, self.progress_ends = [], [], []
+        self.send_hook, self.typing_hook, self.progress_hook = None, None, None
         self.batch = []
 
     async def send(self, target, part):
@@ -50,6 +51,19 @@ class API:
         self.typings.append(target)
         if self.typing_hook:
             self.typing_hook()
+
+    async def begin_progress(self, message, text):
+        self.progress_starts.append((message, text))
+        if self.progress_hook:
+            self.progress_hook()
+        return "progress:1"
+
+    async def update_progress(self, message, handle, text):
+        self.progress_updates.append((message, handle, text))
+        return True
+
+    async def end_progress(self, message, handle):
+        self.progress_ends.append((message, handle))
 
     async def updates(self, offset):
         self.polls.append(offset)
@@ -89,11 +103,12 @@ async def harness(directory, engine='action', *, mutation=False,
                   language_detector=None):
     h = await real_services(directory, engine=engine)
     if mutation:
+        from nerdush.app.composition import prepare_answers
         from nerdush.contracts.catalog_resources import PermissionSpec
         from nerdush.contracts.intent import ActionRequest
-        from tests.engines.fixtures import rebuild, replan
+
         from tests.acquisition.fixtures import wire
-        from nerdush.app.composition import prepare_answers
+        from tests.engines.fixtures import rebuild, replan
         resources = h.f.registration.resources
         permission = PermissionSpec(permission_id='monitoring.change', effect='mutate', description='Synthetic mutation')
         tool = h.catalog.lookup('tools', 'monitoring.collect').model_copy(update={

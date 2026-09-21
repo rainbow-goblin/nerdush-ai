@@ -1,4 +1,3 @@
-from tests.redis_support import redis_backend
 import asyncio
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -7,8 +6,10 @@ from unittest import IsolatedAsyncioTestCase
 from nerdush.contracts.memory_runtime import SegmentBudget, dynamics
 from nerdush.contracts.models import ModelUsage
 from nerdush.transport.telegram.store import TelegramStore
+
 from tests.contracts.fixtures import fixture as contract_fixture
-from tests.transport.fixtures import harness, update, policy
+from tests.redis_support import redis_backend
+from tests.transport.fixtures import harness, policy, update
 
 
 class ServiceTests(IsolatedAsyncioTestCase):
@@ -57,11 +58,21 @@ class ServiceTests(IsolatedAsyncioTestCase):
         self.assertFalse(h.life.understanding.calls or h.api.sends)
 
     async def test_advisory_typing_failure_does_not_interrupt_graph(self):
+        self.h.api.progress_hook = lambda: (_ for _ in ()).throw(
+            RuntimeError('visual progress unavailable'))
         self.h.api.typing_hook = lambda: (_ for _ in ()).throw(RuntimeError('advisory failed'))
         result = await self.submit(update())
         self.assertEqual(result.status, 'done')
         self.assertIsNotNone(result.receipt)
+        self.assertTrue(self.h.api.progress_starts)
         self.assertTrue(self.h.api.typings)
+
+    async def test_visual_progress_starts_and_is_cleaned_up(self):
+        result = await self.submit(update())
+        self.assertEqual(result.status, 'done')
+        self.assertEqual(self.h.api.progress_starts[0][1], '⏳ Processing request')
+        self.assertEqual(self.h.api.progress_ends[0][1], 'progress:1')
+        self.assertFalse(self.h.api.typings)
 
     async def test_session_commands_archive_without_entering_history(self):
         first = await self.submit(update())

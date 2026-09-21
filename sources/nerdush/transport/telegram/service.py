@@ -1,18 +1,20 @@
 """Transport control commands and the sole typed lifecycle entry point."""
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timedelta, timezone
 import logging
 import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from nerdush.contracts.lifecycle import RunIdentity, TurnResume, TurnState
 from nerdush.contracts.memory_runtime import dynamics
 from nerdush.contracts.persistence import ApprovalGrant
-from nerdush.storage.redis import RedisError
 from nerdush.observability.logging import diagnostics
+from nerdush.observability.progress import progress_scope
+from nerdush.storage.redis import RedisError
 
 from .intake import authorized, normalize
+from .progress import TelegramProgress
 from .wire import SendRejected, WirePart
 
 logger = logging.getLogger(__name__)
@@ -156,20 +158,9 @@ class TelegramTransport:
 
     @asynccontextmanager
     async def _progress(self, message):
-        async def pulse():
-            while True:
-                if not authorized(message, self.policy):
-                    return
-                with suppress(Exception):
-                    await asyncio.wait_for(self.api.typing(message.destination), timeout=2)
-                await asyncio.sleep(self.policy.progress_interval_seconds)
-        task = asyncio.create_task(pulse())
-        try:
-            yield
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        async with TelegramProgress(self.api, self.policy, message) as activity:
+            with progress_scope(activity.publish):
+                yield
 
     async def process(self, key):
         admission = await self.recover_committed(key)

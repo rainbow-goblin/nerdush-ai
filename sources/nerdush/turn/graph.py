@@ -7,11 +7,11 @@ strict JSON contracts rather than Python instances or arbitrary SDK messages.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import logging
-import time
 from typing import TypedDict
 from weakref import WeakValueDictionary
 
@@ -23,15 +23,36 @@ from langgraph.types import Command, interrupt
 
 from nerdush.contracts.base import digest
 from nerdush.contracts.catalog import RuntimeCatalogSnapshot
-from nerdush.contracts.composition import OutcomeValidationRequest, OutcomeValidationResponse
-from nerdush.contracts.identity import Problem
-from nerdush.contracts.invariants import check_approval, check_execution, check_outcome, check_persisted
-from nerdush.contracts.lifecycle import (
-    ApprovalRequest, CompositionRequest, CompositionResult, ExecutionRoundRequest,
-    ExecutionRoundResult, LifecyclePolicy, ModelCallCounts, PhaseEvent, RunIdentity,
-    TurnRequest, TurnResume, TurnState,
+from nerdush.contracts.composition import (
+    OutcomeValidationRequest,
+    OutcomeValidationResponse,
 )
-from nerdush.contracts.lifecycle_ports import CompositionPort, RoundExecutionPort, TurnUnderstandingPort
+from nerdush.contracts.identity import Problem
+from nerdush.contracts.invariants import (
+    check_approval,
+    check_execution,
+    check_outcome,
+    check_persisted,
+)
+from nerdush.contracts.lifecycle import (
+    ApprovalRequest,
+    CompositionRequest,
+    CompositionResult,
+    ExecutionRoundRequest,
+    ExecutionRoundResult,
+    LifecyclePolicy,
+    ModelCallCounts,
+    PhaseEvent,
+    RunIdentity,
+    TurnRequest,
+    TurnResume,
+    TurnState,
+)
+from nerdush.contracts.lifecycle_ports import (
+    CompositionPort,
+    RoundExecutionPort,
+    TurnUnderstandingPort,
+)
 from nerdush.contracts.memory import MemorySnapshot
 from nerdush.contracts.memory_runtime import CommitContext, dynamics, next_sequence
 from nerdush.contracts.outcome import ValidatedOutcome
@@ -40,10 +61,17 @@ from nerdush.contracts.planning import CompiledTurnPlan, PlanningPolicy
 from nerdush.contracts.ports import MemoryPort, PlanCompilerPort, ValidationPort
 from nerdush.contracts.understanding import UnderstandingResult
 from nerdush.observability.logging import diagnostics
+from nerdush.observability.progress import emit_progress
 
 from .checks import (
-    LifecycleViolation, account, additional_steps, authority_now, bound_state,
-    draft_binding, preserved_evidence, remaining,
+    LifecycleViolation,
+    account,
+    additional_steps,
+    authority_now,
+    bound_state,
+    draft_binding,
+    preserved_evidence,
+    remaining,
 )
 
 PHASES = ("intake", "understand_turn", "compile_plan", "execute_plan",
@@ -214,18 +242,21 @@ class TurnLifecycle:
             identity = (f" request_key={turn.request_key} turn_id={turn.turn_id}"
                         if policy.request_ids else "")
             started = time.perf_counter()
+            emit_progress(turn.request_key, phase, "started")
             if policy.stage_events:
                 logger.info("TURN_PHASE_START phase=%s%s", phase, identity)
             try:
                 result = await handler(state)
                 bound_state(result, self._catalog, self._planning, self._policy)
             except GraphBubbleUp:
+                emit_progress(turn.request_key, phase, "paused")
                 if policy.stage_events:
                     elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                                if policy.timings else "")
                     logger.info("TURN_PHASE_PAUSED phase=%s%s%s", phase, elapsed, identity)
                 raise  # LangGraph interrupts are control flow, not failed phase outputs.
             except Exception as error:
+                emit_progress(turn.request_key, phase, "failed")
                 # asyncio cancellation is also propagated, never converted to a retry.
                 code = (str(error) if isinstance(error, LifecycleViolation) else
                         "phase_timeout" if isinstance(error, TimeoutError) else "phase_contract_or_port_error")
@@ -240,6 +271,7 @@ class TurnLifecycle:
                     phase, code, type(error).__name__, elapsed, identity,
                     exc_info=policy.exception_tracebacks)
             else:
+                emit_progress(turn.request_key, phase, "completed")
                 if policy.stage_events:
                     event = result.trace[-1]
                     elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"

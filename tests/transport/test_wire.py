@@ -1,9 +1,17 @@
 import json
 from unittest import IsolatedAsyncioTestCase, TestCase
 
-from nerdush.transport.telegram.wire import BotAPI, SendRejected, SendUnknown, WirePart, multipart, split_text
-from nerdush.transport.telegram.intake import BOT_COMMANDS
-from tests.transport.fixtures import policy
+from nerdush.transport.telegram.intake import BOT_COMMANDS, normalize
+from nerdush.transport.telegram.wire import (
+    BotAPI,
+    SendRejected,
+    SendUnknown,
+    WirePart,
+    multipart,
+    split_text,
+)
+
+from tests.transport.fixtures import policy, update
 
 
 class WireTests(IsolatedAsyncioTestCase):
@@ -109,6 +117,47 @@ class WireTests(IsolatedAsyncioTestCase):
         self.assertEqual(seen[0][0], 'sendDocument')
         self.assertIn(part.data, seen[0][1])
         self.assertIn('multipart/form-data', seen[0][2])
+
+    async def test_private_progress_reuses_one_message_draft(self):
+        calls = []
+
+        def exchange(method, body, _content_type):
+            calls.append((method, json.loads(body)))
+            return 200, b'{"ok":true,"result":true}'
+
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=exchange)
+        message = normalize(update(), policy())
+        handle = await api.begin_progress(message, '⏳ Processing request')
+        self.assertTrue(await api.update_progress(message, handle, '🧭 Understanding request'))
+        await api.end_progress(message, handle)
+        self.assertEqual([method for method, _ in calls], ['sendMessageDraft', 'sendMessageDraft'])
+        self.assertEqual(calls[0][1]['draft_id'], calls[1][1]['draft_id'])
+        self.assertNotEqual(calls[0][1]['text'], calls[1][1]['text'])
+
+    async def test_group_progress_is_user_scoped_updated_and_removed(self):
+        calls = []
+
+        def exchange(method, body, _content_type):
+            calls.append((method, json.loads(body)))
+            result = {'ephemeral_message_id': 55} if method == 'sendMessage' else True
+            return 200, json.dumps({'ok': True, 'result': result}).encode()
+
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=exchange)
+        message = normalize(update(chat=-100, topic=3), policy())
+        handle = await api.begin_progress(message, '⏳ Processing request')
+        self.assertTrue(await api.update_progress(message, handle, '🔎 Collecting data'))
+        await api.end_progress(message, handle)
+        self.assertEqual(
+            [method for method, _ in calls],
+            ['sendMessage', 'editEphemeralMessageText', 'deleteEphemeralMessage'],
+        )
+        self.assertEqual(
+            calls[0][1]['ephemeral_message_parameters'],
+            {'receiver_user_id': 7},
+        )
+        self.assertEqual(calls[0][1]['message_thread_id'], 3)
+        self.assertEqual(calls[1][1]['ephemeral_message_id'], 55)
+        self.assertEqual(calls[2][1]['ephemeral_message_id'], 55)
 
 
 class TextTests(TestCase):
