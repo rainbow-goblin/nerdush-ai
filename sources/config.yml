@@ -337,9 +337,7 @@ llm:
     comparison:
       enabled: true
       candidates:
-      - fireworks_minimax_m3
-      - fireworks_kimi_k3
-      - fireworks_nemotron-3-ultra-nvfp4
+      - openai_gpt56_luna
       - openai_gpt56_terra
       max_pending_requests: 5
   embedding_route: embedding_qwen_fireworks
