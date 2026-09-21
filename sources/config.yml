@@ -154,9 +154,9 @@ llm:
       api_key_env: GEMINI_API_KEY
       base_url: https://generativelanguage.googleapis.com/v1beta
   models:
-    fireworks_nemotron_lightning_3p5_30b_a3b:
+    fireworks_nemotron-3-ultra-nvfp4:
       capability: chat
-      model: accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b
+      model: accounts/fireworks/models/nemotron-3-ultra-nvfp4
       connection: fireworks_primary
       context_length: 131072
       max_output_tokens: 16384
@@ -333,13 +333,15 @@ llm:
     - fireworks_kimi_k3
   classifier:
     candidates:
-    - fireworks_qwen3p7_plus
+    - fireworks_deepseek-v4p1-flash
     comparison:
       enabled: true
       candidates:
       - fireworks_minimax_m3
+      - fireworks_kimi_k3
+      - fireworks_nemotron-3-ultra-nvfp4
       - openai_gpt56_terra
-      max_pending_requests: 4
+      max_pending_requests: 5
   embedding_route: embedding_qwen_fireworks
 agent:
   acquisition:
