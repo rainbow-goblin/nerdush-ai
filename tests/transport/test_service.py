@@ -1,10 +1,13 @@
 from tests.redis_support import redis_backend
 import asyncio
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 
 from nerdush.contracts.memory_runtime import SegmentBudget, dynamics
+from nerdush.contracts.models import ModelUsage
 from nerdush.transport.telegram.store import TelegramStore
+from tests.contracts.fixtures import fixture as contract_fixture
 from tests.transport.fixtures import harness, update, policy
 
 
@@ -132,14 +135,22 @@ class ServiceTests(IsolatedAsyncioTestCase):
 
     async def test_chat_status_is_user_facing_and_reports_llm_cache(self):
         first = await self.submit(update())
+        cache = self.h.transport.model_cache
+        prompt = contract_fixture().prompt
+        prompt = prompt.model_copy(update={'lineage': prompt.lineage.model_copy(
+            update={'scope': first.scope})})
+        task = SimpleNamespace(scope=first.scope, operation_key='status-cache')
+        cache.start(task, prompt, 0)
+        cache.finish(task, 0, 'completed', ModelUsage(
+            input_tokens=100, output_tokens=10, cached_input_tokens=40))
         status = await self.submit(update(2, '/chat_status'))
         self.assertEqual(status.scope, first.scope)
         self.assertIn('Conversation: active', status.notice)
         self.assertIn('Turns: 1 (in active segment: 1)', status.notice)
         self.assertIn('LLM cache: available', status.notice)
-        self.assertIn('Attempts: 2', status.notice)
-        self.assertIn('Cached:', status.notice)
-        self.assertIn('Last call:', status.notice)
+        self.assertIn('Attempts: 1', status.notice)
+        self.assertIn('Cached: 40.0% (40/100 input tokens)', status.notice)
+        self.assertIn('Last call: partial hit', status.notice)
         self.assertIn('Queue: 0; approvals: 0; unknown outcome: 0', status.notice)
         self.assertIn('Delivery: 1 queued, 0 problems', status.notice)
         self.assertNotIn(first.scope.session_id, status.notice)
