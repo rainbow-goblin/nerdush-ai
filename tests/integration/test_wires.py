@@ -12,6 +12,27 @@ import nerdush.capabilities.infrastructure.snmp as snmp
 
 
 class LivestatusWireTests(IsolatedAsyncioTestCase):
+    @staticmethod
+    def socat_fixture(directory):
+        """Small socat-compatible bridge for environments without the binary."""
+        binary = Path(directory) / 'socat-fixture'
+        binary.write_text(
+            """#!/usr/bin/env python3
+import socket
+import sys
+
+target = next(arg for arg in sys.argv[1:] if arg.startswith('UNIX-CONNECT:'))
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+    connection.connect(target.split(':', 1)[1])
+    connection.sendall(sys.stdin.buffer.read())
+    connection.shutdown(socket.SHUT_WR)
+    while chunk := connection.recv(65536):
+        sys.stdout.buffer.write(chunk)
+""",
+            encoding='utf-8')
+        binary.chmod(0o755)
+        return str(binary)
+
     async def server(self, handler, path):
         try:
             return await asyncio.start_unix_server(handler,path)
@@ -31,7 +52,9 @@ class LivestatusWireTests(IsolatedAsyncioTestCase):
                 await writer.drain();writer.close();await writer.wait_closed()
             server=await self.server(handler,path)
             async with server:
-                rows=await LivestatusClient(path).query('hosts',['name','state'])
+                rows=await LivestatusClient(path,
+                    socat_binary=self.socat_fixture(directory)).query(
+                        'hosts',['name','state'])
             self.assertEqual(len(rows),301)
             self.assertEqual(rows[-1]['name'],'host-300')
             self.assertIn('GET hosts',captured[0])
@@ -47,7 +70,23 @@ class LivestatusWireTests(IsolatedAsyncioTestCase):
                 writer.write(b'200          20\n[]');await writer.drain();writer.close();await writer.wait_closed()
             server=await self.server(handler,path)
             async with server:
-                with self.assertRaises(LivestatusError):await LivestatusClient(path).query('hosts',['name'])
+                with self.assertRaises(LivestatusError):
+                    await LivestatusClient(path,
+                        socat_binary=self.socat_fixture(directory)).query(
+                            'hosts',['name'])
+
+    async def test_socat_failure_is_reported(self):
+        with TemporaryDirectory() as directory:
+            binary=Path(directory)/'broken-socat'
+            binary.write_text(
+                "#!/bin/sh\necho 'connection refused' >&2\nexit 17\n",
+                encoding='utf-8')
+            binary.chmod(0o755)
+            with self.assertRaisesRegex(
+                    LivestatusError,
+                    'socat exited with status 17: connection refused'):
+                await LivestatusClient('/unused',socat_binary=str(binary)).query(
+                    'hosts',['name'])
 
 
 class SNMPTests(IsolatedAsyncioTestCase):

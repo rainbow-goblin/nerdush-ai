@@ -12,7 +12,7 @@ class LivestatusError(RuntimeError):
 
 
 class LivestatusClient:
-    """Asynchronous, read-only Check_MK Livestatus client over a Unix socket."""
+    """Asynchronous, read-only Check_MK Livestatus client using socat."""
 
     _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
     _ORDER_BY = re.compile(
@@ -25,11 +25,13 @@ class LivestatusClient:
         socket_path: str,
         timeout_seconds: float = 5.0,
         max_concurrent_queries: int = 4,
+        socat_binary: str = "socat",
     ) -> None:
         if max_concurrent_queries < 1:
             raise ValueError("max_concurrent_queries must be positive")
         self.socket_path = socket_path
         self.timeout_seconds = timeout_seconds
+        self.socat_binary = socat_binary
         self._query_semaphore = asyncio.Semaphore(max_concurrent_queries)
 
     async def query(
@@ -118,28 +120,67 @@ class LivestatusClient:
         return dict(zip(expressions, rows[0], strict=True))
 
     async def _request(self, lines: list[str]) -> Any:
-        async def exchange():
-            reader, writer = await asyncio.open_unix_connection(self.socket_path)
-            try:
-                writer.write("\n".join(lines).encode())
-                await writer.drain()
-                header = await reader.readexactly(16)
-                status, length = self._parse_header(header)
-                if length < 0:
-                    raise LivestatusError("Livestatus response length is invalid")
-                body = await reader.readexactly(length)
-                if status != 200:
-                    raise LivestatusError("Livestatus query was rejected")
-                return json.loads(body)
-            finally:
-                writer.close()
-                await writer.wait_closed()
+        payload = "\n".join(lines).encode()
+        process: asyncio.subprocess.Process | None = None
         try:
-            return await asyncio.wait_for(exchange(), self.timeout_seconds)
+            process = await asyncio.create_subprocess_exec(
+                self.socat_binary,
+                "-",
+                f"UNIX-CONNECT:{self.socket_path}",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            response, stderr = await asyncio.wait_for(
+                process.communicate(payload),
+                timeout=self.timeout_seconds,
+            )
         except asyncio.CancelledError:
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.communicate()
             raise
-        except (OSError, TimeoutError, asyncio.IncompleteReadError, ValueError):
-            raise LivestatusError("Livestatus response was not confirmed") from None
+        except TimeoutError as exc:
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.communicate()
+            raise LivestatusError(
+                f"Livestatus query timed out after {self.timeout_seconds:g} seconds"
+            ) from exc
+        except OSError as exc:
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.communicate()
+            raise LivestatusError(f"Livestatus query failed: {exc}") from exc
+
+        if process.returncode != 0:
+            error = stderr.decode(errors="replace").strip()[:2048]
+            detail = f": {error}" if error else ""
+            raise LivestatusError(
+                f"socat exited with status {process.returncode}{detail}"
+            )
+
+        if len(response) < 16:
+            raise LivestatusError("Livestatus returned an incomplete response header")
+        header = response[:16]
+        status, length = self._parse_header(header)
+        if length < 0:
+            raise LivestatusError("Livestatus response length is invalid")
+        body = response[16 : 16 + length]
+        if len(body) != length:
+            raise LivestatusError(
+                "Livestatus returned an incomplete response body: "
+                f"expected {length} bytes, received {len(body)}"
+            )
+        if status != 200:
+            raise LivestatusError(
+                f"Livestatus returned status {status}: "
+                f"{body.decode(errors='replace')}"
+            )
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise LivestatusError("Livestatus returned invalid JSON") from exc
 
     @staticmethod
     def safe_value(value: str) -> str:
