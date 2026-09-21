@@ -8,6 +8,8 @@ from nerdush.contracts.identity import TargetRef
 from nerdush.contracts.intent import ActionRequest, FollowUp
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import AdaptiveMeaning, EntityAlias, ExplicitUnderstanding, InformationNeed
+from nerdush.observability import logging as runtime_logging
+from nerdush.observability.logging import DiagnosticPolicy
 from tests.understanding.fixtures import AdaptiveSpy, COMPARE, LANGUAGES, SHOW, fixture
 
 
@@ -127,6 +129,41 @@ class UnderstandingTests(unittest.TestCase):
         self.assertEqual((result.intent.source, result.intent.kind, result.adaptive_used), ("adaptive", "conversation", True))
         self.assertEqual(len(adaptive.calls), 1)
         self.assertEqual(len(f.parser.calls), 1)
+
+    def test_targeted_understanding_diagnostics_explain_ud_adaptive_and_rejection(self):
+        previous = runtime_logging._POLICY
+        runtime_logging._POLICY = DiagnosticPolicy(
+            request_ids=True, user_text=True, understanding_details=True,
+            exception_tracebacks=True, payload_limit_chars=16384)
+        self.addCleanup(setattr, runtime_logging, "_POLICY", previous)
+
+        deterministic = fixture()
+        with self.assertLogs("nerdush.turn.understanding", level="DEBUG") as captured:
+            self.resolve(deterministic, "Show node1")
+        rendered = "\n".join(captured.output)
+        self.assertIn("UNDERSTANDING_INPUT", rendered)
+        self.assertIn("UNDERSTANDING_UD_ANALYSIS", rendered)
+        self.assertIn("UNDERSTANDING_UD_DIAGNOSTICS", rendered)
+        self.assertIn('"matched_rule_ids":["monitoring.host_status:en:phrase:0"]', rendered)
+        self.assertIn('"action_ids":["monitoring.host_status"]', rendered)
+
+        adaptive = fixture(AdaptiveSpy(self.meaning()))
+        with self.assertLogs("nerdush.turn.understanding", level="DEBUG") as captured:
+            self.resolve(adaptive, "Hello")
+        rendered = "\n".join(captured.output)
+        self.assertIn("UNDERSTANDING_ADAPTIVE_REQUEST", rendered)
+        self.assertIn("UNDERSTANDING_ADAPTIVE_DECISION", rendered)
+        self.assertIn('"target_ids":["host:A"]', rendered)
+        self.assertIn('"data_path":"monitoring.logs"', rendered)
+
+        rejected = fixture(AdaptiveSpy(self.meaning()))
+        prior = rejected.f.intent.model_copy(update={
+            "turn_id": "turn-0", "targets": (rejected.first,), "obligations": ()})
+        with self.assertLogs("nerdush.turn.understanding", level="DEBUG") as captured:
+            result = self.resolve(rejected, "New question", prior_intent=prior)
+        self.assertEqual(result.intent.status, "failed")
+        self.assertIn('"code":"standalone_cannot_inherit_prior_targets"',
+                      "\n".join(captured.output))
 
     def test_mention_is_not_automatically_requested_execution_scope(self):
         f = fixture(AdaptiveSpy())

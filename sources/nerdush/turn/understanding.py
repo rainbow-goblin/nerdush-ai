@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Callable
 
@@ -27,9 +28,24 @@ from nerdush.nlp.analysis import canonical_analysis, matcher_tokens
 from nerdush.nlp.catalog import CatalogInputs, verify_catalog
 from nerdush.nlp.entities import EntityIndex, normalized
 from nerdush.nlp.grammar_frames import GrammarFrameMatcher
-from nerdush.observability.logging import diagnostics
+from nerdush.observability.logging import diagnostics, safe_diagnostic_payload
 
 logger = logging.getLogger(__name__)
+_INTERNAL_ERROR_CODE = re.compile(r"[a-z][a-z0-9_.:-]*")
+
+
+def _contract_failure_details(error: Exception) -> str:
+    if type(error).__name__ == "ValidationError" and callable(getattr(error, "errors", None)):
+        return safe_diagnostic_payload({"validation_errors": [
+            {"location": ".".join(str(part) for part in item["loc"]),
+             "type": item["type"]}
+            for item in error.errors(include_url=False, include_context=False,
+                                     include_input=False)
+        ]})
+    message = str(error)
+    if _INTERNAL_ERROR_CODE.fullmatch(message):
+        return safe_diagnostic_payload({"code": message})
+    return safe_diagnostic_payload({"error_type": type(error).__name__})
 
 
 class UnderstandingService:
@@ -72,6 +88,11 @@ class UnderstandingService:
         if memory.scope != turn.scope or memory.fingerprint() != turn.memory_snapshot_digest:
             raise ValueError("understanding_memory_snapshot_mismatch")
         index, prepared = self._prepare(turn)
+        log_policy = diagnostics()
+        request_context = f" request_key={turn.request_key}" if log_policy.request_ids else ""
+        if log_policy.user_text:
+            logger.debug("UNDERSTANDING_INPUT language=%s user_text=%s%s",
+                         turn.language, safe_diagnostic_payload(turn.user_text), request_context)
         explicit = explicit or ExplicitUnderstanding()
         if prior_intent is not None:
             if prior_intent.scope != turn.scope or not parent_matches(memory, prior_intent.turn_id, prior_intent.fingerprint()):
@@ -109,6 +130,23 @@ class UnderstandingService:
                 problems=() if code is None else (Problem(code=code, message=code.replace("_", " "),
                                                          related_ids=tuple(sorted(pending))),))
             check_intent(turn, intent, analysis)
+            if log_policy.understanding_details:
+                logger.debug("UNDERSTANDING_DECISION details=%s%s", safe_diagnostic_payload({
+                    "status": intent.status,
+                    "kind": intent.kind,
+                    "source": intent.source,
+                    "confidence": intent.confidence,
+                    "matched_rule_ids": intent.matched_rule_ids,
+                    "action_ids": [action.action_id for action in intent.actions],
+                    "target_ids": [target.target_id for target in intent.targets],
+                    "information_needs": [
+                        {"target_id": requirement.key.target_id,
+                         "data_path": requirement.key.data_path}
+                        for requirement in intent.obligations
+                    ],
+                    "follow_up": intent.follow_up.mode,
+                    "problem_codes": [problem.code for problem in intent.problems],
+                }), request_context)
             return UnderstandingResult(analysis=analysis, intent=intent, adaptive_used=used)
 
         if turn.language not in self._matchers:
@@ -119,13 +157,35 @@ class UnderstandingService:
             try:
                 document = await asyncio.to_thread(self._parser.parse, turn.language, prepared.text)
                 analysis = canonical_analysis(turn, document, self._parser.revision)
-            except Exception:
+            except Exception as error:
+                logger.error("UNDERSTANDING_UD_FAILED code=ud_analysis_failed error_type=%s%s",
+                             type(error).__name__, request_context,
+                             exc_info=log_policy.exception_tracebacks)
                 return finish("failed", "clarification", "ud_analysis_failed")
         if (analysis.turn_id, analysis.input_digest, analysis.language, analysis.parser_revision,
             analysis.analyzed_text_digest) != (turn.turn_id, turn.fingerprint(), turn.language,
             self._parser.revision, digest(normalized(prepared.text, turn.language))):
             raise ValueError("supplied_ud_analysis_mismatch")
         tokens = matcher_tokens(analysis)
+        if log_policy.understanding_details:
+            logger.debug("UNDERSTANDING_UD_ANALYSIS details=%s%s", safe_diagnostic_payload({
+                "analysis_id": analysis.analysis_id,
+                "language": analysis.language,
+                "parser_revision": analysis.parser_revision,
+                "ud_rows": [
+                    {
+                        "sentence": token.sentence,
+                        "index": token.index,
+                        "head": token.head,
+                        "upos": token.upos,
+                        "deprel": token.deprel,
+                        "features": {feature.name: feature.value for feature in token.features},
+                        **({"text": token.text, "lemma": token.lemma}
+                           if log_policy.user_text else {}),
+                    }
+                    for token in analysis.tokens
+                ],
+            }), request_context)
         fixed, token_targets = {}, {}
         for mention in prepared.mentions:
             if mention.marker is None:
@@ -145,10 +205,21 @@ class UnderstandingService:
         matches = await asyncio.to_thread(self._matchers[turn.language], tokens, fixed_slots=fixed,
                                          require_fixed_asset_slots=True,
                                          diagnostics=match_diagnostics)
-        log_policy = diagnostics()
-        request_context = f" request_key={turn.request_key}" if log_policy.request_ids else ""
         logger.debug("UNDERSTANDING_UD_MATCH language=%s matches=%s%s",
                      turn.language, len(matches), request_context)
+        if log_policy.understanding_details:
+            rule_reasons = match_diagnostics.get("rule_reasons", {})
+            rejected = {}
+            for rule_id, reason in sorted(rule_reasons.items()):
+                if reason != "matched":
+                    rejected.setdefault(reason, []).append(rule_id)
+            logger.debug("UNDERSTANDING_UD_DIAGNOSTICS details=%s%s", safe_diagnostic_payload({
+                "checked_rule_ids": sorted(rule_reasons),
+                "matched_rule_ids": sorted({match.rule_id for match in matches}),
+                "rejected_rule_ids": rejected,
+                "reason_counts": match_diagnostics.get("reason_counts", {}),
+                "pruned_by_index": match_diagnostics.get("pruned_by_index", 0),
+            }), request_context)
         collision = [m.surface for m in prepared.mentions if len(m.candidates) != 1]
         for match in sorted(matches, key=lambda m: (m.rule_id, m.start, m.end)):
             rule = self._rules[match.rule_id]
@@ -250,6 +321,17 @@ class UnderstandingService:
         started = time.perf_counter()
         logger.debug("UNDERSTANDING_ADAPTIVE_START candidates=%s pending_paths=%s%s",
                      len(candidates), len(pending), request_context)
+        if log_policy.understanding_details:
+            logger.debug("UNDERSTANDING_ADAPTIVE_REQUEST details=%s%s", safe_diagnostic_payload({
+                "candidate_action_ids": sorted({candidate.action_id for candidate in candidates.values()}),
+                "pending_data_paths": sorted(pending),
+                "allowed_target_ids": sorted(allowed),
+                "blocked_action_ids": sorted(blocked),
+                "registered_action_ids": sorted(
+                    action.action_id for action in self._inputs.actions.values() if action.nlp_enabled),
+                "registered_data_paths": sorted(self._inputs.paths),
+                "prior_intent": prior_intent is not None,
+            }), request_context)
         try:
             meaning = await asyncio.wait_for(self._adaptive.understand_request(request),
                                             timeout=self._settings.adaptive_timeout_seconds)
@@ -258,6 +340,21 @@ class UnderstandingService:
                        if log_policy.timings else "")
             logger.debug("UNDERSTANDING_ADAPTIVE_COMPLETE status=%s kind=%s confidence=%.6f%s%s",
                          meaning.status, meaning.kind, meaning.confidence, elapsed, request_context)
+            if log_policy.understanding_details:
+                logger.debug("UNDERSTANDING_ADAPTIVE_DECISION details=%s%s", safe_diagnostic_payload({
+                    "status": meaning.status,
+                    "kind": meaning.kind,
+                    "confidence": meaning.confidence,
+                    "action_ids": [action.action_id for action in meaning.actions],
+                    "target_ids": meaning.target_ids,
+                    "information_needs": [need.model_dump(mode="json")
+                                          for need in meaning.information_needs],
+                    "follow_up": meaning.follow_up,
+                    "unresolved_mentions": (meaning.unresolved_mentions
+                                             if log_policy.user_text else ()),
+                    "consultation": meaning.consultation,
+                    "output": meaning.output.model_dump(mode="json"),
+                }), request_context)
             if meaning.status != "resolved" or meaning.confidence < self._settings.adaptive_confidence_floor:
                 return finish("ambiguous" if meaning.status != "unsupported" else "unsupported", "clarification",
                               "adaptive_meaning_unresolved", source="adaptive", unresolved=meaning.unresolved_mentions)
@@ -326,8 +423,8 @@ class UnderstandingService:
         except Exception as error:
             elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                        if log_policy.timings else "")
-            logger.error("UNDERSTANDING_ADAPTIVE_FAILED code=contract_violation error_type=%s%s%s",
-                         type(error).__name__, elapsed, request_context,
+            logger.error("UNDERSTANDING_ADAPTIVE_FAILED code=contract_violation error_type=%s details=%s%s%s",
+                         type(error).__name__, _contract_failure_details(error), elapsed, request_context,
                          exc_info=log_policy.exception_tracebacks)
             return finish("failed", "clarification", "adaptive_contract_violation", source="adaptive")
 

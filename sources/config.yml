@@ -786,3 +786,5 @@ logging:
     exception_tracebacks: true
     user_text: true
     model_payloads: true
+    understanding_details: true
+    payload_limit_chars: 16384

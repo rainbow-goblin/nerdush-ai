@@ -354,10 +354,13 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     diagnostics = _exact(logging["diagnostics"], {
         "stage_events", "timings", "request_ids", "model_usage", "cache_usage",
         "tool_calls", "tool_arguments", "tool_results", "exception_tracebacks",
-        "user_text", "model_payloads",
+        "user_text", "model_payloads", "understanding_details", "payload_limit_chars",
     }, "logging.diagnostics")
-    if any(type(value) is not bool for value in diagnostics.values()):
+    if any(type(value) is not bool for name, value in diagnostics.items()
+           if name != "payload_limit_chars"):
         raise ValueError("invalid_logging_diagnostic_switch")
+    _positive(diagnostics["payload_limit_chars"],
+              "logging.diagnostics.payload_limit_chars", integer=True)
 
     agent = _exact(config["agent"], _AGENT_FIELDS, "agent")
     acquisition = _model(AcquisitionPolicy, agent["acquisition"], "agent.acquisition")
