@@ -3,14 +3,6 @@
 # Secrets may be supplied only through the explicitly named *_env variables, except
 # for the existing SNMP community retained here for compatibility.
 schema_version: 2
-runtime:
-  state_directory: /opt/nerdush/state
-  model_directory: /opt/nerdush/nlp/stanza
-  nlp_actions_directory: /opt/nerdush/bot/code/resources/nlp/actions
-  nlp_datasets_directory: /opt/nerdush/bot/code/resources/nlp/datasets
-  nlp_evidence_directory: /opt/nerdush/bot/code/resources/nlp/evidence
-  nlp_tool_catalog_file: /opt/nerdush/bot/code/resources/nlp/tool-catalog.v1.yml
-  nlp_compiled_catalog_file: /opt/nerdush/nlp/compiled/understanding.json
 telegram:
   tenant_id: nerdush
   token_env: NERDUSH_TELEGRAM_BOT_TOKEN
@@ -27,7 +19,15 @@ telegram:
   poll_lease_seconds: 60
   progress_interval_seconds: 4
   approval_ttl_seconds: 900
-  worker_concurrency: 2
+  worker_concurrency: 8
+runtime:
+  state_directory: /opt/nerdush/state
+  model_directory: /opt/nerdush/nlp/stanza
+  nlp_actions_directory: /opt/nerdush/bot/code/resources/nlp/actions
+  nlp_datasets_directory: /opt/nerdush/bot/code/resources/nlp/datasets
+  nlp_evidence_directory: /opt/nerdush/bot/code/resources/nlp/evidence
+  nlp_tool_catalog_file: /opt/nerdush/bot/code/resources/nlp/tool-catalog.v1.yml
+  nlp_compiled_catalog_file: /opt/nerdush/nlp/compiled/understanding.json
 redis:
   url: redis://redis-stack:6379
   namespace: nerdush
@@ -42,7 +42,7 @@ redis:
 checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 5
-  max_concurrent_queries: 4
+  max_concurrent_queries: 8
 web_search:
   enabled: true
   base_url: https://api.tavily.com
@@ -343,8 +343,8 @@ llm:
     - fireworks_kimi_k3
   classifier:
     candidates:
-    - openai_gpt56_sol
     - gemini_31_pro
+    - openai_gpt56_sol
     context:
       history_turns: 3
       assistant_text_limit_chars: 512
