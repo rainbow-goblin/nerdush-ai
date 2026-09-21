@@ -132,13 +132,11 @@ async def serve(app, stop):
                     pass
     async def working():
         while not stop.is_set():
-            await app.telegram.runner.work_once()
+            completed = await app.telegram.runner.work_once()
             for scope, _ in app.telegram.transport.store.sessions():
-                await app.memory.run_archive_job(scope)
-            try:
-                await asyncio.wait_for(stop.wait(), .1)
-            except TimeoutError:
-                pass
+                completed += await app.memory.run_archive_job(scope) is not None
+            if not completed:
+                await app.telegram.runner.wait_for_work(stop)
     tasks = [asyncio.create_task(polling()), asyncio.create_task(working()), asyncio.create_task(stop.wait())]
     if app.domain.discovery is not None and app.domain.discovery.policy.enabled:
         tasks.append(asyncio.create_task(app.domain.discovery.run(stop)))

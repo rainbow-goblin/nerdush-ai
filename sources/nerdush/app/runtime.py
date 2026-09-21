@@ -125,6 +125,8 @@ class Application:
                         item = await self.telegram.transport._result(item, state)
                 except ValueError:
                     pass
+            if item.status in {'running', 'unknown'}:
+                item = await self.telegram.transport.reconcile_unresolved(key)
             report.append({'request_key': key, 'status': item.status, 'receipt': item.receipt is not None})
         return tuple(report)
 

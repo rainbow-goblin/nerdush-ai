@@ -115,8 +115,9 @@ class ServiceTests(IsolatedAsyncioTestCase):
         self.assertEqual((await h.transport.process(second.message.request_key)).status, 'done')
         self.assertEqual(len(h.life.understanding.calls), 2)
 
-    async def test_cancelled_admission_is_unknown_and_blocks_automatic_reexecution(self):
+    async def test_cancelled_admission_is_not_reexecuted_and_recovery_unblocks_thread(self):
         entered = asyncio.Event()
+        original = self.h.graph.run
         async def suspended(request):
             entered.set()
             await asyncio.Event().wait()
@@ -132,6 +133,33 @@ class ServiceTests(IsolatedAsyncioTestCase):
         status = await self.submit(update(3, '/chat_status'))
         self.assertIn('Outcome unknown', status.notice)
         self.assertNotIn(value.message.request_key, status.notice)
+        recovered = await self.h.transport.reconcile_unresolved(value.message.request_key)
+        self.assertEqual(recovered.status, 'done')
+        self.h.graph.run = original
+        self.assertEqual((await self.submit(update(2))).status, 'done')
+        self.assertEqual(len(self.h.life.understanding.calls), 1)
+
+    async def test_read_only_status_runs_while_same_thread_request_is_active(self):
+        h = self.h
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = h.graph.run
+
+        async def held(request):
+            entered.set()
+            await release.wait()
+            return await original(request)
+
+        h.graph.run = held
+        first = h.transport.ingest(update())
+        running = asyncio.create_task(h.transport.process(first.message.request_key))
+        await entered.wait()
+        status = h.transport.ingest(update(2, '/chat_status'))
+        result = await asyncio.wait_for(
+            h.transport.process(status.message.request_key), 1)
+        self.assertEqual(result.status, 'done')
+        self.assertIn('Queue: 1', result.notice)
+        release.set()
+        self.assertEqual((await running).status, 'done')
 
     async def test_chat_status_is_user_facing_and_reports_llm_cache(self):
         first = await self.submit(update())

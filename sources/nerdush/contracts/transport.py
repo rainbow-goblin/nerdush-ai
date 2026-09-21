@@ -25,11 +25,14 @@ class TelegramPolicy(FrozenValue):
     poll_lease_seconds: Positive = 60
     progress_interval_seconds: Positive = 4
     approval_ttl_seconds: Positive = 300
+    worker_concurrency: Positive = 2
 
     @model_validator(mode="after")
     def explicit_access(self) -> Self:
         unique(self.allowed_user_ids, "Telegram users")
         unique(self.allowed_chat_ids, "Telegram chats")
+        if self.worker_concurrency > 64:
+            raise ValueError("telegram_worker_concurrency_exceeds_limit")
         if self.poll_timeout_seconds >= self.request_timeout_seconds:
             raise ValueError("HTTP timeout must exceed the long poll timeout")
         if self.poll_lease_seconds <= self.request_timeout_seconds:
