@@ -1,0 +1,9 @@
+schema: nerdush-intent-dataset/v2
+action_id: fleet_resources
+language: he
+source: manual
+priority: 0
+phrases:
+  - הצג CPU זיכרון אחסון ו GPU בכל השרתים
+  - צור דוח משאבים מלא לכל התשתית
+  - הצג את העומס של כל השרתים

@@ -14,10 +14,21 @@ duplicate, missing and unknown fields and builds the typed policies used by ever
 runtime subsystem. The process does not merge per-feature JSON files or silently
 fill operator settings with Python defaults.
 
-Static protocol material is kept outside operator configuration. In particular,
-`resources/infra-nlp.json` is a versioned action and language catalogue. Stanza
-models and the compiled action catalogue remain persistent host data under
-`/opt/nerdush/nlp`.
+The operator-owned NLP source tree is `resources/nlp`: language-neutral action
+definitions, the tool catalogue, and separate reviewed datasets for all five
+languages. `config.yml` names every source, model and compiled path. The compiled
+catalogue is derived startup data under `/opt/nerdush/nlp`; it is not another
+maintained source of truth.
+
+Language detection runs before Telegram admission is persisted. Cyrillic and
+Hebrew retain the V1 script gates; the other configured languages use the same
+seeded `langdetect` ranking and confidence floor. The detected language and
+confidence are carried into the canonical turn input.
+
+Runtime diagnostics are configured only under `logging` in `config.yml`.
+Component levels cover Telegram, lifecycle phases, NLP/understanding, execution,
+LLM/cache and delivery. Stage timings, model usage and exact exception types are
+available without writing user text or model request/response bodies to logs.
 
 Redis is accessed through `redis-py` with Hiredis. Each logical store receives an
 explicit client for its configured database. Optimistic mutations use
@@ -49,7 +60,7 @@ The machine-readable policy is authoritative; this table is its readable counter
 | `actions/` | Action DSL validation and execution, deterministic reducers and renderer invocation. | `contracts`, `tools`, `evidence`, `observability` |
 | `context/` | Plan-driven acquisition, internal fan-out, deduplication and context bundle assembly. | `contracts`, `tools`, `evidence`, `memory`, `knowledge`, `observability` |
 | `prompting/` | Single prompt assembler, stable prefix representation, dynamic suffix and packing. | `contracts`, `observability` |
-| `capabilities/` | Explicit domain contributions: descriptors, adapters, data paths, datasets, actions and renderers. | `contracts`, `evidence`, `observability`, `storage` |
+| `capabilities/` | Explicit domain contributions: descriptors, adapters, data paths, datasets, actions and renderers. | `contracts`, `evidence`, `nlp`, `observability`, `storage` |
 | `engines/` | Plan-constrained conversation, action, query, investigation and consultation execution strategies. | `contracts`, `actions`, `context`, `tools`, `models`, `prompting`, `evidence`, `observability` |
 | `turn/` | The sole turn lifecycle: intake, understanding, planning, execution, composition, validation and commit. | `contracts`, `nlp`, `planning`, `engines`, `memory`, `prompting`, `models`, `evidence`, `observability`, `storage` |
 | `transport/` | Channel authorization, normalized intake and outbound delivery with independent delivery state. | `contracts`, `turn`, `observability`, `storage` |

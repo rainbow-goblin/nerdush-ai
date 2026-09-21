@@ -53,9 +53,12 @@ def _deployment_parity(root):
     configured = read_configuration(root / "sources/config.yml").values
     if configured["runtime"] != {
         "state_directory": "/opt/nerdush/state",
-        "compiled_directory": "/opt/nerdush/nlp/compiled",
         "model_directory": "/opt/nerdush/nlp/stanza",
-        "static_catalog_file": "/opt/nerdush/bot/code/resources/infra-nlp.json",
+        "nlp_actions_directory": "/opt/nerdush/bot/code/resources/nlp/actions",
+        "nlp_datasets_directory": "/opt/nerdush/bot/code/resources/nlp/datasets",
+        "nlp_evidence_directory": "/opt/nerdush/bot/code/resources/nlp/evidence",
+        "nlp_tool_catalog_file": "/opt/nerdush/bot/code/resources/nlp/tool-catalog.v1.yml",
+        "nlp_compiled_catalog_file": "/opt/nerdush/nlp/compiled/understanding.json",
     }:
         raise ValueError("production_paths_changed")
     if [configured["redis"][name] for name in (

@@ -1,0 +1,44 @@
+schema: nerdush-action/v2
+action_id: monitoring_summary
+description: Fresh monitoring state with current CRIT services
+priority: 80
+composable: true
+slots: {}
+steps:
+  - id: collect_summary
+    type: tool
+    tool: query_infrastructure
+    arguments:
+      operation: monitoring_overview
+      view: summary
+      limit: 500
+      offset: 0
+
+  - id: collect_critical
+    type: tool
+    tool: get_critical_services
+    arguments:
+      host: ""
+      hard_state_only: false
+      unacknowledged_only: false
+      exclude_downtime: false
+      limit: 50
+      force_refresh: false
+
+  - id: render
+    type: renderer
+    renderer: monitoring_critical_list_v1
+    arguments:
+      summary: $steps.collect_summary.result
+      critical: $steps.collect_critical
+      language: $context.language
+
+result:
+  source: $steps.render.output
+  allow_llm: false
+limits:
+  max_tool_calls: 3
+  timeout_seconds: 45
+policy:
+  require_fresh_data: true
+  preserve_provenance: true

@@ -1,0 +1,180 @@
+schema: nerdush-intent-dataset/v2
+action_id: monitoring_summary
+language: es
+source: manual
+priority: 0
+phrases:
+  - Muestra un resumen de la monitorización
+  - Presenta el estado actual de la monitorización
+  - text: Estado
+    allow_short_anchor: true
+    match_scope: full_utterance
+  - Muestra el estado
+  - Dame el estado
+  - text: Resumen
+    allow_short_anchor: true
+    match_scope: full_utterance
+  - Muestra el resumen
+  - Dame un resumen
+  - ¿Qué tenemos?
+  - ¿Cómo van las cosas?
+  - ¿Qué hay de nuevo?
+  - ¿Qué está ardiendo?
+  - ¿Hay problemas?
+  - ¿Todo bien?
+  - ¿Todo está vivo?
+  - ¿Todo funciona?
+  - ¿Qué tal el monitoreo?
+  - ¿Cómo va el monitoreo?
+  - ¿Qué tal la infraestructura?
+  - ¿Cómo está la infraestructura?
+  - ¿Qué pasa con producción?
+  - ¿Qué tal los sistemas?
+  - ¿Cómo están los sistemas?
+  - ¿Qué tal los servidores?
+  - ¿Cómo están los servidores?
+  - ¿Qué tal los servicios?
+  - ¿Cómo están los servicios?
+  - ¿Cómo está producción hoy?
+  - ¿Cómo se ve el monitoreo?
+  - ¿Cómo va la infraestructura?
+  - ¿Qué es crítico?
+  - ¿Qué está roto?
+  - ¿Dónde arde?
+  - Muestra el estado actual
+  - Muestra la visión general
+  - Muestra el resumen general
+  - Muestra el resumen de monitoreo
+  - Muestra el estado de la infraestructura
+  - Muestra la salud de la infraestructura
+  - Muestra la salud de los sistemas
+  - Muestra la salud de los servidores
+  - Muestra la salud de los servicios
+  - Muestra el estado del sitio
+  - Muestra la salud de producción
+  - Dame el resumen general
+  - Dame el resumen de monitoreo
+  - Dame el estado de la infraestructura
+  - Dame el panorama de problemas
+  - Dame un resumen operativo
+  - Dame un resumen corto
+  - Muestra el estado general
+  - Muestra el resumen de sistemas
+  - Muestra el estado de infraestructura
+  - Envía el resumen
+  - Envía el estado
+  - Envía el estado general
+  - Envía el panorama de monitoreo
+  - Necesito un resumen
+  - Necesito el estado
+  - Necesito la visión general
+  - Necesito un resumen de problemas
+  - Necesito un panorama de monitoreo
+  - Quiero el estado
+  - Quiero un resumen
+  - Quiero la visión general
+  - Muestra los problemas
+  - Muestra los problemas actuales
+  - Muestra las alertas
+  - Muestra las alertas actuales
+  - Muestra las alertas críticas
+  - Muestra qué está roto
+  - Muestra dónde están los problemas
+  - ¿Qué problemas hay ahora?
+  - ¿Qué alertas están activas ahora?
+  - ¿Qué es crítico ahora mismo?
+  - ¿Qué no está bien?
+  - ¿Dónde duele?
+  - ¿Hay algo crítico?
+  - ¿Hay incidentes?
+  - ¿Hay algo que revisar?
+  - ¿Todo está tranquilo?
+  - ¿Todo está verde?
+  - ¿Qué necesita atención?
+  - ¿Qué necesita acción?
+  - ¿Qué está mal ahora?
+  - ¿Qué servicios están fallando?
+  - ¿Qué hosts tienen problemas?
+  - ¿Qué está caído?
+  - ¿Qué se degradó?
+  - ¿Qué está rojo?
+  - ¿Hay CRIT?
+  - ¿Hay WARN?
+  - ¿Qué está alertando?
+  - ¿Qué ha empeorado?
+  - ¿Qué no parece saludable?
+  - ¿Qué necesita revisión?
+  - ¿Hay motivo para preocuparse?
+  - Revisa el estado
+  - Revisa el monitoreo
+  - Revisa la infraestructura
+  - Revisa si todo está vivo
+  - Revisa si todo funciona
+  - Revisa qué está ardiendo
+  - Revisa los problemas actuales
+  - Revisa la salud de los sistemas
+  - Mira el monitoreo
+  - Mira la infraestructura
+  - Mira cómo van las cosas
+  - Mira qué está ardiendo
+  - Mira el estado actual
+  - Observa el monitoreo
+  - Observa cómo van las cosas
+  - Observa si todo está bien
+  - Observa qué está mal ahora
+  - Echa un vistazo al monitoreo
+  - Echa un vistazo a la infraestructura
+  - Ayúdame con el estado
+  - Dime cómo van las cosas
+  - Dime qué está pasando ahora
+  - Dime si hay problemas
+  - Cuéntame el estado actual
+  - Cuéntame cómo va la infraestructura
+  - Cuéntame qué pasa con producción
+  - Cuéntame qué está ardiendo ahora
+  - Amplía el estado
+  - Amplía el resumen
+  - Dame el estado detallado
+  - Dame el resumen detallado
+  - ¿Qué muestra el monitoreo?
+  - ¿Qué tan sana está la infraestructura?
+  - ¿Qué tan sanos están los sistemas?
+  - ¿Cómo se siente producción?
+  - ¿Cómo aguanta la infraestructura?
+  - ¿Cómo está nuestro sitio?
+  - ¿Cómo va el clúster?
+  - ¿Cómo van los hosts?
+  - ¿Cómo van los servicios?
+  - Dame una vista rápida
+  - Dame un resumen breve
+  - Arma un resumen general
+  - Arma el estado de todos los sistemas
+  - Genera un resumen de monitoreo
+  - Genera el estado general
+  - Dame un informe breve del estado
+  - Necesito un estado rápido
+  - Necesito un resumen rápido
+  - ¿Cuál es la situación?
+  - ¿Cuál es la situación ahora?
+  - ¿Cuál es el panorama de monitoreo?
+  - ¿Cuál es el panorama general?
+  - ¿Qué puede ver el monitoreo?
+  - ¿Qué muestra Check_MK?
+  - ¿Qué dice Check_MK?
+  - Resumen actual
+  - Estado actual
+  - Situación actual
+  - Brevemente, ¿cómo van las cosas?
+  - En resumen, ¿qué tenemos?
+  - El panorama completo
+  - Dame el estado completo
+  - Muestra todo lo importante
+  - ¿Cómo va producción?
+  - Muestra un resumen corto de monitoreo
+  - Muestra el estado actual del monitoreo
+  - Entonces, ¿cómo vamos?
+  - ¿Qué tal?
+  - ¿Cómo estamos?
+  - ¿Cómo estamos hoy?
+  - Muestra los servidores
+  - Entonces, ¿qué pasa?

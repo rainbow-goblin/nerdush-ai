@@ -1,0 +1,59 @@
+schema: nerdush-action/v2
+action_id: compare_hosts
+description: Compare registered live memory evidence for two verified hosts
+priority: 92
+composable: true
+slots:
+  host_a:
+    type: asset_ref
+    required: true
+    max_tokens: 1
+  host_b:
+    type: asset_ref
+    required: true
+    max_tokens: 1
+steps:
+  - id: resolve_host_a
+    type: resolver
+    resolver: canonical_asset
+    arguments:
+      candidate: $slots.host_a
+    on_ambiguous: clarify
+    on_not_found: fail
+  - id: resolve_host_b
+    type: resolver
+    resolver: canonical_asset
+    arguments:
+      candidate: $slots.host_b
+    on_ambiguous: clarify
+    on_not_found: fail
+  - id: compare_memory
+    type: tool
+    tool: query_infrastructure
+    arguments:
+      operation: compare
+      targets:
+        - $steps.resolve_host_a.canonical_name
+        - $steps.resolve_host_b.canonical_name
+      fields: checkmk.services[Memory].metrics[mem_used_percent].value,checkmk.services[Memory].metrics[mem_available].value,checkmk.services[Memory].metrics[mem_total].value,checkmk.services[Memory].metrics[swap_total].value
+      view: summary
+      include_dependencies: false
+      limit: 2
+      offset: 0
+  - id: render
+    type: renderer
+    renderer: compare_hosts_v1
+    arguments:
+      data: $steps.compare_memory
+      language: $context.language
+result:
+  source: $steps.render.output
+  allow_llm: false
+limits:
+  max_tool_calls: 3
+  timeout_seconds: 45
+policy:
+  require_verified_identity: true
+  require_fresh_data: true
+  preserve_provenance: true
+  require_symmetric_projection: true

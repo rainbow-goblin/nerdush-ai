@@ -1,0 +1,7 @@
+schema: nerdush-evidence-dataset/v1
+dataset_id: logs
+language: pt
+data_paths: [monitoring.logs]
+phrases:
+  - log do sistema
+  - syslog

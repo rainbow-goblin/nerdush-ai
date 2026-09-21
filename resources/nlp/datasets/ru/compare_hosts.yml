@@ -1,0 +1,8 @@
+schema: nerdush-intent-dataset/v2
+action_id: compare_hosts
+language: ru
+source: manual
+priority: 0
+phrases:
+  - Сравни использование памяти на {host_a} и {host_b}
+  - Сравни память на {host_a} и {host_b}

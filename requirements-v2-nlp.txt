@@ -3,3 +3,5 @@
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.8.0+cpu; platform_system == "Linux"
 stanza==1.14.0
+langdetect==1.0.9
+PyYAML==6.0.3

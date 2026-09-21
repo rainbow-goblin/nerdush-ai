@@ -22,7 +22,7 @@ class StartupTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-m", "scripts.check_v2_nlp", "--help"],
             cwd=root, env={**os.environ, "PYTHONPATH": "sources"}, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--model-dir", result.stdout)
+        self.assertIn("--config", result.stdout)
 
     def test_checked_in_settings_keep_five_languages_reviewed_overrides_and_4_1_policy(self):
         root = Path(__file__).resolve().parents[2]

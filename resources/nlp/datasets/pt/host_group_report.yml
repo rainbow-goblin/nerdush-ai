@@ -1,0 +1,126 @@
+schema: nerdush-intent-dataset/v2
+action_id: host_group_report
+language: pt
+source: manual
+priority: 0
+phrases:
+  # busca direta
+  - Mostre os hosts com {selector}
+  - Encontre o grupo de hosts com {selector}
+  - Procure tudo que tenha {selector}
+  - Procure {selector} no inventário
+  - Consulte o inventário por {selector}
+  - Me dê a lista de hosts com {selector}
+  - Me dê todos os ativos com {selector}
+  - Junte todas as máquinas com {selector}
+  - Tire tudo que tenha {selector}
+  - Rode uma busca por {selector}
+  - Faça uma consulta por {selector}
+  - Confira {selector} contra o inventário
+  - Localize os hosts com {selector}
+  - Mostre tudo que corresponde a {selector}
+  - Encontre correspondências de {selector}
+  - Traga a lista com {selector}
+  - Rastreie {selector} em toda a infraestrutura
+  # perguntas: quais/o que
+  - Quais hosts têm {selector}
+  - Quais servidores rodam {selector}
+  - Quais máquinas combinam com {selector}
+  - Quais nós carregam {selector}
+  - Quais dispositivos reportam {selector}
+  - Quais sistemas funcionam com {selector}
+  - Em quais hosts existe {selector}
+  - Em quais servidores está instalado {selector}
+  - Onde está instalado {selector}
+  - O que usa {selector}
+  - O que roda sobre {selector}
+  - O que tem {selector}
+  - Qual hardware carrega {selector}
+  - Qual equipamento tem {selector}
+  # perguntas: quem/onde/quantos
+  - Quem tem {selector}
+  - Quem usa {selector}
+  - Quem roda {selector}
+  - Onde está {selector}
+  - Onde temos {selector}
+  - Onde posso encontrar {selector}
+  - Onde aparece {selector}
+  - Quantos hosts têm {selector}
+  - Quantas máquinas carregam {selector}
+  - Quantos temos no total com {selector}
+  # verificacao de existencia
+  - Temos algo com {selector}
+  - Existem hosts com {selector}
+  - Tem alguma coisa com {selector}
+  - Tem {selector} em algum lugar
+  - Sobrou algo com {selector}
+  - Ainda se usa {selector}
+  - Aparece {selector} em algum lugar
+  - Está registrado {selector}
+  - Consta {selector} no inventário
+  # coloquial e curto
+  - Hosts com {selector}
+  - Servidores com {selector}
+  - Ativos com {selector}
+  - Máquinas com {selector}
+  - "{selector} - quem tem"
+  - "{selector} - quais hosts"
+  - "{selector}, quem usa"
+  - E o que tem com {selector}
+  # necessidade declarada
+  - Preciso dos hosts com {selector}
+  - Preciso de uma lista de máquinas com {selector}
+  - Preciso saber quem tem {selector}
+  - É preciso achar tudo com {selector}
+  - Falta a lista completa com {selector}
+  - Estou procurando {selector}
+  - Estou procurando hosts com {selector}
+  - Estamos procurando tudo com {selector}
+  - Quero ver o que tem {selector}
+  - Gostaria da lista de hosts com {selector}
+  - Tento encontrar {selector}
+  - É necessária uma seleção por {selector}
+  # formas educadas
+  - Você pode encontrar os hosts com {selector}
+  - Você pode mostrar tudo com {selector}
+  - Você pode procurar {selector}
+  - Poderia verificar quem tem {selector}
+  - Verifique por favor quem tem {selector}
+  - Procure por favor tudo com {selector}
+  - Mostre por favor a lista com {selector}
+  - Me ajude a encontrar {selector}
+  - Veja quem tem {selector}
+  - Dá uma olhada onde está {selector}
+  # inventario e topologia
+  - Revise o inventário procurando {selector}
+  - Verifique se há {selector} em algum host
+  - Olhe no inventário {selector}
+  - Procure nos dados de descoberta {selector}
+  - Procure na topologia {selector}
+  - Encontre {selector} na topologia
+  - Cruze {selector} com o inventário
+  - O que se sabe sobre {selector}
+  - O que há no inventário sobre {selector}
+  - Está {selector} no inventário
+  # relatorios e agrupamento
+  - Me dê um relatório dos hosts com {selector}
+  - Monte uma lista de tudo com {selector}
+  - Agrupe os hosts por {selector}
+  - Resuma o que temos com {selector}
+  - Detalhe os ativos por {selector}
+  - Compile a seleção por {selector}
+  - Mostre todo o grupo com {selector}
+  - Mostre todos eles com {selector}
+  # formulacao investigativa
+  - Descubra quais hosts têm {selector}
+  - Determine onde se usa {selector}
+  - Identifique os hosts com {selector}
+  - Reduza a lista aos que têm {selector}
+  - Confirme quais ativos têm {selector}
+  - Verifique se algo funciona com {selector}
+  - Diga quais hosts têm {selector}
+  - Diga onde aparece {selector}
+  - Me avise o que tem {selector}
+  - Descubra quem usa {selector}
+  - Mostre todos os lugares onde há {selector}
+  - Me aponte os hosts com {selector}

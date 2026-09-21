@@ -13,9 +13,10 @@ from nerdush.contracts.acquisition import SourcePage, SourceFact
 from nerdush.contracts.base import FrozenValue, Identifier, JsonObject, Text
 from nerdush.contracts.catalog_resources import (ActionArgument, ActionSpec, ActionStepSpec, CapabilityResources,
     CollectorSpec, DataPathSpec, DataTypeSpec, FreshnessPolicySpec, FunctionSpec, HandlerSpec,
-    NlpDatasetSpec, PermissionSpec, RetryPolicySpec, ToolSpec)
+    PermissionSpec, RetryPolicySpec, ToolSpec)
 from nerdush.contracts.identity import Problem, TargetRef
 from nerdush.contracts.understanding import EntityAlias, EntitySnapshot
+from nerdush.nlp.sources import load_nlp_sources
 from .extractors import PathRegistry, NORMALIZERS, HANDLERS
 from .rendering import report
 from .inventory import hardware_rows, topology, physical_kind
@@ -226,7 +227,8 @@ def render_pair(payload):
     return render(Payload(data=JsonObject.from_value('infrastructure.raw/v1', combined)))
 
 
-def registration(domain, corpus_file: Path):
+def registration(domain, *, actions_directory: Path, datasets_directory: Path,
+                 evidence_directory: Path, tool_catalog_file: Path):
     schemas = tuple(SchemaBinding('infrastructure.' + name + '/v1', model) for name, model in
         (('empty', Empty), ('host', Host), ('pair', Pair), ('selector', Selector), ('query', Query), ('payload', Payload), ('pair-payload', PairPayload), ('report', Report)))
     handlers, tools, collectors, paths = [], [], [], []
@@ -283,15 +285,16 @@ def registration(domain, corpus_file: Path):
     actions.append(ActionSpec(action_id='monitoring.compare_hosts', description='Compare verified host memory',
         input_schema='infrastructure.pair/v1', output_schema='infrastructure.report/v1', steps=steps, result_step='render',
         data_paths=('monitoring.memory',)))
-    corpus = json.loads(corpus_file.read_text(encoding='utf-8'))
-    datasets = tuple(NlpDatasetSpec(dataset_id='monitoring.' + d['action_id'] + ':' + d['language'],
-        group_id='monitoring.' + d['action_id'], language=d['language'], kind='action',
-        action_id='monitoring.' + d['action_id'], phrases=tuple(d['phrases'])) for d in corpus['datasets'])
-    evidence = {'en': ('system log', 'syslog'), 'es': ('registro del sistema', 'syslog'), 'he': ('יומן מערכת', 'syslog'),
-                'pt': ('log do sistema', 'syslog'), 'ru': ('системный журнал', 'syslog')}
-    datasets += tuple(NlpDatasetSpec(dataset_id='monitoring.logs:' + lang, group_id='monitoring.logs',
-        language=lang, kind='evidence', data_paths=('monitoring.logs',), phrases=phrases) for lang, phrases in evidence.items())
-    resources = CapabilityResources(capability_id='infrastructure', revision='v2-domain-1',
+    schema_documents = {binding.schema_ref: binding.describe().document.unpack() for binding in schemas}
+    nlp = load_nlp_sources(actions_directory=actions_directory,
+        datasets_directory=datasets_directory, evidence_directory=evidence_directory,
+        tool_catalog_file=tool_catalog_file, languages=LANGUAGES,
+        actions=tuple(actions), schemas=schema_documents)
+    actions = [action.model_copy(update={"description":
+        nlp.actions[action.action_id.removeprefix('monitoring.')]['description']})
+        if action.nlp_enabled else action for action in actions]
+    resources = CapabilityResources(capability_id='infrastructure',
+        revision='v2-domain-' + nlp.fingerprint[:12],
         engines=('action','evidence_query','investigation','consultation'),
         permissions=(PermissionSpec(permission_id='infrastructure.read', effect='read', description='Read authorized infrastructure'),),
         retries=(RetryPolicySpec(policy_id='infrastructure.once', max_attempts=1, initial_backoff_ms=0, max_backoff_ms=0),),
@@ -300,5 +303,5 @@ def registration(domain, corpus_file: Path):
                    FreshnessPolicySpec(policy_id='infrastructure.inventory', max_age_seconds=86400, cacheable=False)),
         tools=tuple(tools), collectors=tuple(collectors), data_paths=tuple(paths),
         data_types=(DataTypeSpec(type_id='infrastructure.data', schema_ref='infrastructure.payload/v1'),),
-        functions=tuple(functions), actions=tuple(actions), datasets=datasets)
+        functions=tuple(functions), actions=tuple(actions), datasets=nlp.datasets)
     return CapabilityRegistration(resources, schemas, tuple(handlers))

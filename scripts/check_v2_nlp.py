@@ -10,7 +10,7 @@ import statistics
 import tempfile
 import time
 
-from nerdush.app.configuration import read_linguistic_settings
+from nerdush.app.configuration import read_configuration
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.identity import TargetRef
 from nerdush.contracts.understanding import EntityAlias, EntitySnapshot
@@ -33,9 +33,10 @@ class CountedPool(StanzaPool):
 
 
 async def check(args, report):
-    settings = read_linguistic_settings(args.config)
-    catalog = corpus_catalog(settings)
-    pool = CountedPool(settings, args.model_dir)
+    configuration = read_configuration(args.config)
+    settings = configuration.linguistics
+    catalog = corpus_catalog(settings, configuration.values['runtime'])
+    pool = CountedPool(settings, Path(configuration.values['runtime']['model_directory']))
     started = time.perf_counter()
     await asyncio.to_thread(pool.prepare)
     report["prepare_seconds"] = time.perf_counter() - started
@@ -160,7 +161,6 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("sources/config.yml"))
-    parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--report-file", type=Path, required=True)
     args = parser.parse_args()
     report = {"status": "running"}

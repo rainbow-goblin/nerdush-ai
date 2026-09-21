@@ -18,6 +18,7 @@ from nerdush.contracts.planning import PlanningAuthority
 from nerdush.contracts.prompting import CacheLineage, DynamicBlock, PromptAssembly
 from nerdush.models.providers import UnderstandingHTTPClient
 from nerdush.models.understanding import StructuredUnderstanding
+from nerdush.nlp.language import LanguageDetector
 from nerdush.turn.checkpoints import RedisCheckpointer
 from nerdush.turn.graph import LifecyclePorts
 from .acquisition import prepare_acquisition
@@ -128,12 +129,14 @@ class Application:
         return tuple(report)
 
 
-async def prepare_application(*, storage, directory, model_dir, static_catalog_file,
+async def prepare_application(*, storage, directory, model_dir,
+        nlp_actions_directory, nlp_datasets_directory, nlp_evidence_directory,
+        nlp_tool_catalog_file, nlp_compiled_catalog_file,
         domain, providers, profiles, classifier_candidates, telegram_policy,
         acquisition_policy, composition_policy, engine_policy, knowledge_policy,
         lifecycle_policy, memory_policy, planning_policy, linguistic_settings,
         profiling, token=None, api=None, understanding=None, embeddings=None,
-        web_search=None, compiled_directory=None,
+        web_search=None,
         clock=lambda: datetime.now(timezone.utc)):
     from nerdush.storage.redis import RedisBackend, RedisBackends
     if isinstance(storage, RedisBackend):
@@ -142,13 +145,13 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
     if not isinstance(storage, RedisBackends):
         raise ValueError('explicit_role_redis_backends_required')
     directory = Path(directory)
-    static_catalog_file = Path(static_catalog_file)
-    cache_directory = Path(compiled_directory) if compiled_directory is not None else directory
-    if not cache_directory.is_absolute():
-        raise ValueError('explicit_compiled_directory_required')
-    if (not directory.is_absolute() or not static_catalog_file.is_absolute()
+    nlp_paths = tuple(Path(value) for value in (nlp_actions_directory,
+        nlp_datasets_directory, nlp_evidence_directory, nlp_tool_catalog_file,
+        nlp_compiled_catalog_file))
+    if (not directory.is_absolute() or not Path(model_dir).is_absolute()
+            or any(not path.is_absolute() for path in nlp_paths)
             or not telegram_policy.allowed_user_ids):
-        raise ValueError('explicit_runtime_directory_catalog_and_authorization_required')
+        raise ValueError('explicit_runtime_nlp_paths_and_authorization_required')
     if domain.tenant_id != telegram_policy.tenant_id:
         raise ValueError('runtime_domain_tenant_mismatch')
     if domain.queries is None:
@@ -168,7 +171,9 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
     settings = linguistic_settings
     knowledge = prepare_knowledge(storage=storage.vector, policy=knowledge_policy,
                                   embeddings=embeddings, clock=clock)
-    catalog = RuntimeCatalog((registration(domain, static_catalog_file),
+    catalog = RuntimeCatalog((registration(domain,
+        actions_directory=nlp_paths[0], datasets_directory=nlp_paths[1],
+        evidence_directory=nlp_paths[2], tool_catalog_file=nlp_paths[3]),
         knowledge_registration(knowledge.source,web_search)), CatalogBuildPolicy(
         code_revision='v2-main', linguistic_revision=settings.revision,
         required_languages=LANGUAGES))
@@ -198,7 +203,7 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
         storage=storage.runtime, providers=providers, policy=policy, clock=clock)
     if understanding is None:
         adaptive = StructuredUnderstanding(UnderstandingHTTPClient(classifier_candidates, providers))
-        understanding = await prepare_understanding(catalog, settings, Path(model_dir), cache_directory / 'understanding.json',
+        understanding = await prepare_understanding(catalog, settings, Path(model_dir), nlp_paths[4],
             domain.entities, adaptive=adaptive, default_collection_id=domain.fleet.target_id)
     compiler = prepare_plan_compiler(catalog, planning)
     engines = prepare_engines(catalog, acquisition=acquisition.broker, tools=acquisition.tools,
@@ -210,7 +215,8 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
     telegram = prepare_telegram(storage=storage.session, policy=telegram_policy,
         memory=memory.memory, artifacts=memory.artifacts,
         lifecycle=lifecycle, catalog_digest=catalog.fingerprint, authority=authority, budgets=AdmissionBudgets(policy, providers, memory.artifacts),
-        api=api, token=token, clock=clock)
+        api=api, token=token, clock=clock,
+        language_detector=LanguageDetector(settings))
     telegram.transport.intake.turn_commands = frozenset()
     telegram.transport.intake.fast_commands = FAST_COMMANDS | {"hello"}
     telegram.transport.intake.fast_command = lambda command, argument, language: fast_command(

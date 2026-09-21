@@ -3,7 +3,7 @@
 from typing import Literal, Self
 from pydantic import model_validator
 
-from .base import FrozenValue, Identifier, NonNegative, Positive, Timestamp, unique
+from .base import FrozenValue, Identifier, NonNegative, Positive, Probability, Timestamp, unique
 from .identity import Scope
 from .input import QuotedContent
 from .lifecycle import TurnRequest, TurnState
@@ -50,6 +50,7 @@ class TelegramMessage(FrozenValue):
     user_id: Positive
     received_at: Timestamp
     language: Literal["ru", "en", "he", "es", "pt"]
+    language_confidence: Probability | None = None
     user_text: str
     quoted_context: tuple[QuotedContent, ...] = ()
     command: Identifier | None = None
@@ -93,9 +94,11 @@ class TransportAdmission(FrozenValue):
             turn = self.request.input
             m = self.message
             if (turn.scope, turn.actor_id, turn.request_key, turn.channel, turn.delivery_target,
-                    turn.user_text, turn.quoted_context, turn.language, turn.received_at) != (
+                    turn.user_text, turn.quoted_context, turn.language,
+                    turn.language_confidence, turn.received_at) != (
                     self.scope, m.actor_id, m.request_key, "telegram", m.destination,
-                    m.user_text, m.quoted_context, m.language, m.received_at):
+                    m.user_text, m.quoted_context, m.language,
+                    m.language_confidence, m.received_at):
                 raise ValueError("transport request binding mismatch")
         if self.state is not None and self.state.request != self.request:
             raise ValueError("transport state binding mismatch")

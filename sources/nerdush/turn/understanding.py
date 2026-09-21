@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from typing import Callable
 
 from nerdush.contracts.base import JsonObject, digest
@@ -25,6 +27,9 @@ from nerdush.nlp.analysis import canonical_analysis, matcher_tokens
 from nerdush.nlp.catalog import CatalogInputs, verify_catalog
 from nerdush.nlp.entities import EntityIndex, normalized
 from nerdush.nlp.grammar_frames import GrammarFrameMatcher
+from nerdush.observability.logging import diagnostics
+
+logger = logging.getLogger(__name__)
 
 
 class UnderstandingService:
@@ -136,9 +141,14 @@ class UnderstandingService:
                 expected_kind = "collection" if policy.kind == "asset_selector" else "entity"
                 fixed[dataset_id + "/" + name] = {i: target.canonical_name for i, target in token_targets.items()
                     if target.kind == expected_kind and (policy.entity_type is None or target.entity_type == policy.entity_type)}
-        diagnostics = {}
+        match_diagnostics = {}
         matches = await asyncio.to_thread(self._matchers[turn.language], tokens, fixed_slots=fixed,
-                                         require_fixed_asset_slots=True, diagnostics=diagnostics)
+                                         require_fixed_asset_slots=True,
+                                         diagnostics=match_diagnostics)
+        log_policy = diagnostics()
+        request_context = f" request_key={turn.request_key}" if log_policy.request_ids else ""
+        logger.debug("UNDERSTANDING_UD_MATCH language=%s matches=%s%s",
+                     turn.language, len(matches), request_context)
         collision = [m.surface for m in prepared.mentions if len(m.candidates) != 1]
         for match in sorted(matches, key=lambda m: (m.rule_id, m.start, m.end)):
             rule = self._rules[match.rule_id]
@@ -197,10 +207,10 @@ class UnderstandingService:
 
         if collision:
             return finish("ambiguous", "clarification", "ambiguous_asset", unresolved=collision)
-        if not candidates and "asset_not_verified" in diagnostics.get("reason_counts", {}):
+        if not candidates and "asset_not_verified" in match_diagnostics.get("reason_counts", {}):
             return finish("ambiguous", "clarification", "asset_not_verified")
         blocked = {self._inputs.datasets[self._rules[rid].dataset_id].action_id
-                   for rid, reason in diagnostics.get("rule_reasons", {}).items()
+                   for rid, reason in match_diagnostics.get("rule_reasons", {}).items()
                    if reason in {"negation_mismatch", "extra_predicate", "unmatched_content"}
                    and self._inputs.datasets[self._rules[rid].dataset_id].kind == "action"}
         # A different reviewed full-utterance variant may legitimately match.
@@ -237,10 +247,17 @@ class UnderstandingService:
             action_schemas=schemas, ud_blocked_actions=tuple(sorted(blocked)),
             data_paths=tuple(sorted(self._inputs.paths)), explicit=explicit)
         used = True
+        started = time.perf_counter()
+        logger.debug("UNDERSTANDING_ADAPTIVE_START candidates=%s pending_paths=%s%s",
+                     len(candidates), len(pending), request_context)
         try:
             meaning = await asyncio.wait_for(self._adaptive.understand_request(request),
                                             timeout=self._settings.adaptive_timeout_seconds)
             meaning = AdaptiveMeaning.model_validate(meaning, strict=True)
+            elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                       if log_policy.timings else "")
+            logger.debug("UNDERSTANDING_ADAPTIVE_COMPLETE status=%s kind=%s confidence=%.6f%s%s",
+                         meaning.status, meaning.kind, meaning.confidence, elapsed, request_context)
             if meaning.status != "resolved" or meaning.confidence < self._settings.adaptive_confidence_floor:
                 return finish("ambiguous" if meaning.status != "unsupported" else "unsupported", "clarification",
                               "adaptive_meaning_unresolved", source="adaptive", unresolved=meaning.unresolved_mentions)
@@ -299,9 +316,19 @@ class UnderstandingService:
             return finish("resolved", kind, source="adaptive", confidence=meaning.confidence, objective=meaning.objective,
                 actions=tuple(resolved_actions) if kind == "action" else (), follow_up=follow_up,
                 chosen_output=explicit.output or meaning.output, consultation=meaning.consultation)
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as error:
+            elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                       if log_policy.timings else "")
+            logger.error("UNDERSTANDING_ADAPTIVE_FAILED code=timeout error_type=%s%s%s",
+                         type(error).__name__, elapsed, request_context,
+                         exc_info=log_policy.exception_tracebacks)
             return finish("failed", "clarification", "adaptive_understanding_timeout", source="adaptive")
-        except Exception:
+        except Exception as error:
+            elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                       if log_policy.timings else "")
+            logger.error("UNDERSTANDING_ADAPTIVE_FAILED code=contract_violation error_type=%s%s%s",
+                         type(error).__name__, elapsed, request_context,
+                         exc_info=log_policy.exception_tracebacks)
             return finish("failed", "clarification", "adaptive_contract_violation", source="adaptive")
 
     def _add_requirement(self, obligations, target, path):

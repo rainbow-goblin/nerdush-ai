@@ -2,12 +2,17 @@
 
 import asyncio
 from datetime import datetime, timezone
+import logging
+import time
 
 from nerdush.contracts.base import digest
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.persistence import DeliveryPart, DeliveryState
+from nerdush.observability.logging import diagnostics
 from .intake import destination
 from .wire import SendRejected, WirePart, split_text
+
+logger = logging.getLogger(__name__)
 
 
 def aggregate(parts):
@@ -65,7 +70,11 @@ class TelegramDelivery:
                 or tuple((p.part_id, p.content_digest) for p in state.parts) != tuple((p.part_id, p.content_digest) for p in expected.parts)):
             raise ValueError("delivery_plan_changed")
         if any(p.status == "unknown" for p in state.parts):
+            logger.warning("TELEGRAM_DELIVERY_BLOCKED status=unknown")
             return state
+        policy = diagnostics()
+        identity = f" request_key={request_key}" if policy.request_ids else ""
+        logger.info("TELEGRAM_DELIVERY_START parts=%s%s", len(state.parts), identity)
         for index, part in enumerate(state.parts):
             if part.status == "sent":
                 continue
@@ -75,6 +84,8 @@ class TelegramDelivery:
             started = changed(state, index, part.model_copy(update={"status": "unknown", "attempts": part.attempts + 1,
                 "problem": Problem(code="telegram_send_in_flight", message="Remote acknowledgement is not yet known.")}), self.clock())
             state = await self.memory.advance_delivery(claim, request_key, started, expected=state.fingerprint(), dispatch=True)
+            sent_at = time.perf_counter()
+            logger.debug("TELEGRAM_DELIVERY_PART_START index=%s%s", index + 1, identity)
             try:
                 ack = await asyncio.wait_for(self.api.send(state.destination, wire[index]), self.policy.request_timeout_seconds)
                 if not isinstance(ack, str) or not ack or any(c.isspace() for c in ack):
@@ -85,14 +96,26 @@ class TelegramDelivery:
                 final_part = state.parts[index].model_copy(update={"status": "failed", "problem": Problem(
                     code=f"telegram_rejected_{error.code}", message="Telegram rejected this send.",
                     retryable=error.code == 429, related_ids=related)})
+                logger.warning("TELEGRAM_DELIVERY_PART_REJECTED index=%s code=%s%s",
+                               index + 1, error.code, identity)
             except asyncio.CancelledError:
                 raise  # already durable unknown, including a still-running HTTP thread
-            except Exception:
+            except Exception as error:
+                elapsed = (f" duration_seconds={time.perf_counter() - sent_at:.6f}"
+                           if policy.timings else "")
+                logger.error("TELEGRAM_DELIVERY_PART_UNKNOWN index=%s error_type=%s%s%s",
+                    index + 1, type(error).__name__, elapsed, identity,
+                    exc_info=policy.exception_tracebacks)
                 return state  # no retry, no false failure/acknowledgement
             updated = changed(state, index, final_part, self.clock())
             state = await self.memory.advance_delivery(claim, request_key, updated, expected=state.fingerprint(), dispatch=False)
+            elapsed = (f" duration_seconds={time.perf_counter() - sent_at:.6f}"
+                       if policy.timings else "")
+            logger.info("TELEGRAM_DELIVERY_PART_COMPLETE index=%s status=%s%s%s",
+                        index + 1, final_part.status, elapsed, identity)
             if final_part.status == "failed":
                 break
+        logger.info("TELEGRAM_DELIVERY_COMPLETE status=%s%s", state.status, identity)
         return state
 
     async def retry_confirmed_failure(self, scope, request_key, *, expected):

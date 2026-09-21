@@ -1,8 +1,13 @@
 """Durable, replay-deduplicated cache telemetry in the existing model journal."""
 
+import logging
+
 from nerdush.storage.redis import atomic, require_backend
 from nerdush.contracts.base import digest
 from nerdush.contracts.cache import CacheObservation, CacheReport
+from nerdush.observability.logging import diagnostics
+
+logger = logging.getLogger(__name__)
 
 
 class CacheLedger:
@@ -30,6 +35,10 @@ class CacheLedger:
                 prompt_digest=prompt.fingerprint(), logical_prefix_digest=prompt.logical_prefix_digest,
                 prefix_parts=parts, common_prefix_parts=common)
             db.insert(("cache", scope), [task.operation_key, attempt], value.canonical_json())
+        if diagnostics().cache_usage:
+            logger.debug("LLM_CACHE_ATTEMPT_START provider=%s model=%s attempt=%s common_prefix_parts=%s",
+                         prompt.lineage.provider_id, prompt.lineage.model_id,
+                         attempt + 1, common)
 
     @atomic
     def finish(self, task, attempt, status, usage):
@@ -44,6 +53,10 @@ class CacheLedger:
                 update["usage"] = usage
             value = value.model_copy(update=update)
             db.put(("cache", key[0]), list(key[1:]), value.canonical_json())
+        if diagnostics().cache_usage:
+            logger.info("LLM_CACHE_ATTEMPT_COMPLETE provider=%s model=%s attempt=%s status=%s input_tokens=%s cached_input_tokens=%s",
+                value.lineage.provider_id, value.lineage.model_id, attempt + 1,
+                status, value.usage.input_tokens, value.usage.cached_input_tokens)
 
     @atomic
     def observations(self, scope):

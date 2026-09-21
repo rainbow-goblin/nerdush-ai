@@ -19,7 +19,7 @@ from .embeddings import load_embeddings
 
 BINARIES = ('ssh', 'ansible', 'fping', 'nmap', 'ping', 'traceroute')
 DISTRIBUTIONS = ('pydantic', 'langgraph', 'stanza', 'torch', 'pysnmp', 'yappi',
-                 'ansible-core', 'redis', 'hiredis', 'PyYAML')
+                 'langdetect', 'ansible-core', 'redis', 'hiredis', 'PyYAML')
 
 
 def preflight(path: Path, *, environment, which=shutil.which,
@@ -46,7 +46,8 @@ def preflight(path: Path, *, environment, which=shutil.which,
     def model_configuration():
         load_providers(config['llm'], environment=environment)
         load_embeddings(config['llm'], environment=environment)
-        return _readable_file(Path(runtime['static_catalog_file']))
+        files = _nlp_source_files(runtime)
+        return bool(files) and all(_readable_file(item) for item in files)
 
     from nerdush.storage.redis import RedisBackends
     record('redis_configuration', lambda: RedisBackends.from_config(config['redis']))
@@ -67,8 +68,9 @@ def preflight(path: Path, *, environment, which=shutil.which,
     record('livestatus_socket', lambda: stat.S_ISSOCK(
         Path(config['checkmk']['livestatus_socket']).stat().st_mode))
 
-    for key in ('state_directory', 'compiled_directory'):
-        destination = Path(runtime[key])
+    for key, destination in (
+            ('state_directory', Path(runtime['state_directory'])),
+            ('nlp_compiled_catalog_file', Path(runtime['nlp_compiled_catalog_file']).parent)):
         ancestor = destination
         while not ancestor.exists() and ancestor.parent != ancestor:
             ancestor = ancestor.parent
@@ -101,14 +103,27 @@ def preflight(path: Path, *, environment, which=shutil.which,
             return all(item.is_absolute() and _readable_file(item) for item in paths)
         record('ssh_identity:' + asset.name, ssh_files)
 
+    nlp_content = [(str(item), digest(item.read_bytes().hex()))
+                   for item in _nlp_source_files(runtime)]
     fingerprint = digest([config, digest(Path(path).read_bytes().hex()),
         digest(Path(topology['runtime_inventory_path']).read_bytes().hex()),
-        digest(Path(runtime['static_catalog_file']).read_bytes().hex())])
+        nlp_content])
     return _report(checks, configuration_digest=fingerprint)
 
 
 def _readable_file(path):
     return path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+
+
+def _nlp_source_files(runtime):
+    result = [Path(runtime['nlp_tool_catalog_file'])]
+    for key in ('nlp_actions_directory', 'nlp_datasets_directory',
+                'nlp_evidence_directory'):
+        directory = Path(runtime[key])
+        if not directory.is_dir() or not os.access(directory, os.R_OK | os.X_OK):
+            return ()
+        result.extend(sorted(directory.rglob('*.yml')))
+    return tuple(result)
 
 
 def _report(checks, **extra):

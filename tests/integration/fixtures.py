@@ -27,8 +27,6 @@ class Checkmk:
 
     async def query(self, table, columns, filters=None, **kwargs):
         self.calls.append((table, tuple(columns), tuple(filters or ()), kwargs))
-        if filters and not filters[0].startswith(('name = ', 'host_name = ')):
-            return []
         name = filters[0].split(' = ', 1)[1]
         if name == self.fail:
             raise OSError('fixture_unavailable')
@@ -70,8 +68,12 @@ async def application(directory, count=2, *, assets=None, provider=None,
         ('conversation', None), ('evidence_answer', None), ('investigation', None),
         ('consultation.E2', 'E2'), ('consultation.E3', 'E3'), ('consultation.E4', 'E4')))
     app = await prepare_application(storage=redis_backend(Path(directory)),
-        directory=Path(directory), compiled_directory=Path(directory) / 'compiled',
-        model_dir=ROOT, static_catalog_file=ROOT / 'resources/infra-nlp.json',
+        directory=Path(directory), model_dir=ROOT,
+        nlp_actions_directory=ROOT / 'resources/nlp/actions',
+        nlp_datasets_directory=ROOT / 'resources/nlp/datasets',
+        nlp_evidence_directory=ROOT / 'resources/nlp/evidence',
+        nlp_tool_catalog_file=ROOT / 'resources/nlp/tool-catalog.v1.yml',
+        nlp_compiled_catalog_file=Path(directory) / 'compiled/understanding.json',
         domain=domain, providers={'fixture': provider}, profiles=profiles, classifier_candidates=(c,),
         telegram_policy=policy(), api=api, understanding=NoUnderstanding(),
         web_search=web_search, clock=lambda: NOW,

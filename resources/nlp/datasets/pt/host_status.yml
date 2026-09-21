@@ -1,0 +1,122 @@
+schema: nerdush-intent-dataset/v2
+action_id: host_status
+language: pt
+source: manual
+priority: 0
+phrases:
+  # pedido direto
+  - Mostre o estado de {host}
+  - Verifique o estado atual de {host}
+  - Me mostre {host}
+  - Me dê o estado de {host}
+  - Exiba o estado de {host}
+  - Reporte sobre {host}
+  - Estado de {host}
+  - Estado atual de {host}
+  - Saúde de {host}
+  - Condição de {host}
+  # formas breves
+  - Confira o estado de {host}
+  - Olhe como está {host}
+  - Cheque o estado de {host}
+  # disponibilidade
+  - "{host} está vivo"
+  - "{host} está no ar"
+  - "{host} está disponível"
+  - "{host} está online"
+  - O {host} está fora
+  - O {host} está acessível
+  - Responde o {host}
+  - Faz ping o {host}
+  - Conseguimos alcançar {host}
+  - Voltou o {host}
+  - Se recuperou o {host}
+  # saude
+  - Está tudo bem com {host}
+  - Está tudo certo no {host}
+  - O {host} está saudável
+  - Está tudo normal no {host}
+  - Como está {host}
+  - Como vai {host}
+  - Como se parece {host}
+  - Como estão as coisas em {host}
+  # problemas
+  - O que há com {host}
+  - O que está acontecendo com {host}
+  - O que aconteceu com {host}
+  - O que quebrou em {host}
+  - O que está falhando em {host}
+  - O que está pegando fogo em {host}
+  - Tem problemas em {host}
+  - Tem erros em {host}
+  - Tem alertas em {host}
+  - Tem algo crítico em {host}
+  - Tem avisos em {host}
+  - Problemas em {host}
+  - Erros em {host}
+  - Por que {host} caiu
+  - Por que {host} está reclamando
+  - Quebrou algo em {host}
+  # servicos
+  - Como estão os serviços de {host}
+  - Quais serviços falham em {host}
+  - Mostre os serviços caídos de {host}
+  - Tem CRIT em {host}
+  - Estado dos serviços em {host}
+  - Confira os serviços de {host}
+  - O que está vermelho em {host}
+  - Quantos problemas há em {host}
+  # coloquial
+  - E aí, o que tem em {host}
+  - O que rola com {host}
+  - "{host} - o que houve"
+  - "{host} - tem problemas"
+  - "{host}, como está"
+  - E o que tem de {host}
+  - Agora confira {host}
+  - O mesmo para {host}
+  # necessidade declarada
+  - Preciso do estado de {host}
+  - Preciso saber como está {host}
+  - Quero ver {host}
+  - Gostaria do estado atual de {host}
+  - Estou olhando {host} agora
+  - É preciso verificar {host}
+  - Tento entender o que há com {host}
+  - Precisamos de olho em {host}
+  # formas educadas
+  - Você pode verificar {host}
+  - Poderia olhar {host}
+  - Poderia conferir o estado de {host}
+  - Verifique por favor {host}
+  - Mostre por favor o estado de {host}
+  - Me ajude a verificar {host}
+  - Dá uma olhada em {host}
+  - Repare em {host}
+  # monitoramento
+  - O que o Check_MK diz sobre {host}
+  - O que o monitoramento mostra de {host}
+  - Estado de monitoramento de {host}
+  - Traga os dados de monitoramento de {host}
+  - Confira o monitoramento de {host}
+  - O que há de novo em {host}
+  - Me dê a última checagem de {host}
+  - Houve mudanças em {host}
+  - Mudou algo em {host}
+  - O {host} está em downtime
+  - O alerta de {host} foi reconhecido
+  # investigativo
+  - Me conte sobre {host}
+  - Me conte o estado de {host}
+  - Me avise como está {host}
+  - Analise o estado de {host}
+  - Resuma o estado de {host}
+  - Me dê os detalhes de {host}
+  - Me atualize sobre {host}
+  - Me dê a foto atual de {host}
+  - Confirme que {host} está bem
+  - Verifique o estado de {host}
+  - Confira de novo {host}
+  - Qual é o estado do {host}?
+  - Qual é o estado de {host}
+  - O que você sabe sobre {host}?

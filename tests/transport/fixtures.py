@@ -85,7 +85,8 @@ class Understanding:
         return UnderstandingResult(intent=intent, analysis=None, adaptive_used=False)
 
 
-async def harness(directory, engine='action', *, mutation=False):
+async def harness(directory, engine='action', *, mutation=False,
+                  language_detector=None):
     h = await real_services(directory, engine=engine)
     if mutation:
         from nerdush.contracts.catalog_resources import PermissionSpec
@@ -118,7 +119,8 @@ async def harness(directory, engine='action', *, mutation=False):
     h.life, h.graph, h.api, h.budgets = life, graph(life, clock=lambda: h.now[0]), API(), Budgets()
     h.prepared = prepare_telegram(storage=redis_backend(Path(directory)), policy=policy(), memory=life.memory,
         artifacts=h.memory_services.artifacts, lifecycle=h.graph, catalog_digest=h.catalog.fingerprint,
-        authority=h.authority_port, budgets=h.budgets, api=h.api, clock=lambda: h.now[0])
+        authority=h.authority_port, budgets=h.budgets, api=h.api, clock=lambda: h.now[0],
+        language_detector=language_detector)
     h.transport, h.delivery, h.runner = h.prepared.transport, h.prepared.delivery, h.prepared.runner
     h.transport.model_cache = h.answers.models.journal.cache
     return h

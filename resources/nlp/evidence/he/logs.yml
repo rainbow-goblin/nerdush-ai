@@ -1,0 +1,7 @@
+schema: nerdush-evidence-dataset/v1
+dataset_id: logs
+language: he
+data_paths: [monitoring.logs]
+phrases:
+  - יומן מערכת
+  - syslog

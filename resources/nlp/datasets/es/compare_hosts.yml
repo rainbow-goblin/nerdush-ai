@@ -1,0 +1,8 @@
+schema: nerdush-intent-dataset/v2
+action_id: compare_hosts
+language: es
+source: manual
+priority: 0
+phrases:
+  - Compara el uso de memoria de {host_a} y {host_b}
+  - Compara la memoria entre {host_a} y {host_b}

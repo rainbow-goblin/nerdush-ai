@@ -9,7 +9,7 @@ on:
       - 'scripts/check_v2_nlp.py'
       - 'scripts/prepare_v2_nlp_models.py'
       - 'sources/config.yml'
-      - 'resources/infra-nlp.json'
+      - 'resources/nlp/**'
       - 'requirements-v2*.txt'
       - '.github/workflows/v2-nlp.yml'
   pull_request:
@@ -19,7 +19,7 @@ on:
       - 'scripts/check_v2_nlp.py'
       - 'scripts/prepare_v2_nlp_models.py'
       - 'sources/config.yml'
-      - 'resources/infra-nlp.json'
+      - 'resources/nlp/**'
       - 'requirements-v2*.txt'
       - '.github/workflows/v2-nlp.yml'
 
@@ -43,13 +43,15 @@ jobs:
       - run: python -m pip install -r requirements-v2-nlp.txt
       - run: |
           sudo mkdir -p /opt/nerdush/nlp/stanza
+          sudo mkdir -p /opt/nerdush/bot
+          sudo ln -s "$GITHUB_WORKSPACE" /opt/nerdush/bot/code
           sudo chown "$USER":"$USER" /opt/nerdush/nlp/stanza
       - uses: actions/cache/restore@v4
         id: stanza-cache
         with:
           path: /opt/nerdush/nlp/stanza
           key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
-      - run: python scripts/prepare_v2_nlp_models.py --model-dir /opt/nerdush/nlp/stanza
+      - run: python scripts/prepare_v2_nlp_models.py
       - uses: actions/cache/save@v4
         if: steps.stanza-cache.outputs.cache-hit != 'true'
         with:
@@ -57,7 +59,6 @@ jobs:
           key: stanza-linux-py3.13-1.14.0-resources-1.14.0-en-es-he-pt-ru
       - run: >-
           python -m scripts.check_v2_nlp
-          --model-dir /opt/nerdush/nlp/stanza
           --report-file reports/v2-nlp-check.json
       - uses: actions/upload-artifact@v4
         if: always()

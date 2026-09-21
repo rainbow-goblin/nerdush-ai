@@ -27,8 +27,10 @@
         "observability"
       ],
       "external_imports": [
+        "langdetect",
         "stanza",
-        "torch"
+        "torch",
+        "yaml"
       ]
     },
     "planning": {
@@ -121,6 +123,7 @@
       "depends_on": [
         "contracts",
         "evidence",
+        "nlp",
         "observability",
         "storage"
       ],
