@@ -758,7 +758,7 @@ agent:
       - surface: доступен
         lemma: доступный
 logging:
-  level: INFO
+  level: DEBUG
   format: text
   components:
     telegram: WARNING
