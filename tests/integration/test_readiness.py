@@ -110,11 +110,11 @@ class ConfigurationTests(TestCase):
 
 
 class OwnershipTests(IsolatedAsyncioTestCase):
-    async def test_shared_compiled_directory_is_locked_before_construction(self):
+    async def test_shared_compiled_catalog_parent_is_locked_before_construction(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             path, value, _ = relocated_configuration(root)
-            compiled = Path(value['runtime']['compiled_directory'])
+            compiled = Path(value['runtime']['nlp_compiled_catalog_file']).parent
             with application_ownership(compiled):
                 with patch('nerdush.app.__main__.load_application', new=AsyncMock()) as loader:
                     with self.assertRaises(BlockingIOError):

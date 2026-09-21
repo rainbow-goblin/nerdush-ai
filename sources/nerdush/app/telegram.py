@@ -43,6 +43,7 @@ class TelegramIntake:
         turn = TurnInput(turn_id="telegram-turn:" + digest(message.request_key), request_key=message.request_key,
             scope=scope, actor_id=message.actor_id, channel="telegram", delivery_target=message.destination,
             received_at=message.received_at, user_text=message.user_text, language=message.language,
+            language_confidence=message.language_confidence,
             quoted_context=message.quoted_context, memory_snapshot_digest=memory.fingerprint(), catalog_digest=self.catalog_digest)
         return TurnRequest(input=turn, authority=grant)
 
@@ -61,7 +62,8 @@ class TelegramServices:
 
 
 def prepare_telegram(*, storage, policy, memory, artifacts, lifecycle, catalog_digest,
-                     authority, budgets, api=None, token=None, clock=None):
+                     authority, budgets, api=None, token=None, clock=None,
+                     language_detector=None):
     policy = TelegramPolicy.model_validate(policy)
     if (api is None) == (token is None):
         raise ValueError("supply_exactly_one_telegram_api_or_token")
@@ -69,7 +71,9 @@ def prepare_telegram(*, storage, policy, memory, artifacts, lifecycle, catalog_d
     options = {} if clock is None else {"clock": clock}
     store = TelegramStore(storage.child("telegram"), policy)
     intake = TelegramIntake(memory=memory, catalog_digest=catalog_digest, authority=authority, budgets=budgets)
-    transport = TelegramTransport(store=store, memory=memory, intake=intake, lifecycle=lifecycle, api=api, policy=policy, **options)
+    transport = TelegramTransport(store=store, memory=memory, intake=intake,
+        lifecycle=lifecycle, api=api, policy=policy,
+        language_detector=language_detector, **options)
     delivery = TelegramDelivery(memory=memory, artifacts=artifacts, api=api, policy=policy,
                                 authorize=transport.delivery_allowed, **options)
     return TelegramServices(transport, delivery, TelegramRunner(transport=transport, delivery=delivery))

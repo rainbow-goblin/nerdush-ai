@@ -4,123 +4,123 @@
   "purpose": "Language regression fixtures only; synthetic inert capability recipes, not migrated domain executors.",
   "source_files": [
     {
-      "path": "sources/routing/nlp/datasets/en/compare_hosts.yml",
+      "path": "resources/nlp/datasets/en/compare_hosts.yml",
       "git_blob": "5e4d80f43a3378e2ceab387b1e4eb2976908fd4e"
     },
     {
-      "path": "sources/routing/nlp/datasets/en/fleet_resources.yml",
+      "path": "resources/nlp/datasets/en/fleet_resources.yml",
       "git_blob": "4086f6b200b0f2e08154fd65c77a008fadb61e39"
     },
     {
-      "path": "sources/routing/nlp/datasets/en/host_group_report.yml",
+      "path": "resources/nlp/datasets/en/host_group_report.yml",
       "git_blob": "b5d59db1a4ea6a53d2f7d46b3b2d601445405b2e"
     },
     {
-      "path": "sources/routing/nlp/datasets/en/host_logs_today.yml",
+      "path": "resources/nlp/datasets/en/host_logs_today.yml",
       "git_blob": "e2874b1a73b4e361f2294505631ba70c69f9d3ab"
     },
     {
-      "path": "sources/routing/nlp/datasets/en/host_status.yml",
+      "path": "resources/nlp/datasets/en/host_status.yml",
       "git_blob": "8952f983294569ec96dcd66047afc3bd0cf2f9b0"
     },
     {
-      "path": "sources/routing/nlp/datasets/en/monitoring_summary.yml",
+      "path": "resources/nlp/datasets/en/monitoring_summary.yml",
       "git_blob": "ea2d894617b8133611dd557596a14ff5af270c22"
     },
     {
-      "path": "sources/routing/nlp/datasets/es/compare_hosts.yml",
+      "path": "resources/nlp/datasets/es/compare_hosts.yml",
       "git_blob": "1340f7233da755218901062543e5a925cc780bd4"
     },
     {
-      "path": "sources/routing/nlp/datasets/es/fleet_resources.yml",
+      "path": "resources/nlp/datasets/es/fleet_resources.yml",
       "git_blob": "e6000295913b4d55d721145b5506bffbfa66737d"
     },
     {
-      "path": "sources/routing/nlp/datasets/es/host_group_report.yml",
+      "path": "resources/nlp/datasets/es/host_group_report.yml",
       "git_blob": "5464e04846239ade9410115d7158a2779f80743b"
     },
     {
-      "path": "sources/routing/nlp/datasets/es/host_logs_today.yml",
+      "path": "resources/nlp/datasets/es/host_logs_today.yml",
       "git_blob": "704f625bc147dd7cf2f57314f66ecdb4f79fd03d"
     },
     {
-      "path": "sources/routing/nlp/datasets/es/host_status.yml",
+      "path": "resources/nlp/datasets/es/host_status.yml",
       "git_blob": "212e0e332274710826bea79e5231cabf8a08390b"
     },
     {
-      "path": "sources/routing/nlp/datasets/es/monitoring_summary.yml",
+      "path": "resources/nlp/datasets/es/monitoring_summary.yml",
       "git_blob": "fd3764f11aa3208a7b3d3143fbc2df52a157cfa5"
     },
     {
-      "path": "sources/routing/nlp/datasets/he/compare_hosts.yml",
+      "path": "resources/nlp/datasets/he/compare_hosts.yml",
       "git_blob": "82b5a44125f36727753def757a47c13db8a87896"
     },
     {
-      "path": "sources/routing/nlp/datasets/he/fleet_resources.yml",
+      "path": "resources/nlp/datasets/he/fleet_resources.yml",
       "git_blob": "15652027c2c5615fa7de298761eb051317f1a221"
     },
     {
-      "path": "sources/routing/nlp/datasets/he/host_group_report.yml",
+      "path": "resources/nlp/datasets/he/host_group_report.yml",
       "git_blob": "d25f8dea9091e56ab45caf5d2a62cb21269169de"
     },
     {
-      "path": "sources/routing/nlp/datasets/he/host_logs_today.yml",
+      "path": "resources/nlp/datasets/he/host_logs_today.yml",
       "git_blob": "6cc4442d48217da0f0cec6bbd3eb911cca8129b8"
     },
     {
-      "path": "sources/routing/nlp/datasets/he/host_status.yml",
+      "path": "resources/nlp/datasets/he/host_status.yml",
       "git_blob": "6cd352fa76e464667eaa5d6916b9e58bee4a2021"
     },
     {
-      "path": "sources/routing/nlp/datasets/he/monitoring_summary.yml",
+      "path": "resources/nlp/datasets/he/monitoring_summary.yml",
       "git_blob": "429de84c48cb9398743b1d33a2c5a1e1dd3771d3"
     },
     {
-      "path": "sources/routing/nlp/datasets/pt/compare_hosts.yml",
+      "path": "resources/nlp/datasets/pt/compare_hosts.yml",
       "git_blob": "1d3398f98ea9de0d457c433b5afd8ba9feaf8563"
     },
     {
-      "path": "sources/routing/nlp/datasets/pt/fleet_resources.yml",
+      "path": "resources/nlp/datasets/pt/fleet_resources.yml",
       "git_blob": "0e7da8c707dfd11c92aa3531e05ce25689bee42f"
     },
     {
-      "path": "sources/routing/nlp/datasets/pt/host_group_report.yml",
+      "path": "resources/nlp/datasets/pt/host_group_report.yml",
       "git_blob": "214896c064a4ffca559e0efd52152d0ad715cb7d"
     },
     {
-      "path": "sources/routing/nlp/datasets/pt/host_logs_today.yml",
+      "path": "resources/nlp/datasets/pt/host_logs_today.yml",
       "git_blob": "c6277c87f71ae6b5105756cf169bd8319edefb13"
     },
     {
-      "path": "sources/routing/nlp/datasets/pt/host_status.yml",
+      "path": "resources/nlp/datasets/pt/host_status.yml",
       "git_blob": "d6eae457448c3e118b452670ff0cbdabcd62a027"
     },
     {
-      "path": "sources/routing/nlp/datasets/pt/monitoring_summary.yml",
+      "path": "resources/nlp/datasets/pt/monitoring_summary.yml",
       "git_blob": "c8425f3914dcb8a4ee78cc000cd598b45e6ca213"
     },
     {
-      "path": "sources/routing/nlp/datasets/ru/compare_hosts.yml",
+      "path": "resources/nlp/datasets/ru/compare_hosts.yml",
       "git_blob": "2a145e7ee3e16c753ef655c1ba4f8fe540694660"
     },
     {
-      "path": "sources/routing/nlp/datasets/ru/fleet_resources.yml",
+      "path": "resources/nlp/datasets/ru/fleet_resources.yml",
       "git_blob": "07d1d5ac7f5845b3504060f1e16c97882124a40e"
     },
     {
-      "path": "sources/routing/nlp/datasets/ru/host_group_report.yml",
+      "path": "resources/nlp/datasets/ru/host_group_report.yml",
       "git_blob": "dbd27dd6f58090752f004143062df7ddf6bac2da"
     },
     {
-      "path": "sources/routing/nlp/datasets/ru/host_logs_today.yml",
+      "path": "resources/nlp/datasets/ru/host_logs_today.yml",
       "git_blob": "fa2cc411d3fb0afa5e8a3d9d4bfe611f48cb10c6"
     },
     {
-      "path": "sources/routing/nlp/datasets/ru/host_status.yml",
+      "path": "resources/nlp/datasets/ru/host_status.yml",
       "git_blob": "8b3dd8e94b9b560ad0b78e109272f1f10f21d0d4"
     },
     {
-      "path": "sources/routing/nlp/datasets/ru/monitoring_summary.yml",
+      "path": "resources/nlp/datasets/ru/monitoring_summary.yml",
       "git_blob": "e0d6a2332cdf72ea797713d3d9de36c6e877ef9b"
     }
   ],

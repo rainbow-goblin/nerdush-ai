@@ -10,6 +10,8 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
+import time
 from typing import TypedDict
 from weakref import WeakValueDictionary
 
@@ -37,6 +39,7 @@ from nerdush.contracts.persistence import PersistedTurn, TurnCommit
 from nerdush.contracts.planning import CompiledTurnPlan, PlanningPolicy
 from nerdush.contracts.ports import MemoryPort, PlanCompilerPort, ValidationPort
 from nerdush.contracts.understanding import UnderstandingResult
+from nerdush.observability.logging import diagnostics
 
 from .checks import (
     LifecycleViolation, account, additional_steps, authority_now, bound_state,
@@ -46,6 +49,7 @@ from .checks import (
 PHASES = ("intake", "understand_turn", "compile_plan", "execute_plan",
           "compose_answer", "validate_outcome", "persist_turn")
 TERMINAL = {"completed", "failed", "rejected", "cancelled"}
+logger = logging.getLogger(__name__)
 
 
 class _Checkpoint(TypedDict):
@@ -205,10 +209,21 @@ class TurnLifecycle:
     def _node(self, phase, handler):
         async def invoke(values: _Checkpoint):
             state = self._decode(values)
+            turn = state.request.input
+            policy = diagnostics()
+            identity = (f" request_key={turn.request_key} turn_id={turn.turn_id}"
+                        if policy.request_ids else "")
+            started = time.perf_counter()
+            if policy.stage_events:
+                logger.info("TURN_PHASE_START phase=%s%s", phase, identity)
             try:
                 result = await handler(state)
                 bound_state(result, self._catalog, self._planning, self._policy)
             except GraphBubbleUp:
+                if policy.stage_events:
+                    elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                               if policy.timings else "")
+                    logger.info("TURN_PHASE_PAUSED phase=%s%s%s", phase, elapsed, identity)
                 raise  # LangGraph interrupts are control flow, not failed phase outputs.
             except Exception as error:
                 # asyncio cancellation is also propagated, never converted to a retry.
@@ -219,6 +234,18 @@ class TurnLifecycle:
                 result = self._event(state, phase, "failed", problem=Problem(code=code,
                     message="Phase failed; inspect the phase owner before any retry.", related_ids=(phase,)),
                     status="failed")
+                elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                           if policy.timings else "")
+                logger.error("TURN_PHASE_FAILED phase=%s code=%s error_type=%s%s%s",
+                    phase, code, type(error).__name__, elapsed, identity,
+                    exc_info=policy.exception_tracebacks)
+            else:
+                if policy.stage_events:
+                    event = result.trace[-1]
+                    elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                               if policy.timings else "")
+                    logger.info("TURN_PHASE_COMPLETE phase=%s outcome=%s status=%s%s%s",
+                        phase, event.outcome, result.status, elapsed, identity)
             return {"payload": result.canonical_json()}
         return invoke
 

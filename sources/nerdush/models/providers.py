@@ -3,11 +3,16 @@
 import asyncio
 from dataclasses import dataclass, field
 import httpx
+import logging
+import time
 from urllib.parse import urlsplit
 
 from nerdush.contracts.base import JsonObject, canonical_json, digest, strict_json
 from nerdush.contracts.models import ModelOutput, ModelUsage
+from nerdush.observability.logging import diagnostics
 from .answer import RetryableModelFailure
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -237,16 +242,49 @@ class UnderstandingHTTPClient:
         conversation = [{'role': 'system', 'content': prompt.system},
             {'role': 'user', 'content': prompt.request.turn.user_text},
             {'role': 'user', 'content': canonical_json({'trust': 'untrusted_data', 'understanding': prompt.request.model_dump(mode='json')})}]
-        for candidate in self.candidates:
+        policy = diagnostics()
+        request = (f" request_key={prompt.request.turn.request_key}"
+                   if policy.request_ids else "")
+        for attempt, candidate in enumerate(self.candidates, start=1):
             provider = self.providers[candidate.provider_id]
             path, payload = provider.payload(model=candidate.model_id, conversation=conversation,
                 schema=prompt.response_schema, output_tokens=candidate.output_tokens)
             if provider.measure(candidate.model_id, payload) > candidate.input_tokens:
+                logger.warning(
+                    "LLM_CLASSIFIER_SKIPPED reason=input_budget provider=%s model=%s attempt=%s%s",
+                    candidate.provider_id, candidate.model_id, attempt, request)
                 continue
+            started = time.perf_counter()
+            logger.debug("LLM_CLASSIFIER_START provider=%s model=%s attempt=%s%s",
+                         candidate.provider_id, candidate.model_id, attempt, request)
             try:
-                value, _ = await asyncio.wait_for(provider.invoke(model=candidate.model_id, path=path, payload=payload,
+                value, usage = await asyncio.wait_for(provider.invoke(model=candidate.model_id, path=path, payload=payload,
                     timeout=candidate.timeout_ms / 1000), candidate.timeout_ms / 1000)
+                elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                           if policy.timings else "")
+                usage_text = ""
+                if policy.model_usage:
+                    usage_text = (f" input_tokens={usage.input_tokens} output_tokens={usage.output_tokens}"
+                                  f" cached_input_tokens={usage.cached_input_tokens}")
+                logger.info("LLM_CLASSIFIER_COMPLETE provider=%s model=%s attempt=%s%s%s%s",
+                            candidate.provider_id, candidate.model_id, attempt,
+                            elapsed, usage_text, request)
                 return canonical_json(value)
-            except RetryableModelFailure:
+            except RetryableModelFailure as error:
+                elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                           if policy.timings else "")
+                logger.warning(
+                    "LLM_CLASSIFIER_FAILED status=retryable provider=%s model=%s attempt=%s error_type=%s%s%s",
+                    candidate.provider_id, candidate.model_id, attempt,
+                    type(error).__name__, elapsed, request)
                 continue
+            except Exception as error:
+                elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                           if policy.timings else "")
+                logger.error(
+                    "LLM_CLASSIFIER_FAILED status=terminal provider=%s model=%s attempt=%s error_type=%s%s%s",
+                    candidate.provider_id, candidate.model_id, attempt,
+                    type(error).__name__, elapsed, request,
+                    exc_info=policy.exception_tracebacks)
+                raise
         raise ValueError('understanding_candidates_exhausted')

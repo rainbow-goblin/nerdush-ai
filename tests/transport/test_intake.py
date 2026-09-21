@@ -4,11 +4,41 @@ from pathlib import Path
 from unittest import TestCase
 
 from nerdush.transport.telegram.intake import BOT_COMMANDS, normalize, destination
+from nerdush.transport.telegram.service import TelegramTransport
 from nerdush.transport.telegram.store import TelegramStore, AdmissionConflict
 from tests.transport.fixtures import policy, update
 
 
 class IntakeTests(TestCase):
+    def test_text_language_is_detected_before_durable_receive(self):
+        class Detector:
+            def __init__(self):
+                self.calls = []
+
+            def detect(self, text):
+                self.calls.append(text)
+                return 'es', 0.97
+
+        class Store:
+            def __init__(self):
+                self.messages = []
+
+            def receive(self, message):
+                self.messages.append(message)
+                return message
+
+        detector, store = Detector(), Store()
+        transport = TelegramTransport(store=store, memory=None, intake=None,
+            lifecycle=None, api=None, policy=policy(), language_detector=detector)
+        message = transport.ingest(update(text='estado del servidor', language='en'))
+        self.assertEqual(detector.calls, ['estado del servidor'])
+        self.assertEqual((message.language, message.language_confidence), ('es', 0.97))
+        self.assertEqual(store.messages, [message])
+
+        command = transport.ingest(update(2, '/hello', language='pt'))
+        self.assertEqual((command.language, command.language_confidence), ('pt', None))
+        self.assertEqual(detector.calls, ['estado del servidor'])
+
     def test_user_and_group_authorization_precede_normalization(self):
         for value in (update(user=9), update(chat=-101), {'update_id': 1, 'edited_message': update()['message']},
                       update(sender_chat={'id': 1}), update(business_connection_id='x')):

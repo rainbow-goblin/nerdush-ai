@@ -1,0 +1,185 @@
+schema: nerdush-intent-dataset/v2
+action_id: monitoring_summary
+language: en
+source: manual
+priority: 0
+phrases:
+  - Show a brief monitoring summary
+  - Show a brief monitoring
+  - Show a brief
+  - text: Brief
+    allow_short_anchor: true
+    match_scope: full_utterance
+  - Display the current monitoring overview
+  - text: Status
+    allow_short_anchor: true
+    match_scope: full_utterance
+  - Show status
+  - Give me the status
+  - text: Summary
+    allow_short_anchor: true
+    match_scope: full_utterance
+  - Show the summary
+  - Give me a summary
+  - What do we have?
+  - How are things?
+  - What's new?
+  - What's on fire?
+  - Any issues?
+  - Is everything okay?
+  - Is everything alive?
+  - Is everything working?
+  - What's up with monitoring?
+  - How's monitoring?
+  - What about the infrastructure?
+  - How's the infrastructure?
+  - What about prod?
+  - What about the systems?
+  - How are the systems?
+  - What about the servers?
+  - How are the servers?
+  - What about the services?
+  - How are the services?
+  - How's prod doing?
+  - How's the monitoring looking?
+  - How's the infrastructure doing?
+  - What's critical?
+  - What's broken?
+  - Where is it burning?
+  - Show the current state
+  - Show the big picture
+  - Show the overall summary
+  - Show the monitoring summary
+  - Show infrastructure status
+  - Show infrastructure health
+  - Show system health
+  - Show server health
+  - Show service health
+  - Show site status
+  - Show prod health
+  - Give me the overall summary
+  - Give me the monitoring summary
+  - Give me infrastructure status
+  - Give me the problem overview
+  - Give me an operational summary
+  - Give me a short summary
+  - Display the overall status
+  - Display the system summary
+  - Display infrastructure status
+  - Send the summary
+  - Send the status
+  - Send the overall status
+  - Send the monitoring overview
+  - I need a summary
+  - I need the status
+  - I need the big picture
+  - I need a problem summary
+  - I need a monitoring overview
+  - I want the status
+  - I want a summary
+  - I want the big picture
+  - Show problems
+  - Show current problems
+  - Show alerts
+  - Show current alerts
+  - Show critical alerts
+  - Show what's broken
+  - Show where the issues are
+  - What problems are there now?
+  - What alerts are active now?
+  - What's critical right now?
+  - What's not okay?
+  - Where does it hurt?
+  - Anything critical?
+  - Any incidents?
+  - Is there anything to look at?
+  - Is everything calm?
+  - Is everything green?
+  - What needs attention?
+  - What needs action?
+  - What's wrong right now?
+  - Which services are failing?
+  - Which hosts have problems?
+  - What is down?
+  - What has degraded?
+  - What is red?
+  - Any CRIT?
+  - Any WARN?
+  - What is alerting?
+  - What has dropped off?
+  - What doesn't look healthy?
+  - What needs checking?
+  - Is there any reason to worry?
+  - Check the status
+  - Check monitoring
+  - Check the infrastructure
+  - Check whether everything is alive
+  - Check whether everything works
+  - Check what's on fire
+  - Check the current problems
+  - Check system health
+  - Take a look at monitoring
+  - Take a look at the infrastructure
+  - Take a look at how things are
+  - Take a look at what's on fire
+  - Take a look at the current status
+  - Look at monitoring
+  - Look at how things are
+  - Look whether everything is okay
+  - Look at what's wrong now
+  - Have a look at monitoring
+  - Have a look at the infrastructure
+  - Help me with the status
+  - Tell me how things are
+  - Tell me what's happening now
+  - Tell me if there are issues
+  - Tell me about the current state
+  - Tell me how the infrastructure is doing
+  - Tell me what's up with prod
+  - Tell me what's on fire now
+  - Expand the status
+  - Expand the summary
+  - Give me the detailed status
+  - Give me the detailed summary
+  - What does monitoring show?
+  - How healthy is the infrastructure?
+  - How healthy are the systems?
+  - How is prod feeling?
+  - How is the infrastructure holding up?
+  - How is our site?
+  - How is the cluster doing?
+  - How are the hosts doing?
+  - How are the services doing?
+  - Give me a quick overview
+  - Give me a brief summary
+  - Build an overall summary
+  - Build status for all systems
+  - Generate a monitoring summary
+  - Generate the overall status
+  - Give me a status brief
+  - I need a quick status
+  - I need a quick summary
+  - What's the situation?
+  - What is the situation now?
+  - What's the monitoring picture?
+  - What's the overall picture?
+  - What can monitoring see?
+  - What does Check_MK show?
+  - What does Check_MK say?
+  - Current summary
+  - Current status
+  - Current situation
+  - Briefly, how are things?
+  - In short, what do we have?
+  - The full picture
+  - Give me the full status
+  - Show everything important
+  - How is prod doing?
+  - Show a short monitoring summary
+  - Display the current monitoring state
+  - So, how are things on our side?
+  - What's up?
+  - How are we doing?
+  - How are we doing today?
+  - Show the servers
+  - So, what's going on?

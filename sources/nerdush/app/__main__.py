@@ -81,9 +81,12 @@ async def load_application(path, *, environment, configuration=None, api=None,
     runtime = config['runtime']
     app = await prepare_application(storage=storage,
         directory=Path(runtime['state_directory']),
-        compiled_directory=Path(runtime['compiled_directory']),
         model_dir=Path(runtime['model_directory']),
-        static_catalog_file=Path(runtime['static_catalog_file']),
+        nlp_actions_directory=Path(runtime['nlp_actions_directory']),
+        nlp_datasets_directory=Path(runtime['nlp_datasets_directory']),
+        nlp_evidence_directory=Path(runtime['nlp_evidence_directory']),
+        nlp_tool_catalog_file=Path(runtime['nlp_tool_catalog_file']),
+        nlp_compiled_catalog_file=Path(runtime['nlp_compiled_catalog_file']),
         domain=domain, providers=providers, profiles=profiles,
         classifier_candidates=classifier, telegram_policy=policy, api=api,
         web_search=web, embeddings=embeddings,
@@ -160,11 +163,13 @@ async def main_async(args):
         if report['status'] != 'passed':
             raise SystemExit(1)
         return
-    # Lock BEFORE constructing stores or the compiled NLP cache, including `check`.
     inspected = read_configuration(args.config)
-    logging.basicConfig(level=getattr(logging, inspected.values['logging']['level']))
+    from nerdush.observability.logging import configure_logging
+    configure_logging(inspected.values['logging'])
+    # Lock BEFORE constructing stores or the compiled NLP cache, including `check`.
     runtime = inspected.values['runtime']
-    cache_ownership = application_ownership(Path(runtime['compiled_directory']))
+    cache_ownership = application_ownership(
+        Path(runtime['nlp_compiled_catalog_file']).parent)
     with application_ownership(Path(runtime['state_directory'])), cache_ownership:
         app = await load_application(args.config, environment=os.environ, configuration=inspected)
         if args.command == 'check':
@@ -206,8 +211,11 @@ def main():
     args = parser.parse_args()
     try:
         asyncio.run(main_async(args))
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError, RedisError):
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, RedisError) as error:
         # Configuration/IO errors must not dump credentials or provider payloads.
+        from nerdush.observability.logging import diagnostics
+        logging.getLogger(__name__).error("APPLICATION_START_FAILED error_type=%s",
+            type(error).__name__, exc_info=diagnostics().exception_tracebacks)
         raise SystemExit('V2 configuration or state is not ready; inspect the configured paths and policies.') from None
 
 

@@ -15,6 +15,7 @@ from nerdush.contracts.understanding import CompiledRule, CompiledUnderstandingC
 from .grammar_frames import GrammarFrameMatcher, build_grammar_frame_v5, slot_surrogate, validate_grammar_frame
 
 logger = logging.getLogger(__name__)
+MIN_TEMPLATE_ANCHOR_TOKENS = 2
 
 
 class CatalogInputs:
@@ -73,10 +74,29 @@ def compile_catalog(manifest: RuntimeCatalogManifest, parser) -> CompiledUnderst
             tokens = document.tokens
             if any(sum(t.text == marker for t in tokens) != 1 for marker in markers.values()):
                 raise ValueError(f"split_or_missing_slot_marker:{dataset.dataset_id}:{number}")
+            phrase_policy = (dataset.phrase_policies[number]
+                             if dataset.phrase_policies else None)
+            match_scope = ("evidence" if dataset.kind == "evidence" else
+                           phrase_policy.match_scope if phrase_policy is not None
+                           else "full_utterance")
+            if phrase_policy is not None:
+                anchor_tokens = sum(
+                    token.text not in markers.values()
+                    and token.upos != "PUNCT" and bool(token.text.strip())
+                    for token in tokens
+                )
+                if (anchor_tokens < MIN_TEMPLATE_ANCHOR_TOKENS
+                        and not phrase_policy.allow_short_anchor):
+                    raise ValueError(
+                        f"short_nlp_phrase_requires_review:{dataset.dataset_id}:{number}")
+                if (anchor_tokens < MIN_TEMPLATE_ANCHOR_TOKENS
+                        and match_scope != "full_utterance"):
+                    raise ValueError(
+                        f"short_nlp_phrase_requires_full_utterance:{dataset.dataset_id}:{number}")
             frame = build_grammar_frame_v5(dataset.language, tokens,
                 marker_to_slot={marker: qualified[name] for name, marker in markers.items()},
                 slot_definitions=definitions,
-                match_scope="evidence" if dataset.kind == "evidence" else "full_utterance")
+                match_scope=match_scope)
             frame["slot_order"] = list(qualified.values())
             frame["requires_verified_asset"] = any(v["type"] == "asset_ref" for v in definitions.values())
             if dataset.kind == "evidence":

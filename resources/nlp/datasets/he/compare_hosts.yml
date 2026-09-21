@@ -1,0 +1,8 @@
+schema: nerdush-intent-dataset/v2
+action_id: compare_hosts
+language: he
+source: manual
+priority: 0
+phrases:
+  - השווה שימוש בזיכרון בין {host_a} לבין {host_b}
+  - השווה לחץ זיכרון בין {host_a} לבין {host_b}

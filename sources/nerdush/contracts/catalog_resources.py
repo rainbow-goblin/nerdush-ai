@@ -6,7 +6,7 @@ from typing import Literal, Self
 
 from pydantic import field_validator, model_validator
 
-from .base import (FrozenValue, Identifier, JsonObject, NonNegative, Positive, Text,
+from .base import (Digest, FrozenValue, Identifier, JsonObject, NonNegative, Positive, Text,
                    canonical_json, strict_json, unique)
 from .policy import Engine
 
@@ -198,6 +198,14 @@ class ActionSpec(FrozenValue):
         return self
 
 
+class NlpPhrasePolicy(FrozenValue):
+    """Reviewed source-level controls retained through catalog compilation."""
+
+    text: Text
+    allow_short_anchor: bool = False
+    match_scope: Literal["full_clause", "full_utterance"] = "full_utterance"
+
+
 class NlpDatasetSpec(FrozenValue):
     dataset_id: Identifier
     group_id: Identifier
@@ -207,12 +215,17 @@ class NlpDatasetSpec(FrozenValue):
     slot_schema: Identifier | None = None
     data_paths: tuple[Identifier, ...] = ()
     phrases: tuple[Text, ...]
+    phrase_policies: tuple[NlpPhrasePolicy, ...] = ()
+    source_digest: Digest | None = None
 
     @model_validator(mode="after")
     def output_kind(self) -> Self:
         if not self.phrases:
             raise ValueError("NLP dataset must not be empty")
         unique(self.phrases, "NLP phrases")
+        if (self.phrase_policies
+                and tuple(item.text for item in self.phrase_policies) != self.phrases):
+            raise ValueError("NLP phrase policies must cover phrases in source order")
         unique(self.data_paths, "NLP evidence paths")
         if (self.kind == "action") != (self.action_id is not None):
             raise ValueError("action dataset requires an action; evidence dataset does not select one")

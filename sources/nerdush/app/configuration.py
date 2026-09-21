@@ -142,8 +142,9 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     config = _read_root_configuration(path)
 
     runtime = _exact(config["runtime"], {
-        "state_directory", "compiled_directory", "model_directory",
-        "static_catalog_file",
+        "state_directory", "model_directory", "nlp_actions_directory",
+        "nlp_datasets_directory", "nlp_evidence_directory",
+        "nlp_tool_catalog_file", "nlp_compiled_catalog_file",
     }, "runtime")
     for name, value in runtime.items():
         _absolute(value, "runtime." + name)
@@ -153,10 +154,14 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     if any(state == item or state in item.parents or item in state.parents
            for item in protected):
         raise ValueError("application_state_overlaps_readonly_input")
-    compiled = Path(runtime["compiled_directory"]).resolve()
+    compiled = Path(runtime["nlp_compiled_catalog_file"]).resolve()
+    compiled_directory = compiled.parent
     others = [path.resolve(), state, Path(runtime["model_directory"]).resolve(),
-              Path(runtime["static_catalog_file"]).resolve()]
-    if any(compiled == item or compiled in item.parents or item in compiled.parents
+              *(Path(runtime[name]).resolve() for name in (
+                  "nlp_actions_directory", "nlp_datasets_directory",
+                  "nlp_evidence_directory", "nlp_tool_catalog_file"))]
+    if any(compiled_directory == item or compiled_directory in item.parents
+           or item in compiled_directory.parents
            for item in others):
         raise ValueError("compiled_directory_overlaps_application_input_or_state")
 
@@ -334,9 +339,24 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
     _positive(profiling["default_top"], "profiling.default_top", integer=True)
 
     _validate_llm(config["llm"])
-    logging = _exact(config["logging"], {"level"}, "logging")
-    if logging["level"] not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+    logging = _exact(config["logging"], {"level", "format", "components", "diagnostics"}, "logging")
+    levels = {"OFF", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+    if logging["level"] not in levels - {"OFF"}:
         raise ValueError("invalid_log_level")
+    if logging["format"] not in {"text", "json"}:
+        raise ValueError("invalid_log_format")
+    components = _exact(logging["components"], {
+        "telegram", "lifecycle", "memory", "nlp", "understanding",
+        "planning", "execution", "llm", "cache", "validation", "delivery",
+    }, "logging.components")
+    if any(value not in levels for value in components.values()):
+        raise ValueError("invalid_component_log_level")
+    diagnostics = _exact(logging["diagnostics"], {
+        "stage_events", "timings", "request_ids", "model_usage", "cache_usage",
+        "exception_tracebacks", "user_text", "model_payloads",
+    }, "logging.diagnostics")
+    if any(type(value) is not bool for value in diagnostics.values()):
+        raise ValueError("invalid_logging_diagnostic_switch")
 
     agent = _exact(config["agent"], _AGENT_FIELDS, "agent")
     acquisition = _model(AcquisitionPolicy, agent["acquisition"], "agent.acquisition")

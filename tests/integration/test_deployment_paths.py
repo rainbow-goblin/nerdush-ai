@@ -30,11 +30,12 @@ class DeploymentPathTests(TestCase):
             self.assertFalse((root / 'state').exists())
             self.assertFalse((root / 'nlp').exists())
 
-    def test_compiled_directory_can_be_a_sibling_of_existing_models(self):
+    def test_compiled_catalog_can_be_a_sibling_of_existing_models(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             path, value, _ = relocated_configuration(root)
-            value['runtime']['compiled_directory'] = str(root / 'nlp/compiled-v2')
+            value['runtime']['nlp_compiled_catalog_file'] = str(
+                root / 'nlp/compiled-v2/understanding.json')
             path.write_text(yaml.safe_dump(value, sort_keys=False), encoding='utf-8')
             self.assertEqual(read_configuration(path).values, value)
 
@@ -42,11 +43,13 @@ class DeploymentPathTests(TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             path, value, _ = relocated_configuration(root)
-            for location in ('nlp/compiled', str(root), str(root / 'state'),
-                    str(root / 'state/cache'), str(root / 'nlp'),
-                    str(root / 'nlp/stanza'), str(root / 'infra-nlp.json/cache')):
+            for location in ('nlp/compiled/understanding.json', str(root),
+                    str(root / 'state/understanding.json'),
+                    str(root / 'state/cache/understanding.json'),
+                    str(root / 'nlp/stanza/understanding.json'),
+                    str(root / 'nlp/source/actions/understanding.json')):
                 changed = yaml.safe_load(yaml.safe_dump(value))
-                changed['runtime']['compiled_directory'] = location
+                changed['runtime']['nlp_compiled_catalog_file'] = location
                 path.write_text(yaml.safe_dump(changed, sort_keys=False), encoding='utf-8')
                 with self.subTest(location=location), self.assertRaises(ValueError):
                     read_configuration(path)
@@ -57,7 +60,8 @@ class DeploymentPathTests(TestCase):
             path, value, _ = relocated_configuration(root)
             (root / 'nlp/stanza').mkdir(parents=True)
             (root / 'alias').symlink_to(root / 'nlp/stanza', target_is_directory=True)
-            value['runtime']['compiled_directory'] = str(root / 'alias')
+            value['runtime']['nlp_compiled_catalog_file'] = str(
+                root / 'alias/understanding.json')
             path.write_text(yaml.safe_dump(value, sort_keys=False), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'overlaps'):
                 read_configuration(path)
@@ -73,3 +77,17 @@ class DeploymentPathTests(TestCase):
             path.write_text('schema_version: 2\nschema_version: 2\n', encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'duplicate'):
                 read_configuration(path)
+
+    def test_logging_levels_and_diagnostic_switches_fail_closed(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path, value, _ = relocated_configuration(root)
+            for section, key, invalid in (
+                    ('components', 'nlp', 'TRACE'),
+                    ('diagnostics', 'timings', 'yes')):
+                changed = yaml.safe_load(yaml.safe_dump(value))
+                changed['logging'][section][key] = invalid
+                path.write_text(yaml.safe_dump(changed, sort_keys=False),
+                                encoding='utf-8')
+                with self.subTest(section=section, key=key), self.assertRaises(ValueError):
+                    read_configuration(path)

@@ -1,0 +1,46 @@
+schema: nerdush-action/v2
+action_id: host_logs_today
+description: Bounded system log report for one verified Linux host since local midnight
+priority: 96
+composable: true
+slots:
+  host:
+    type: asset_ref
+    required: true
+    max_tokens: 1
+steps:
+  - id: resolve_host
+    type: resolver
+    resolver: canonical_asset
+    arguments:
+      candidate: $slots.host
+    on_ambiguous: clarify
+    on_not_found: fail
+  - id: inspect_logs
+    type: tool
+    tool: inspect_infrastructure
+    arguments:
+      targets: $steps.resolve_host.canonical_name
+      sections: logs
+      time_range_minutes: 1440
+      time_window: today
+      log_mode: all
+      depth: 1
+      detail: details
+      force_refresh: false
+  - id: render
+    type: renderer
+    renderer: host_logs_v1
+    arguments:
+      data: $steps.inspect_logs
+      language: $context.language
+result:
+  source: $steps.render.output
+  allow_llm: false
+limits:
+  max_tool_calls: 2
+  timeout_seconds: 45
+policy:
+  require_verified_identity: true
+  require_fresh_data: true
+  preserve_provenance: true

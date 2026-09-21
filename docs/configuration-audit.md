@@ -10,9 +10,10 @@ and reloads this file from disk.
 
 The audit used the former `sources/config.yml`, all 15 files under `config/v2`,
 and the separate operator application files as inputs. Fourteen V2 policy/config
-files were folded into the YAML file. The former `infra-nlp.json` was moved to
-`resources/infra-nlp.json` because it is a versioned static catalogue rather than
-operator configuration. The application and Telegram operator JSON files and all
+files were folded into the YAML file. The temporary monolithic NLP migration
+artifact was removed. The restored human-editable NLP source tree lives under
+`resources/nlp/`; every source and compiled path is explicit in `config.yml`.
+The application and Telegram operator JSON files and all
 `deploy/v2` configuration scaffolding were removed.
 
 Secrets are not duplicated into files. `telegram.token_env`,
@@ -51,8 +52,8 @@ the generated inventory, Redis topology snapshots, logs, reports or `config.yml`
 | LLM routing order | Explicit `llm.profiles` and `llm.classifier` lists |
 | Embedding selection | `llm.embedding_route` |
 | Response languages | `telegram.default_language` and `agent.planning.supported_output_languages` |
-| NLP model/compiled paths | `runtime.model_directory` and `runtime.compiled_directory` |
-| NLP processors/languages | `agent.linguistics`; action material is the static catalogue |
+| NLP source/model/compiled paths | Explicit `runtime.nlp_*` fields and `runtime.model_directory` |
+| NLP processors/languages | `agent.linguistics`; actions and five-language datasets live under `resources/nlp` |
 | HITL ACL and timeout | Telegram ACLs and `telegram.approval_ttl_seconds` |
 | Context, execution and memory policies | Typed `agent.*` V2 policies |
 
@@ -163,21 +164,24 @@ Their still-relevant behavior is represented by the typed V2 policy sections:
 language tables are versioned resource/catalogue data instead of an operator
 settings surface.
 
-`logging.llm.*` and `logging.tools.*` were removed because V2 does not provide
-body-content logging switches. `logging.level` remains the application logging
-control.
+`logging.llm.*` and `logging.tools.*` body-content switches were removed. V2 now
+uses `logging.level`, per-component levels, and explicit diagnostic switches for
+stage events, timings, request identifiers, model/cache usage and exception
+tracebacks. User text and model payload logging are disabled independently and
+remain disabled in the checked-in configuration.
 
 ## New explicit settings
 
 The consolidated file adds only values consumed by V2:
 
-- `schema_version` and the four `runtime` paths;
+- `schema_version` and the seven explicit `runtime` source/model/cache paths;
 - Redis namespace, socket/connect timeouts and optimistic-transaction attempts;
 - Telegram tenant, group policy, language and polling/delivery timings;
 - the web API-key environment name and domain filters;
 - the four discovery runtime controls described above;
 - typed V2 acquisition, engine, lifecycle, planning, composition, knowledge,
   memory and linguistic policies.
+- per-component log levels and diagnostic switches under `logging`.
 
 There are no runtime JSON overlays. Editing a removed JSON file cannot affect the
 application, and an unknown key in `sources/config.yml` stops startup with a

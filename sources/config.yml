@@ -5,9 +5,12 @@
 schema_version: 2
 runtime:
   state_directory: /opt/nerdush/state
-  compiled_directory: /opt/nerdush/nlp/compiled
   model_directory: /opt/nerdush/nlp/stanza
-  static_catalog_file: /opt/nerdush/bot/code/resources/infra-nlp.json
+  nlp_actions_directory: /opt/nerdush/bot/code/resources/nlp/actions
+  nlp_datasets_directory: /opt/nerdush/bot/code/resources/nlp/datasets
+  nlp_evidence_directory: /opt/nerdush/bot/code/resources/nlp/evidence
+  nlp_tool_catalog_file: /opt/nerdush/bot/code/resources/nlp/tool-catalog.v1.yml
+  nlp_compiled_catalog_file: /opt/nerdush/nlp/compiled/understanding.json
 telegram:
   tenant_id: nerdush
   token_env: NERDUSH_TELEGRAM_BOT_TOKEN
@@ -756,3 +759,25 @@ agent:
         lemma: доступный
 logging:
   level: INFO
+  format: text
+  components:
+    telegram: INFO
+    lifecycle: DEBUG
+    memory: INFO
+    nlp: DEBUG
+    understanding: DEBUG
+    planning: INFO
+    execution: INFO
+    llm: DEBUG
+    cache: DEBUG
+    validation: INFO
+    delivery: INFO
+  diagnostics:
+    stage_events: true
+    timings: true
+    request_ids: true
+    model_usage: true
+    cache_usage: true
+    exception_tracebacks: true
+    user_text: false
+    model_payloads: false

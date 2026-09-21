@@ -3,14 +3,19 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
+import logging
+import time
 
 from nerdush.contracts.lifecycle import RunIdentity, TurnResume, TurnState
 from nerdush.contracts.memory_runtime import dynamics
 from nerdush.contracts.persistence import ApprovalGrant
 from nerdush.storage.redis import RedisError
+from nerdush.observability.logging import diagnostics
 
 from .intake import authorized, normalize
 from .wire import SendRejected, WirePart
+
+logger = logging.getLogger(__name__)
 
 MESSAGES = {
     "hello": ("🟢 Nerdush AI работает\n🟢 Redis доступен\n🟢 NLP скомпилирован и готов",
@@ -90,13 +95,29 @@ def identity(admission):
 
 
 class TelegramTransport:
-    def __init__(self, *, store, memory, intake, lifecycle, api, policy, clock=lambda: datetime.now(timezone.utc)):
+    def __init__(self, *, store, memory, intake, lifecycle, api, policy,
+                 language_detector=None, clock=lambda: datetime.now(timezone.utc)):
         self.store, self.memory, self.intake, self.lifecycle = store, memory, intake, lifecycle
         self.api, self.policy, self.clock = api, policy, clock
+        self.language_detector = language_detector
         self.timings, self.model_cache = None, None
 
     def ingest(self, update):
         message = normalize(update, self.policy)
+        if (message is not None and message.command is None
+                and message.user_text.strip() and self.language_detector is not None):
+            language, confidence = self.language_detector.detect(message.user_text)
+            message = message.model_copy(update={"language": language,
+                                                 "language_confidence": confidence})
+            identity = (f" request_key={message.request_key}"
+                        if diagnostics().request_ids else "")
+            logger.debug("TELEGRAM_LANGUAGE_DETECTED language=%s confidence=%s%s",
+                         language, confidence, identity)
+        if message is not None:
+            identity = (f" request_key={message.request_key}"
+                        if diagnostics().request_ids else "")
+            logger.debug("TELEGRAM_REQUEST_ADMITTED command=%s language=%s%s",
+                         message.command or "text", message.language, identity)
         return None if message is None else self.store.receive(message)
 
     async def delivery_allowed(self, turn):
@@ -137,14 +158,23 @@ class TelegramTransport:
 
     async def process(self, key):
         admission = self.store.get(key)
+        policy = diagnostics()
+        identity = f" request_key={key}" if policy.request_ids else ""
+        started = time.perf_counter()
+        logger.info("TELEGRAM_REQUEST_START%s", identity)
         if (self.timings is None or admission is None
                 or admission.message.command == "hello"
                 or not authorized(admission.message,self.policy)):
-            return await self._process(key)
-        with self.timings.measure(admission.message.thread_id,key) as timing:
             result = await self._process(key)
-            timing['status'] = result.status
-            return result
+        else:
+            with self.timings.measure(admission.message.thread_id,key) as timing:
+                result = await self._process(key)
+                timing['status'] = result.status
+        elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                   if policy.timings else "")
+        logger.info("TELEGRAM_REQUEST_COMPLETE status=%s%s%s",
+                    result.status if result is not None else "missing", elapsed, identity)
+        return result
 
     async def _process(self, key):
         old = await self.recover_committed(key)
@@ -175,7 +205,12 @@ class TelegramTransport:
             if current.status == "running":
                 self.store.save(current, current.model_copy(update={"status": "unknown"}))
             raise
-        except Exception:
+        except Exception as error:
+            policy = diagnostics()
+            identity = f" request_key={key}" if policy.request_ids else ""
+            logger.error("TELEGRAM_REQUEST_FAILED error_type=%s%s",
+                         type(error).__name__, identity,
+                         exc_info=policy.exception_tracebacks)
             current = await self.recover_committed(key)
             if current.status == "done":
                 return current

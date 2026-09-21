@@ -13,9 +13,12 @@ def relocated_configuration(root: Path, *, create_inputs=False):
     value = yaml.safe_load((ROOT / 'sources/config.yml').read_text(encoding='utf-8'))
     value['runtime'].update(
         state_directory=str(root / 'state'),
-        compiled_directory=str(root / 'nlp/compiled'),
         model_directory=str(root / 'nlp/stanza'),
-        static_catalog_file=str(root / 'infra-nlp.json'),
+        nlp_actions_directory=str(root / 'nlp/source/actions'),
+        nlp_datasets_directory=str(root / 'nlp/source/datasets'),
+        nlp_evidence_directory=str(root / 'nlp/source/evidence'),
+        nlp_tool_catalog_file=str(root / 'nlp/source/tool-catalog.v1.yml'),
+        nlp_compiled_catalog_file=str(root / 'nlp/compiled/understanding.json'),
     )
     value['checkmk']['livestatus_socket'] = str(root / 'run/live')
     value['topology'].update(
@@ -40,7 +43,7 @@ def relocated_configuration(root: Path, *, create_inputs=False):
         (models / 'resources.json').write_text('{}', encoding='utf-8')
         for language in ('en', 'es', 'he', 'pt', 'ru'):
             (models / language).mkdir()
-        shutil.copyfile(ROOT / 'resources/infra-nlp.json', root / 'infra-nlp.json')
+        shutil.copytree(ROOT / 'resources/nlp', root / 'nlp/source')
         (root / 'known_hosts').write_text('192.0.2.1 fixture-host-key\n', encoding='utf-8')
         (root / 'id_rsa').write_text('fixture-private-key\n', encoding='utf-8')
         (root / 'ansible.cfg').write_text('[defaults]\n', encoding='utf-8')
