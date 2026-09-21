@@ -769,26 +769,26 @@ logging:
   format: text
   components:
     telegram: INFO
-    lifecycle: WARNING
-    memory: WARNING
+    lifecycle: DEBUG
+    memory: DEBUG
     nlp: DEBUG
     understanding: DEBUG
-    planning: WARNING
-    execution: WARNING
-    tools: WARNING
+    planning: DEBUG
+    execution: DEBUG
+    tools: DEBUG
     llm: DEBUG
-    cache: WARNING
-    validation: WARNING
-    delivery: WARNING
+    cache: DEBUG
+    validation: DEBUG
+    delivery: DEBUG
   diagnostics:
     stage_events: false
     timings: true
     request_ids: true
     model_usage: true
-    cache_usage: false
-    tool_calls: false
+    cache_usage: true
+    tool_calls: true
     tool_arguments: false
-    tool_results: false
+    tool_results: true
     exception_tracebacks: true
     user_text: true
     model_payloads: true
