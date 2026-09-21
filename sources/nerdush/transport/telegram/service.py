@@ -20,11 +20,11 @@ from .wire import SendRejected, WirePart
 logger = logging.getLogger(__name__)
 
 MESSAGES = {
-    "hello": ("🟢 Nerdush AI работает\n🟢 Redis доступен\n🟢 NLP скомпилирован и готов",
-        "🟢 Nerdush AI is online\n🟢 Redis is available\n🟢 NLP is compiled and ready",
-        "🟢 Nerdush AI מקוון\n🟢 Redis זמין\n🟢 NLP מהודר ומוכן",
-        "🟢 Nerdush AI está en línea\n🟢 Redis está disponible\n🟢 NLP está compilado y listo",
-        "🟢 Nerdush AI está online\n🟢 Redis está disponível\n🟢 NLP está compilado e pronto"),
+    "hello": ("🟢 Nerdush AI V2 работает\n🟢 Redis доступен\n🟢 NLP скомпилирован и готов",
+        "🟢 Nerdush AI V2 is online\n🟢 Redis is available\n🟢 NLP is compiled and ready",
+        "🟢 Nerdush AI V2 מקוון\n🟢 Redis זמין\n🟢 NLP מהודר ומוכן",
+        "🟢 Nerdush AI V2 está en línea\n🟢 Redis está disponible\n🟢 NLP está compilado y listo",
+        "🟢 Nerdush AI V2 está online\n🟢 Redis está disponível\n🟢 NLP está compilado e pronto"),
     "help": ("Команды", "Commands", "פקודות", "Comandos", "Comandos"),
     "closed": ("Диалог завершён.", "Conversation closed.", "השיחה הסתיימה.", "Conversación finalizada.", "Conversa encerrada."),
     "new": ("Начат новый диалог.", "New conversation started.", "נפתחה שיחה חדשה.", "Nueva conversación iniciada.", "Nova conversa iniciada."),
