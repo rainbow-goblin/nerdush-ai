@@ -347,13 +347,14 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
         raise ValueError("invalid_log_format")
     components = _exact(logging["components"], {
         "telegram", "lifecycle", "memory", "nlp", "understanding",
-        "planning", "execution", "llm", "cache", "validation", "delivery",
+        "planning", "execution", "tools", "llm", "cache", "validation", "delivery",
     }, "logging.components")
     if any(value not in levels for value in components.values()):
         raise ValueError("invalid_component_log_level")
     diagnostics = _exact(logging["diagnostics"], {
         "stage_events", "timings", "request_ids", "model_usage", "cache_usage",
-        "exception_tracebacks", "user_text", "model_payloads",
+        "tool_calls", "tool_arguments", "tool_results", "exception_tracebacks",
+        "user_text", "model_payloads",
     }, "logging.diagnostics")
     if any(type(value) is not bool for value in diagnostics.values()):
         raise ValueError("invalid_logging_diagnostic_switch")

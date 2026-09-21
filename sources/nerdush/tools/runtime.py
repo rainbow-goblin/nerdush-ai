@@ -1,17 +1,24 @@
 """Plan-bound source invocation, pagination, explicit retries and durable claims."""
 
 import asyncio
-from datetime import datetime, timezone
 import inspect
 import logging
+import time
+from datetime import datetime, timezone
 
-from nerdush.contracts.acquisition import SourcePage, SourcePageRequest, ToolExecutionRequest, ToolExecutionResult
+from nerdush.contracts.acquisition import (
+    SourcePage,
+    SourcePageRequest,
+    ToolExecutionRequest,
+    ToolExecutionResult,
+)
 from nerdush.contracts.base import FrozenValue, JsonObject
 from nerdush.contracts.engine_checks import EngineViolation
 from nerdush.contracts.engines import ActionToolRequest, ActionToolResult
 from nerdush.contracts.identity import Problem
 from nerdush.contracts.invariants import check_tool_result
 from nerdush.evidence.service import EvidenceService
+from nerdush.observability.logging import diagnostics, safe_diagnostic_payload
 
 from .authority import AuthorityGuard
 from .scheduling import ResourceScheduler, SingleFlight
@@ -21,6 +28,32 @@ logger = logging.getLogger(__name__)
 
 def async_handler(handler):
     return inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(getattr(handler, "__call__", None))
+
+
+def _duration(started: float, policy) -> str:
+    return f" duration_ms={(time.perf_counter() - started) * 1000:.3f}" if policy.timings else ""
+
+
+def _tool_context(request: ToolExecutionRequest, policy, *, arguments: bool = False) -> str:
+    call = request.invocation
+    fields = ["stage=execution", f"tool_name={call.tool_id}", f"origin={call.origin}"]
+    if policy.request_ids:
+        fields.extend((f"tool_call_id={call.invocation_id}", f"turn_id={call.turn_id}",
+                       f"operation_key={request.execution.operation_key}"))
+    if arguments and policy.tool_arguments:
+        fields.append("arguments=" + safe_diagnostic_payload(call.arguments.unpack()))
+    return " ".join(fields)
+
+
+def _result_context(result: ToolExecutionResult, policy) -> str:
+    envelope = result.envelope
+    refs = (*envelope.raw_refs, *envelope.projection_refs)
+    size = 0 if result.value is None else len(result.value.encoded.encode("utf-8"))
+    fields = [f"status={envelope.status}", f"result_bytes={size}",
+              f"evidence_refs={len(refs)}", f"observations={len(result.observations)}"]
+    if policy.tool_results and result.value is not None:
+        fields.append("result=" + safe_diagnostic_payload(result.value.unpack()))
+    return " ".join(fields)
 
 
 class ToolRuntime:
@@ -52,12 +85,38 @@ class ToolRuntime:
 
     async def invoke(self, request: ToolExecutionRequest) -> ToolExecutionResult:
         request = ToolExecutionRequest.model_validate(request)
-        async with asyncio.timeout(self.remaining(request.execution)):
-            # Reauthorize even callers joining an existing flight or reading a receipt.
-            await self.guard.tool(request)
-            result = await self.flight.run(request.fingerprint(), lambda: self._invoke(request))
-            await self.guard.tool(request)
-            return result
+        policy, started = diagnostics(), time.perf_counter()
+        context = _tool_context(request, policy)
+        if policy.tool_calls:
+            logger.debug("V2_TOOL_CALL_START %s",
+                         _tool_context(request, policy, arguments=True))
+        try:
+            async with asyncio.timeout(self.remaining(request.execution)):
+                # Reauthorize even callers joining an existing flight or reading a receipt.
+                await self.guard.tool(request)
+                result = await self.flight.run(request.fingerprint(), lambda: self._invoke(request))
+                await self.guard.tool(request)
+        except asyncio.CancelledError:
+            if policy.tool_calls:
+                logger.debug("V2_TOOL_CALL_CANCELLED %s%s", context,
+                             _duration(started, policy))
+            raise
+        except TimeoutError as error:
+            if policy.tool_calls:
+                logger.warning("V2_TOOL_CALL_TIMEOUT %s%s error_type=%s", context,
+                               _duration(started, policy), type(error).__name__,
+                               exc_info=policy.exception_tracebacks)
+            raise
+        except Exception as error:
+            if policy.tool_calls:
+                logger.warning("V2_TOOL_CALL_FAILED %s%s error_type=%s", context,
+                               _duration(started, policy), type(error).__name__,
+                               exc_info=policy.exception_tracebacks)
+            raise
+        if policy.tool_calls:
+            logger.debug("V2_TOOL_CALL_COMPLETE %s%s %s", context,
+                         _duration(started, policy), _result_context(result, policy))
+        return result
 
     async def _invoke(self, request):
         spec = await self.guard.tool(request)
@@ -77,8 +136,16 @@ class ToolRuntime:
                 check_tool_result(request.invocation, cached.envelope)
                 for ref in (*cached.envelope.raw_refs, *cached.envelope.projection_refs):
                     await self.artifacts.read(request.invocation.scope, ref)
-                logger.info("V2_TOOL_REPLAY tool=%s invocation=%s", spec.tool_id, request.invocation.invocation_id)
+                policy = diagnostics()
+                identity = (f" invocation={request.invocation.invocation_id}"
+                            if policy.request_ids else "")
+                logger.info("V2_TOOL_REPLAY tool=%s%s", spec.tool_id, identity)
+                if policy.tool_calls and policy.cache_usage:
+                    logger.debug("V2_TOOL_CACHE_HIT %s", _tool_context(request, policy))
                 return cached
+            policy = diagnostics()
+            if policy.tool_calls and policy.cache_usage:
+                logger.debug("V2_TOOL_CACHE_MISS %s", _tool_context(request, policy))
             pages, refs, seen, cursor, issue, unknown = [], [], set(), None, None, False
             plan = request.execution.plan
             requirements = tuple(r for r in plan.evidence if r.requirement_id in request.requirement_ids)
@@ -90,17 +157,44 @@ class ToolRuntime:
                         source = SourcePageRequest(invocation=request.invocation, targets=targets, requirements=requirements,
                             deadline_at=min(request.execution.deadline_at, plan.authority_valid_until), cursor=cursor)
                         for attempt in range(retry.max_attempts):
-                            await self.guard.tool(request)
-                            page = SourcePage.model_validate(await binding.implementation(source))
-                            await self.guard.tool(request)
-                            if page.request_digest != source.fingerprint():
-                                raise EngineViolation("source_page_request_changed")
-                            self.evidence.check_page(request, page, spec)
+                            attempt_started = time.perf_counter()
+                            attempt_context = (_tool_context(request, policy)
+                                + f" page_index={len(pages)} attempt={attempt + 1}")
+                            if policy.tool_calls:
+                                logger.debug("V2_TOOL_ATTEMPT_START %s", attempt_context)
+                            try:
+                                await self.guard.tool(request)
+                                page = SourcePage.model_validate(await binding.implementation(source))
+                                await self.guard.tool(request)
+                                if page.request_digest != source.fingerprint():
+                                    raise EngineViolation("source_page_request_changed")
+                                self.evidence.check_page(request, page, spec)
+                            except asyncio.CancelledError:
+                                if policy.tool_calls:
+                                    logger.debug("V2_TOOL_ATTEMPT_CANCELLED %s%s", attempt_context,
+                                                 _duration(attempt_started, policy))
+                                raise
+                            except TimeoutError as error:
+                                if policy.tool_calls:
+                                    logger.warning("V2_TOOL_ATTEMPT_TIMEOUT %s%s error_type=%s",
+                                        attempt_context, _duration(attempt_started, policy),
+                                        type(error).__name__, exc_info=policy.exception_tracebacks)
+                                raise
+                            except Exception as error:
+                                if policy.tool_calls:
+                                    logger.warning("V2_TOOL_ATTEMPT_FAILED %s%s error_type=%s",
+                                        attempt_context, _duration(attempt_started, policy),
+                                        type(error).__name__, exc_info=policy.exception_tracebacks)
+                                raise
                             # Retry only explicit failures with no partial data, and
                             # only an idempotent read. Never retry mutation effects.
                             again = (spec.effect == "read" and spec.idempotent and page.status == "error"
                                 and page.value is None and page.problem.retryable
                                 and page.problem.code in retry.retryable_codes and attempt + 1 < retry.max_attempts)
+                            if policy.tool_calls:
+                                logger.debug("V2_TOOL_ATTEMPT_COMPLETE %s%s status=%s retry=%s",
+                                    attempt_context, _duration(attempt_started, policy),
+                                    page.status, str(again).lower())
                             if not again:
                                 break
                             await self.evidence.retain(request.invocation,

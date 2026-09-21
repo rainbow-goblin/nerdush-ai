@@ -1,11 +1,27 @@
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 from nerdush.nlp.language import LanguageDetector
+
 from tests.understanding.fixtures import settings
 
 
 class LanguageDetectionTests(TestCase):
+    def test_missing_required_detector_dependency_fails_during_startup(self):
+        real_import = __import__
+
+        def unavailable(name, *args, **kwargs):
+            if name == "langdetect":
+                raise ModuleNotFoundError("missing test dependency")
+            return real_import(name, *args, **kwargs)
+
+        with self.assertLogs("nerdush.nlp.language", level="ERROR") as captured, \
+                patch("builtins.__import__", side_effect=unavailable), \
+                self.assertRaisesRegex(RuntimeError, "language_detector_dependency_unavailable"):
+            LanguageDetector(settings())
+        self.assertIn("NLP_LANGUAGE_DETECTOR_UNAVAILABLE", "\n".join(captured.output))
+
     def test_real_v1_detector_recognizes_the_three_latin_script_languages(self):
         detector = LanguageDetector(settings())
         samples = {

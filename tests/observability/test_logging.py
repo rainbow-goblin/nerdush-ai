@@ -3,8 +3,12 @@ import sys
 from unittest import TestCase
 
 from nerdush.observability import logging as runtime_logging
-from nerdush.observability.logging import (COMPONENT_LOGGERS, configure_logging,
-                                            diagnostics)
+from nerdush.observability.logging import (
+    COMPONENT_LOGGERS,
+    configure_logging,
+    diagnostics,
+    safe_diagnostic_payload,
+)
 
 
 class LoggingConfigurationTests(TestCase):
@@ -29,12 +33,13 @@ class LoggingConfigurationTests(TestCase):
             "components": {
                 "telegram": "INFO", "lifecycle": "DEBUG", "memory": "OFF",
                 "nlp": "DEBUG", "understanding": "INFO", "planning": "WARNING",
-                "execution": "ERROR", "llm": "DEBUG", "cache": "INFO",
+                "execution": "ERROR", "tools": "DEBUG", "llm": "DEBUG", "cache": "INFO",
                 "validation": "CRITICAL", "delivery": "WARNING",
             },
             "diagnostics": {
                 "stage_events": True, "timings": True, "request_ids": False,
                 "model_usage": True, "cache_usage": True,
+                "tool_calls": True, "tool_arguments": False, "tool_results": False,
                 "exception_tracebacks": True, "user_text": False,
                 "model_payloads": False,
             },
@@ -44,6 +49,7 @@ class LoggingConfigurationTests(TestCase):
         self.assertEqual(logging.getLogger("nerdush.nlp").level, logging.DEBUG)
         self.assertGreater(logging.getLogger("nerdush.memory").level,
                            logging.CRITICAL)
+        self.assertEqual(logging.getLogger("nerdush.tools").level, logging.DEBUG)
         self.assertTrue(diagnostics().exception_tracebacks)
         self.assertFalse(diagnostics().request_ids)
         self.assertFalse(diagnostics().user_text)
@@ -59,3 +65,19 @@ class LoggingConfigurationTests(TestCase):
         self.assertIn("ValueError", rendered)
         self.assertIn("test_logging.py", rendered)
         self.assertNotIn("secret model response", rendered)
+
+    def test_tool_payload_diagnostics_are_redacted_and_bounded(self):
+        rendered = safe_diagnostic_payload({
+            "host": "node1",
+            "credentials": {"password": "do-not-log", "token": "also-secret"},
+            "nested": [{"snmp_community": "public"}],
+        })
+        self.assertIn('"host":"node1"', rendered)
+        self.assertNotIn("do-not-log", rendered)
+        self.assertNotIn("also-secret", rendered)
+        self.assertNotIn("public", rendered)
+        self.assertEqual(rendered.count("[REDACTED]"), 2)
+
+        bounded = safe_diagnostic_payload({"value": "x" * 4096})
+        self.assertTrue(bounded.endswith("...[TRUNCATED]"))
+        self.assertLess(len(bounded), 2200)

@@ -57,6 +57,28 @@ class IntegrationTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(life.memory.commits), 1)
         self.assertEqual(len(h.source.calls), 2)
 
+    async def test_tool_diagnostics_cover_call_attempt_cache_and_result_without_payloads(self):
+        h = fixture(self.temp.name)
+        step = h.plan.steps[0]
+        call = ToolInvocation(invocation_id="diagnostic:fixture", turn_id=h.plan.turn_id,
+            scope=h.plan.scope, plan_digest=h.plan.fingerprint(), tool_id=step.binding_id,
+            origin="internal", arguments=step.arguments)
+        request = ToolExecutionRequest(execution=h.request, invocation=call,
+            target_ids=step.target_ids, requirement_ids=step.requirement_ids)
+        with self.assertLogs("nerdush.tools.runtime", level="DEBUG") as captured:
+            result = await h.services.tools.invoke(request)
+        rendered = "\n".join(captured.output)
+        self.assertEqual(result.envelope.status, "ok")
+        for event in ("V2_TOOL_CALL_START", "V2_TOOL_CACHE_MISS",
+                      "V2_TOOL_ATTEMPT_START", "V2_TOOL_ATTEMPT_COMPLETE",
+                      "V2_TOOL_CALL_COMPLETE"):
+            self.assertIn(event, rendered)
+        self.assertIn("tool_name=" + step.binding_id, rendered)
+        self.assertIn("tool_call_id=diagnostic:fixture", rendered)
+        self.assertIn("result_bytes=", rendered)
+        self.assertNotIn("arguments=", rendered)
+        self.assertNotIn("UP:", rendered)
+
     async def test_action_reducer_and_renderer_receive_full_payload(self):
         h = fixture(self.temp.name, "action")
         long_text = "all rows:" + "x" * 80000
