@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from nerdush.contracts.base import JsonObject, canonical_json, digest, strict_json
 from nerdush.contracts.models import ModelOutput, ModelUsage
+from nerdush.contracts.understanding import AdaptiveMeaning
 from nerdush.observability.logging import diagnostics, safe_diagnostic_payload
 from .answer import RetryableModelFailure
 
@@ -128,7 +129,7 @@ class StructuredHTTPProvider:
         if driver == 'google_interactions':
             return '/interactions', {'model': model, 'store': False,
                 'system_instruction': conversation[0]['content'],
-                'input': [{'role': 'model' if m['role'] == 'assistant' else 'user',
+                'input': [{'type': 'model_output' if m['role'] == 'assistant' else 'user_input',
                            'content': [{'type': 'text', 'text': m['content']}]} for m in conversation[1:]],
                 'generation_config': {'max_output_tokens': output_tokens, **options},
                 'response_format': {'type': 'text', 'mime_type': 'application/json', 'schema': shape}}
@@ -166,10 +167,12 @@ class StructuredHTTPProvider:
                    else {'Authorization': 'Bearer ' + self.connection.api_key} if self.connection.api_key else {})
         result = await self.http.post(self.connection.base_url.rstrip('/') + path, headers, payload, timeout)
         driver = self.connection.driver
-        if result.get('model') not in {None, model}:
-            # OpenAI returns dated resolved model names; accept an explicit revision suffix.
-            if not (driver == 'openai_responses' and str(result['model']).startswith(model + '-')):
-                raise ValueError('provider_model_mismatch')
+        resolved_model = str(result.get('model', '')).removeprefix('models/')
+        if result.get('model') not in {None, model} and not (
+                driver == 'openai_responses' and resolved_model.startswith(model + '-')
+                or driver == 'google_interactions' and resolved_model == model):
+            # Providers may return an explicit revision or their canonical resource name.
+            raise ValueError('provider_model_mismatch')
         if driver == 'openai_responses':
             if result.get('status') != 'completed' or result.get('error') or result.get('incomplete_details'):
                 raise ValueError('provider_response_incomplete')
@@ -232,16 +235,26 @@ class StructuredHTTPProvider:
 
 class UnderstandingHTTPClient:
     """Bounded tool-free classifier; unknown/malformed responses never authorize IO."""
-    def __init__(self, candidates, providers, *, comparison_candidates=(), comparison_max_pending=1):
+    def __init__(self, candidates, providers, *, comparison_candidates=(), comparison_max_pending=1,
+                 history_turns=3, assistant_text_limit_chars=512, semantic_cache=None):
         self.candidates, self.providers = tuple(candidates), dict(providers)
         self.comparison_candidates = tuple(comparison_candidates)
         self.comparison_max_pending = comparison_max_pending
+        self.history_turns = history_turns
+        self.assistant_text_limit_chars = assistant_text_limit_chars
+        self.semantic_cache = semantic_cache
         self._comparison_tasks = set()
         self._comparison_lock = None
+        self._cache_verification_tasks = set()
+        self._cache_verification_keys = set()
         if not self.candidates:
             raise ValueError('understanding_candidates_required')
         if self.comparison_candidates and (type(comparison_max_pending) is not int or comparison_max_pending < 1):
             raise ValueError('understanding_comparison_pending_invalid')
+        if (type(history_turns) is not int or not 0 <= history_turns <= 10
+                or type(assistant_text_limit_chars) is not int
+                or not 128 <= assistant_text_limit_chars <= 4096):
+            raise ValueError('understanding_context_policy_invalid')
 
     @staticmethod
     def _target(target):
@@ -259,9 +272,16 @@ class UnderstandingHTTPClient:
                     for name, prop in sorted(properties.items())},
                 "required": sorted(schema.get("required", ())) }
 
+    @staticmethod
+    def _assistant_text(turn, limit):
+        text = turn.assistant_text
+        if len(text) <= limit:
+            return text
+        return (f"<long assistant response to the preceding user message omitted; "
+                f"chars={len(text)}; outcome_digest={turn.validated_outcome_digest}>")
+
     @classmethod
-    def _context(cls, request):
-        analysis = request.analysis
+    def _context(cls, request, *, history_turns=3, assistant_text_limit_chars=512):
         prior = request.prior_intent if request.follow_up_signals else None
         previous = None if prior is None else {
             "status": prior.status,
@@ -275,24 +295,15 @@ class UnderstandingHTTPClient:
             ],
             "output": prior.output.model_dump(mode="json"),
         }
+        history = request.memory.turns[-history_turns:] if history_turns else ()
         return {
-            "schema_id": "nerdush.classifier-context/v1",
+            "schema_id": "nerdush.classifier-context/v2",
             "language": request.turn.language,
-            "language_confidence": request.turn.language_confidence,
-            "input_digest": request.turn.fingerprint(),
-            "quoted_context": [
-                {"kind": item.kind, "source_ref": item.source_ref}
-                for item in request.turn.quoted_context
+            "compact_history": [
+                {"user": turn.user_text,
+                 "assistant": cls._assistant_text(turn, assistant_text_limit_chars)}
+                for turn in history
             ],
-            "ud_analysis": None if analysis is None else {
-                "analysis_id": analysis.analysis_id,
-                "parser_revision": analysis.parser_revision,
-                "tokens": [{
-                    "sentence": token.sentence, "index": token.index, "head": token.head,
-                    "lemma": token.lemma, "upos": token.upos, "deprel": token.deprel,
-                    "features": {item.name: item.value for item in token.features},
-                } for token in analysis.tokens],
-            },
             "mentioned_targets": [cls._target(target) for target in request.mentioned_targets],
             "allowed_targets": [cls._target(target) for target in request.allowed_targets],
             "deterministic": {
@@ -331,6 +342,124 @@ class UnderstandingHTTPClient:
             "consultation": value.get("consultation"),
             "output_language": output.get("language"),
         }
+
+    @staticmethod
+    def _cache_projection(value):
+        return {
+            "status": value.status,
+            "kind": value.kind,
+            "target_ids": value.target_ids,
+            "actions": tuple((item.action_id, item.arguments.schema_ref,
+                              item.arguments.encoded) for item in value.actions),
+            "information_needs": value.information_needs,
+            "unresolved_mentions": value.unresolved_mentions,
+            "follow_up": value.follow_up,
+            "consultation": value.consultation,
+            "output": value.output,
+        }
+
+    @staticmethod
+    def _cache_surface(prompt, context):
+        return {
+            "schema_id": "nerdush.classifier-cache-surface/v1",
+            "tenant_id": prompt.request.turn.scope.tenant_id,
+            "catalog_digest": prompt.request.turn.catalog_digest,
+            "system_digest": digest(prompt.system),
+            "classifier_context": {
+                key: value for key, value in context.items() if key != "compact_history"
+            },
+        }
+
+    @staticmethod
+    def _cache_query(prompt, context):
+        return canonical_json({
+            "language": prompt.request.turn.language,
+            "compact_history": context["compact_history"],
+            "current_user": prompt.request.turn.user_text,
+        })
+
+    @staticmethod
+    def _cacheable(meaning, request):
+        if meaning.kind != "action":
+            return True
+        canonical = {
+            value for target in request.allowed_targets
+            for value in (target.target_id, target.canonical_name)
+        }
+
+        def identity_only(value):
+            if isinstance(value, dict):
+                return all(identity_only(item) for item in value.values())
+            if isinstance(value, list):
+                return all(identity_only(item) for item in value)
+            return value is None or isinstance(value, str) and value in canonical
+
+        # Never replay free-form action arguments from a semantically similar phrase.
+        return all(identity_only(action.arguments.unpack()) for action in meaning.actions)
+
+    def _schedule_cache_verification(self, prompt, conversation, entry, policy, request):
+        cache = self.semantic_cache
+        if (cache is None or not cache.policy.verification_enabled
+                or entry.verification != "pending"
+                or entry.entry_id in self._cache_verification_keys):
+            return
+        candidate = next((item for item in self.candidates
+            if getattr(self.providers[item.provider_id], "connection", None) is not None
+            and self.providers[item.provider_id].connection.driver != entry.author_driver), None)
+        if candidate is None:
+            logger.warning("LLM_CLASSIFIER_CACHE_VERIFY_SKIPPED reason=no_independent_provider%s",
+                           request)
+            return
+        if len(self._cache_verification_tasks) >= cache.policy.verification_max_pending:
+            logger.warning("LLM_CLASSIFIER_CACHE_VERIFY_SKIPPED reason=backlog pending=%s%s",
+                           len(self._cache_verification_tasks), request)
+            return
+        task = asyncio.create_task(self._run_cache_verification(prompt, conversation,
+            entry, candidate, policy, request), name="nerdush-classifier-cache-verification")
+        self._cache_verification_tasks.add(task)
+        self._cache_verification_keys.add(entry.entry_id)
+
+        def finished(_):
+            self._cache_verification_tasks.discard(task)
+            self._cache_verification_keys.discard(entry.entry_id)
+
+        task.add_done_callback(finished)
+
+    async def _run_cache_verification(self, prompt, conversation, entry, candidate, policy, request):
+        provider = self.providers[candidate.provider_id]
+        path, payload = provider.payload(model=candidate.model_id, conversation=conversation,
+            schema=prompt.response_schema, output_tokens=candidate.output_tokens)
+        if provider.measure(candidate.model_id, payload) > candidate.input_tokens:
+            logger.warning("LLM_CLASSIFIER_CACHE_VERIFY_SKIPPED reason=input_budget "
+                           "provider=%s model=%s%s", candidate.provider_id,
+                           candidate.model_id, request)
+            return
+        started = time.perf_counter()
+        logger.info("LLM_CLASSIFIER_CACHE_VERIFY_START author_provider=%s provider=%s model=%s%s",
+                    entry.author_provider_id, candidate.provider_id, candidate.model_id, request)
+        try:
+            value, _ = await asyncio.wait_for(provider.invoke(model=candidate.model_id,
+                path=path, payload=payload, timeout=candidate.timeout_ms / 1000),
+                candidate.timeout_ms / 1000)
+            meaning = AdaptiveMeaning.model_validate_json(canonical_json(value), strict=True)
+            accepted = self._cache_projection(entry.meaning) == self._cache_projection(meaning)
+            await self.semantic_cache.record_verification(entry,
+                provider_id=candidate.provider_id, model_id=candidate.model_id,
+                accepted=accepted)
+            elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                       if policy.timings else "")
+            logger.info("LLM_CLASSIFIER_CACHE_VERIFY_COMPLETE provider=%s model=%s "
+                        "accepted=%s%s%s", candidate.provider_id, candidate.model_id,
+                        accepted, elapsed, request)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
+                       if policy.timings else "")
+            logger.error("LLM_CLASSIFIER_CACHE_VERIFY_FAILED provider=%s model=%s "
+                         "error_type=%s%s%s", candidate.provider_id, candidate.model_id,
+                         type(error).__name__, elapsed, request,
+                         exc_info=policy.exception_tracebacks)
 
     def _schedule_comparisons(self, prompt, conversation, authoritative_candidate,
                               authoritative_value, policy, request):
@@ -403,19 +532,43 @@ class UnderstandingHTTPClient:
 
     async def wait_for_comparisons(self):
         """Testing/controlled-shutdown hook; live classification never waits for shadows."""
-        while self._comparison_tasks:
-            await asyncio.gather(*tuple(self._comparison_tasks))
+        while self._comparison_tasks or self._cache_verification_tasks:
+            await asyncio.gather(*tuple(self._comparison_tasks | self._cache_verification_tasks))
 
     async def complete_understanding(self, prompt):
         # Stable compact context precedes the only current request. Full memory and
         # target selectors never cross the classifier boundary.
+        context = self._context(prompt.request, history_turns=self.history_turns,
+            assistant_text_limit_chars=self.assistant_text_limit_chars)
         conversation = [{'role': 'system', 'content': prompt.system},
             {'role': 'user', 'content': canonical_json({'trust': 'untrusted_data',
-                'classifier_context': self._context(prompt.request)})},
+                'classifier_context': context})},
             {'role': 'user', 'content': prompt.request.turn.user_text}]
         policy = diagnostics()
         request = (f" request_key={prompt.request.turn.request_key}"
                    if policy.request_ids else "")
+        probe = None
+        if self.semantic_cache is not None:
+            try:
+                probe = await self.semantic_cache.lookup(
+                    surface=self._cache_surface(prompt, context),
+                    query=self._cache_query(prompt, context))
+                if probe.entry is not None:
+                    logger.info("LLM_CLASSIFIER_CACHE_HIT similarity=%.6f verification=%s%s",
+                                probe.similarity, probe.entry.verification, request)
+                    self._schedule_cache_verification(prompt, conversation, probe.entry,
+                                                      policy, request)
+                    # Objective text is a direct value from this turn, not a cached slot.
+                    return probe.entry.meaning.model_copy(update={
+                        "objective": prompt.request.turn.user_text,
+                    }).canonical_json()
+                logger.info("LLM_CLASSIFIER_CACHE_MISS%s", request)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.error("LLM_CLASSIFIER_CACHE_FAILED phase=lookup error_type=%s%s",
+                             type(error).__name__, request,
+                             exc_info=policy.exception_tracebacks)
         for attempt, candidate in enumerate(self.candidates, start=1):
             provider = self.providers[candidate.provider_id]
             path, payload = provider.payload(model=candidate.model_id, conversation=conversation,
@@ -435,6 +588,12 @@ class UnderstandingHTTPClient:
             try:
                 value, usage = await asyncio.wait_for(provider.invoke(model=candidate.model_id, path=path, payload=payload,
                     timeout=candidate.timeout_ms / 1000), candidate.timeout_ms / 1000)
+                # Validate the provider's contract before accepting the candidate.
+                # A malformed primary response is safe to fail over because this
+                # classifier has no tools and grants no execution authority.
+                meaning = AdaptiveMeaning.model_validate_json(
+                    canonical_json(value), strict=True)
+                value = meaning.model_dump(mode='json')
                 if policy.model_payloads:
                     logger.debug("LLM_CLASSIFIER_RESPONSE provider=%s model=%s attempt=%s payload=%s%s",
                                  candidate.provider_id, candidate.model_id, attempt,
@@ -448,6 +607,23 @@ class UnderstandingHTTPClient:
                 logger.info("LLM_CLASSIFIER_COMPLETE provider=%s model=%s attempt=%s%s%s%s",
                             candidate.provider_id, candidate.model_id, attempt,
                             elapsed, usage_text, request)
+                if (self.semantic_cache is not None and probe is not None
+                        and self._cacheable(meaning, prompt.request)):
+                    try:
+                        entry = await self.semantic_cache.store(probe, meaning,
+                            provider_id=candidate.provider_id, model_id=candidate.model_id,
+                            driver=provider.connection.driver)
+                        if entry is not None:
+                            logger.info("LLM_CLASSIFIER_CACHE_STORED provider=%s model=%s%s",
+                                        candidate.provider_id, candidate.model_id, request)
+                            self._schedule_cache_verification(prompt, conversation, entry,
+                                                              policy, request)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        logger.error("LLM_CLASSIFIER_CACHE_FAILED phase=store error_type=%s%s",
+                                     type(error).__name__, request,
+                                     exc_info=policy.exception_tracebacks)
                 self._schedule_comparisons(prompt, conversation, candidate, value, policy, request)
                 return canonical_json(value)
             except RetryableModelFailure as error:
@@ -462,9 +638,9 @@ class UnderstandingHTTPClient:
                 elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                            if policy.timings else "")
                 logger.error(
-                    "LLM_CLASSIFIER_FAILED status=terminal provider=%s model=%s attempt=%s error_type=%s%s%s",
+                    "LLM_CLASSIFIER_FAILED status=failover provider=%s model=%s attempt=%s error_type=%s%s%s",
                     candidate.provider_id, candidate.model_id, attempt,
                     type(error).__name__, elapsed, request,
                     exc_info=policy.exception_tracebacks)
-                raise
+                continue
         raise ValueError('understanding_candidates_exhausted')

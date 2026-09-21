@@ -291,6 +291,16 @@ llm:
       attempts: 1
       provider_options:
         thinking_level: high
+    gemini_31_pro:
+      capability: chat
+      model: gemini-3.1-pro-preview
+      connection: gemini_primary
+      context_length: 1000000
+      max_output_tokens: 16384
+      timeout_seconds: 600
+      attempts: 1
+      provider_options:
+        thinking_level: high
     embedding_qwen_fireworks:
       capability: embedding
       model: fireworks/qwen3-embedding-8b
@@ -333,8 +343,20 @@ llm:
     - fireworks_kimi_k3
   classifier:
     candidates:
-    - openai_gpt56_terra
-    - openai_gpt56_luna
+    - openai_gpt56_sol
+    - gemini_31_pro
+    context:
+      history_turns: 3
+      assistant_text_limit_chars: 512
+    semantic_cache:
+      enabled: true
+      minimum_similarity: 0.965
+      minimum_confidence: 0.9
+      candidates: 5
+      max_entries_per_signature: 256
+      verification:
+        enabled: true
+        max_pending_requests: 1
     comparison:
       enabled: false
       candidates: []

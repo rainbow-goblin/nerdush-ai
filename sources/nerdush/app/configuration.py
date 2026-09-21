@@ -427,9 +427,19 @@ def _validate_llm(value):
                                                         for name in item["candidates"]):
             raise ValueError("invalid_llm_profile")
         seen.add(key)
-    classifier = _exact(value["classifier"], {"candidates", "comparison"}, "llm.classifier")
+    classifier = _exact(value["classifier"], {
+        "candidates", "comparison", "context", "semantic_cache",
+    }, "llm.classifier")
     comparison = _exact(classifier["comparison"], {"enabled", "candidates", "max_pending_requests"},
                         "llm.classifier.comparison")
+    context = _exact(classifier["context"], {"history_turns", "assistant_text_limit_chars"},
+                     "llm.classifier.context")
+    cache = _exact(classifier["semantic_cache"], {
+        "enabled", "minimum_similarity", "minimum_confidence", "candidates",
+        "max_entries_per_signature", "verification",
+    }, "llm.classifier.semantic_cache")
+    verification = _exact(cache["verification"], {"enabled", "max_pending_requests"},
+                          "llm.classifier.semantic_cache.verification")
     primary = classifier["candidates"]
     compared = comparison["candidates"]
     if (not isinstance(primary, list) or not primary
@@ -442,6 +452,22 @@ def _validate_llm(value):
         raise ValueError("invalid_llm_classifier")
     _positive(comparison["max_pending_requests"], "llm.classifier.comparison.max_pending_requests",
               integer=True)
+    if (type(context["history_turns"]) is not int or not 0 <= context["history_turns"] <= 10
+            or type(context["assistant_text_limit_chars"]) is not int
+            or not 128 <= context["assistant_text_limit_chars"] <= 4096):
+        raise ValueError("invalid_llm_classifier_context")
+    if (type(cache["enabled"]) is not bool
+            or type(cache["minimum_similarity"]) not in (int, float)
+            or not 0 < cache["minimum_similarity"] <= 1
+            or type(cache["minimum_confidence"]) not in (int, float)
+            or not 0 < cache["minimum_confidence"] <= 1
+            or type(cache["candidates"]) is not int or cache["candidates"] < 1
+            or type(cache["max_entries_per_signature"]) is not int
+            or cache["max_entries_per_signature"] < 1
+            or type(verification["enabled"]) is not bool):
+        raise ValueError("invalid_llm_classifier_semantic_cache")
+    _positive(verification["max_pending_requests"],
+              "llm.classifier.semantic_cache.verification.max_pending_requests", integer=True)
     if value["embedding_route"] not in models or models[value["embedding_route"]]["capability"] != "embedding":
         raise ValueError("invalid_embedding_route")
 

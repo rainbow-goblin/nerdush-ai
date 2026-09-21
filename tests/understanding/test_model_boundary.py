@@ -1,12 +1,15 @@
 import asyncio
+from types import SimpleNamespace
 import unittest
 
 from nerdush.contracts.base import JsonObject, canonical_json, strict_json
 from nerdush.contracts.composition import ModelCandidate
+from nerdush.contracts.intent import ActionRequest
 from nerdush.contracts.models import ModelUsage
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import AdaptiveMeaning, UnderstandingPrompt
 from nerdush.models.providers import UnderstandingHTTPClient
+from nerdush.models.semantic_cache import CachedMeaning, SemanticCacheProbe
 from nerdush.models.understanding import SYSTEM, StructuredUnderstanding
 from nerdush.observability import logging as runtime_logging
 from nerdush.observability.logging import DiagnosticPolicy
@@ -116,6 +119,75 @@ class ModelBoundaryTests(unittest.TestCase):
         self.assertEqual(previous["objective"], f.f.intent.objective)
         self.assertEqual(previous["target_ids"], [target.target_id for target in f.f.intent.targets])
 
+    def test_compact_context_keeps_three_pairs_and_omits_long_assistant_output(self):
+        capture = AdaptiveSpy()
+        f = fixture(capture)
+        asyncio.run(f.service.resolve(
+            f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
+        request = capture.calls[0]
+        turns = tuple(f.f.prior.model_copy(update={
+            "turn_id": f"turn-{number}", "sequence": number,
+            "user_text": f"Question {number}",
+            "assistant_text": ("A" * 200 if number == 3 else f"Answer {number}"),
+        }) for number in range(4))
+        request = request.model_copy(update={"memory": request.memory.model_copy(
+            update={"turns": turns})})
+        context = UnderstandingHTTPClient._context(request, history_turns=3,
+            assistant_text_limit_chars=128)
+        self.assertEqual([item["user"] for item in context["compact_history"]],
+                         ["Question 1", "Question 2", "Question 3"])
+        self.assertEqual(context["compact_history"][1]["assistant"], "Answer 2")
+        self.assertIn("long assistant response", context["compact_history"][2]["assistant"])
+        self.assertNotIn("A" * 129, canonical_json(context))
+        self.assertNotIn("ud_analysis", context)
+        self.assertNotIn("input_digest", context)
+
+    def test_terminal_or_contract_failure_fails_over_to_next_classifier(self):
+        capture = AdaptiveSpy()
+        f = fixture(capture)
+        asyncio.run(f.service.resolve(
+            f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
+        request = capture.calls[0]
+        expected = self.meaning()
+        events = []
+
+        class Provider:
+            def __init__(self, name, value):
+                self.name, self.value = name, value
+
+            def payload(self, **kwargs):
+                return "/classifier", {"messages": kwargs["conversation"]}
+
+            def measure(self, model, payload):
+                return 1
+
+            async def invoke(self, **kwargs):
+                events.append(self.name)
+                if isinstance(self.value, Exception):
+                    raise self.value
+                return self.value, ModelUsage(input_tokens=10, output_tokens=5)
+
+        def candidate(name):
+            return ModelCandidate(candidate_id=name, provider_id=name,
+                model_id=name, context_tokens=1000, input_tokens=900,
+                output_tokens=100, timeout_ms=1000)
+
+        invalid = {**expected.model_dump(mode="json"), "unexpected": True}
+        for primary in (ValueError("provider rejected"), invalid):
+            with self.subTest(primary=primary):
+                events.clear()
+                client = UnderstandingHTTPClient(
+                    (candidate("primary"), candidate("backup")),
+                    {"primary": Provider("primary", primary),
+                     "backup": Provider("backup", expected.model_dump(mode="json"))})
+                prompt = UnderstandingPrompt(system=SYSTEM, request=request,
+                    response_schema=JsonObject.from_value(
+                        "json-schema/draft-2020-12", AdaptiveMeaning.model_json_schema()))
+                with self.assertLogs("nerdush.models.providers", level="ERROR"):
+                    response = asyncio.run(client.complete_understanding(prompt))
+                self.assertEqual(response, expected.canonical_json())
+                self.assertEqual(events, ["primary", "backup"])
+
     def test_comparison_models_run_sequentially_without_changing_primary_result(self):
         capture = AdaptiveSpy()
         f = fixture(capture)
@@ -174,3 +246,128 @@ class ModelBoundaryTests(unittest.TestCase):
         self.assertEqual(rendered.count("LLM_CLASSIFIER_COMPARISON_COMPLETE"), 2)
         self.assertIn("model=comparison-a position=1 equal=False", rendered)
         self.assertIn("model=comparison-b position=2 equal=True", rendered)
+
+    def test_high_confidence_semantic_cache_hit_bypasses_classifier_models(self):
+        capture = AdaptiveSpy()
+        f = fixture(capture)
+        asyncio.run(f.service.resolve(
+            f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
+        request = capture.calls[0]
+        meaning = self.meaning()
+        entry = CachedMeaning("entry", "signature", meaning, "provider", "model",
+                              "openai_responses", "disabled")
+
+        class Cache:
+            policy = SimpleNamespace(verification_enabled=False,
+                                     verification_max_pending=1)
+
+            async def lookup(self, **kwargs):
+                self.lookup_arguments = kwargs
+                return SemanticCacheProbe("signature", "query", (1.0,), entry, 0.99)
+
+        class Provider:
+            def payload(self, **kwargs):
+                return "/classifier", {}
+
+            def measure(self, model, payload):
+                return 1
+
+            async def invoke(self, **kwargs):
+                raise AssertionError("classifier must not run on a strong cache hit")
+
+        candidate = ModelCandidate(candidate_id="classifier", provider_id="provider",
+            model_id="model", context_tokens=1000, input_tokens=900,
+            output_tokens=100, timeout_ms=1000)
+        cache = Cache()
+        client = UnderstandingHTTPClient((candidate,), {"provider": Provider()},
+                                         semantic_cache=cache)
+        prompt = UnderstandingPrompt(system=SYSTEM, request=request,
+            response_schema=JsonObject.from_value(
+                "json-schema/draft-2020-12", AdaptiveMeaning.model_json_schema()))
+        with self.assertLogs("nerdush.models.providers", level="INFO") as logs:
+            response = asyncio.run(client.complete_understanding(prompt))
+        self.assertEqual(strict_json(response)["objective"], "Hello")
+        self.assertEqual(strict_json(response)["kind"], "conversation")
+        self.assertIn("LLM_CLASSIFIER_CACHE_HIT", "\n".join(logs.output))
+        self.assertIn("current_user", cache.lookup_arguments["query"])
+
+    def test_new_cache_entry_is_blindly_verified_by_independent_provider(self):
+        capture = AdaptiveSpy()
+        f = fixture(capture)
+        asyncio.run(f.service.resolve(
+            f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
+        request = capture.calls[0]
+        meaning = self.meaning()
+        events = []
+
+        class Cache:
+            policy = SimpleNamespace(verification_enabled=True,
+                                     verification_max_pending=1)
+
+            async def lookup(self, **kwargs):
+                return SemanticCacheProbe("signature", "query", (1.0,))
+
+            async def store(self, probe, value, **author):
+                events.append("store")
+                return CachedMeaning("entry", probe.signature, value,
+                    author["provider_id"], author["model_id"], author["driver"], "pending")
+
+            async def record_verification(self, entry, **result):
+                events.append(("verification", result["provider_id"], result["accepted"]))
+
+        class Provider:
+            def __init__(self, name, driver):
+                self.name = name
+                self.connection = SimpleNamespace(driver=driver)
+
+            def payload(self, **kwargs):
+                return "/classifier", {"messages": kwargs["conversation"]}
+
+            def measure(self, model, payload):
+                return 1
+
+            async def invoke(self, **kwargs):
+                events.append(self.name)
+                return meaning.model_dump(mode="json"), ModelUsage(
+                    input_tokens=10, output_tokens=5)
+
+        def candidate(name):
+            return ModelCandidate(candidate_id=name, provider_id=name,
+                model_id=name, context_tokens=1000, input_tokens=900,
+                output_tokens=100, timeout_ms=1000)
+
+        client = UnderstandingHTTPClient(
+            (candidate("sol"), candidate("gemini")),
+            {"sol": Provider("sol", "openai_responses"),
+             "gemini": Provider("gemini", "google_interactions")},
+            semantic_cache=Cache())
+        prompt = UnderstandingPrompt(system=SYSTEM, request=request,
+            response_schema=JsonObject.from_value(
+                "json-schema/draft-2020-12", AdaptiveMeaning.model_json_schema()))
+
+        async def run():
+            response = await client.complete_understanding(prompt)
+            await client.wait_for_comparisons()
+            return response
+
+        with self.assertLogs("nerdush.models.providers", level="INFO"):
+            response = asyncio.run(run())
+        self.assertEqual(response, meaning.canonical_json())
+        self.assertEqual(events, ["sol", "store", "gemini",
+                                  ("verification", "gemini", True)])
+
+    def test_semantic_cache_never_replays_free_form_action_arguments(self):
+        capture = AdaptiveSpy()
+        f = fixture(capture)
+        asyncio.run(f.service.resolve(
+            f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
+        request = capture.calls[0]
+        safe = AdaptiveMeaning(status="resolved", kind="action", objective="Summary",
+            confidence=1.0, actions=(ActionRequest(action_id="monitoring.summary",
+                arguments=JsonObject.from_value("monitoring.empty/v1", {})),),
+            output=OutputPolicy(language="en"))
+        unsafe = safe.model_copy(update={"actions": (ActionRequest(
+            action_id="monitoring.search", arguments=JsonObject.from_value(
+                "monitoring.search/v1", {"query": "customer-secret"})),)})
+        self.assertTrue(UnderstandingHTTPClient._cacheable(safe, request))
+        self.assertFalse(UnderstandingHTTPClient._cacheable(unsafe, request))

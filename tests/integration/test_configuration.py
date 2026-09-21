@@ -49,9 +49,15 @@ class ConfigurationTests(TestCase):
         configured=read_configuration(ROOT/'sources/config.yml')
         providers,profiles,classifier=load_providers(configured.values['llm'],environment=env,http=HTTP({}))
         self.assertEqual([candidate.candidate_id for candidate in classifier.candidates],
-                         ['openai_gpt56_terra', 'openai_gpt56_luna'])
+                         ['openai_gpt56_sol', 'gemini_31_pro'])
         self.assertEqual(classifier.comparison_candidates, ())
         self.assertEqual(classifier.comparison_max_pending, 1)
+        self.assertEqual(classifier.context.history_turns, 3)
+        self.assertEqual(classifier.context.assistant_text_limit_chars, 512)
+        self.assertTrue(classifier.semantic_cache_enabled)
+        self.assertEqual(classifier.semantic_cache.minimum_similarity, 0.965)
+        self.assertEqual(classifier.semantic_cache.max_entries_per_signature, 256)
+        self.assertTrue(classifier.semantic_cache.verification_enabled)
         self.assertEqual([p.consultation_level for p in profiles if p.consultation_level],['E2','E3','E4'])
         for p in profiles:
             self.assertTrue(all(c.provider_id in providers for c in p.candidates))

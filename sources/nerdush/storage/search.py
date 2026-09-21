@@ -1,5 +1,7 @@
 """Versioned RediSearch HASH indexes, exact term queries and HNSW candidates."""
 
+import math
+import re
 import struct
 from redis.exceptions import ResponseError
 from nerdush.contracts.base import digest
@@ -97,3 +99,34 @@ class SearchIndex:
             result.update(self._ids(profile, query,
                 parameters=('v', struct.pack('<' + 'f' * len(vector), *vector)), count=self.candidate_k))
         return result
+
+    def nearest(self, *, profile, document, vector, count=None):
+        """Return explicitly scored cosine neighbors inside one exact document partition."""
+        if (profile is None or len(vector) != profile.dimensions
+                or not re.fullmatch(r"[a-f0-9]{64}", document)):
+            raise ValueError('redis_search_nearest_query_invalid')
+        count = self.candidate_k if count is None else count
+        if type(count) is not int or not 0 < count <= self.candidate_k:
+            raise ValueError('redis_search_nearest_count_invalid')
+        self.ensure(profile)
+        query = ('(@document:{' + document + '})=>[KNN ' + str(count)
+                 + ' @vector $v AS distance EF_RUNTIME ' + str(self.ef_runtime) + ']')
+        packed = struct.pack('<' + 'f' * len(vector), *vector)
+        result = self.backend.client.execute_command(
+            'FT.SEARCH', self.name(profile), query,
+            'PARAMS', 2, 'v', packed,
+            'SORTBY', 'distance', 'ASC',
+            'RETURN', 1, 'distance',
+            'LIMIT', 0, count,
+            'DIALECT', 2,
+        )
+        rows = []
+        for offset in range(1, len(result), 2):
+            key, fields = result[offset], result[offset + 1]
+            values = dict(zip(fields[::2], fields[1::2]))
+            raw = values.get(b'distance', values.get('distance'))
+            distance = float(raw)
+            if not math.isfinite(distance) or not 0 <= distance <= 2:
+                raise ValueError('redis_search_nearest_distance_invalid')
+            rows.append((key.decode() if isinstance(key, bytes) else key, 1.0 - distance))
+        return tuple(rows)

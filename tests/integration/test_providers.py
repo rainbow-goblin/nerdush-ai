@@ -105,3 +105,20 @@ class SerializationTests(TestCase):
         for url in ('http://remote.test','https://user:password@example.test','https://example.test?token=x'):
             with self.assertRaises(ValueError):
                 ProviderConnection('p','fireworks',url,'secret')
+
+    def test_google_interactions_uses_typed_input_items(self):
+        provider = StructuredHTTPProvider(ProviderConnection(
+            'provider', 'google_interactions', 'https://model.example/v1', 'secret'))
+        conversation = [
+            {'role': 'system', 'content': 'System'},
+            {'role': 'user', 'content': 'Question'},
+            {'role': 'assistant', 'content': 'Answer'},
+            {'role': 'user', 'content': 'Follow-up'},
+        ]
+        path, body = provider.payload(model='model', conversation=conversation,
+            schema=SCHEMA, output_tokens=1000)
+        self.assertEqual(path, '/interactions')
+        self.assertEqual([item['type'] for item in body['input']],
+                         ['user_input', 'model_output', 'user_input'])
+        self.assertTrue(all('role' not in item for item in body['input']))
+        self.assertEqual(body['input'][1]['content'], [{'type': 'text', 'text': 'Answer'}])

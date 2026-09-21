@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from nerdush.contracts.base import JsonObject
 from nerdush.contracts.composition import ModelCandidate, ModelProfile
 from nerdush.models.providers import ProviderConnection, StructuredHTTPProvider
+from nerdush.models.semantic_cache import SemanticCachePolicy
 
 
 _DRIVERS = {
@@ -16,10 +17,25 @@ _DRIVERS = {
 
 
 @dataclass(frozen=True)
+class ClassifierContextPolicy:
+    history_turns: int
+    assistant_text_limit_chars: int
+
+    def __post_init__(self):
+        if (type(self.history_turns) is not int or not 0 <= self.history_turns <= 10
+                or type(self.assistant_text_limit_chars) is not int
+                or not 128 <= self.assistant_text_limit_chars <= 4096):
+            raise ValueError("classifier_context_policy_invalid")
+
+
+@dataclass(frozen=True)
 class ClassifierRoute:
     candidates: tuple[ModelCandidate, ...]
     comparison_candidates: tuple[ModelCandidate, ...]
     comparison_max_pending: int
+    context: ClassifierContextPolicy
+    semantic_cache_enabled: bool
+    semantic_cache: SemanticCachePolicy
 
 
 def load_providers(value, *, environment, http=None):
@@ -56,10 +72,23 @@ def load_providers(value, *, environment, http=None):
         for item in value["profiles"])
     configured_classifier = value["classifier"]
     comparison = configured_classifier["comparison"]
+    context = configured_classifier["context"]
+    cache = configured_classifier["semantic_cache"]
+    verification = cache["verification"]
     classifier = ClassifierRoute(
         candidates=tuple(candidate(alias) for alias in configured_classifier["candidates"]),
         comparison_candidates=(tuple(candidate(alias) for alias in comparison["candidates"])
                                if comparison["enabled"] else ()),
         comparison_max_pending=comparison["max_pending_requests"],
+        context=ClassifierContextPolicy(history_turns=context["history_turns"],
+            assistant_text_limit_chars=context["assistant_text_limit_chars"]),
+        semantic_cache_enabled=cache["enabled"],
+        semantic_cache=SemanticCachePolicy(
+            minimum_similarity=float(cache["minimum_similarity"]),
+            minimum_confidence=float(cache["minimum_confidence"]),
+            candidates=cache["candidates"],
+            max_entries_per_signature=cache["max_entries_per_signature"],
+            verification_enabled=verification["enabled"],
+            verification_max_pending=verification["max_pending_requests"]),
     )
     return providers, profiles, classifier
