@@ -153,9 +153,6 @@ async def serve(app, stop):
 
 
 async def main_async(args):
-    inspected = read_configuration(args.config)
-    from nerdush.observability.logging import configure_logging
-    configure_logging(inspected.values['logging'])
     if args.command in ('preflight', 'verify-connections'):
         from .readiness import preflight, verify_connections
         if args.command == 'preflight':
@@ -166,6 +163,9 @@ async def main_async(args):
         if report['status'] != 'passed':
             raise SystemExit(1)
         return
+    inspected = read_configuration(args.config)
+    from nerdush.observability.logging import configure_logging
+    configure_logging(inspected.values['logging'])
     # Lock BEFORE constructing stores or the compiled NLP cache, including `check`.
     runtime = inspected.values['runtime']
     cache_ownership = application_ownership(
