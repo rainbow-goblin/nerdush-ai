@@ -9,7 +9,6 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 
 from nerdush.capabilities.infrastructure.discovery import DiscoveryPolicy, Network, NetworkDiscovery, InventoryRefresh, AnsibleFacts
 from nerdush.capabilities.infrastructure.protocols import Asset, SSHReader
-from nerdush.capabilities.infrastructure.query import Query
 from nerdush.capabilities.infrastructure.snapshots import SnapshotStore
 from nerdush.capabilities.infrastructure.topology_graph import build_canonical_graph
 from nerdush.capabilities.infrastructure.topology_views import changes, neighborhood, resolve
@@ -39,11 +38,10 @@ class QueryMeaning:
         self.fleet, self.options = fleet, options
 
     async def understand(self, turn, memory, **kwargs):
-        query = Query.model_validate({'selector': self.fleet.target_id,
-                                      **self.options})
+        query = {'selector': self.fleet.target_id, **self.options}
         action = ActionRequest(action_id='infrastructure.query',
             arguments=JsonObject.from_value('infrastructure.query/v1',
-                                             query.model_dump(mode='json')))
+                                             query))
         return UnderstandingResult(analysis=None, adaptive_used=False,
             intent=IntentResolution(turn_id=turn.turn_id, scope=turn.scope,
                 input_digest=turn.fingerprint(), source='explicit',
@@ -229,12 +227,7 @@ class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
             h=await application(directory)
             for n,options in enumerate(({'operation':'evidence','hosts':['other']},{'operation':'list','selector':'fleet:other'},
                     {'operation':'neighborhood','depth':4}),1):
-                try:
-                    result=await infrastructure_query(h,n,options)
-                except ValueError:
-                    result=None
-                if result is None:
-                    continue
+                result=await infrastructure_query(h,n,options)
                 self.assertEqual(result.status,'done')
                 self.assertFalse(h.source.calls)
                 self.assertIn(result.state.execution.status,{'failed','clarification'})
