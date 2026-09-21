@@ -5,12 +5,19 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 
 from nerdush.contracts.lifecycle import RunIdentity, TurnResume, TurnState
+from nerdush.contracts.memory_runtime import dynamics
 from nerdush.contracts.persistence import ApprovalGrant
+from nerdush.storage.redis import RedisError
+
 from .intake import authorized, normalize
 from .wire import SendRejected, WirePart
 
-
 MESSAGES = {
+    "hello": ("🟢 Nerdush AI работает\n🟢 Redis доступен\n🟢 NLP скомпилирован и готов",
+        "🟢 Nerdush AI is online\n🟢 Redis is available\n🟢 NLP is compiled and ready",
+        "🟢 Nerdush AI מקוון\n🟢 Redis זמין\n🟢 NLP מהודר ומוכן",
+        "🟢 Nerdush AI está en línea\n🟢 Redis está disponible\n🟢 NLP está compilado y listo",
+        "🟢 Nerdush AI está online\n🟢 Redis está disponível\n🟢 NLP está compilado e pronto"),
     "help": ("Команды", "Commands", "פקודות", "Comandos", "Comandos"),
     "closed": ("Диалог завершён.", "Conversation closed.", "השיחה הסתיימה.", "Conversación finalizada.", "Conversa encerrada."),
     "new": ("Начат новый диалог.", "New conversation started.", "נפתחה שיחה חדשה.", "Nueva conversación iniciada.", "Nova conversa iniciada."),
@@ -19,18 +26,17 @@ MESSAGES = {
         "הוסיפו שאלה משלכם על החומר. תוכן הקבצים טרם נקרא.",
         "Añade tu pregunta sobre el material. El contenido de los archivos aún no se ha leído.",
         "Adicione sua pergunta sobre o material. O conteúdo dos arquivos ainda não foi lido."),
-    "unsupported": ("Команда не подключена. Используйте /start для списка команд.",
-        "Command unavailable. Use /start for supported commands.", "הפקודה אינה זמינה. לרשימת הפקודות: /start",
-        "Comando no disponible. Usa /start para ver los comandos.", "Comando indisponível. Use /start para ver os comandos."),
+    "unsupported": ("Команда не подключена.", "Command unavailable.", "הפקודה אינה זמינה.",
+        "Comando no disponible.", "Comando indisponível."),
     "error": ("Запрос не завершён. Проверьте /chat_status перед повторной попыткой.",
         "Request did not complete. Check /chat_status before trying again.", "הבקשה לא הושלמה. בדקו /chat_status לפני ניסיון נוסף.",
         "La solicitud no se completó. Consulta /chat_status antes de reintentar.", "A solicitação não foi concluída. Consulte /chat_status antes de tentar novamente."),
     "approval": ("Требуется подтверждение плана", "Plan approval required", "נדרש אישור לתוכנית", "Se requiere aprobar el plan", "É necessária a aprovação do plano"),
     "none": ("Нет ожидающих подтверждения действий.", "No actions awaiting approval.", "אין פעולות הממתינות לאישור.",
              "No hay acciones pendientes de aprobación.", "Não há ações aguardando aprovação."),
-    "invalid": ("Подтверждение недействительно или истекло. Проверьте /action_status.",
-        "Approval is invalid or expired. Check /action_status.", "האישור אינו תקף או שפג תוקפו. בדקו /action_status.",
-        "La aprobación no es válida o ha caducado. Consulta /action_status.", "A aprovação é inválida ou expirou. Consulte /action_status."),
+    "invalid": ("Подтверждение недействительно или истекло.",
+        "Approval is invalid or expired.", "האישור אינו תקף או שפג תוקפו.",
+        "La aprobación no es válida o ha caducado.", "A aprovação é inválida ou expirou."),
     "rejected": ("Действие отклонено.", "Action rejected.", "הפעולה נדחתה.", "Acción rechazada.", "Ação rejeitada."),
     "unknown": ("Результат неизвестен; требуется проверка. Автоматического повтора не будет.",
         "Outcome unknown; reconciliation is required. It will not be retried automatically.",
@@ -40,9 +46,43 @@ MESSAGES = {
 }
 LANGUAGES = ("ru", "en", "he", "es", "pt")
 
+STATUS_TEXT = {
+    "title": ("💬 Диалог", "💬 Conversation", "💬 שיחה", "💬 Conversación", "💬 Conversa"),
+    "active": ("активен", "active", "פעילה", "activa", "ativa"),
+    "closed_status": ("завершён", "closed", "הסתיימה", "finalizada", "encerrada"),
+    "turns": ("Ходы", "Turns", "סבבים", "Turnos", "Turnos"),
+    "active_segment": ("в активном сегменте", "in active segment", "במקטע הפעיל", "en el segmento activo", "no segmento ativo"),
+    "archive": ("Архив", "Archive", "ארכיון", "Archivo", "Arquivo"),
+    "ready": ("готово", "ready", "מוכן", "listos", "prontos"),
+    "queued": ("в очереди", "queued", "בתור", "en cola", "na fila"),
+    "problems": ("проблем", "problems", "בעיות", "problemas", "problemas"),
+    "recalled": ("Вспомнено из архива", "Recalled from archive", "נשלף מהארכיון", "Recuperados del archivo", "Recuperados do arquivo"),
+    "cache": ("🧠 LLM-кэш", "🧠 LLM cache", "🧠 מטמון LLM", "🧠 Caché LLM", "🧠 Cache LLM"),
+    "available": ("доступен", "available", "זמין", "disponible", "disponível"),
+    "unavailable": ("недоступен", "unavailable", "לא זמין", "no disponible", "indisponível"),
+    "attempts": ("Попытки", "Attempts", "ניסיונות", "Intentos", "Tentativas"),
+    "cached": ("Кэшировано", "Cached", "נשמר במטמון", "En caché", "Em cache"),
+    "input_tokens": ("входных токенов", "input tokens", "אסימוני קלט", "tokens de entrada", "tokens de entrada"),
+    "last_call": ("Последний вызов", "Last call", "קריאה אחרונה", "Última llamada", "Última chamada"),
+    "hit": ("попадание", "hit", "פגיעה", "acierto", "acerto"),
+    "partial": ("частичное попадание", "partial hit", "פגיעה חלקית", "acierto parcial", "acerto parcial"),
+    "miss": ("промах", "miss", "החטאה", "fallo", "falha"),
+    "no_data": ("нет данных", "no data", "אין נתונים", "sin datos", "sem dados"),
+    "last_request": ("⏱ Последний запрос", "⏱ Last request", "⏱ בקשה אחרונה", "⏱ Última solicitud", "⏱ Última solicitação"),
+    "completed": ("выполнен", "completed", "הושלמה", "completada", "concluída"),
+    "queue": ("Очередь", "Queue", "תור", "Cola", "Fila"),
+    "approvals": ("подтверждения", "approvals", "אישורים", "aprobaciones", "aprovações"),
+    "unknown_results": ("неизвестный результат", "unknown outcome", "תוצאה לא ידועה", "resultado desconocido", "resultado desconhecido"),
+    "delivery": ("Доставка", "Delivery", "מסירה", "Entrega", "Entrega"),
+}
+
 
 def words(message, code):
     return MESSAGES[code][LANGUAGES.index(message.language)]
+
+
+def status_word(message, code):
+    return STATUS_TEXT[code][LANGUAGES.index(message.language)]
 
 
 def identity(admission):
@@ -53,7 +93,7 @@ class TelegramTransport:
     def __init__(self, *, store, memory, intake, lifecycle, api, policy, clock=lambda: datetime.now(timezone.utc)):
         self.store, self.memory, self.intake, self.lifecycle = store, memory, intake, lifecycle
         self.api, self.policy, self.clock = api, policy, clock
-        self.timings = None
+        self.timings, self.model_cache = None, None
 
     def ingest(self, update):
         message = normalize(update, self.policy)
@@ -97,7 +137,9 @@ class TelegramTransport:
 
     async def process(self, key):
         admission = self.store.get(key)
-        if self.timings is None or admission is None or not authorized(admission.message,self.policy):
+        if (self.timings is None or admission is None
+                or admission.message.command == "hello"
+                or not authorized(admission.message,self.policy)):
             return await self._process(key)
         with self.timings.measure(admission.message.thread_id,key) as timing:
             result = await self._process(key)
@@ -169,43 +211,117 @@ class TelegramTransport:
         actions = "\n".join(s.binding_id + " " + s.arguments.encoded for s in state.plan.steps
                             if s.operation == "action" or s.binding_id in state.plan.mutating_tools)
         return (f"{words(admission.message, 'approval')}\n{actions}\n{targets}\n"
-                f"Plan: {state.plan.fingerprint()}\n/action_approve {challenge}\n/action_reject {challenge}")
+                f"Plan: {state.plan.fingerprint()}\nChallenge: {challenge}")
 
     async def _command(self, admission):
         message, command = admission.message, admission.message.command
-        barriers = self.store.barriers(message.thread_id)
-        if command in getattr(self.intake, "fast_commands", ()) and hasattr(self.intake, "fast_command"):
+        if command == "hello":
+            # Reaching this path proves Telegram polling and Redis admission.
+            # Polling starts only after the compiled NLP service is ready.
+            notice = words(message, "hello")
+        elif command in getattr(self.intake, "fast_commands", ()) and hasattr(self.intake, "fast_command"):
             notice = await self.intake.fast_command(command, message.command_argument, message.language)
         elif command == 'system_profile' and hasattr(self.intake,'profile_command'):
             notice = self.intake.profile_command(message.command_argument,message.thread_id)
-        elif command in {"system_health", "system_tools", "system_profile"} and hasattr(self.intake, "system_notice"):
-            notice = self.intake.system_notice(command)
-        elif command == "start":
-            notice = words(message, "help") + ": /chat_new /chat_end /chat_status /chat_list /action_status /action_approve /action_reject"
         elif command in {"chat_new", "chat_end"}:
             snapshot = await self.memory.load(admission.scope)
             await self.memory.close(admission.scope, expected=snapshot.fingerprint(), operation_key=message.request_key)
             self.store.end_session(admission, replace=command == "chat_new")
             notice = words(message, "new" if command == "chat_new" else "closed")
-        elif command == "chat_list":
-            notice = "\n".join(scope.session_id + (" *" if active else "") for scope, active in self.store.sessions(message.thread_id))
         elif command == "chat_status":
-            snapshot = await self.memory.load(admission.scope)
-            notice = admission.scope.session_id + f"\nL1: {len(snapshot.turns)}"
-            jobs = await self.memory.jobs(admission.scope, "delivery")
-            notice += "\nDelivery: " + ", ".join(f"{j.status}" for j in jobs)
-            if barriers:
-                notice += "\n" + "\n".join(b.status + ": " + b.message.request_key for b in barriers)
-                if any(b.status == "unknown" for b in barriers):
-                    notice += "\n" + words(message, "unknown")
+            notice = await self._chat_status(admission)
         elif command == "action_status":
+            barriers = self.store.barriers(message.thread_id)
             waiting = tuple(b for b in barriers if b.status == "waiting_approval")
             notice = "\n\n".join(self._approval_text(b) for b in waiting) if waiting else words(message, "none")
         elif command in {"action_approve", "action_reject"}:
-            return await self._decision(admission, barriers)
+            return await self._decision(admission, self.store.barriers(message.thread_id))
         else:
             notice = words(message, "unsupported")
         return self._finish(admission, notice=notice)
+
+    async def _chat_status(self, admission):
+        message, scope = admission.message, admission.scope
+        snapshot = await self.memory.load(scope)
+        state = dynamics(snapshot)
+        delivery, archive = await asyncio.gather(
+            self.memory.jobs(scope, "delivery"), self.memory.jobs(scope, "archive"))
+        counts = self.store.status_counts(message.thread_id, exclude=message.request_key)
+
+        archive_ready = sum(job.status == "done" for job in archive)
+        archive_queued = sum(job.status in {"pending", "running"} for job in archive)
+        archive_problems = sum(job.status in {"failed", "unknown"} for job in archive)
+        delivery_queued = sum(job.status in {"pending", "running"} for job in delivery)
+        delivery_problems = sum(job.status in {"failed", "unknown"} for job in delivery)
+        delivery_text = "OK" if not delivery_queued and not delivery_problems else (
+            f'{delivery_queued} {status_word(message, "queued")}, '
+            f'{delivery_problems} {status_word(message, "problems")}')
+
+        turns = state.next_sequence if state is not None else len(snapshot.turns)
+        conversation = status_word(message, "closed_status" if state is not None and state.closed else "active")
+        lines = [
+            f'{status_word(message, "title")}: {conversation}',
+            f'{status_word(message, "turns")}: {turns} ({status_word(message, "active_segment")}: {len(snapshot.turns)})',
+            (f'{status_word(message, "archive")}: {archive_ready} {status_word(message, "ready")}, '
+             f'{archive_queued} {status_word(message, "queued")}, '
+             f'{archive_problems} {status_word(message, "problems")}'),
+            f'{status_word(message, "recalled")}: {len(snapshot.retrieved_segments)}',
+            "",
+            *await self._cache_status(message, scope),
+            "",
+            self._last_request_status(message),
+            (f'{status_word(message, "queue")}: {counts.get("pending", 0) + counts.get("running", 0)}; '
+             f'{status_word(message, "approvals")}: {counts.get("waiting_approval", 0)}; '
+             f'{status_word(message, "unknown_results")}: {counts.get("unknown", 0)}'),
+            f'{status_word(message, "delivery")}: {delivery_text}',
+        ]
+        if counts.get("unknown", 0):
+            lines.extend(("", words(message, "unknown")))
+        return "\n".join(lines)
+
+    async def _cache_status(self, message, scope):
+        title = status_word(message, "cache")
+        if self.model_cache is None:
+            return (f'{title}: {status_word(message, "unavailable")}',)
+        try:
+            report, observations = await asyncio.gather(
+                asyncio.to_thread(self.model_cache.report, scope),
+                asyncio.to_thread(self.model_cache.observations, scope))
+        except (RedisError, ValueError):
+            return (f'{title}: {status_word(message, "unavailable")}',)
+        last = observations[-1] if observations else None
+        last_result = "no_data"
+        if last is not None and last.status != "unknown" and last.usage.input_tokens is not None and last.usage.cached_input_tokens is not None:
+            if last.usage.cached_input_tokens == 0:
+                last_result = "miss"
+            elif last.usage.cached_input_tokens == last.usage.input_tokens:
+                last_result = "hit"
+            else:
+                last_result = "partial"
+        fraction = status_word(message, "no_data")
+        if report.cached_fraction is not None:
+            fraction = (f'{report.cached_fraction:.1%} ({report.reported_cached_tokens}/'
+                        f'{report.reported_input_tokens} {status_word(message, "input_tokens")})')
+        return (
+            f'{title}: {status_word(message, "available")}',
+            f'{status_word(message, "attempts")}: {report.attempts}',
+            f'{status_word(message, "cached")}: {fraction}',
+            f'{status_word(message, "last_call")}: {status_word(message, last_result)}',
+        )
+
+    def _last_request_status(self, message):
+        title = status_word(message, "last_request")
+        if self.timings is None:
+            return f'{title}: {status_word(message, "no_data")}'
+        try:
+            recent = self.timings.recent(message.thread_id, 1)
+        except (RedisError, ValueError):
+            recent = ()
+        if not recent:
+            return f'{title}: {status_word(message, "no_data")}'
+        value = recent[0]
+        status = status_word(message, "completed") if value["status"] == "done" else value["status"]
+        return f'{title}: {status}, {value["elapsed_seconds"]:.2f} s'
 
     async def _decision(self, control, barriers):
         candidates = tuple(b for b in barriers if b.status == "waiting_approval" and b.state.approval_request.challenge_id == control.message.command_argument)

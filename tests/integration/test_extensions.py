@@ -12,9 +12,12 @@ from nerdush.capabilities.infrastructure.protocols import Asset, SSHReader
 from nerdush.capabilities.infrastructure.snapshots import SnapshotStore
 from nerdush.capabilities.infrastructure.topology_graph import build_canonical_graph
 from nerdush.capabilities.infrastructure.topology_views import changes, neighborhood, resolve
-from nerdush.contracts.base import canonical_json, digest
+from nerdush.contracts.base import JsonObject, canonical_json, digest
 from nerdush.contracts.identity import Scope
+from nerdush.contracts.intent import ActionRequest, FollowUp, IntentResolution
 from nerdush.contracts.knowledge import DocumentAccess, KnowledgeQuery, KnowledgeSearchRequest
+from nerdush.contracts.policy import OutputPolicy
+from nerdush.contracts.understanding import UnderstandingResult
 from nerdush.compatibility.history import documents
 from nerdush.knowledge.web import TavilySearch, WebSearchPolicy
 from tests.contracts.fixtures import NOW
@@ -28,6 +31,32 @@ async def snapshot(h, **extra):
     return {'tenant_id':h.domain.tenant_id,'observed_at':NOW.isoformat(),'status':'completed','errors':[],
         'graph':build_canonical_graph(checkmk=raw), 'assets':[asdict(a) for a in h.domain.assets.values()],
         'checkmk':raw,**extra}
+
+
+class QueryMeaning:
+    def __init__(self, fleet, options):
+        self.fleet, self.options = fleet, options
+
+    async def understand(self, turn, memory, **kwargs):
+        query = {'selector': self.fleet.target_id, **self.options}
+        action = ActionRequest(action_id='infrastructure.query',
+            arguments=JsonObject.from_value('infrastructure.query/v1',
+                                             query))
+        return UnderstandingResult(analysis=None, adaptive_used=False,
+            intent=IntentResolution(turn_id=turn.turn_id, scope=turn.scope,
+                input_digest=turn.fingerprint(), source='explicit',
+                follow_up=FollowUp(mode='standalone'), status='resolved',
+                kind='action', objective=turn.user_text, confidence=1.0,
+                targets=(self.fleet,), actions=(action,),
+                output=OutputPolicy(language=turn.language)))
+
+
+async def infrastructure_query(h, number, options):
+    h.app.lifecycle._ports.understanding.understanding = QueryMeaning(
+        h.domain.fleet, options)
+    item = h.app.telegram.transport.ingest(update(
+        number, 'Infrastructure query ' + canonical_json(options)))
+    return await h.app.telegram.transport.process(item.message.request_key)
 
 
 class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
@@ -183,9 +212,8 @@ class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
             for n,options in enumerate(({'operation':'fields','paths':['ansible_devices.*.model']},
                     {'operation':'compare','hosts':['host-0','host-30'],'paths':['checkmk.host.state']},
                     {'operation':'group','query':'test'}),1):
-                text='/infra_query '+canonical_json(options)
-                item=h.app.telegram.transport.ingest(update(n,text))
-                result=await h.app.telegram.transport.process(item.message.request_key)
+                text='Infrastructure query '+canonical_json(options)
+                result=await infrastructure_query(h,n,options)
                 self.assertEqual(result.state.execution.status,'completed',result.state.execution)
                 self.assertEqual(result.receipt.canonical.user_text,text)
                 self.assertIn('host-30',result.receipt.canonical.assistant_text)
@@ -199,8 +227,7 @@ class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
             h=await application(directory)
             for n,options in enumerate(({'operation':'evidence','hosts':['other']},{'operation':'list','selector':'fleet:other'},
                     {'operation':'neighborhood','depth':4}),1):
-                item=h.app.telegram.transport.ingest(update(n,'/infra_query '+canonical_json(options)))
-                result=await h.app.telegram.transport.process(item.message.request_key)
+                result=await infrastructure_query(h,n,options)
                 self.assertEqual(result.status,'done')
                 self.assertFalse(h.source.calls)
                 self.assertIn(result.state.execution.status,{'failed','clarification'})
@@ -234,8 +261,7 @@ class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
             value=await snapshot(h)
             h.domain.queries.store.publish(h.domain.tenant_id,value,expected=None)
             for n,operation in enumerate(('history','list','resolve','neighborhood','impact','unaccounted','search'),1):
-                item=h.app.telegram.transport.ingest(update(n,'/infra_query '+canonical_json({'operation':operation,'query':'host-0'})))
-                result=await h.app.telegram.transport.process(item.message.request_key)
+                result=await infrastructure_query(h,n,{'operation':operation,'query':'host-0'})
                 self.assertEqual(result.state.execution.status,'completed',(operation,result.state.execution.problems))
                 self.assertIn(value['graph']['generation'],result.receipt.canonical.assistant_text)
 
@@ -361,7 +387,7 @@ class ExtendedInfrastructureTests(IsolatedAsyncioTestCase):
     async def test_profiler_controls_and_scoped_request_history(self):
         with TemporaryDirectory() as directory:
             h=await application(directory)
-            for n,command in enumerate(('/system_profile start cpu','/live_host host-0','/system_profile stop','/system_profile top 3 app','/system_profile requests 4'),1):
+            for n,command in enumerate(('/system_profile start cpu','/hello','/system_profile stop','/system_profile top 3 app','/system_profile requests 4'),1):
                 item=h.app.telegram.transport.ingest(update(n,command))
                 result=await h.app.telegram.transport.process(item.message.request_key)
                 self.assertEqual(result.status,'done')

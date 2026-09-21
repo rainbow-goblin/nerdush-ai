@@ -8,9 +8,11 @@ from nerdush.storage.redis import RedisBackends
 from nerdush.models.embeddings import HTTPEmbeddings
 from nerdush.models.providers import ProviderConnection
 from nerdush.contracts.knowledge import EmbeddingProfile
+from nerdush.contracts.policy import OutputPolicy
 from nerdush.capabilities.infrastructure.discovery import _snapshot_asset
 from nerdush.capabilities.infrastructure.protocols import Asset
 from tests.integration.fixtures import ROOT, application
+from tests.integration.test_parity import Meaning
 from tests.integration.test_providers import HTTP
 from tests.transport.fixtures import update
 from tests.config_support import relocated_configuration
@@ -70,7 +72,10 @@ class RuntimeIntegrationTests(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             h=await application(directory)
             t=h.app.telegram.transport
-            item=t.ingest(update(text='/live_host host-0'))
+            h.app.lifecycle._ports.understanding.understanding = Meaning(
+                h.domain.hosts[0], 'monitoring.host_state',
+                OutputPolicy(language='en'))
+            item=t.ingest(update(text='Assess host-0'))
             original=t._finish
             def fail_after_commit(admission,**changes):
                 if changes.get('receipt'):
@@ -91,7 +96,10 @@ class RuntimeIntegrationTests(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             h=await application(directory)
             h.app.authority.revoked.add('telegram:user:7')
-            item=h.app.telegram.transport.ingest(update(text='/live_host host-0'))
+            h.app.lifecycle._ports.understanding.understanding = Meaning(
+                h.domain.hosts[0], 'monitoring.host_state',
+                OutputPolicy(language='en'))
+            item=h.app.telegram.transport.ingest(update(text='Assess host-0'))
             result=await h.app.telegram.transport.process(item.message.request_key)
             self.assertFalse(h.source.calls)
             self.assertEqual(result.state.plan.decision,'denied')

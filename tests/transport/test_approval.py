@@ -2,7 +2,8 @@ from datetime import timedelta
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 
-from tests.transport.fixtures import harness, update
+from nerdush.transport.telegram.intake import normalize
+from tests.transport.fixtures import harness, policy, update
 
 
 class ApprovalTests(IsolatedAsyncioTestCase):
@@ -12,7 +13,13 @@ class ApprovalTests(IsolatedAsyncioTestCase):
         self.h = await harness(self.temp.name, mutation=True)
 
     async def submit(self, value):
-        item = self.h.transport.ingest(value)
+        message = normalize(value, policy())
+        token = message.user_text.split(maxsplit=1)[0].lstrip('/')
+        if token in {'action_approve', 'action_reject'}:
+            # Approval remains covered as an internal transport primitive even
+            # though it is no longer part of the public Telegram command surface.
+            message = message.model_copy(update={'command': token})
+        item = self.h.transport.store.receive(message)
         return await self.h.transport.process(item.message.request_key)
 
     async def test_actual_graph_waits_then_resumes_exact_plan_once(self):

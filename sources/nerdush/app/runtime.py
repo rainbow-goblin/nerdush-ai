@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from nerdush.capabilities.infrastructure.catalog import registration, LANGUAGES
-from nerdush.capabilities.infrastructure.commands import TURN_COMMANDS, FAST_COMMANDS, command_intent, fast_command
+from nerdush.capabilities.infrastructure.commands import FAST_COMMANDS, fast_command
 from nerdush.capabilities.infrastructure.views import TABLE_BINDINGS
 from nerdush.capabilities.infrastructure.query import InfrastructureQueries
 from nerdush.capabilities.infrastructure.snapshots import SnapshotStore
@@ -58,8 +58,7 @@ class CommandUnderstanding:
         self.understanding, self.domain = understanding, domain
 
     async def understand(self, turn, memory, **options):
-        explicit = command_intent(turn, self.domain)
-        return explicit if explicit is not None else await self.understanding.understand(turn, memory, **options)
+        return await self.understanding.understand(turn, memory, **options)
 
 
 class AdmissionBudgets:
@@ -212,8 +211,8 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
         memory=memory.memory, artifacts=memory.artifacts,
         lifecycle=lifecycle, catalog_digest=catalog.fingerprint, authority=authority, budgets=AdmissionBudgets(policy, providers, memory.artifacts),
         api=api, token=token, clock=clock)
-    telegram.transport.intake.turn_commands = TURN_COMMANDS
-    telegram.transport.intake.fast_commands = FAST_COMMANDS
+    telegram.transport.intake.turn_commands = frozenset()
+    telegram.transport.intake.fast_commands = FAST_COMMANDS | {"hello"}
     telegram.transport.intake.fast_command = lambda command, argument, language: fast_command(
         command, argument, language, domain)
     from nerdush.observability.profiling import ProfilerService
@@ -221,11 +220,8 @@ async def prepare_application(*, storage, directory, model_dir, static_catalog_f
     from .profiling import ProfileCommand
     timings = RequestTimings(storage.runtime.child('timings'))
     telegram.transport.timings = timings
+    telegram.transport.model_cache = answers.models.journal.cache
     telegram.transport.intake.profile_command = ProfileCommand(ProfilerService(
         enabled=profiling['enabled'], output_dir=profiling['output_dir'],
         default_clock=profiling['default_clock'], default_top=profiling['default_top']), timings)
-    telegram.transport.intake.system_notice = lambda command: (
-        'V2 ready; catalog ' + catalog.fingerprint if command == 'system_health' else
-        '\n'.join(t.tool_id for r in catalog.manifest.resources for t in r.tools) if command == 'system_tools' else
-        '\n'.join(p.profile_class + ': ' + ', '.join(c.model_id for c in p.candidates) for p in policy.profiles))
     return Application(catalog, domain, authority, memory.memory, acquisition, answers, lifecycle, telegram, knowledge)

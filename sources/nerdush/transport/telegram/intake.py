@@ -1,16 +1,23 @@
 """Telegram wire normalization and explicit command syntax, never NL routing."""
 
-from datetime import datetime, timezone
 import re
+from datetime import datetime, timezone
 
 from nerdush.contracts.base import canonical_json
 from nerdush.contracts.input import QuotedContent
 from nerdush.contracts.transport import TelegramMessage, TelegramPolicy
 
-
-ALIASES = {"hello": "system_health", "tools": "system_tools", "new": "chat_new", "end": "chat_end", "status": "chat_status", "sessions": "chat_list"}
-CONTROL = {"chat_status", "chat_list", "action_status", "action_approve", "action_reject", "start"}
-CONTROL |= {"system_health", "system_tools", "system_profile"}
+BOT_COMMANDS = (
+    ("hello", "Bot and dependency status"),
+    ("chat_status", "Current conversation status"),
+    ("chat_new", "Start a new conversation"),
+    ("chat_end", "End the current conversation"),
+    ("live_crit", "Current critical Checkmk problems"),
+    ("system_profile", "Runtime profiling and request timings"),
+)
+PUBLIC_COMMANDS = frozenset(command for command, _ in BOT_COMMANDS)
+CONTROL = {"hello", "chat_status", "live_crit", "system_profile",
+           "action_status", "action_approve", "action_reject"}
 READ_ONLY_CONTROL = CONTROL - {"action_approve", "action_reject"}
 
 
@@ -79,7 +86,8 @@ def normalize(update, policy: TelegramPolicy):
             name, bot = match.groups()
             if bot and bot.lower() != policy.bot_username.lower():
                 return None
-            command = ALIASES.get(name.lower(), name.lower())
+            name = name.lower()
+            command = name if name in PUBLIC_COMMANDS else "unsupported"
     language = str(sender.get("language_code", "")).lower().split("-")[0]
     language = language if language in {"ru", "en", "he", "es", "pt"} else policy.default_language
     return TelegramMessage(bot_id=policy.bot_id, update_id=update_id, message_id=message_id,

@@ -184,6 +184,7 @@ async def main_async(args):
         if args.command == 'recover':
             print(canonical_json(report))
             return
+        await app.telegram.transport.api.ensure_commands()
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
