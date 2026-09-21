@@ -38,9 +38,9 @@
     },
     {
       "id": "G05",
-      "behavior": "Verified host identity reaches the common graph",
+      "behavior": "Verified host identity reaches the common graph through natural language",
       "test_ids": [
-        "tests.integration.test_application.ApplicationTests.test_literal_alias_uses_real_graph_and_survives_restart"
+        "tests.integration.test_parity.ParityTests.test_repeated_host_status_preserves_same_full_source_contract"
       ],
       "verification": "controlled_io"
     },
@@ -57,7 +57,6 @@
       "id": "G07",
       "behavior": "Unknown or ambiguous host never substitutes another target",
       "test_ids": [
-        "tests.integration.test_application.ApplicationTests.test_unknown_host_never_calls_source",
         "tests.understanding.test_service.UnderstandingTests.test_asset_ambiguity_never_selects_first_alias_or_calls_model"
       ],
       "verification": "controlled_io"
@@ -132,7 +131,7 @@
       "id": "G16",
       "behavior": "Adaptive current state validates the actual plan",
       "test_ids": [
-        "tests.integration.test_parity.ParityTests.test_adaptive_and_deterministic_host_status_preserve_same_full_source"
+        "tests.integration.test_parity.ParityTests.test_repeated_host_status_preserves_same_full_source_contract"
       ],
       "verification": "controlled_io"
     },
@@ -282,7 +281,7 @@
       "id": "G33",
       "behavior": "Actual deterministic and adaptive domain routes retain equivalent evidence",
       "test_ids": [
-        "tests.integration.test_parity.ParityTests.test_adaptive_and_deterministic_host_status_preserve_same_full_source"
+        "tests.integration.test_parity.ParityTests.test_repeated_host_status_preserves_same_full_source_contract"
       ],
       "verification": "controlled_io"
     },
