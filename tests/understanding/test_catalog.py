@@ -26,8 +26,10 @@ class CompilationTests(unittest.TestCase):
     def test_every_registered_source_is_compiled_once_and_self_matches_in_five_languages(self):
         compiled = compile_catalog(self.catalog.manifest, self.parser)
         self.assertEqual(set(compiled.languages), set(LANGUAGES))
-        self.assertEqual(len(compiled.rules), 16)
-        self.assertEqual(len(self.parser.calls), 16)
+        expected = sum(len(dataset.phrases) for resource in self.catalog.manifest.resources
+                       for dataset in resource.datasets)
+        self.assertEqual(len(compiled.rules), expected)
+        self.assertEqual(len(self.parser.calls), expected)
         for rule in compiled.rules:
             frame = rule.grammar_frame.unpack()
             tokens = self.parser.parse(rule.language, rule.protected_text).tokens

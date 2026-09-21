@@ -46,6 +46,10 @@ class CompareArgs(FrozenValue):
     second: Identifier = Field(json_schema_extra=HOST)
 
 
+class EmptyArgs(FrozenValue):
+    pass
+
+
 def settings():
     return LinguisticSettings(revision="test-ud-1", stanza_version="1.14.0", resources_version="1.14.0",
         torch_threads=4, torch_interop_threads=1, language_confidence_floor=0.8,
@@ -57,11 +61,18 @@ def settings():
 def runtime():
     f = catalog_fixture()
     schemas = tuple(SchemaBinding(s.schema_ref, HostArgs) if s.schema_ref == "monitoring.args/v1" else s
-                    for s in f.schemas) + (SchemaBinding("monitoring.compare/v1", CompareArgs),)
+                    for s in f.schemas) + (SchemaBinding("monitoring.compare/v1", CompareArgs),
+                                           SchemaBinding("monitoring.empty/v1", EmptyArgs))
     compare = f.action.model_copy(update={"action_id": "monitoring.compare", "input_schema": "monitoring.compare/v1",
         "steps": (ActionStepSpec(step_id="render", kind="renderer", binding_id=f.render.function_id,
                     arguments=(ActionArgument(argument="status", source="literal", literal_json='"test"'),)),)})
-    paths = f.resources.data_paths + (f.path.model_copy(update={"path_id": "monitoring.logs"}),)
+    summary = f.action.model_copy(update={"action_id": "monitoring.monitoring_summary",
+        "input_schema": "monitoring.empty/v1", "data_paths": ("monitoring.overview",),
+        "steps": (ActionStepSpec(step_id="render", kind="renderer", binding_id=f.render.function_id,
+                    arguments=(ActionArgument(argument="status", source="literal", literal_json='"test"'),)),),
+        "result_step": "render"})
+    paths = f.resources.data_paths + (f.path.model_copy(update={"path_id": "monitoring.logs"}),
+        f.path.model_copy(update={"path_id": "monitoring.overview", "scope": "collection"}))
     collectors = (f.collector.model_copy(update={"data_paths": tuple(p.path_id for p in paths)}),)
     datasets = tuple(NlpDatasetSpec(dataset_id=f"monitoring.host_status:{lang}", group_id=f.action.action_id,
         language=lang, kind="action", action_id=f.action.action_id,
@@ -74,7 +85,12 @@ def runtime():
     datasets += tuple(NlpDatasetSpec(dataset_id=f"monitoring.logs:{lang}", group_id="monitoring.logs",
         language=lang, kind="evidence", data_paths=("monitoring.logs",), phrases=(LOGS[lang],))
         for lang in LANGUAGES)
-    resources = f.resources.model_copy(update={"actions": (f.action, compare), "data_paths": paths,
+    datasets += tuple(NlpDatasetSpec(dataset_id=f"monitoring.monitoring_summary:{lang}",
+        group_id=summary.action_id, language=lang, kind="action", action_id=summary.action_id,
+        phrases=(("Show monitoring summary", "What's up with monitoring?")
+                 if lang == "en" else (SHOW[lang] + " monitoring",)))
+        for lang in LANGUAGES)
+    resources = f.resources.model_copy(update={"actions": (f.action, compare, summary), "data_paths": paths,
                                               "collectors": collectors, "datasets": datasets})
     registration = replace(f.registration, resources=resources, schemas=schemas)
     return RuntimeCatalog((registration,), f.policy), f.spies
@@ -154,6 +170,7 @@ def fixture(adaptive=None, aliases=()):
     parser.calls.clear()
     config = settings()
     service = UnderstandingService(catalog.manifest, compiled, parser, config, lambda scope: snapshot,
-                                   catalog.validate_payload, adaptive=adaptive)
+                                   catalog.validate_payload, adaptive=adaptive,
+                                   default_collection_id=collection.target_id)
     turn = f.turn.model_copy(update={"user_text": "Show node1", "catalog_digest": catalog.fingerprint})
     return SimpleNamespace(**locals())

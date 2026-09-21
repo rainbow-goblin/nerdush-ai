@@ -13,6 +13,7 @@ from nerdush.contracts.understanding import (
     ExplicitUnderstanding,
     InformationNeed,
 )
+from nerdush.nlp.linguistic_backend import AnalysisDocument, AnalyzedToken
 from nerdush.observability import logging as runtime_logging
 from nerdush.observability.logging import DiagnosticPolicy
 
@@ -192,6 +193,76 @@ class UnderstandingTests(unittest.TestCase):
         request = target_fragment.service._adaptive.calls[0]
         self.assertIn("target_fragment", request.follow_up_signals)
         self.assertEqual([target.target_id for target in request.mentioned_targets], ["host:B"])
+
+    def test_third_person_verb_is_not_a_follow_up_pronoun(self):
+        f = fixture(AdaptiveSpy())
+        prior = f.f.intent.model_copy(update={
+            "turn_id": "turn-0", "targets": (f.first,), "obligations": ()})
+        text = "Explain what is urgent"
+        f.parser.documents["en", text] = AnalysisDocument(language="en", text=text,
+            normalized_text=text, backend="test", model="synthetic", processors="test", tokens=(
+                AnalyzedToken(text="Explain", lemma="explain", upos="VERB", head=0,
+                              deprel="root", start=0, end=7),
+                AnalyzedToken(text="what", lemma="what", upos="PRON", head=1,
+                              deprel="obj", feats="PronType=Int", start=8, end=12),
+                AnalyzedToken(text="is", lemma="be", upos="AUX", head=1,
+                              deprel="aux", feats="Person=3|VerbForm=Fin", start=13, end=15),
+                AnalyzedToken(text="urgent", lemma="urgent", upos="ADJ", head=1,
+                              deprel="xcomp", start=16, end=22),
+            ))
+        self.resolve(f, text, prior_intent=prior)
+        self.assertNotIn("referential_pronoun", f.service._adaptive.calls[0].follow_up_signals)
+
+    def test_domain_named_host_is_disambiguated_before_adaptive_routing(self):
+        host = TargetRef(target_id="host:monitoring", entity_type="host", identity_source="test",
+                         canonical_name="monitoring")
+        request_action = ActionRequest(action_id="monitoring.monitoring_summary",
+            arguments=JsonObject.from_value("monitoring.empty/v1", {}))
+        adaptive = AdaptiveSpy(AdaptiveMeaning(status="resolved", kind="action",
+            objective="Monitoring summary", confidence=1.0, actions=(request_action,),
+            output=OutputPolicy(language="en")))
+        f = fixture(adaptive, (EntityAlias(alias="monitoring", target=host),))
+
+        result = self.resolve(f, "Show critical and warnings from monitoring")
+
+        self.assertEqual((result.intent.status, result.intent.kind), ("resolved", "action"))
+        self.assertEqual(result.intent.targets, (f.collection,))
+        self.assertEqual(result.intent.obligations[0].key,
+                         EvidenceKey(target_id="fleet:all", data_path="monitoring.overview"))
+        self.assertEqual(adaptive.calls[0].mentioned_targets, ())
+        self.assertNotIn("host:monitoring",
+                         {target.target_id for target in adaptive.calls[0].allowed_targets})
+
+    def test_explicit_host_cue_keeps_domain_named_asset(self):
+        host = TargetRef(target_id="host:monitoring", entity_type="host", identity_source="test",
+                         canonical_name="monitoring")
+        adaptive = AdaptiveSpy(self.meaning(target_ids=("host:monitoring",),
+            information_needs=(InformationNeed(target_id="host:monitoring", data_path="monitoring.logs"),)))
+        f = fixture(adaptive, (EntityAlias(alias="monitoring", target=host),))
+        self.resolve(f, "Inspect host monitoring")
+        self.assertEqual([target.target_id for target in adaptive.calls[0].mentioned_targets],
+                         ["host:monitoring"])
+
+    def test_unqualified_domain_named_asset_requires_clarification(self):
+        host = TargetRef(target_id="host:monitoring", entity_type="host", identity_source="test",
+                         canonical_name="monitoring")
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive, (EntityAlias(alias="monitoring", target=host),))
+        result = self.resolve(f, "Status of monitoring")
+        self.assertEqual((result.intent.status, result.intent.kind), ("ambiguous", "clarification"))
+        self.assertEqual(result.intent.problems[0].code, "ambiguous_domain_or_asset")
+        self.assertEqual(adaptive.calls, [])
+
+    def test_reviewed_domain_phrase_wins_over_domain_named_asset(self):
+        host = TargetRef(target_id="host:monitoring", entity_type="host", identity_source="test",
+                         canonical_name="monitoring")
+        adaptive = AdaptiveSpy()
+        f = fixture(adaptive, (EntityAlias(alias="monitoring", target=host),))
+        result = self.resolve(f, "What's up with monitoring?")
+        self.assertEqual((result.intent.source, result.intent.status, result.intent.kind),
+                         ("ud", "resolved", "action"))
+        self.assertEqual(result.intent.targets, (f.collection,))
+        self.assertEqual(adaptive.calls, [])
 
     def test_targeted_understanding_diagnostics_explain_ud_adaptive_and_rejection(self):
         previous = runtime_logging._POLICY
