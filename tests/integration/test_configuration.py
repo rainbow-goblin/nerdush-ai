@@ -49,10 +49,9 @@ class ConfigurationTests(TestCase):
         configured=read_configuration(ROOT/'sources/config.yml')
         providers,profiles,classifier=load_providers(configured.values['llm'],environment=env,http=HTTP({}))
         self.assertEqual([candidate.candidate_id for candidate in classifier.candidates],
-                         ['fireworks_qwen3p7_plus'])
-        self.assertEqual([candidate.candidate_id for candidate in classifier.comparison_candidates],
-                         ['fireworks_minimax_m3', 'openai_gpt56_terra'])
-        self.assertEqual(classifier.comparison_max_pending, 4)
+                         ['openai_gpt56_terra', 'openai_gpt56_luna'])
+        self.assertEqual(classifier.comparison_candidates, ())
+        self.assertEqual(classifier.comparison_max_pending, 1)
         self.assertEqual([p.consultation_level for p in profiles if p.consultation_level],['E2','E3','E4'])
         for p in profiles:
             self.assertTrue(all(c.provider_id in providers for c in p.candidates))
