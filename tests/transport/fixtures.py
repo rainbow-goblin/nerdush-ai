@@ -120,6 +120,7 @@ async def harness(directory, engine='action', *, mutation=False):
         artifacts=h.memory_services.artifacts, lifecycle=h.graph, catalog_digest=h.catalog.fingerprint,
         authority=h.authority_port, budgets=h.budgets, api=h.api, clock=lambda: h.now[0])
     h.transport, h.delivery, h.runner = h.prepared.transport, h.prepared.delivery, h.prepared.runner
+    h.transport.model_cache = h.answers.models.journal.cache
     return h
 
 

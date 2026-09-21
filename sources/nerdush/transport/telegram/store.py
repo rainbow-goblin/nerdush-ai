@@ -3,10 +3,11 @@
 Running or unknown work is not reclaimed automatically after a worker restart.
 """
 
-from nerdush.storage.redis import atomic, require_backend
 from nerdush.contracts.base import canonical_json, digest
 from nerdush.contracts.identity import Scope
 from nerdush.contracts.transport import TransportAdmission
+from nerdush.storage.redis import atomic, require_backend
+
 from .intake import CONTROL, READ_ONLY_CONTROL
 
 
@@ -122,6 +123,16 @@ class TelegramStore:
     def barriers(self, thread):
         with self.backend.transaction() as db:
             return tuple(value for value in self._thread(db, thread) if value.status in {'waiting_approval','unknown'})
+
+    @atomic
+    def status_counts(self, thread, *, exclude=None):
+        with self.backend.transaction() as db:
+            counts = {}
+            for value in self._thread(db, thread):
+                if value.message.request_key == exclude:
+                    continue
+                counts[value.status] = counts.get(value.status, 0) + 1
+            return counts
 
     @atomic
     def sessions(self, thread=None):

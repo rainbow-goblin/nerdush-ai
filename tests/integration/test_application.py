@@ -5,34 +5,21 @@ from nerdush.contracts.base import JsonObject
 from nerdush.contracts.intent import ActionRequest, IntentResolution, FollowUp
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import UnderstandingResult
-from nerdush.turn.graph import PHASES
 from tests.transport.fixtures import update
 from tests.integration.fixtures import application
 
 
 class ApplicationTests(IsolatedAsyncioTestCase):
-    async def test_literal_alias_uses_real_graph_and_survives_restart(self):
+    async def test_removed_slash_commands_are_unavailable_without_graph_or_source(self):
         with TemporaryDirectory() as directory:
             h = await application(directory)
-            item = h.app.telegram.transport.ingest(update(text='/live_host host-0'))
-            result = await h.app.telegram.transport.process(item.message.request_key)
-            self.assertEqual((result.status, result.notice), ('done', None), result)
-            self.assertIsNotNone(result.receipt)
-            self.assertEqual(tuple(e.phase for e in result.state.trace), PHASES)
-            self.assertEqual(result.receipt.canonical.user_text, '/live_host host-0')
-            self.assertIn('host-0', result.receipt.canonical.assistant_text)
-            restarted = await application(directory)
-            again = restarted.app.telegram.transport.ingest(update(text='/live_host host-0'))
-            replay = await restarted.app.telegram.transport.process(again.message.request_key)
-            self.assertEqual(replay.receipt, result.receipt)
-            self.assertFalse(restarted.source.calls)
-
-    async def test_unknown_host_never_calls_source(self):
-        with TemporaryDirectory() as directory:
-            h = await application(directory)
-            item = h.app.telegram.transport.ingest(update(text='/live_host unknown'))
-            result = await h.app.telegram.transport.process(item.message.request_key)
-            self.assertEqual(result.status, 'done')
+            for number, command in enumerate(('/start', '/live_host host-0',
+                    '/live_summary', '/infra_query {}', '/system_health',
+                    '/system_tools', '/chat_list', '/action_status'), 1):
+                item = h.app.telegram.transport.ingest(update(number, command))
+                result = await h.app.telegram.transport.process(item.message.request_key)
+                self.assertEqual(result.status, 'done')
+                self.assertIn('unavailable', result.notice)
             self.assertFalse(h.source.calls)
 
     async def test_critical_alias_optional_host_uses_fast_path_and_keeps_exact_scope(self):
@@ -86,12 +73,16 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             self.assertEqual(len(h.source.calls), 62)
             self.assertFalse(any(kwargs.get('limit') for _, _, _, kwargs in h.source.calls))
 
-    async def test_system_commands_show_configuration_without_network_calls(self):
+    async def test_hello_is_fast_and_reports_runtime_readiness(self):
         with TemporaryDirectory() as directory:
             h = await application(directory)
-            for n, command in enumerate(('/system_health', '/system_tools', '/system_profile'), 1):
-                item = h.app.telegram.transport.ingest(update(n, command))
-                result = await h.app.telegram.transport.process(item.message.request_key)
-                self.assertEqual(result.status, 'done')
-                self.assertTrue(result.notice)
+            item = h.app.telegram.transport.ingest(update(text='/hello', language='ru'))
+            result = await h.app.telegram.transport.process(item.message.request_key)
+            self.assertEqual(result.status, 'done')
+            self.assertIsNone(result.request)
+            self.assertIsNone(result.receipt)
+            self.assertIn('Nerdush AI работает', result.notice)
+            self.assertIn('Redis доступен', result.notice)
+            self.assertIn('NLP скомпилирован и готов', result.notice)
             self.assertFalse(h.source.calls)
+            self.assertFalse(h.app.telegram.transport.timings.recent(item.message.thread_id, 1))

@@ -91,25 +91,26 @@ class ParityTests(IsolatedAsyncioTestCase):
             self.assertFalse(h.source.calls)
             self.assertIn('excluded_unknown',provider.calls[-2][0].canonical_json())
 
-    async def test_adaptive_and_deterministic_host_status_preserve_same_full_source(self):
+    async def test_repeated_host_status_preserves_same_full_source_contract(self):
         with TemporaryDirectory() as directory:
             h=await application(directory,provider=Provider())
-            deterministic=await turn(h,1,'/live_host host-0',None)
-            adaptive=await turn(h,2,'Assess host-0 status',Meaning(h.domain.hosts[0],'monitoring.host_state',OutputPolicy(language='en')))
-            self.assertEqual(adaptive.state.execution.status,'completed')
+            first=await turn(h,1,'Assess host-0',Meaning(h.domain.hosts[0],'monitoring.host_state',OutputPolicy(language='en')))
+            second=await turn(h,2,'Assess host-0 status',Meaning(h.domain.hosts[0],'monitoring.host_state',OutputPolicy(language='en')))
+            self.assertEqual(second.state.execution.status,'completed')
             async def documents(result):
                 material=await h.app.answers.composer.loader.load(result.state.plan,result.state.execution)
                 return {i.payload.encoded for i in material.items if i.payload.schema_ref=='infrastructure.payload/v1'}
-            self.assertEqual(await documents(deterministic),await documents(adaptive))
-            self.assertEqual(deterministic.state.plan.targets,adaptive.state.plan.targets)
-            self.assertTrue(adaptive.state.execution.context.live.complete)
+            self.assertEqual(await documents(first),await documents(second))
+            self.assertEqual(first.state.plan.targets,second.state.plan.targets)
+            self.assertTrue(second.state.execution.context.live.complete)
 
     async def test_small_talk_does_not_reuse_infrastructure_scope_and_next_query_still_collects(self):
         with TemporaryDirectory() as directory:
             h=await application(directory,provider=Provider())
             for n,text in ((1,'Hello'),(3,'Let us talk about music')):
                 if n==3:
-                    await turn(h,2,'/live_host host-0',None)
+                    await turn(h,2,'Assess host-0',Meaning(h.domain.hosts[0],
+                        'monitoring.host_state',OutputPolicy(language='en')))
                 before=len(h.source.calls)
                 result=await turn(h,n,text,Meaning(None,None,OutputPolicy(language='en')))
                 self.assertEqual(result.state.plan.engine,'conversation')

@@ -41,7 +41,7 @@ class RunnerTests(IsolatedAsyncioTestCase):
 
     async def test_denied_and_unsupported_updates_do_not_block_poll_cursor(self):
         h = self.h
-        h.api.batch = [update(1, user=999), {'update_id': 2, 'callback_query': {'data': 'approve'}}, update(3, '/start')]
+        h.api.batch = [update(1, user=999), {'update_id': 2, 'callback_query': {'data': 'approve'}}, update(3, '/hello')]
         await h.runner.poll_once()
         self.assertEqual(h.transport.store.offset(), 4)
         self.assertEqual(len(h.transport.store.pending()), 1)
@@ -74,7 +74,7 @@ class RunnerTests(IsolatedAsyncioTestCase):
 
     async def test_revoked_notice_access_prevents_send(self):
         h = self.h
-        item = h.transport.ingest(update(text='/start'))
+        item = h.transport.ingest(update(text='/hello'))
         await h.transport.process(item.message.request_key)
         h.transport.policy = h.transport.policy.model_copy(update={'allowed_user_ids': ()})
         await h.transport.flush_notice()

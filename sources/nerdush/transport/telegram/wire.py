@@ -1,14 +1,15 @@
 """Minimal official Bot API adapter. Explicit construction; no retries or redirects."""
 
 import asyncio
-from dataclasses import dataclass
 import hashlib
 import http.client
 import re
 import uuid
+from dataclasses import dataclass
 
 from nerdush.contracts.base import canonical_json, strict_json
-from .intake import destination
+
+from .intake import BOT_COMMANDS, destination
 
 
 class SendUnknown(RuntimeError):
@@ -80,7 +81,8 @@ class BotAPI:
             connection.close()
 
     async def call(self, method, parameters, document=None):
-        if method not in {"getMe", "getWebhookInfo", "getUpdates", "sendMessage", "sendDocument", "sendChatAction"}:
+        if method not in {"getMe", "getWebhookInfo", "getMyCommands", "setMyCommands",
+                          "getUpdates", "sendMessage", "sendDocument", "sendChatAction"}:
             raise ValueError("unsupported_telegram_method")
         if document:
             body, content_type = multipart(parameters, document)
@@ -122,6 +124,20 @@ class BotAPI:
         webhook = await self.call('getWebhookInfo', {})
         if not isinstance(webhook, dict) or webhook.get('url') != '':
             raise ValueError('telegram_polling_requires_no_webhook')
+
+    async def ensure_commands(self):
+        """Publish the single ordered command surface only when it changed."""
+        desired = [{"command": command, "description": description}
+                   for command, description in BOT_COMMANDS]
+        current = await self.call("getMyCommands", {})
+        if not isinstance(current, list):
+            raise TypeError("telegram_commands_invalid")
+        if current == desired:
+            return False
+        changed = await self.call("setMyCommands", {"commands": desired})
+        if changed is not True:
+            raise ValueError("telegram_commands_update_failed")
+        return True
 
     async def resolve_identity(self):
         """Resolve the non-secret username; bot id is already bound to the token."""

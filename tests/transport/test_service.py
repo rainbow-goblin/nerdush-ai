@@ -73,7 +73,7 @@ class ServiceTests(IsolatedAsyncioTestCase):
 
     async def test_new_closes_old_and_does_not_invoke_graph(self):
         first = await self.submit(update())
-        new = await self.submit(update(2, '/new'))
+        new = await self.submit(update(2, '/chat_new'))
         next_one = await self.submit(update(3))
         self.assertEqual(new.status, 'done')
         self.assertNotEqual(first.scope, next_one.scope)
@@ -128,6 +128,22 @@ class ServiceTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.submit(update(2))).status, 'pending')
         status = await self.submit(update(3, '/chat_status'))
         self.assertIn('Outcome unknown', status.notice)
+        self.assertNotIn(value.message.request_key, status.notice)
+
+    async def test_chat_status_is_user_facing_and_reports_llm_cache(self):
+        first = await self.submit(update())
+        status = await self.submit(update(2, '/chat_status'))
+        self.assertEqual(status.scope, first.scope)
+        self.assertIn('Conversation: active', status.notice)
+        self.assertIn('Turns: 1 (in active segment: 1)', status.notice)
+        self.assertIn('LLM cache: available', status.notice)
+        self.assertIn('Attempts: 2', status.notice)
+        self.assertIn('Cached:', status.notice)
+        self.assertIn('Last call:', status.notice)
+        self.assertIn('Queue: 0; approvals: 0; unknown outcome: 0', status.notice)
+        self.assertIn('Delivery: 1 queued, 0 problems', status.notice)
+        self.assertNotIn(first.scope.session_id, status.notice)
+        self.assertNotIn('done, done', status.notice)
 
     async def test_lost_graph_return_recovers_commit_without_rerun(self):
         original = self.h.graph.run
@@ -141,7 +157,7 @@ class ServiceTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.h.life.understanding.calls), 1)
 
     async def test_control_notice_send_timeout_is_durable_unknown_without_retry(self):
-        value = await self.submit(update(text='/start'))
+        value = await self.submit(update(text='/hello'))
         self.assertEqual(value.status, 'done')
         self.h.api.send_hook = lambda *_: (_ for _ in ()).throw(TimeoutError())
         await self.h.transport.flush_notice()

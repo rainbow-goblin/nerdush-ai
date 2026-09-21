@@ -2,6 +2,7 @@ import json
 from unittest import IsolatedAsyncioTestCase, TestCase
 
 from nerdush.transport.telegram.wire import BotAPI, SendRejected, SendUnknown, WirePart, multipart, split_text
+from nerdush.transport.telegram.intake import BOT_COMMANDS
 from tests.transport.fixtures import policy
 
 
@@ -33,6 +34,27 @@ class WireTests(IsolatedAsyncioTestCase):
             await api.verify_identity()
         self.assertEqual(calls, ['getMe', 'getWebhookInfo'])
         self.assertNotIn('secret', str(caught.exception))
+
+    async def test_command_menu_is_exact_ordered_and_idempotent(self):
+        calls = []
+        def exchange(method, body, content_type):
+            payload = json.loads(body)
+            calls.append((method, payload))
+            result = [] if method == 'getMyCommands' else True
+            return 200, json.dumps({'ok': True, 'result': result}).encode()
+        api = BotAPI(token='99:fixture', policy=policy(), exchange=exchange)
+        self.assertTrue(await api.ensure_commands())
+        desired = [{'command': command, 'description': description}
+                   for command, description in BOT_COMMANDS]
+        self.assertEqual(calls, [('getMyCommands', {}),
+                                 ('setMyCommands', {'commands': desired})])
+
+        calls.clear()
+        api._exchange = lambda method, body, content_type: (
+            calls.append(method) or (200, json.dumps({
+                'ok': True, 'result': desired}).encode()))
+        self.assertFalse(await api.ensure_commands())
+        self.assertEqual(calls, ['getMyCommands'])
 
     async def test_exact_json_send_and_topic_ack(self):
         calls = []

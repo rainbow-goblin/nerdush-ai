@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest import TestCase
 
-from nerdush.transport.telegram.intake import normalize, destination
+from nerdush.transport.telegram.intake import BOT_COMMANDS, normalize, destination
 from nerdush.transport.telegram.store import TelegramStore, AdmissionConflict
 from tests.transport.fixtures import policy, update
 
@@ -28,11 +28,22 @@ class IntakeTests(TestCase):
         self.assertEqual(forwarded.quoted_context[0].trust, 'untrusted_data')
 
     def test_commands_are_explicit_and_bot_suffix_is_checked(self):
-        m = normalize(update(text='/new@NERDUSH_TEST_BOT\narg'), policy())
+        m = normalize(update(text='/chat_new@NERDUSH_TEST_BOT\narg'), policy())
         self.assertEqual((m.command, m.command_argument), ('chat_new', 'arg'))
         self.assertIsNone(normalize(update(text='/chat_new@other_bot'), policy()))
         self.assertIsNone(normalize(update(text='please /chat_new'), policy()).command)
-        self.assertEqual(normalize(update(text='/chat_resume'), policy()).command, 'chat_resume')
+        self.assertEqual(normalize(update(text='/chat_resume'), policy()).command, 'unsupported')
+
+    def test_public_command_surface_has_exact_operator_order(self):
+        self.assertEqual(tuple(command for command, _ in BOT_COMMANDS), (
+            'hello', 'chat_status', 'chat_new', 'chat_end', 'live_crit',
+            'system_profile'))
+        for command in ('start', 'new', 'end', 'status', 'sessions', 'tools',
+                        'system_health', 'system_tools', 'chat_list',
+                        'action_status', 'action_approve', 'action_reject',
+                        'live_summary', 'live_host', 'infra_query'):
+            self.assertEqual(normalize(update(text='/' + command), policy()).command,
+                             'unsupported')
 
     def test_five_languages_and_topic_actor_isolation(self):
         for lang in ('ru', 'en', 'he', 'es', 'pt'):
