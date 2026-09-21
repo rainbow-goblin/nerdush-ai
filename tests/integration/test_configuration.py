@@ -49,7 +49,7 @@ class ConfigurationTests(TestCase):
         configured=read_configuration(ROOT/'sources/config.yml')
         providers,profiles,classifier=load_providers(configured.values['llm'],environment=env,http=HTTP({}))
         self.assertEqual([candidate.candidate_id for candidate in classifier.candidates],
-                         ['openai_gpt56_sol', 'gemini_31_pro'])
+                         ['gemini_31_pro', 'openai_gpt56_sol'])
         self.assertEqual(classifier.comparison_candidates, ())
         self.assertEqual(classifier.comparison_max_pending, 1)
         self.assertEqual(classifier.context.history_turns, 3)
@@ -67,7 +67,7 @@ class ConfigurationTests(TestCase):
 
     def test_telegram_worker_concurrency_is_explicit_and_bounded(self):
         configured = read_configuration(ROOT / 'sources/config.yml')
-        self.assertEqual(configured.telegram['worker_concurrency'], 2)
+        self.assertEqual(configured.telegram['worker_concurrency'], 8)
 
     def test_redis_roles_use_the_existing_databases_and_hiredis(self):
         configured=read_configuration(ROOT/'sources/config.yml')
