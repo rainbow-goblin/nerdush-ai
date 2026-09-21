@@ -21,6 +21,8 @@ class LanguageDetector:
         self._confidence_floor = settings.language_confidence_floor
         self._detector = detector
         self._loaded = detector is not None
+        if detector is None:
+            self._load()
 
     def _load(self):
         if self._loaded:
@@ -30,10 +32,10 @@ class LanguageDetector:
             from langdetect import DetectorFactory, detect_langs
             DetectorFactory.seed = 0
             self._detector = detect_langs
-        except Exception as exc:  # dependency failure retains the V1 English fallback
-            logger.warning("NLP_LANGUAGE_DETECTOR_UNAVAILABLE error_type=%s",
-                           type(exc).__name__)
-            self._detector = None
+        except ImportError as exc:
+            logger.error("NLP_LANGUAGE_DETECTOR_UNAVAILABLE error_type=%s",
+                         type(exc).__name__)
+            raise RuntimeError("language_detector_dependency_unavailable") from None
         return self._detector
 
     def detect(self, text: str) -> tuple[str, float | None]:

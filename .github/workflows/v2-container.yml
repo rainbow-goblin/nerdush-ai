@@ -47,6 +47,10 @@ jobs:
         run: |
           docker run --rm --entrypoint sh nerdush-ci:${{ github.sha }} -ec \
             'test ! -e /opt/nerdush/bot/code/sources/nerdush && test ! -e /opt/nerdush/bot/code/sources/config.yml'
+      - name: Verify required language detector dependency
+        run: >-
+          docker run --rm --network none --entrypoint python3
+          nerdush-ci:${{ github.sha }} -c 'import langdetect'
       - name: Import mounted checkout with the runtime image
         run: |
           docker run --rm --network none \

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
 import logging
 import traceback
+from dataclasses import dataclass
+from datetime import datetime, timezone
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +16,9 @@ class DiagnosticPolicy:
     request_ids: bool = True
     model_usage: bool = True
     cache_usage: bool = True
+    tool_calls: bool = True
+    tool_arguments: bool = False
+    tool_results: bool = False
     exception_tracebacks: bool = False
     user_text: bool = False
     model_payloads: bool = False
@@ -31,12 +34,43 @@ COMPONENT_LOGGERS = {
     "nlp": ("nerdush.nlp",),
     "understanding": ("nerdush.turn.understanding", "nerdush.models.understanding"),
     "planning": ("nerdush.planning",),
-    "execution": ("nerdush.engines", "nerdush.tools", "nerdush.context", "nerdush.app.acquisition"),
+    "execution": ("nerdush.engines", "nerdush.context", "nerdush.app.acquisition"),
+    "tools": ("nerdush.tools",),
     "llm": ("nerdush.models",),
     "cache": ("nerdush.models.cache",),
     "validation": ("nerdush.turn.validation",),
     "delivery": ("nerdush.transport.telegram.delivery",),
 }
+
+
+_SENSITIVE_KEY_PARTS = (
+    "api_key", "authorization", "community", "cookie", "credential",
+    "passphrase", "password", "private_key", "secret", "token",
+)
+_DIAGNOSTIC_PAYLOAD_LIMIT = 2048
+
+
+def safe_diagnostic_payload(value: object) -> str:
+    """Return bounded canonical JSON with recursively redacted sensitive fields."""
+    def scrub(item):
+        if type(item) is dict:
+            return {
+                str(key): "[REDACTED]" if any(part in str(key).casefold()
+                                             for part in _SENSITIVE_KEY_PARTS)
+                else scrub(child)
+                for key, child in item.items()
+            }
+        if type(item) in (list, tuple):
+            return [scrub(child) for child in item]
+        if type(item) in (str, int, float, bool) or item is None:
+            return item
+        return f"<{type(item).__name__}>"
+
+    encoded = json.dumps(scrub(value), sort_keys=True, ensure_ascii=False,
+                         allow_nan=False, separators=(",", ":"))
+    if len(encoded) <= _DIAGNOSTIC_PAYLOAD_LIMIT:
+        return encoded
+    return encoded[:_DIAGNOSTIC_PAYLOAD_LIMIT] + "...[TRUNCATED]"
 
 
 def _safe_exception(exc_info) -> str:

@@ -768,6 +768,7 @@ logging:
     understanding: DEBUG
     planning: INFO
     execution: INFO
+    tools: DEBUG
     llm: DEBUG
     cache: DEBUG
     validation: INFO
@@ -778,6 +779,9 @@ logging:
     request_ids: true
     model_usage: true
     cache_usage: true
+    tool_calls: true
+    tool_arguments: false
+    tool_results: false
     exception_tracebacks: true
     user_text: false
     model_payloads: false

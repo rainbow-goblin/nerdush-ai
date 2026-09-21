@@ -123,6 +123,19 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(asyncio.run(service.resolve(f.turn, f.f.memory)).kind, "action")
             self.assertTrue(all(s.calls == 0 for s in f.spies))
 
+    def test_second_startup_uses_verified_compiled_catalog_without_recompiling(self):
+        f = fixture()
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "nerdush.app.understanding.StanzaPool", return_value=f.parser):
+            cache = Path(directory) / "compiled.json"
+            asyncio.run(prepare_understanding(f.catalog, f.config, Path(directory),
+                cache, lambda scope: f.snapshot))
+            self.assertTrue(f.parser.calls)
+            f.parser.calls.clear()
+            asyncio.run(prepare_understanding(f.catalog, f.config, Path(directory),
+                cache, lambda scope: f.snapshot))
+            self.assertEqual(f.parser.calls, [])
+
     def test_startup_rejects_catalog_policy_mismatch(self):
         f = fixture()
         with self.assertRaisesRegex(ValueError, "policy_mismatch"):
