@@ -26,14 +26,16 @@ class DeliveryTests(IsolatedAsyncioTestCase):
         self.delivery = TelegramDelivery(memory=self.h.memory, artifacts=self.h.artifacts, api=self.api,
             policy=policy(), authorize=authorize, clock=lambda: self.h.now[0])
 
-    async def commit(self, text='Answer', *, attachment=False, n=0):
+    async def commit(self, text='Answer', *, attachment=False, internal_attachment=False, n=0):
         h = self.h
         base, context = await commit_input(h, n=n)
         turn = base.input.model_copy(update={'channel': 'telegram', 'delivery_target': 'telegram:99:7:0:1'})
         refs = ()
-        if attachment:
-            ref = await h.artifacts.retain(ArtifactWrite(scope=turn.scope, operation_key='file', data_type='answer_file',
-                payload=JsonObject.from_value('file/v1', {'all_rows': list(range(5000))})))
+        if attachment or internal_attachment:
+            data_type = 'answer_receipt' if internal_attachment else 'answer_file'
+            schema_ref = 'nerdush.composition-receipt/v1' if internal_attachment else 'file/v1'
+            ref = await h.artifacts.retain(ArtifactWrite(scope=turn.scope, operation_key='file', data_type=data_type,
+                payload=JsonObject.from_value(schema_ref, {'all_rows': list(range(5000))})))
             refs = (ref,)
         draft = base.outcome.draft.model_copy(update={'text': text, 'attachments': refs})
         verdict = base.outcome.validation.model_copy(update={'draft_digest': draft.fingerprint()})
@@ -53,6 +55,13 @@ class DeliveryTests(IsolatedAsyncioTestCase):
         self.assertEqual(JsonObject(schema_ref='file/v1', encoded=self.api.sends[-1][1].data.decode()).unpack()['all_rows'], list(range(5000)))
         self.assertEqual(await self.h.memory.load(record.receipt.scope), before)
         self.assertIsNone(await self.delivery.run_once(record.receipt.scope))
+
+    async def test_internal_composition_receipt_is_not_delivered(self):
+        record = await self.commit('Answer', internal_attachment=True)
+        state = await self.delivery.run_once(record.receipt.scope)
+        self.assertEqual(state.status, 'sent')
+        self.assertEqual(len(self.api.sends), 1)
+        self.assertEqual(self.api.sends[0][1].text, 'Answer')
 
     async def test_pre_send_unknown_is_durable_and_timeout_never_retries(self):
         record = await self.commit('a'*5000)
