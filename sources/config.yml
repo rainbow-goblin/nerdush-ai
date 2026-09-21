@@ -27,6 +27,7 @@ telegram:
   poll_lease_seconds: 60
   progress_interval_seconds: 4
   approval_ttl_seconds: 900
+  worker_concurrency: 2
 redis:
   url: redis://redis-stack:6379
   namespace: nerdush

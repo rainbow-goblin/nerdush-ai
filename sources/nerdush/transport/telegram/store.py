@@ -79,33 +79,68 @@ class TelegramStore:
         return Scope(tenant_id=self.policy.tenant_id, thread_id=message.thread_id,
                      session_id='telegram-session:' + digest([message.thread_id, message.request_key]))
 
+    def _claim(self, db, value):
+        if value is None or value.status != 'pending':
+            return None
+        lane = self._thread(db, value.message.thread_id)
+        others = tuple(o for o in lane
+                       if o.status in {'running','waiting_approval','unknown'})
+        read_only = value.message.command in READ_ONLY_CONTROL
+        if any(o.status == 'running' for o in others) and not read_only:
+            return None
+        if any(o.status == 'unknown' for o in others) and not read_only:
+            return None
+        if others and value.message.command not in CONTROL:
+            return None
+        if value.message.command not in CONTROL:
+            first = next(o for o in lane if o.status == 'pending')
+            if first.message.request_key != value.message.request_key:
+                return None
+        sessions = [(scope, active) for scope, active in db.items('sessions')
+                    if Scope.model_validate_json(scope).thread_id == value.message.thread_id]
+        current = next((scope for scope, active in sessions if active), None)
+        if current is None and read_only and sessions:
+            current = sessions[-1][0]
+        scope = Scope.model_validate_json(current) if current else self._scope(value.message)
+        if current is None:
+            db.insert('sessions', scope.canonical_json(), True)
+        return self._save(db, value, value.model_copy(
+            update={'scope': scope, 'status': 'running'}))
+
     @atomic
     def claim(self, key):
         with self.backend.transaction() as db:
+            return self._claim(db, self._read(db, key))
+
+    @atomic
+    def claim_next(self):
+        """Atomically claim the oldest runnable admission from any thread."""
+        with self.backend.transaction() as db:
+            pending = sorted(
+                (TransportAdmission.model_validate_json(value)
+                 for _, value in db.items('inbox')
+                 if TransportAdmission.model_validate_json(value).status == 'pending'),
+                key=lambda value: (
+                    value.message.received_at,
+                    value.message.update_id,
+                    value.message.request_key,
+                ),
+            )
+            for value in pending:
+                claimed = self._claim(db, value)
+                if claimed is not None:
+                    return claimed
+            return None
+
+    @atomic
+    def finish_unresolved(self, key, notice):
+        """Make uncertain work terminal without replaying its side effects."""
+        with self.backend.transaction() as db:
             value = self._read(db, key)
-            if value is None or value.status != 'pending':
-                return None
-            lane = self._thread(db, value.message.thread_id)
-            others = tuple(o for o in lane if o.status in {'running','waiting_approval','unknown'})
-            if any(o.status == 'running' for o in others):
-                return None
-            if any(o.status == 'unknown' for o in others) and value.message.command not in READ_ONLY_CONTROL:
-                return None
-            if others and value.message.command not in CONTROL:
-                return None
-            if value.message.command not in CONTROL:
-                first = next(o for o in lane if o.status == 'pending')
-                if first.message.request_key != key:
-                    return None
-            sessions = [(scope, active) for scope, active in db.items('sessions')
-                        if Scope.model_validate_json(scope).thread_id == value.message.thread_id]
-            current = next((scope for scope, active in sessions if active), None)
-            if current is None and value.message.command in READ_ONLY_CONTROL and sessions:
-                current = sessions[-1][0]
-            scope = Scope.model_validate_json(current) if current else self._scope(value.message)
-            if current is None:
-                db.insert('sessions', scope.canonical_json(), True)
-            return self._save(db, value, value.model_copy(update={'scope': scope, 'status': 'running'}))
+            if value is None or value.status not in {'running', 'unknown'}:
+                return value
+            return self._save(db, value, value.model_copy(
+                update={'status': 'done', 'notice': value.notice or notice}))
 
     @atomic
     def pending(self):

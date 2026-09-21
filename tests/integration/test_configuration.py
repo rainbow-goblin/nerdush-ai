@@ -57,6 +57,10 @@ class ConfigurationTests(TestCase):
         with self.assertRaises(ValueError):
             load_providers(configured.values['llm'],environment={})
 
+    def test_telegram_worker_concurrency_is_explicit_and_bounded(self):
+        configured = read_configuration(ROOT / 'sources/config.yml')
+        self.assertEqual(configured.telegram['worker_concurrency'], 2)
+
     def test_redis_roles_use_the_existing_databases_and_hiredis(self):
         configured=read_configuration(ROOT/'sources/config.yml')
         backends=RedisBackends.from_config(configured.values['redis'])

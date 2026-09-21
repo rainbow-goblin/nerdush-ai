@@ -139,6 +139,21 @@ class TelegramTransport:
             raise ValueError("recovered_commit_input_mismatch")
         return self._finish(admission, receipt=record.receipt)
 
+    async def reconcile_unresolved(self, key):
+        """Resolve interrupted work without automatically executing it again."""
+        admission = await self.recover_committed(key)
+        if admission is None or admission.status not in {'running', 'unknown'}:
+            return admission
+        result = self.store.finish_unresolved(
+            key, words(admission.message, "unknown"))
+        policy = diagnostics()
+        identity = f" request_key={key}" if policy.request_ids else ""
+        logger.warning(
+            "TELEGRAM_REQUEST_RECONCILED from_status=%s to_status=%s%s",
+            admission.status, result.status, identity,
+        )
+        return result
+
     @asynccontextmanager
     async def _progress(self, message):
         async def pulse():
@@ -157,18 +172,28 @@ class TelegramTransport:
                 await task
 
     async def process(self, key):
-        admission = self.store.get(key)
+        admission = await self.recover_committed(key)
+        if admission is None or admission.status != "pending":
+            return admission
+        admission = self.store.claim(key)
+        if admission is None:
+            return self.store.get(key)
+        return await self.process_claimed(admission)
+
+    async def process_claimed(self, admission):
+        key = admission.message.request_key
+        if admission.status != "running" or self.store.get(key) != admission:
+            raise ValueError("telegram_claim_changed_before_processing")
         policy = diagnostics()
         identity = f" request_key={key}" if policy.request_ids else ""
         started = time.perf_counter()
         logger.info("TELEGRAM_REQUEST_START%s", identity)
-        if (self.timings is None or admission is None
-                or admission.message.command == "hello"
+        if (self.timings is None or admission.message.command == "hello"
                 or not authorized(admission.message,self.policy)):
-            result = await self._process(key)
+            result = await self._process_claimed(admission)
         else:
             with self.timings.measure(admission.message.thread_id,key) as timing:
-                result = await self._process(key)
+                result = await self._process_claimed(admission)
                 timing['status'] = result.status
         elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                    if policy.timings else "")
@@ -176,13 +201,8 @@ class TelegramTransport:
                     result.status if result is not None else "missing", elapsed, identity)
         return result
 
-    async def _process(self, key):
-        old = await self.recover_committed(key)
-        if old is None or old.status != "pending":
-            return old
-        admission = self.store.claim(key)
-        if admission is None:
-            return self.store.get(key)
+    async def _process_claimed(self, admission):
+        key = admission.message.request_key
         try:
             message = admission.message
             if not authorized(message, self.policy):
@@ -202,8 +222,12 @@ class TelegramTransport:
             return await self._result(admission, state)
         except asyncio.CancelledError:
             current = self.store.get(key)
-            if current.status == "running":
+            if current is not None and current.status == "running":
                 self.store.save(current, current.model_copy(update={"status": "unknown"}))
+                logger.warning(
+                    "TELEGRAM_REQUEST_STATE from_status=running "
+                    "to_status=unknown reason=cancelled"
+                )
             raise
         except Exception as error:
             policy = diagnostics()
@@ -216,8 +240,15 @@ class TelegramTransport:
                 return current
             if current.request is None and current.message.command is None:
                 return self._finish(current, notice=words(current.message, "error"))
-            return self.store.save(current, current.model_copy(update={"status": "unknown", "notice": words(current.message, "error")}),
-                                   notice=words(current.message, "error"))
+            result = self.store.save(current, current.model_copy(
+                update={"status": "unknown", "notice": words(current.message, "error")}),
+                notice=words(current.message, "error"))
+            logger.warning(
+                "TELEGRAM_REQUEST_STATE from_status=%s to_status=unknown "
+                "reason=processing_error%s",
+                current.status, identity,
+            )
+            return result
 
     async def _result(self, admission, state):
         if state.request != admission.request:

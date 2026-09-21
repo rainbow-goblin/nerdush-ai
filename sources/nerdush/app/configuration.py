@@ -169,7 +169,7 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
         "tenant_id", "token_env", "allowed_user_ids", "allowed_chat_ids",
         "allow_any_group", "default_language", "request_timeout_seconds",
         "poll_timeout_seconds", "poll_lease_seconds", "progress_interval_seconds",
-        "approval_ttl_seconds",
+        "approval_ttl_seconds", "worker_concurrency",
     }, "telegram")
     if (not isinstance(telegram["tenant_id"], str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{2,255}", telegram["tenant_id"])):
@@ -190,7 +190,7 @@ def read_configuration(path: Path) -> ApplicationConfiguration:
         raise ValueError("invalid_default_language")
     for name in ("request_timeout_seconds", "poll_timeout_seconds",
                  "poll_lease_seconds", "progress_interval_seconds",
-                 "approval_ttl_seconds"):
+                 "approval_ttl_seconds", "worker_concurrency"):
         _positive(telegram[name], "telegram." + name, integer=True)
     if telegram["poll_timeout_seconds"] >= telegram["request_timeout_seconds"]:
         raise ValueError("telegram_request_timeout_must_exceed_poll_timeout")
@@ -446,7 +446,8 @@ def telegram_policy(settings, token, username):
         poll_timeout_seconds=settings["poll_timeout_seconds"],
         poll_lease_seconds=settings["poll_lease_seconds"],
         progress_interval_seconds=settings["progress_interval_seconds"],
-        approval_ttl_seconds=settings["approval_ttl_seconds"])
+        approval_ttl_seconds=settings["approval_ttl_seconds"],
+        worker_concurrency=settings["worker_concurrency"])
 
 
 def read_inventory(path: Path, topology: dict, *, run=subprocess.run,

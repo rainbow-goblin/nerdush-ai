@@ -64,7 +64,7 @@
   "nerdush.source-page-request/v1": "294b98939bdd68075b28dc9ce0da22814259bd67ea9fe575869b131497084b94",
   "nerdush.source-page/v1": "36295b605051b937e18e97624c16e981f2926a082bd1ec9bf5fc4489565883cc",
   "nerdush.telegram-message/v1": "49978287326d9dc8ea2732da18f977820bf8a2b81d8ca7bce4d05f9a60ec59ba",
-  "nerdush.telegram-policy/v1": "27228b895a128ca44cbafe77fa1cd04178d991849c94ab12dc9cef9a26706539",
+  "nerdush.telegram-policy/v1": "ee94579e1007afcf29501f30de02e26064ceb273e8a848cb44d56dd24e6c91c1",
   "nerdush.tool-execution-request/v1": "32ea2a465cfaefd91717708b4507fa20404dae8a1e9b149e296d657bcbe0190d",
   "nerdush.tool-execution-result/v1": "1bd924c7b386ab1bdcde62f9ecf41067be240d357c8667a519b7060a1a132127",
   "nerdush.tool-invocation/v1": "32fa66563e61d5226379d4070f8301e9b72ef27e67f58f6451f3af088e3feb81",

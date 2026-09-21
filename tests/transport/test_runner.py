@@ -72,6 +72,56 @@ class RunnerTests(IsolatedAsyncioTestCase):
         self.assertEqual(h.transport.store.offset(), 0)
         self.assertFalse(h.life.understanding.calls)
 
+    async def test_different_threads_run_in_parallel_with_bounded_workers(self):
+        h = self.h
+        entered, release = asyncio.Event(), asyncio.Event()
+        active = 0
+        maximum = 0
+        calls = 0
+        original = h.graph.run
+
+        async def held(request):
+            nonlocal active, maximum, calls
+            calls += 1
+            active += 1
+            maximum = max(maximum, active)
+            if active == 2:
+                entered.set()
+            await release.wait()
+            try:
+                return await original(request)
+            finally:
+                active -= 1
+
+        h.graph.run = held
+        h.transport.ingest(update(1, user=7))
+        h.transport.ingest(update(2, user=8))
+        h.transport.ingest(update(3, user=7, topic=3, chat=-100))
+        running = asyncio.create_task(h.runner.work_once())
+        await asyncio.wait_for(entered.wait(), 1)
+        self.assertEqual((calls, active, maximum), (2, 2, 2))
+        release.set()
+        await running
+        self.assertEqual(calls, 3)
+        self.assertEqual(maximum, 2)
+
+    async def test_idle_worker_waits_for_explicit_notification(self):
+        h = self.h
+        self.assertEqual(await h.runner.work_once(), 0)
+        stop = asyncio.Event()
+        waiting = asyncio.create_task(h.runner.wait_for_work(stop))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        h.runner.notify_work()
+        await asyncio.wait_for(waiting, 1)
+
+    async def test_idle_worker_can_wake_for_expired_background_leases(self):
+        h = self.h
+        self.assertEqual(await h.runner.work_once(), 0)
+        stop = asyncio.Event()
+        await asyncio.wait_for(
+            h.runner.wait_for_work(stop, timeout=.01), 1)
+
     async def test_revoked_notice_access_prevents_send(self):
         h = self.h
         item = h.transport.ingest(update(text='/hello'))
