@@ -22,6 +22,8 @@ class DiagnosticPolicy:
     exception_tracebacks: bool = False
     user_text: bool = False
     model_payloads: bool = False
+    understanding_details: bool = False
+    payload_limit_chars: int = 2048
 
 
 _POLICY = DiagnosticPolicy()
@@ -47,10 +49,7 @@ _SENSITIVE_KEY_PARTS = (
     "api_key", "authorization", "community", "cookie", "credential",
     "passphrase", "password", "private_key", "secret", "token",
 )
-_DIAGNOSTIC_PAYLOAD_LIMIT = 2048
-
-
-def safe_diagnostic_payload(value: object) -> str:
+def safe_diagnostic_payload(value: object, *, limit: int | None = None) -> str:
     """Return bounded canonical JSON with recursively redacted sensitive fields."""
     def scrub(item):
         if type(item) is dict:
@@ -68,9 +67,10 @@ def safe_diagnostic_payload(value: object) -> str:
 
     encoded = json.dumps(scrub(value), sort_keys=True, ensure_ascii=False,
                          allow_nan=False, separators=(",", ":"))
-    if len(encoded) <= _DIAGNOSTIC_PAYLOAD_LIMIT:
+    payload_limit = diagnostics().payload_limit_chars if limit is None else limit
+    if len(encoded) <= payload_limit:
         return encoded
-    return encoded[:_DIAGNOSTIC_PAYLOAD_LIMIT] + "...[TRUNCATED]"
+    return encoded[:payload_limit] + "...[TRUNCATED]"
 
 
 def _safe_exception(exc_info) -> str:

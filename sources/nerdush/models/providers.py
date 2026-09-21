@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from nerdush.contracts.base import JsonObject, canonical_json, digest, strict_json
 from nerdush.contracts.models import ModelOutput, ModelUsage
-from nerdush.observability.logging import diagnostics
+from nerdush.observability.logging import diagnostics, safe_diagnostic_payload
 from .answer import RetryableModelFailure
 
 logger = logging.getLogger(__name__)
@@ -257,9 +257,17 @@ class UnderstandingHTTPClient:
             started = time.perf_counter()
             logger.debug("LLM_CLASSIFIER_START provider=%s model=%s attempt=%s%s",
                          candidate.provider_id, candidate.model_id, attempt, request)
+            if policy.model_payloads:
+                logger.debug("LLM_CLASSIFIER_REQUEST provider=%s model=%s attempt=%s payload=%s%s",
+                             candidate.provider_id, candidate.model_id, attempt,
+                             safe_diagnostic_payload(payload), request)
             try:
                 value, usage = await asyncio.wait_for(provider.invoke(model=candidate.model_id, path=path, payload=payload,
                     timeout=candidate.timeout_ms / 1000), candidate.timeout_ms / 1000)
+                if policy.model_payloads:
+                    logger.debug("LLM_CLASSIFIER_RESPONSE provider=%s model=%s attempt=%s payload=%s%s",
+                                 candidate.provider_id, candidate.model_id, attempt,
+                                 safe_diagnostic_payload(value), request)
                 elapsed = (f" duration_seconds={time.perf_counter() - started:.6f}"
                            if policy.timings else "")
                 usage_text = ""

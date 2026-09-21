@@ -41,7 +41,8 @@ class LoggingConfigurationTests(TestCase):
                 "model_usage": True, "cache_usage": True,
                 "tool_calls": True, "tool_arguments": False, "tool_results": False,
                 "exception_tracebacks": True, "user_text": False,
-                "model_payloads": False,
+                "model_payloads": False, "understanding_details": True,
+                "payload_limit_chars": 2048,
             },
         }
         configure_logging(value)
@@ -54,6 +55,8 @@ class LoggingConfigurationTests(TestCase):
         self.assertFalse(diagnostics().request_ids)
         self.assertFalse(diagnostics().user_text)
         self.assertFalse(diagnostics().model_payloads)
+        self.assertTrue(diagnostics().understanding_details)
+        self.assertEqual(diagnostics().payload_limit_chars, 2048)
 
         try:
             raise ValueError("secret model response")
@@ -78,6 +81,6 @@ class LoggingConfigurationTests(TestCase):
         self.assertNotIn("public", rendered)
         self.assertEqual(rendered.count("[REDACTED]"), 2)
 
-        bounded = safe_diagnostic_payload({"value": "x" * 4096})
+        bounded = safe_diagnostic_payload({"value": "x" * 4096}, limit=2048)
         self.assertTrue(bounded.endswith("...[TRUNCATED]"))
         self.assertLess(len(bounded), 2200)

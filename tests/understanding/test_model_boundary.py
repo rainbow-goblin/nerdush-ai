@@ -1,11 +1,16 @@
 import asyncio
 import unittest
 
-from nerdush.contracts.base import canonical_json
+from nerdush.contracts.base import JsonObject, canonical_json
+from nerdush.contracts.composition import ModelCandidate
+from nerdush.contracts.models import ModelUsage
 from nerdush.contracts.policy import OutputPolicy
 from nerdush.contracts.understanding import AdaptiveMeaning, UnderstandingPrompt
-from nerdush.models.understanding import StructuredUnderstanding
-from tests.understanding.fixtures import fixture
+from nerdush.models.providers import UnderstandingHTTPClient
+from nerdush.models.understanding import SYSTEM, StructuredUnderstanding
+from nerdush.observability import logging as runtime_logging
+from nerdush.observability.logging import DiagnosticPolicy
+from tests.understanding.fixtures import AdaptiveSpy, fixture
 
 
 class Client:
@@ -49,3 +54,42 @@ class ModelBoundaryTests(unittest.TestCase):
                 result = asyncio.run(f.service.resolve(f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
                 self.assertEqual((result.status, result.kind), ("failed", "clarification"))
                 self.assertEqual(len(client.calls), 1)
+
+    def test_classifier_request_and_response_payloads_are_logged_when_enabled(self):
+        capture = AdaptiveSpy()
+        f = fixture(capture)
+        asyncio.run(f.service.resolve(
+            f.turn.model_copy(update={"user_text": "Hello"}), f.f.memory))
+        request = capture.calls[0]
+        meaning = self.meaning()
+
+        class Provider:
+            def payload(self, **kwargs):
+                return "/classifier", {"messages": kwargs["conversation"]}
+
+            def measure(self, model, payload):
+                return 1
+
+            async def invoke(self, **kwargs):
+                return meaning.model_dump(mode="json"), ModelUsage(
+                    input_tokens=10, output_tokens=5, cached_input_tokens=0)
+
+        candidate = ModelCandidate(candidate_id="classifier", provider_id="provider",
+            model_id="model", context_tokens=1000, input_tokens=900,
+            output_tokens=100, timeout_ms=1000)
+        client = UnderstandingHTTPClient((candidate,), {"provider": Provider()})
+        prompt = UnderstandingPrompt(system=SYSTEM, request=request,
+            response_schema=JsonObject.from_value(
+                "json-schema/draft-2020-12", AdaptiveMeaning.model_json_schema()))
+        previous = runtime_logging._POLICY
+        runtime_logging._POLICY = DiagnosticPolicy(
+            request_ids=True, model_payloads=True, payload_limit_chars=16384)
+        self.addCleanup(setattr, runtime_logging, "_POLICY", previous)
+
+        with self.assertLogs("nerdush.models.providers", level="DEBUG") as captured:
+            response = asyncio.run(client.complete_understanding(prompt))
+        self.assertEqual(response, meaning.canonical_json())
+        rendered = "\n".join(captured.output)
+        self.assertIn("LLM_CLASSIFIER_REQUEST", rendered)
+        self.assertIn("LLM_CLASSIFIER_RESPONSE", rendered)
+        self.assertIn('"kind":"conversation"', rendered)
