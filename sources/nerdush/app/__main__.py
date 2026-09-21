@@ -26,7 +26,7 @@ async def load_application(path, *, environment, configuration=None, api=None,
     storage = RedisBackends.from_config(config['redis'])
     await asyncio.to_thread(storage.verify)
     checkmk_config = config['checkmk']
-    source = checkmk or CheckmkReader(LiveStatusClient(
+    source = checkmk or CheckmkReader(LivestatusClient(
         checkmk_config['livestatus_socket'],
         timeout_seconds=checkmk_config['query_timeout_seconds'],
         max_concurrent_queries=checkmk_config['max_concurrent_queries']))
