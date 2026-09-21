@@ -26,7 +26,7 @@ async def load_application(path, *, environment, configuration=None, api=None,
     storage = RedisBackends.from_config(config['redis'])
     await asyncio.to_thread(storage.verify)
     checkmk_config = config['checkmk']
-    source = checkmk or CheckmkReader(LivestatusClient(
+    source = checkmk or CheckmkReader(LiveStatusClient(
         checkmk_config['livestatus_socket'],
         timeout_seconds=checkmk_config['query_timeout_seconds'],
         max_concurrent_queries=checkmk_config['max_concurrent_queries']))
@@ -136,7 +136,8 @@ async def serve(app, stop):
             for scope, _ in app.telegram.transport.store.sessions():
                 completed += await app.memory.run_archive_job(scope) is not None
             if not completed:
-                await app.telegram.runner.wait_for_work(stop)
+                await app.telegram.runner.wait_for_work(
+                    stop, timeout=app.memory.policy.job_lease_seconds)
     tasks = [asyncio.create_task(polling()), asyncio.create_task(working()), asyncio.create_task(stop.wait())]
     if app.domain.discovery is not None and app.domain.discovery.policy.enabled:
         tasks.append(asyncio.create_task(app.domain.discovery.run(stop)))

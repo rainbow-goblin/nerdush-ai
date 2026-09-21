@@ -15,14 +15,17 @@ class TelegramRunner:
     def notify_work(self):
         self._wake.set()
 
-    async def wait_for_work(self, stop):
+    async def wait_for_work(self, stop, *, timeout=None):
         if self._wake.is_set():
             self._wake.clear()
             return
         wake = asyncio.create_task(self._wake.wait())
         halted = asyncio.create_task(stop.wait())
         try:
-            await asyncio.wait((wake, halted), return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(
+                (wake, halted), timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
         finally:
             for task in (wake, halted):
                 task.cancel()
