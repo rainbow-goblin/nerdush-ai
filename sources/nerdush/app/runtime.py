@@ -138,7 +138,8 @@ async def prepare_application(*, storage, directory, model_dir,
         acquisition_policy, composition_policy, engine_policy, knowledge_policy,
         lifecycle_policy, memory_policy, planning_policy, linguistic_settings,
         profiling, token=None, api=None, understanding=None, embeddings=None,
-        web_search=None,
+        web_search=None, classifier_comparison_candidates=(),
+        classifier_comparison_max_pending=1,
         clock=lambda: datetime.now(timezone.utc)):
     from nerdush.storage.redis import RedisBackend, RedisBackends
     if isinstance(storage, RedisBackend):
@@ -204,7 +205,9 @@ async def prepare_application(*, storage, directory, model_dir,
     answers = prepare_answers(catalog, artifacts=memory.artifacts,
         storage=storage.runtime, providers=providers, policy=policy, clock=clock)
     if understanding is None:
-        adaptive = StructuredUnderstanding(UnderstandingHTTPClient(classifier_candidates, providers))
+        adaptive = StructuredUnderstanding(UnderstandingHTTPClient(classifier_candidates, providers,
+            comparison_candidates=classifier_comparison_candidates,
+            comparison_max_pending=classifier_comparison_max_pending))
         understanding = await prepare_understanding(catalog, settings, Path(model_dir), nlp_paths[4],
             domain.entities, adaptive=adaptive, default_collection_id=domain.fleet.target_id)
     compiler = prepare_plan_compiler(catalog, planning)

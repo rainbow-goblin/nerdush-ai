@@ -130,6 +130,27 @@ class UnderstandingTests(unittest.TestCase):
         self.assertEqual(len(adaptive.calls), 1)
         self.assertEqual(len(f.parser.calls), 1)
 
+    def test_prior_intent_is_exposed_only_for_deterministic_follow_up_signals(self):
+        prior_fixture = fixture(AdaptiveSpy())
+        prior = prior_fixture.f.intent.model_copy(update={
+            "turn_id": "turn-0", "targets": (prior_fixture.first,), "obligations": ()})
+        self.resolve(prior_fixture, "Who are you?", prior_intent=prior)
+        self.assertEqual(prior_fixture.service._adaptive.calls[0].follow_up_signals, ())
+
+        follow_up = fixture(AdaptiveSpy())
+        prior = follow_up.f.intent.model_copy(update={
+            "turn_id": "turn-0", "targets": (follow_up.first,), "obligations": ()})
+        self.resolve(follow_up, "Again", prior_intent=prior)
+        self.assertIn("continuation_marker", follow_up.service._adaptive.calls[0].follow_up_signals)
+
+        target_fragment = fixture(AdaptiveSpy())
+        prior = target_fragment.f.intent.model_copy(update={
+            "turn_id": "turn-0", "targets": (target_fragment.first,), "obligations": ()})
+        self.resolve(target_fragment, "node2", prior_intent=prior)
+        request = target_fragment.service._adaptive.calls[0]
+        self.assertIn("target_fragment", request.follow_up_signals)
+        self.assertEqual([target.target_id for target in request.mentioned_targets], ["host:B"])
+
     def test_targeted_understanding_diagnostics_explain_ud_adaptive_and_rejection(self):
         previous = runtime_logging._POLICY
         runtime_logging._POLICY = DiagnosticPolicy(

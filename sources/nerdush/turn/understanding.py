@@ -10,7 +10,7 @@ from typing import Callable
 
 from nerdush.contracts.base import JsonObject, digest
 from nerdush.contracts.evidence import EvidenceKey, EvidenceRequirement
-from nerdush.contracts.identity import Problem, Scope
+from nerdush.contracts.identity import Problem, Scope, TargetRef
 from nerdush.contracts.input import TurnInput
 from nerdush.contracts.intent import ActionRequest, FollowUp, IntentResolution
 from nerdush.contracts.invariants import check_intent
@@ -32,6 +32,13 @@ from nerdush.observability.logging import diagnostics, safe_diagnostic_payload
 
 logger = logging.getLogger(__name__)
 _INTERNAL_ERROR_CODE = re.compile(r"[a-z][a-z0-9_.:-]*")
+_FOLLOW_UP_PREFIXES = {
+    "en": ("and ", "also ", "again ", "what about ", "why", "then "),
+    "es": ("y ", "también ", "otra vez", "qué hay de ", "por qué", "entonces "),
+    "he": ("ו", "גם ", "ומה ", "למה", "אז "),
+    "pt": ("e ", "também ", "novamente", "e quanto ", "por quê", "então "),
+    "ru": ("а ", "и ", "ещё ", "снова", "что насчёт ", "почему", "тогда "),
+}
 
 
 def _contract_failure_details(error: Exception) -> str:
@@ -46,6 +53,36 @@ def _contract_failure_details(error: Exception) -> str:
     if _INTERNAL_ERROR_CODE.fullmatch(message):
         return safe_diagnostic_payload({"code": message})
     return safe_diagnostic_payload({"error_type": type(error).__name__})
+
+
+def _follow_up_signals(turn: TurnInput, analysis: UDAnalysis,
+                       prior_intent: IntentResolution | None,
+                       mentioned_targets: tuple[TargetRef, ...]) -> tuple[str, ...]:
+    """Conservatively expose prior intent only for explicit continuation evidence."""
+    if prior_intent is None:
+        return ()
+    signals = set()
+    if any(item.kind == "reply" for item in turn.quoted_context):
+        signals.add("reply")
+    text = turn.user_text.casefold().strip()
+    if any(text == prefix.strip() or text.startswith(prefix)
+           for prefix in _FOLLOW_UP_PREFIXES.get(turn.language, ())):
+        signals.add("continuation_marker")
+    content = [token for token in analysis.tokens if token.upos != "PUNCT"]
+    for token in content:
+        features = {feature.name: feature.value for feature in token.features}
+        if (features.get("Person") == "3" or features.get("Poss") == "Yes"
+                or features.get("PronType") in {"Dem", "Rel"}):
+            signals.add("referential_pronoun")
+    if mentioned_targets and len(content) <= 3:
+        signals.add("target_fragment")
+    if (prior_intent.status == "resolved" and len(content) <= 2
+            and not any(token.upos in {"VERB", "AUX", "INTJ"} for token in content)
+            and not any(any(feature.name == "PronType" and feature.value == "Int"
+                            for feature in token.features) for token in content)
+            and any(token.upos in {"NOUN", "PROPN", "ADJ"} for token in content)):
+        signals.add("ellipsis")
+    return tuple(sorted(signals))
 
 
 class UnderstandingService:
@@ -312,7 +349,10 @@ class UnderstandingService:
             "action_id": a.action_id, "description": a.description,
             "schema_ref": a.input_schema, "input_schema": self._inputs.schemas[a.input_schema]})
             for a in sorted(self._inputs.actions.values(), key=lambda a: a.action_id) if a.nlp_enabled)
+        current_targets = tuple(mentioned_targets[key] for key in sorted(mentioned_targets))
+        follow_up_signals = _follow_up_signals(turn, analysis, prior_intent, current_targets)
         request = UnderstandingRequest(turn=turn, memory=memory, analysis=analysis, prior_intent=prior_intent,
+            mentioned_targets=current_targets, follow_up_signals=follow_up_signals,
             candidates=tuple(candidates[k] for k in sorted(candidates)), normative_obligations=tuple(obligations),
             pending_data_paths=tuple(sorted(pending)), allowed_targets=tuple(allowed[k] for k in sorted(allowed)),
             action_schemas=schemas, ud_blocked_actions=tuple(sorted(blocked)),
@@ -327,6 +367,8 @@ class UnderstandingService:
                 "pending_data_paths": sorted(pending),
                 "allowed_target_ids": sorted(allowed),
                 "blocked_action_ids": sorted(blocked),
+                "mentioned_target_ids": [target.target_id for target in current_targets],
+                "follow_up_signals": follow_up_signals,
                 "registered_action_ids": sorted(
                     action.action_id for action in self._inputs.actions.values() if action.nlp_enabled),
                 "registered_data_paths": sorted(self._inputs.paths),

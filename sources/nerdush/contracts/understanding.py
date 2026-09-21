@@ -140,6 +140,8 @@ class UnderstandingRequest(FrozenValue):
     memory: MemorySnapshot
     analysis: UDAnalysis | None
     prior_intent: IntentResolution | None
+    mentioned_targets: tuple[TargetRef, ...]
+    follow_up_signals: tuple[Identifier, ...]
     candidates: tuple[ActionRequest, ...]
     normative_obligations: tuple[EvidenceRequirement, ...]
     pending_data_paths: tuple[Identifier, ...]
