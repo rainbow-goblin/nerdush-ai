@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from langchain_core.messages import AIMessage
+from nerdush.agent.context_broker import RequestUnderstanding
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
@@ -242,7 +243,17 @@ def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:
         [],
     )
     service._invoke = AsyncMock(
-        return_value=AIMessage(content="Я — EvoOpsPilot, инфраструктурный ассистент.")
+        side_effect=[
+            AIMessage(
+                content=RequestUnderstanding(
+                    request_type="conversation",
+                    objective="explain assistant identity",
+                    confidence=0.99,
+                    explanation="ordinary conversation",
+                ).model_dump_json()
+            ),
+            AIMessage(content="Я — EvoOpsPilot, инфраструктурный ассистент."),
+        ]
     )
 
     answer = asyncio.run(
