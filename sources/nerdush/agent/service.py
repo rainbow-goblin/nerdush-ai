@@ -905,7 +905,11 @@ class AgentService:
                         explanation="all request-understanding candidates failed",
                     )
 
-                if llm_succeeded and self.understanding_cache is not None:
+                if (
+                    llm_succeeded
+                    and self.understanding_cache is not None
+                    and cache_probe is not None
+                ):
                     try:
                         await self.understanding_cache.store(
                             cache_probe,
