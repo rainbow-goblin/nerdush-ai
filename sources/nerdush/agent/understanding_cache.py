@@ -14,6 +14,7 @@ from redis.exceptions import WatchError
 from redisvl.index import AsyncSearchIndex
 from redisvl.query import VectorQuery
 from redisvl.query.filter import Tag
+from redisvl.redis.utils import array_to_buffer
 from redisvl.schema import IndexSchema
 
 from nerdush.config import UnderstandingSemanticCacheSettings
@@ -69,6 +70,20 @@ class UnderstandingCacheProbe:
 
 def _as_text(value: Any) -> str:
     return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+
+def _vector_to_hash_value(
+    vector: Sequence[float], *, expected_dimensions: int
+) -> bytes:
+    """Encode one vector for Redis HASH storage after validating its dimensions."""
+
+    actual_dimensions = len(vector)
+    if actual_dimensions != expected_dimensions:
+        raise ValueError(
+            "Embedding dimension mismatch: "
+            f"expected {expected_dimensions}, got {actual_dimensions}"
+        )
+    return array_to_buffer(list(vector), dtype="float32")
 
 
 def _normalized_text(value: str) -> str:
@@ -608,7 +623,10 @@ class UnderstandingSemanticCache:
                     "created_at": now,
                     "last_hit_at": 0,
                     "hit_count": 0,
-                    "vector": probe.vector,
+                    "vector": _vector_to_hash_value(
+                        probe.vector,
+                        expected_dimensions=probe.descriptor.dimensions,
+                    ),
                 }
             ],
             id_field="cache_id",
