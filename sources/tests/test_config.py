@@ -28,19 +28,13 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.api_key_env == "FIREWORKS_API_KEY"
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
-        "openai_gpt56_luna",
         "fireworks_deepseek-v4p1-flash",
+        "openai_gpt56_luna",
     ]
     assert settings.llm.defaults.consultation_models == [
-        "openai_gpt56_luna_high",
-        "gemini_37_flash",
-        "fireworks_minimax_m3",
-        "fireworks_qwen3p7_plus",
-        "fireworks_qwen38_max",
-        "fireworks_deepseek_v4_pro_0813",
-        "fireworks_kimi_k3",
-        "openai_gpt56_terra",
         "openai_gpt56_sol",
+        "gemini_31_pro",
+        "fireworks_deepseek-v4p1-flash_thinking",
     ]
     primary = settings.llm.models["openai_gpt56_luna"]
     assert primary.model == "gpt-5.6-luna"
@@ -186,10 +180,7 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     assert "gemini_31_pro" in settings.llm.models
     assert "ollama_qwen3_14b" not in settings.llm.models
     assert settings.llm.connections["fireworks_primary"].driver == "fireworks"
-    assert (
-        settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability
-        == "chat"
-    )
+    assert "fireworks_nemotron_lightning_3p5_30b_a3b" not in settings.llm.models
     assert settings.llm.models["fireworks_deepseek-v4p1-flash"].capability == "chat"
     assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
 
