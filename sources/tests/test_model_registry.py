@@ -81,12 +81,49 @@ def _ollama_registry() -> ModelRegistry:
     )
 
 
-def test_default_candidates_use_deepseek_then_luna_fallback(monkeypatch) -> None:
+def test_explicit_default_candidates_preserve_configured_order(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
     assert [candidate.label for candidate in candidates] == [
-        "fireworks_deepseek-v4p1-flash@fireworks_primary",
         "openai_gpt56_luna@openai_primary",
+        "gemini_37_flash@gemini_primary",
+        "fireworks_deepseek-v4p1-flash@fireworks_primary",
+    ]
+
+
+def test_implicit_default_candidates_use_model_priority() -> None:
+    registry = ModelRegistry(
+        {
+            "openai_primary": ConnectionSettings(
+                driver="openai",
+                priority=10,
+                api_key=SecretStr("test-openai-key"),
+            )
+        },
+        {
+            "lower_priority": ModelDefinition(
+                capability="chat",
+                model="lower-priority",
+                connections=["openai_primary"],
+                priority=20,
+                mode="plain_chat",
+            ),
+            "higher_priority": ModelDefinition(
+                capability="chat",
+                model="higher-priority",
+                connections=["openai_primary"],
+                priority=10,
+                mode="plain_chat",
+            ),
+        },
+        LLMDefaults(chat_models=[]),
+    )
+
+    candidates = registry.resolve_chat_candidates([], append_defaults=True)
+
+    assert [candidate.label for candidate in candidates] == [
+        "higher_priority@openai_primary",
+        "lower_priority@openai_primary",
     ]
 
 

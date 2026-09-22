@@ -144,14 +144,9 @@ class ModelRegistry:
 
     def _default_model_candidates(self) -> list[ModelCandidate]:
         if self.defaults.chat_models:
-            return sorted(
-                self.defaults.chat_models,
-                key=lambda candidate: (
-                    self.model(candidate.model).priority,
-                    candidate.model,
-                    candidate.connection or "",
-                ),
-            )
+            # An explicit list is operator-owned routing policy. Preserve its
+            # primary-to-fallback order; priority is only the implicit default.
+            return list(self.defaults.chat_models)
         return [
             ModelCandidate(model=name)
             for name, model in sorted(
