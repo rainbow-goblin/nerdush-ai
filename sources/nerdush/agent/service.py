@@ -736,6 +736,35 @@ class AgentService:
             append_defaults=not names,
         )
 
+    async def _understanding_host_catalog(self) -> tuple[str, ...]:
+        """Return a stable, canonical host list for request understanding."""
+
+        if self.topology_repository is None:
+            return ()
+        try:
+            hosts = await self.topology_repository.list_hosts(
+                limit=500,
+                compact=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - classifier remains fail-open
+            logger.warning(
+                "REQUEST_UNDERSTANDING_HOST_CATALOG_FAILED error_type=%s",
+                type(exc).__name__,
+            )
+            return ()
+
+        return tuple(
+            sorted(
+                {
+                    str(host.get("name") or "").strip()
+                    for host in hosts
+                    if isinstance(host, Mapping)
+                    and str(host.get("name") or "").strip()
+                },
+                key=str.casefold,
+            )
+        )
+
     async def _understanding_entity_bindings(
         self, query_text: str
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -840,11 +869,13 @@ class AgentService:
                     ]
                     if isinstance(message, (HumanMessage, AIMessage))
                 ]
+                known_hosts = await self._understanding_host_catalog()
                 prompt = understanding_prompt(
                     state["user_text"],
                     language=str(state.get("detected_language", "xx")),
                     route_hint=route_hint,
                     conversation_tail=tail,
+                    known_hosts=known_hosts,
                 )
                 candidates = self._classifier_candidates(broker)
                 model_call_index = begin_model_call()

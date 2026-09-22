@@ -111,10 +111,19 @@ def understanding_prompt(
     language: str = "xx",
     route_hint: Mapping[str, Any] | None = None,
     conversation_tail: Sequence[str] = (),
+    known_hosts: Sequence[str] = (),
 ) -> str:
     """Build the small, tool-free prompt used to understand a free-form request."""
 
     schema = RequestUnderstanding.model_json_schema()
+    host_catalog = sorted(
+        {
+            str(host).strip()
+            for host in known_hosts
+            if str(host).strip()
+        },
+        key=str.casefold,
+    )
     return (
         "You are the request-understanding stage of an infrastructure assistant. "
         "Interpret the user's objective; do not answer it and do not claim that any "
@@ -136,6 +145,14 @@ def understanding_prompt(
         "without inventing it. Such a result triggers clarification before any "
         "evidence collection. "
         "Return one JSON object matching the supplied schema, without markdown.\n\n"
+        "Known infrastructure hosts (authoritative canonical names; this catalog "
+        "is identity context, not live monitoring evidence):\n"
+        f"{json.dumps(host_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
+        "When the request explicitly refers to a host and its name matches this "
+        "catalog, use that exact canonical name in seed_entities and target. "
+        "Never use descriptive fleet scope such as 'monitored environment' or "
+        "'all monitored services' as a target identifier; leave target empty for "
+        "fleet-wide requests.\n\n"
         f"Detected language: {language}\n"
         "Deterministic routing hint (advisory only):\n"
         f"{json.dumps(dict(route_hint or {}), ensure_ascii=False, default=str)}\n\n"

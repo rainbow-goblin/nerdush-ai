@@ -356,6 +356,23 @@ def test_understanding_prompt_no_longer_demands_every_path() -> None:
     assert "do not request junos.* or pfsense.* paths for linux hosts" in prompt.lower()
 
 
+def test_understanding_prompt_includes_a_stable_canonical_host_catalog() -> None:
+    prompt = understanding_prompt(
+        "Check status of host monitoring",
+        known_hosts=["node3", "monitoring", "node1", "node3"],
+    )
+
+    assert (
+        '["monitoring","node1","node3"]'
+        in prompt
+    )
+    assert prompt.index("Known infrastructure hosts") < prompt.index(
+        "Detected language:"
+    )
+    assert "identity context, not live monitoring evidence" in prompt
+    assert "leave target empty for fleet-wide requests" in prompt
+
+
 def test_understanding_prompt_still_carries_the_required_sections() -> None:
     # The fix must not drop anything the runtime depends on downstream.
     prompt = understanding_prompt(

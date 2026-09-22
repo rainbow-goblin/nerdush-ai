@@ -936,6 +936,39 @@ def _understanding_state(user_text: str) -> dict:
     }
 
 
+def test_understanding_llm_receives_canonical_host_catalog() -> None:
+    service = _service("openai")
+    service.topology_repository = SimpleNamespace(
+        list_hosts=AsyncMock(
+            return_value=[
+                {"name": "node3"},
+                {"name": "monitoring"},
+                {"name": "node1"},
+                {"name": "node3"},
+                {"name": ""},
+            ]
+        )
+    )
+    trained = RequestUnderstanding(
+        request_type="conversation",
+        objective="Привет",
+        confidence=0.99,
+        explanation="Greeting",
+    )
+    service._invoke = AsyncMock(
+        return_value=AIMessage(content=trained.model_dump_json())
+    )
+
+    asyncio.run(service._understand_request_node(_understanding_state("Привет")))
+
+    service.topology_repository.list_hosts.assert_awaited_once_with(
+        limit=500,
+        compact=True,
+    )
+    prompt = service._invoke.await_args.args[1][0].content
+    assert '["monitoring","node1","node3"]' in prompt
+
+
 def test_successful_understanding_llm_call_trains_cache() -> None:
     service = _service("openai")
     probe = SimpleNamespace(hit=None)
