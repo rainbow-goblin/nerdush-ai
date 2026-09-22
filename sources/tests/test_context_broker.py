@@ -356,19 +356,33 @@ def test_understanding_prompt_no_longer_demands_every_path() -> None:
     assert "do not request junos.* or pfsense.* paths for linux hosts" in prompt.lower()
 
 
-def test_understanding_prompt_includes_a_stable_canonical_host_catalog() -> None:
+def test_understanding_prompt_includes_stable_host_identity_catalog() -> None:
     prompt = understanding_prompt(
         "Check status of host monitoring",
-        known_hosts=["node3", "monitoring", "node1", "node3"],
+        known_hosts=[
+            {
+                "name": "node3",
+                "aliases": ["ceph-node3"],
+                "ips": ["192.168.22.167"],
+            },
+            {
+                "name": "monitoring",
+                "aliases": ["monitoring.evogene.secure", "monitoring"],
+                "ips": ["192.168.52.22"],
+            },
+        ],
     )
 
     assert (
-        '["monitoring","node1","node3"]'
+        '[{"name":"monitoring","aliases":["monitoring.evogene.secure"],'
+        '"ips":["192.168.52.22"]},{"name":"node3","aliases":["ceph-node3"],'
+        '"ips":["192.168.22.167"]}]'
         in prompt
     )
     assert prompt.index("Known infrastructure hosts") < prompt.index(
         "Detected language:"
     )
+    assert "canonical name, alias, or IP address" in prompt
     assert "identity context, not live monitoring evidence" in prompt
     assert "leave target empty for fleet-wide requests" in prompt
 

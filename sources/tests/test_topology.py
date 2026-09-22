@@ -1252,3 +1252,62 @@ def test_cleanup_incomplete_runs_removes_observations_only_for_abandoned_runs():
     assert "nerdush:topology:v1:observation:abandoned:nmap" not in redis.values
     assert "nerdush:topology:v1:run:completed" in redis.values
     assert "nerdush:topology:v1:observation:completed:nmap" in redis.values
+
+
+def test_repository_host_identity_catalog_groups_aliases_and_all_ipv4s():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(redis, TopologySettings())
+        generation = "gen-host-catalog"
+        graph = {
+            "generation": generation,
+            "nodes": [
+                {
+                    "id": "host:node1",
+                    "type": "host",
+                    "name": "node1",
+                    "aliases": ["ceph-node1", "node1.evogene.secure"],
+                    "attributes": {"address": "192.168.22.165"},
+                },
+                {
+                    "id": "interface:node1:eth0",
+                    "type": "interface",
+                    "name": "eth0",
+                    "attributes": {
+                        "ipv4": "192.168.22.165",
+                        "addresses": [
+                            {"address": "10.10.10.1"},
+                            {"address": "127.0.0.1"},
+                        ],
+                    },
+                },
+            ],
+            "edges": [
+                {
+                    "id": "edge:node1:eth0",
+                    "relation": "part_of",
+                    "from": "interface:node1:eth0",
+                    "to": "host:node1",
+                }
+            ],
+        }
+        redis.values[repository._key("current")] = generation
+        redis.values[
+            repository._key("generation", generation, "graph")
+        ] = json.dumps(graph)
+        return await repository.host_identity_catalog()
+
+    import asyncio
+
+    catalog = asyncio.run(scenario())
+
+    assert catalog == [
+        {
+            "name": "node1",
+            "aliases": ["ceph-node1", "node1.evogene.secure"],
+            "ips": ["10.10.10.1", "192.168.22.165"],
+        }
+    ]

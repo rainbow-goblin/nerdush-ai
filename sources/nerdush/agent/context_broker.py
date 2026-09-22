@@ -111,19 +111,38 @@ def understanding_prompt(
     language: str = "xx",
     route_hint: Mapping[str, Any] | None = None,
     conversation_tail: Sequence[str] = (),
-    known_hosts: Sequence[str] = (),
+    known_hosts: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Build the small, tool-free prompt used to understand a free-form request."""
 
     schema = RequestUnderstanding.model_json_schema()
-    host_catalog = sorted(
-        {
-            str(host).strip()
-            for host in known_hosts
-            if str(host).strip()
-        },
-        key=str.casefold,
-    )
+    host_catalog = []
+    for host in known_hosts:
+        if not isinstance(host, Mapping):
+            continue
+        name = str(host.get("name") or "").strip()
+        if not name:
+            continue
+        aliases = sorted(
+            {
+                str(value).strip()
+                for value in host.get("aliases", ())
+                if str(value).strip()
+                and str(value).strip().casefold() != name.casefold()
+            },
+            key=str.casefold,
+        )
+        ips = sorted(
+            {
+                str(value).strip()
+                for value in host.get("ips", ())
+                if str(value).strip()
+            }
+        )
+        host_catalog.append(
+            {"name": name, "aliases": aliases, "ips": ips}
+        )
+    host_catalog.sort(key=lambda host: str(host["name"]).casefold())
     return (
         "You are the request-understanding stage of an infrastructure assistant. "
         "Interpret the user's objective; do not answer it and do not claim that any "
@@ -145,11 +164,11 @@ def understanding_prompt(
         "without inventing it. Such a result triggers clarification before any "
         "evidence collection. "
         "Return one JSON object matching the supplied schema, without markdown.\n\n"
-        "Known infrastructure hosts (authoritative canonical names; this catalog "
+        "Known infrastructure hosts with aliases and IPv4 addresses (this catalog "
         "is identity context, not live monitoring evidence):\n"
         f"{json.dumps(host_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
-        "When the request explicitly refers to a host and its name matches this "
-        "catalog, use that exact canonical name in seed_entities and target. "
+        "When the request explicitly refers to a host by canonical name, alias, "
+        "or IP address, use its canonical name in seed_entities and target. "
         "Never use descriptive fleet scope such as 'monitored environment' or "
         "'all monitored services' as a target identifier; leave target empty for "
         "fleet-wide requests.\n\n"

@@ -1345,6 +1345,59 @@ class TopologyRepository:
         )
         return [compact_node(node) for node in nodes]
 
+    async def host_identity_catalog(
+        self,
+        limit: int = 500,
+        *,
+        generation: str = "current",
+    ) -> list[dict[str, Any]]:
+        """Return stable canonical host names grouped with aliases and IPv4s."""
+
+        graph = await self.get_graph(generation)
+        if not graph:
+            return []
+        identities = self._host_identity_index(graph)
+        hosts = sorted(
+            (
+                node
+                for node in graph.get("nodes", [])
+                if isinstance(node, Mapping) and node.get("type") == "host"
+            ),
+            key=lambda node: str(node.get("name") or node.get("id") or "").casefold(),
+        )
+        bounded = max(1, min(int(limit), 500))
+        catalog: list[dict[str, Any]] = []
+        for node in hosts[:bounded]:
+            node_id = str(node.get("id") or "")
+            name = str(node.get("name") or node_id).strip()
+            identity = identities.get(
+                node_id,
+                {"names": set(), "ips": set(), "macs": set()},
+            )
+            aliases = {
+                str(value).strip().rstrip(".")
+                for value in node.get("aliases", [])
+                if str(value).strip()
+            }
+            aliases.update(
+                str(value).strip().rstrip(".")
+                for value in identity["names"]
+                if str(value).strip() and normalize_ipv4(value) is None
+            )
+            aliases = {
+                value
+                for value in aliases
+                if value.casefold() != name.casefold()
+            }
+            catalog.append(
+                {
+                    "name": name,
+                    "aliases": sorted(aliases, key=str.casefold),
+                    "ips": sorted(identity["ips"]),
+                }
+            )
+        return catalog
+
     async def list_hosts(
         self,
         limit: int = 500,

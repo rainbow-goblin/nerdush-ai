@@ -736,15 +736,16 @@ class AgentService:
             append_defaults=not names,
         )
 
-    async def _understanding_host_catalog(self) -> tuple[str, ...]:
-        """Return a stable, canonical host list for request understanding."""
+    async def _understanding_host_catalog(
+        self,
+    ) -> tuple[dict[str, Any], ...]:
+        """Return stable canonical identities for request understanding."""
 
         if self.topology_repository is None:
             return ()
         try:
-            hosts = await self.topology_repository.list_hosts(
+            hosts = await self.topology_repository.host_identity_catalog(
                 limit=500,
-                compact=True,
             )
         except Exception as exc:  # noqa: BLE001 - classifier remains fail-open
             logger.warning(
@@ -753,17 +754,7 @@ class AgentService:
             )
             return ()
 
-        return tuple(
-            sorted(
-                {
-                    str(host.get("name") or "").strip()
-                    for host in hosts
-                    if isinstance(host, Mapping)
-                    and str(host.get("name") or "").strip()
-                },
-                key=str.casefold,
-            )
-        )
+        return tuple(hosts)
 
     async def _understanding_entity_bindings(
         self, query_text: str

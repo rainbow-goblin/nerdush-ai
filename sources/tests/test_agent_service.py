@@ -936,16 +936,16 @@ def _understanding_state(user_text: str) -> dict:
     }
 
 
-def test_understanding_llm_receives_canonical_host_catalog() -> None:
+def test_understanding_llm_receives_host_identity_catalog() -> None:
     service = _service("openai")
     service.topology_repository = SimpleNamespace(
-        list_hosts=AsyncMock(
+        host_identity_catalog=AsyncMock(
             return_value=[
-                {"name": "node3"},
-                {"name": "monitoring"},
-                {"name": "node1"},
-                {"name": "node3"},
-                {"name": ""},
+                {
+                    "name": "monitoring",
+                    "aliases": ["monitoring.evogene.secure"],
+                    "ips": ["192.168.52.22"],
+                }
             ]
         )
     )
@@ -961,12 +961,15 @@ def test_understanding_llm_receives_canonical_host_catalog() -> None:
 
     asyncio.run(service._understand_request_node(_understanding_state("Привет")))
 
-    service.topology_repository.list_hosts.assert_awaited_once_with(
+    service.topology_repository.host_identity_catalog.assert_awaited_once_with(
         limit=500,
-        compact=True,
     )
     prompt = service._invoke.await_args.args[1][0].content
-    assert '["monitoring","node1","node3"]' in prompt
+    assert (
+        '{"name":"monitoring","aliases":["monitoring.evogene.secure"],'
+        '"ips":["192.168.52.22"]}'
+        in prompt
+    )
 
 
 def test_successful_understanding_llm_call_trains_cache() -> None:
