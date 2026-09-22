@@ -960,9 +960,10 @@ class AgentService:
         if route_policy.get("requires_live_evidence"):
             policy["requires_live_evidence"] = True
         delegation_policy = str(route_hint.get("delegation_policy", "") or "")
-        path_prefix = (
-            "cache" if understanding_source == "semantic_cache" else "llm"
-        )
+        path_prefix = {
+            "semantic_cache": "cache",
+            "runtime": "runtime",
+        }.get(understanding_source, "llm")
         decision = {
             "decision_status": "selected",
             "path_id": f"{path_prefix}_{understanding.request_type}",
