@@ -57,6 +57,34 @@ def test_prose_is_not_accepted_as_a_routing_decision() -> None:
         parse_understanding("This looks like an incident investigation.")
 
 
+def test_unknown_understanding_requires_clarification_before_evidence() -> None:
+    understanding = RequestUnderstanding(
+        request_type="unknown",
+        objective="Unresolved request",
+        explanation="target or operation is missing",
+    )
+
+    assert understanding_destination(understanding) == "clarification"
+    assert understanding_destination(
+        understanding,
+        mandatory_data_paths=("system.summary",),
+        requires_live_evidence=True,
+    ) == "clarification"
+
+
+def test_resolved_conversation_cannot_drop_mandatory_evidence() -> None:
+    understanding = RequestUnderstanding(
+        request_type="conversation",
+        objective="Show the current state",
+    )
+
+    assert understanding_destination(understanding) == "conversation"
+    assert understanding_destination(
+        understanding,
+        mandatory_data_paths=("system.summary",),
+    ) == "tool_agent"
+
+
 def test_host_card_fetch_branch_drives_collector_selection() -> None:
     understanding = RequestUnderstanding(
         request_type="network_diagnostics",
@@ -312,6 +340,8 @@ def test_understanding_prompt_tells_the_model_to_ignore_an_unrelated_tail() -> N
     assert "seed_entities and information_needed must be empty" in prompt
     assert 'request_type must be "conversation"' in prompt
     assert "regardless of which entities or hosts appear in the tail" in prompt
+    assert "unknown only when essential intent, target, operation" in prompt
+    assert "clarification before any evidence collection" in prompt
 
 
 def test_understanding_prompt_no_longer_demands_every_path() -> None:
