@@ -144,14 +144,10 @@ class ModelRegistry:
 
     def _default_model_candidates(self) -> list[ModelCandidate]:
         if self.defaults.chat_models:
-            return sorted(
-                self.defaults.chat_models,
-                key=lambda candidate: (
-                    self.model(candidate.model).priority,
-                    candidate.model,
-                    candidate.connection or "",
-                ),
-            )
+            # This list is an explicit operator policy: its YAML order is the
+            # primary-to-fallback order. Per-model priority applies only to
+            # automatic discovery when no explicit policy is configured.
+            return list(self.defaults.chat_models)
         return [
             ModelCandidate(model=name)
             for name, model in sorted(
