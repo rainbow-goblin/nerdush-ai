@@ -127,6 +127,7 @@ from .resilience import (
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
 from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
+from .understanding_cache import UnderstandingSemanticCache
 from .validation import requires_complete_evidence, validate_final_answer
 
 logger = logging.getLogger(__name__)
@@ -297,6 +298,7 @@ class AgentService:
         sessions: SessionRepository,
         tools: list,
         tool_experience: ToolExperienceMemory | None = None,
+        understanding_cache: UnderstandingSemanticCache | None = None,
         request_timings: RequestTimingRegistry | None = None,
         segment_manager: ConversationSegmentManager | None = None,
         persistence_outbox: PersistenceOutbox | None = None,
@@ -315,6 +317,7 @@ class AgentService:
             tool for tool in tools if tool.name not in INTERNAL_RUNTIME_TOOL_NAMES
         ]
         self.tool_experience = tool_experience
+        self.understanding_cache = understanding_cache
         self.segment_manager = segment_manager
         self.persistence_outbox = persistence_outbox
         self.nlp_router = nlp_router or shadow_router
@@ -733,11 +736,50 @@ class AgentService:
             append_defaults=not names,
         )
 
+    async def _understanding_entity_bindings(
+        self, query_text: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Resolve request-local hosts for semantic-template slot binding."""
+
+        if self.topology_repository is None:
+            return (), ()
+        try:
+            result = await self.topology_repository.find_host_references(query_text)
+        except Exception as exc:  # noqa: BLE001 - cache path is fail-open
+            logger.warning(
+                "REQUEST_UNDERSTANDING_ENTITY_BINDING_FAILED error_type=%s",
+                type(exc).__name__,
+            )
+            return (), ()
+
+        entities: list[str] = []
+        mentions: list[str] = []
+        for reference in result.get("references", []):
+            if not isinstance(reference, Mapping) or reference.get("status") != "unique":
+                continue
+            mention = str(reference.get("text", "")).strip()
+            if mention:
+                mentions.append(mention)
+            entities.extend(
+                str(name).strip()
+                for name in reference.get("canonical_names", [])
+                if str(name).strip()
+            )
+        return (
+            tuple(dict.fromkeys(entities)),
+            tuple(dict.fromkeys(mentions)),
+        )
+
     async def _understand_request_node(self, state: AgentState) -> dict:
-        """Use a tool-free LLM call for free-form requests the catalog did not settle."""
+        """Use RedisVL first, then train it from a successful tool-free LLM call."""
 
         broker = self.context_broker
         route_hint = dict(state.get("route_decision", {}))
+        understanding: RequestUnderstanding | None = None
+        understanding_source = "runtime"
+        cache_probe = None
+        cache_similarity: float | None = None
+
         if not broker.enabled or not broker.classifier_enabled:
             understanding = RequestUnderstanding(
                 request_type="conversation",
@@ -745,71 +787,137 @@ class AgentService:
                 explanation="context broker classifier disabled",
             )
         else:
-            tail = [
-                _content_text(message.content)
-                for message in state.get("messages", [])[-broker.classifier_history_messages :]
-                if isinstance(message, (HumanMessage, AIMessage))
-            ]
-            prompt = understanding_prompt(
-                state["user_text"],
-                language=str(state.get("detected_language", "xx")),
-                route_hint=route_hint,
-                conversation_tail=tail,
-            )
-            candidates = self._classifier_candidates(broker)
-            understanding = None
-            model_call_index = begin_model_call()
-            for index, candidate in enumerate(candidates):
+            understanding_source = "llm"
+            if (
+                self.understanding_cache is not None
+                and broker.semantic_cache.enabled
+            ):
+                entities, entity_mentions = (
+                    await self._understanding_entity_bindings(state["user_text"])
+                )
                 try:
-                    result = await self._invoke(
-                        candidate,
-                        [HumanMessage(content=prompt)],
-                        dynamic_context="",
-                        prefetch_context="",
-                        catalog_context="",
-                        retrieval_context="",
-                        mode="plain_chat",
-                        options={
-                            "max_tokens": broker.classifier_max_output_tokens,
-                            "temperature": broker.classifier_temperature,
-                        },
-                        log_profile=f"request-understanding:{candidate.label}",
-                        thread_id=state["thread_id"],
-                        pipeline_candidates=[candidate],
+                    cache_probe = await self.understanding_cache.lookup(
+                        state["user_text"],
+                        language=str(state.get("detected_language", "xx")),
+                        route_hint=route_hint,
+                        entities=entities,
+                        entity_mentions=entity_mentions,
                     )
-                    understanding = parse_understanding(_content_text(result.content))
-                    record_model_attempt(
-                        label=f"request-understanding:{candidate.label}",
-                        model=candidate.model_name,
-                        connection=candidate.connection_name,
-                        outcome="success",
-                        model_call_index=model_call_index,
-                        candidate_index=index,
-                    )
-                    break
-                except Exception as exc:  # noqa: BLE001 - try the configured fallback
-                    record_model_attempt(
-                        label=f"request-understanding:{candidate.label}",
-                        model=candidate.model_name,
-                        connection=candidate.connection_name,
-                        outcome="failed",
-                        error_type=type(exc).__name__,
-                        model_call_index=model_call_index,
-                        candidate_index=index,
-                    )
+                    if cache_probe is not None and cache_probe.hit is not None:
+                        understanding = cache_probe.hit.understanding
+                        cache_similarity = cache_probe.hit.similarity
+                        understanding_source = "semantic_cache"
+                        logger.info(
+                            "REQUEST_UNDERSTANDING_CACHE_HIT "
+                            "request_id=%s cache_id=%s similarity=%.4f "
+                            "request_type=%s entities=%s",
+                            state["request_id"],
+                            cache_probe.hit.cache_id,
+                            cache_probe.hit.similarity,
+                            understanding.request_type,
+                            list(understanding.seed_entities),
+                        )
+                    else:
+                        logger.info(
+                            "REQUEST_UNDERSTANDING_CACHE_MISS request_id=%s",
+                            state["request_id"],
+                        )
+                except Exception as exc:  # noqa: BLE001 - LLM remains authoritative fallback
+                    cache_probe = None
                     logger.warning(
-                        "REQUEST_UNDERSTANDING_FAILED request_id=%s candidate=%s "
-                        "error_type=%s",
+                        "REQUEST_UNDERSTANDING_CACHE_UNAVAILABLE "
+                        "request_id=%s error_type=%s",
                         state["request_id"],
-                        candidate.label,
                         type(exc).__name__,
                     )
+
+            llm_succeeded = False
             if understanding is None:
-                understanding = RequestUnderstanding(
-                    request_type="unknown",
-                    objective=state["user_text"],
-                    explanation="all request-understanding candidates failed",
+                tail = [
+                    _content_text(message.content)
+                    for message in state.get("messages", [])[
+                        -broker.classifier_history_messages :
+                    ]
+                    if isinstance(message, (HumanMessage, AIMessage))
+                ]
+                prompt = understanding_prompt(
+                    state["user_text"],
+                    language=str(state.get("detected_language", "xx")),
+                    route_hint=route_hint,
+                    conversation_tail=tail,
                 )
+                candidates = self._classifier_candidates(broker)
+                model_call_index = begin_model_call()
+                for index, candidate in enumerate(candidates):
+                    try:
+                        result = await self._invoke(
+                            candidate,
+                            [HumanMessage(content=prompt)],
+                            dynamic_context="",
+                            prefetch_context="",
+                            catalog_context="",
+                            retrieval_context="",
+                            mode="plain_chat",
+                            options={
+                                "max_tokens": broker.classifier_max_output_tokens,
+                                "temperature": broker.classifier_temperature,
+                            },
+                            log_profile=(
+                                f"request-understanding:{candidate.label}"
+                            ),
+                            thread_id=state["thread_id"],
+                            pipeline_candidates=[candidate],
+                        )
+                        understanding = parse_understanding(
+                            _content_text(result.content)
+                        )
+                        llm_succeeded = True
+                        record_model_attempt(
+                            label=f"request-understanding:{candidate.label}",
+                            model=candidate.model_name,
+                            connection=candidate.connection_name,
+                            outcome="success",
+                            model_call_index=model_call_index,
+                            candidate_index=index,
+                        )
+                        break
+                    except Exception as exc:  # noqa: BLE001 - try configured fallback
+                        record_model_attempt(
+                            label=f"request-understanding:{candidate.label}",
+                            model=candidate.model_name,
+                            connection=candidate.connection_name,
+                            outcome="failed",
+                            error_type=type(exc).__name__,
+                            model_call_index=model_call_index,
+                            candidate_index=index,
+                        )
+                        logger.warning(
+                            "REQUEST_UNDERSTANDING_FAILED "
+                            "request_id=%s candidate=%s error_type=%s",
+                            state["request_id"],
+                            candidate.label,
+                            type(exc).__name__,
+                        )
+                if understanding is None:
+                    understanding = RequestUnderstanding(
+                        request_type="unknown",
+                        objective=state["user_text"],
+                        explanation="all request-understanding candidates failed",
+                    )
+
+                if llm_succeeded and self.understanding_cache is not None:
+                    try:
+                        await self.understanding_cache.store(
+                            cache_probe,
+                            understanding,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - cache writes are fail-open
+                        logger.warning(
+                            "REQUEST_UNDERSTANDING_CACHE_STORE_FAILED "
+                            "request_id=%s error_type=%s",
+                            state["request_id"],
+                            type(exc).__name__,
+                        )
 
         route_requirements = (
             route_hint.get("evidence_requirements", {})
@@ -829,7 +937,7 @@ class AgentService:
             ),
         )
         policy = {
-            "understanding_source": "llm",
+            "understanding_source": understanding_source,
             "context_profile": understanding.complexity,
             "investigation": understanding.is_investigation,
             "requires_live_evidence": understanding.request_type
@@ -840,13 +948,11 @@ class AgentService:
                 "root_cause_analysis",
             },
         }
-        # The deterministic parts of the route policy are contracts the
-        # classifier may not revoke. _route_request_node resolves an explicit
-        # user-level E2/E3/E4 directive before any model runs ("a contract, not
-        # an NLP hint") and a matched rule can demand live evidence; rebuilding
-        # the policy wholesale used to be harmless only because a fallback
-        # never reached this node. Carry those keys over, and never let the
-        # classifier downgrade requires_live_evidence to False.
+        if cache_similarity is not None:
+            policy["understanding_cache_similarity"] = round(cache_similarity, 6)
+
+        # Deterministic route obligations are contracts the classifier/cache
+        # cannot revoke.
         for key in ("delegation_level", "delegation_source"):
             value = route_policy.get(key)
             if value:
@@ -854,9 +960,12 @@ class AgentService:
         if route_policy.get("requires_live_evidence"):
             policy["requires_live_evidence"] = True
         delegation_policy = str(route_hint.get("delegation_policy", "") or "")
+        path_prefix = (
+            "cache" if understanding_source == "semantic_cache" else "llm"
+        )
         decision = {
             "decision_status": "selected",
-            "path_id": f"llm_{understanding.request_type}",
+            "path_id": f"{path_prefix}_{understanding.request_type}",
             "destination": destination,
             "reason": understanding.explanation or understanding.objective,
             "language": str(state.get("detected_language", "xx")),
@@ -902,8 +1011,9 @@ class AgentService:
             )
 
         logger.info(
-            "REQUEST_UNDERSTANDING request_id=%s understanding=%s",
+            "REQUEST_UNDERSTANDING request_id=%s source=%s understanding=%s",
             state["request_id"],
+            understanding_source,
             understanding.model_dump_json(),
         )
         record_route_decision(decision)
