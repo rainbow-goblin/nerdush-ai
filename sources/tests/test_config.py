@@ -122,6 +122,14 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.tool_prefetch.enabled is True
     assert settings.agent.tool_prefetch.embedding_route == "knowledge"
     assert settings.agent.tool_prefetch.similarity_threshold == 0.80
+    semantic_cache = settings.agent.context_broker.semantic_cache
+    assert semantic_cache.enabled is True
+    assert semantic_cache.embedding_route == "knowledge"
+    assert semantic_cache.similarity_threshold == 0.94
+    assert semantic_cache.ambiguity_margin == 0.02
+    assert semantic_cache.hnsw_m == 16
+    assert semantic_cache.hnsw_ef_construction == 200
+    assert semantic_cache.hnsw_ef_runtime == 50
     assert settings.agent.persistence.enabled is True
     assert settings.agent.persistence.worker_interval_seconds == 1.0
     assert settings.agent.persistence.batch_size == 8
@@ -357,3 +365,20 @@ def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     assert settings.topology.zfs_tool_max_dataset_records == 100
     assert settings.topology.zfs_tool_max_snapshot_records == 200
     assert settings.topology.zfs_tool_max_property_datasets == 50
+
+def test_semantic_cache_embedding_route_must_exist(monkeypatch, tmp_path) -> None:
+    import yaml
+
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    payload = yaml.safe_load(_config_path().read_text(encoding="utf-8"))
+    payload["agent"]["context_broker"]["semantic_cache"]["embedding_route"] = "missing"
+    path = tmp_path / "config.yml"
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(
+        ValueError,
+        match="agent.context_broker.semantic_cache.embedding_route",
+    ):
+        load_settings(path)
+
