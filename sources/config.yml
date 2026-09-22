@@ -256,7 +256,7 @@ llm:
       model: accounts/fireworks/models/deepseek-v4p1-flash
       connections:
       - fireworks_primary
-      priority: 20
+      priority: 10
       mode: tool_agent
       context_length: 1000000
       max_output_tokens: 16384
@@ -297,7 +297,7 @@ llm:
       model: gpt-5.6-luna
       connections:
       - openai_primary
-      priority: 10
+      priority: 20
       mode: tool_agent
       context_length: 1000000
       max_output_tokens: 16384
