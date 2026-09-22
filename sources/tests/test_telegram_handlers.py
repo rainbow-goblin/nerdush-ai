@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
+from nerdush import __version__
 from nerdush.config import TelegramActivitySettings
 from nerdush.hitl import ActionProposal
 from nerdush.telegram.handlers import (
@@ -21,6 +22,7 @@ from nerdush.telegram.handlers import (
     action_status_command,
     end_command,
     handle_message,
+    hello_command,
     live_discovery_command,
     live_summary_command,
     new_command,
@@ -60,7 +62,23 @@ def _update(message=None):
     )
 
 
+def test_hello_command_reports_product_version_and_health() -> None:
+    redis = SimpleNamespace(runtime=SimpleNamespace(ping=AsyncMock()))
+    message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
+    update = _update(message)
+    context = _context(SimpleNamespace(redis=redis))
+
+    asyncio.run(hello_command(update, context))
+
+    response = message.reply_text.await_args.args[0]
+    assert "Nerdush AI" in response
+    assert f"Version: {__version__}" in response
+    assert "Redis connected" in response
+    assert "/profiling" in response
+
+
 def test_status_command_reports_active_session_without_routing_fields() -> None:
+    now = time.time()
     sessions = SimpleNamespace(
         current_thread=AsyncMock(return_value="telegram:123:0:456:session-123"),
         metadata=AsyncMock(
@@ -68,6 +86,18 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
                 "session_id": "session-123",
                 "state": "active",
                 "turn_count": "4",
+                "created_at": str(now - 3600),
+                "updated_at": str(now - 30),
+                "llm_calls": "3",
+                "llm_prompt_tokens": "1000",
+                "llm_cached_prompt_tokens": "800",
+                "llm_completion_tokens": "200",
+                "llm_total_tokens": "1200",
+                "llm_last_prompt_tokens": "400",
+                "llm_last_cached_prompt_tokens": "350",
+                "llm_last_completion_tokens": "50",
+                "llm_last_total_tokens": "450",
+                "llm_last_model": "gpt-5.6-luna",
             }
         ),
     )
@@ -78,36 +108,33 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
     asyncio.run(status_command(update, context))
 
     response = message.reply_text.await_args.args[0]
-    assert "Active session: session-123" in response
+    assert "Nerdush AI · chat status" in response
+    assert "Session: session-123" in response
+    assert "Started:" in response
+    assert "Last activity:" in response
     assert "Turns: 4" in response
+    assert "Tokens: 1,200 total" in response
+    assert "Prompt cache: 800/1,000 (80.0%, good)" in response
+    assert "Last model: gpt-5.6-luna" in response
     assert "Active requests: none" in response
     assert "Route" not in response
     assert "Style" not in response
 
 
-def test_command_menu_contains_no_classifier_or_routing_commands() -> None:
+def test_command_menu_contains_only_the_public_operator_commands() -> None:
     bot = SimpleNamespace(set_my_commands=AsyncMock())
     asyncio.run(set_commands(SimpleNamespace(bot=bot)))
 
     commands = bot.set_my_commands.await_args_list[0].args[0]
     command_names = [command.command for command in commands]
-    expected = {
+    assert command_names == [
+        "hello",
+        "live_crit",
+        "chat_status",
         "chat_new",
         "chat_end",
-        "chat_status",
-        "chat_list",
-        "live_summary",
-        "live_crit",
-        "live_host",
-        "action_status",
-        "action_approve",
-        "action_reject",
-        "system_health",
-        "system_tools",
-        "system_profile",
-    }
-    assert expected == set(command_names)
-    assert {"chat_route", "chat_style", "system_routing"}.isdisjoint(command_names)
+        "profiling",
+    ]
 
 
 def _pending_action() -> ActionProposal:
@@ -179,6 +206,7 @@ def test_status_does_not_create_context_when_none_is_active() -> None:
     asyncio.run(status_command(update, context))
 
     message.reply_text.assert_awaited_once_with(
+        "Nerdush AI · chat status\n"
         "No active conversation. Send a message or use /chat_new.",
         do_quote=False,
     )
