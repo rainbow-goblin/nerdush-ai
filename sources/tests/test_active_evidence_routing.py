@@ -153,7 +153,7 @@ def test_explicit_e2_collects_evidence_before_delegation_without_primary() -> No
     service._invoke.assert_not_awaited()
 
 
-def test_partial_baseline_failure_stops_delegation_and_primary_model() -> None:
+def test_partial_baseline_is_explained_by_requested_delegation_model() -> None:
     tools = _tools(problem_payload={"error": "source_unavailable"})
     consult = _ConsultTool()
     tools.append(consult)
@@ -178,8 +178,8 @@ def test_partial_baseline_failure_stops_delegation_and_primary_model() -> None:
         )
     )
 
-    assert "insufficient_evidence_for_delegation" in answer
-    assert consult.calls == []
+    assert answer == "E2 result based on verified evidence."
+    assert len(consult.calls) == 1
     service._invoke.assert_not_awaited()
 
 
@@ -287,8 +287,59 @@ def test_selected_nlp_live_evidence_route_uses_target_resolution() -> None:
         )
     )
 
-    assert "target_not_identified" in answer
+    assert answer == "Пожалуйста, уточните целевой объект, требуемое действие или область данных."
     service._invoke.assert_not_awaited()
+
+
+def test_understood_seed_is_resolved_without_reparsing_generic_monitoring_word() -> None:
+    resolver = _RuntimeTool(
+        "resolve_host_identity",
+        {
+            "status": "verified",
+            "canonical_name": "worker4-hpc",
+            "asset_id": "host:worker4-hpc",
+        },
+    )
+    host_context = _RuntimeTool(
+        "get_host_context",
+        {"found": True, "host": {"name": "worker4-hpc"}},
+    )
+    service = _service(
+        RouteDecision(
+            path_id="fallback_conversation",
+            path_map_version="v1",
+            destination="conversation",
+            decision_status="fallback",
+            reason="verified_asset_no_intent_match",
+        ),
+        [resolver, host_context],
+    )
+    service._invoke = AsyncMock(
+        side_effect=[
+            AIMessage(
+                content=RequestUnderstanding(
+                    request_type="infrastructure_query",
+                    objective="Show monitoring status for worker4-hpc",
+                    seed_entities=["worker4-hpc"],
+                    confidence=0.99,
+                    explanation="one exact host",
+                ).model_dump_json()
+            ),
+            AIMessage(content="worker4-hpc is UP"),
+        ]
+    )
+
+    answer = asyncio.run(
+        service.respond(
+            "thread-worker4",
+            "Show the monitoring status for worker4-hpc.",
+            request_id="r-worker4",
+        )
+    )
+
+    assert answer == "worker4-hpc is UP"
+    assert resolver.calls == [{"query": "worker4-hpc", "from_text": False}]
+    assert service._invoke.await_count == 2
 
 
 def test_language_mismatch_is_not_rejected_or_rewritten() -> None:

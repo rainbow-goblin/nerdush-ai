@@ -829,7 +829,6 @@ agent:
         delegate: 600.0
         sanitize_output: 30.0
         report_provenance: 30.0
-        fail_closed: 30.0
       persistence_warning_seconds: 30.0
     retries:
       enabled: true

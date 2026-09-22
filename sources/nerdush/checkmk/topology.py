@@ -314,12 +314,24 @@ class TopologyService:
         self,
         host: str = "",
         *,
+        states: str | list[str] = "",
         hard_state_only: bool = False,
         unacknowledged_only: bool = False,
         exclude_downtime: bool = False,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        filters = ["state != 0"]
+        requested_states = (
+            [item.strip().upper() for item in states.split(",") if item.strip()]
+            if isinstance(states, str)
+            else [str(item).strip().upper() for item in states if str(item).strip()]
+        )
+        state_numbers = {
+            name: number for number, name in SERVICE_STATES.items() if name != "OK"
+        }
+        selected = sorted(
+            {state_numbers[name] for name in requested_states if name in state_numbers}
+        )
+        filters = [f"state = {selected[0]}"] if len(selected) == 1 else ["state != 0"]
         if host:
             filters.append(f"host_name = {self.client.safe_value(host)}")
         if hard_state_only:
@@ -335,6 +347,8 @@ class TopologyService:
             limit=self._bounded_limit(limit),
             order_by=["state desc", "last_state_change desc"],
         )
+        if len(selected) > 1:
+            rows = [row for row in rows if int(row.get("state", -1)) in selected]
         return self._decorate(rows, kind="service")
 
     async def recent_state_changes(

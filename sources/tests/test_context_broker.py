@@ -150,6 +150,79 @@ def test_information_need_fans_out_across_multiple_seed_entities() -> None:
     }
 
 
+def test_fleet_service_state_request_does_not_turn_subject_into_host() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="List current critical monitoring problems",
+        information_needed=[
+            InformationRequest(
+                subject="Current monitored services in critical state across the fleet",
+                information_kind="service_health",
+                parameters={"scope": "fleet-wide", "states": ["CRIT"]},
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(understanding)
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("get_problem_services", {"states": ["CRIT"]})
+    ]
+
+
+def test_explicit_syslog_request_uses_log_lines_and_not_anomaly_only_mode() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Show today's syslog",
+        seed_entities=["worker4-hpc"],
+        information_needed=[
+            InformationRequest(
+                subject="System log entries",
+                target="worker4-hpc",
+                information_kind="logs",
+                parameters={"time_window": "today", "log_type": "syslog"},
+                data_paths=["logs.system.syslog"],
+            )
+        ],
+    )
+    card = {
+        "volatile": {
+            "logs_system_lines": {
+                "state": "fetch",
+                "data_path": "logs.system.lines",
+                "collection_policy": "mandatory_when_requested",
+                "candidates": [
+                    {
+                        "tool": "search_linux_log_anomalies",
+                        "arguments": {
+                            "host": "worker4-hpc",
+                            "since_minutes": 360,
+                            "include_all": True,
+                            "max_events": 100,
+                        },
+                    }
+                ],
+            }
+        }
+    }
+
+    calls = CollectorRegistry().plan(understanding, host_card=card)
+
+    assert [(call.name, call.data_path, call.arguments) for call in calls] == [
+        (
+            "search_linux_log_anomalies",
+            "logs.system.lines",
+            {
+                "host": "worker4-hpc",
+                "since_minutes": 1_440,
+                "include_all": True,
+                "max_events": 100,
+            },
+        )
+    ]
+    assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
+
+
 def test_context_packer_keeps_multiple_targets_and_names_pending_parts() -> None:
     entries = [
         _Entry("E1", "req:E1", "get_host_context", "checkmk", "app", "A" * 900),
@@ -305,7 +378,7 @@ def test_named_dynamic_paths_drive_mandatory_collectors() -> None:
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
 
 
-def test_wildcard_paths_expand_and_unresolved_paths_fail_closed() -> None:
+def test_wildcard_paths_expand_and_unresolved_paths_are_reported() -> None:
     understanding = RequestUnderstanding(
         request_type="incident_investigation",
         objective="Inspect diagnostics",

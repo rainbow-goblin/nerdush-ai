@@ -18,7 +18,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-
 _COMPLETE_EVIDENCE_RE = re.compile(
     r"(?is)(?:read_evidence_parts.{0,500}(?:all|every|each|вс[её]|всех|кажд)"
     r"|(?:не\s+делай\s+вывод|do\s+not\s+(?:draw|make)\s+(?:a\s+)?conclusion)"
@@ -391,7 +390,9 @@ class CollectorRegistry:
             return [request.subject]
         if seeds:
             return seeds
-        return [request.subject] if request.subject else [""]
+        # A prose subject describes the requested information and is not a host
+        # selector. Fleet-wide requests intentionally use an empty host here.
+        return [""]
 
     def _card_calls(
         self,
@@ -420,6 +421,14 @@ class CollectorRegistry:
                 if not isinstance(candidate, Mapping) or not candidate.get("tool"):
                     continue
                 arguments = dict(candidate.get("arguments") or {})
+                if candidate["tool"] == "search_linux_log_anomalies":
+                    time_window = str(request.parameters.get("time_window") or "")
+                    log_type = str(request.parameters.get("log_type") or "")
+                    if time_window.casefold() == "today":
+                        arguments["since_minutes"] = 1_440
+                    if log_type.casefold() in {"syslog", "journal", "journalctl"}:
+                        arguments["include_all"] = True
+                        arguments["max_events"] = 100
                 if target and not any(
                     key in arguments for key in ("host", "asset", "target", "device")
                 ):
@@ -464,6 +473,11 @@ class CollectorRegistry:
     @staticmethod
     def _data_path_matches(requested: str, actual: str) -> bool:
         expected = str(requested).strip()
+        aliases = {
+            "logs.system.syslog": "logs.system.lines",
+            "logs.system.journal": "logs.system.lines",
+        }
+        expected = aliases.get(expected, expected)
         if expected.endswith(".*"):
             return actual.startswith(expected[:-1])
         return actual == expected
@@ -492,6 +506,23 @@ class CollectorRegistry:
         result: list[CollectorCall] = []
         for name in self._DEFAULTS.get(request.information_kind, ()):
             arguments = dict(request.parameters)
+            if name == "get_problem_services":
+                state = arguments.pop("state", "")
+                states = arguments.get("states") or state
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key
+                    in {
+                        "states",
+                        "hard_state_only",
+                        "unacknowledged_only",
+                        "exclude_downtime",
+                        "limit",
+                    }
+                }
+                if states:
+                    arguments["states"] = states
             if target:
                 if name == "get_topology_subgraph":
                     arguments.setdefault("asset", target)

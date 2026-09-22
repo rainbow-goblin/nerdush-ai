@@ -387,9 +387,6 @@ class AgentService:
             "delegate", self._observed_node("delegate", self._delegate_node)
         )
         builder.add_node(
-            "fail_closed", self._observed_node("fail_closed", self._fail_closed_node)
-        )
-        builder.add_node(
             "report_provenance",
             self._observed_node("report_provenance", self._report_provenance_node),
         )
@@ -441,12 +438,12 @@ class AgentService:
         builder.add_conditional_edges(
             "execute_action",
             self._route_after_action_execution,
-            {"sanitize": "sanitize_output", "failure": "fail_closed"},
+            {"sanitize": "sanitize_output", "explain": "plan_response"},
         )
         builder.add_conditional_edges(
             "resolve_target",
             self._route_after_target_resolution,
-            {"evidence": "collect_evidence", "failure": "fail_closed"},
+            {"evidence": "collect_evidence", "clarification": "clarify_request"},
         )
         builder.add_conditional_edges(
             "collect_evidence",
@@ -454,7 +451,6 @@ class AgentService:
             {
                 "tool_agent": "plan_response",
                 "delegate": "delegate",
-                "failure": "fail_closed",
             },
         )
         builder.add_edge("plan_context", "plan_response")
@@ -466,7 +462,6 @@ class AgentService:
         builder.add_edge("report_provenance", "sanitize_output")
         builder.add_edge("clarify_request", "sanitize_output")
         builder.add_edge("sanitize_output", "persist")
-        builder.add_edge("fail_closed", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
 
@@ -1397,23 +1392,40 @@ class AgentService:
             "sanitize"
             if state.get("action_execution", {}).get("status")
             in {"completed", "clarification"}
-            else "failure"
+            else "explain"
         )
 
     async def _clarify_request_node(self, state: AgentState) -> dict:
         """Return a deterministic request for the missing routing scope."""
 
         language = str(state.get("route_decision", {}).get("language", ""))
-        answers = {
-            "he": "נא פרט את היעד, הפעולה או טווח הנתונים הנדרש.",
-            "en": "Please specify the target, requested operation, or data scope.",
-            "es": "Indique el destino, la operación solicitada o el alcance de los datos.",
-            "pt": "Especifique o alvo, a operação solicitada ou o escopo dos dados.",
-        }
-        answer = answers.get(
-            language,
-            "Пожалуйста, уточните целевой объект, требуемое действие или область данных.",
-        )
+        resolved = state.get("resolved_target", {})
+        identity = resolved.get("identity", {})
+        candidates = identity.get("candidates", []) if isinstance(identity, dict) else []
+        candidates = [str(item) for item in candidates if str(item).strip()]
+        if candidates:
+            listed = ", ".join(candidates)
+            if language == "en":
+                answer = f"Which host did you mean: {listed}?"
+            elif language == "he":
+                answer = f"לאיזה מארח התכוונת: {listed}?"
+            elif language == "es":
+                answer = f"¿A qué host se refiere: {listed}?"
+            elif language == "pt":
+                answer = f"A qual host você se refere: {listed}?"
+            else:
+                answer = f"Какой именно хост вы имеете в виду: {listed}?"
+        else:
+            answers = {
+                "he": "נא פרט את היעד, הפעולה או טווח הנתונים הנדרש.",
+                "en": "Please specify the target, requested operation, or data scope.",
+                "es": "Indique el destino, la operación solicitada o el alcance de los datos.",
+                "pt": "Especifique o alvo, a operação solicitada ou o escopo dos dados.",
+            }
+            answer = answers.get(
+                language,
+                "Пожалуйста, уточните целевой объект, требуемое действие или область данных.",
+            )
         record_final_response(
             model="runtime",
             connection="",
@@ -1458,13 +1470,10 @@ class AgentService:
         return (
             "evidence"
             if state.get("resolved_target", {}).get("status") == "verified"
-            else "failure"
+            else "clarification"
         )
 
     def _route_after_evidence_collection(self, state: AgentState) -> str:
-        bundle = state.get("evidence_bundle", {})
-        if not bundle.get("ok"):
-            return "failure"
         decision = state.get("route_decision", {})
         policy = decision.get("policy", {})
         if str(decision.get("destination", "")) in {
@@ -1506,7 +1515,18 @@ class AgentService:
         identity_resolver = self._tools_by_name.get("resolve_host_identity")
         identity: dict = {}
         if identity_resolver is not None:
-            identity_arguments = {"query": state["user_text"], "from_text": True}
+            understanding = state.get("request_understanding", {})
+            seed_entities = (
+                understanding.get("seed_entities", [])
+                if isinstance(understanding, Mapping)
+                else []
+            )
+            seeds = [str(item).strip() for item in seed_entities if str(item).strip()]
+            identity_arguments = (
+                {"query": seeds[0], "from_text": False}
+                if len(seeds) == 1
+                else {"query": state["user_text"], "from_text": True}
+            )
             try:
                 await self._invoke_retryable_tool(
                     "resolve_host_identity",
@@ -1538,6 +1558,7 @@ class AgentService:
                 "resolved_target": {
                     "status": str(identity.get("status") or "not_identified"),
                     "reason": str(identity.get("error") or "target_not_identified"),
+                    "identity": identity,
                 }
             }
         resolver = self._tools_by_name.get("get_host_context")
@@ -1815,71 +1836,6 @@ class AgentService:
                 if delegated
                 else "",
                 "delegation_error": error,
-            },
-        )
-
-    async def _fail_closed_node(self, state: AgentState) -> dict:
-        """Return a deterministic route/evidence failure without model inference."""
-
-        decision = state.get("route_decision", {})
-        destination = str(decision.get("destination", ""))
-        failure = str(
-            state.get("evidence_bundle", {}).get("error")
-            or state.get("resolved_target", {}).get("reason")
-            or "route_not_available"
-        )
-        policy = decision.get("policy", {})
-        level = str(
-            state.get("requested_delegation_level")
-            or policy.get("delegation_level", "")
-        )
-        unread_refs = [
-            str(ref)
-            for ref in state.get("evidence_bundle", {}).get(
-                "unread_evidence_refs", []
-            )
-            if str(ref).strip()
-        ]
-        if failure.startswith("mandatory_evidence_parts_unread:"):
-            refs = ", ".join(unread_refs) or failure.partition(":")[2]
-            if str(state.get("detected_language", "")).lower() == "ru":
-                answer = (
-                    "RCA не завершён: пользователь потребовал дочитать все "
-                    "доступные части evidence, но часть осталась непрочитанной. "
-                    f"Непрочитанные evidence refs: {refs}. "
-                    "Причина деградации не подтверждена."
-                )
-            else:
-                answer = (
-                    "RCA was not completed because mandatory evidence parts remain "
-                    f"unread: {refs}. No root cause is confirmed."
-                )
-        else:
-            answer = (
-                delegation_failure_answer(state["user_text"], level, failure)
-                if destination in {"explicit_escalation", "delegation"} and level
-                else operational_failure_answer(state["user_text"], failure)
-            )
-        record_final_response(
-            model="runtime",
-            connection="",
-            response_chars=len(answer),
-            delegated_final=False,
-            delegation_level=level,
-            delegation_profile="",
-            delegation_error=failure,
-            delegation_enforced=bool(level),
-            delegation_evidence_required=destination
-            in {"explicit_escalation", "delegation"},
-        )
-        return self._runtime_answer_update(
-            state,
-            answer,
-            metadata={
-                "delegated_final": False,
-                "delegation_level": level,
-                "delegation_profile": "",
-                "delegation_error": failure,
             },
         )
 
@@ -2525,6 +2481,24 @@ class AgentService:
             dynamic_blocks.append(
                 "BROKER CONTEXT PLAN\n"
                 + json.dumps(context_plan, ensure_ascii=False, default=str)
+            )
+        resolved_target = state.get("resolved_target", {})
+        if resolved_target:
+            dynamic_blocks.append(
+                "TARGET RESOLUTION\n"
+                + json.dumps(resolved_target, ensure_ascii=False, default=str)
+            )
+        evidence_bundle = state.get("evidence_bundle", {})
+        if evidence_bundle:
+            dynamic_blocks.append(
+                "EVIDENCE COLLECTION STATUS\n"
+                + json.dumps(evidence_bundle, ensure_ascii=False, default=str)
+            )
+        action_execution = state.get("action_execution", {})
+        if action_execution:
+            dynamic_blocks.append(
+                "ACTION EXECUTION STATUS\n"
+                + json.dumps(action_execution, ensure_ascii=False, default=str)
             )
         workspace = state.get("investigation_workspace", {})
         if workspace:

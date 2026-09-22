@@ -128,15 +128,17 @@ def register_checkmk_tools(
     @tool
     async def get_problem_services(
         host: str = "",
+        states: str | list[str] = "",
         hard_state_only: bool = False,
         unacknowledged_only: bool = False,
         exclude_downtime: bool = False,
         limit: int = 100,
         force_refresh: bool = False,
     ) -> str:
-        """Get current WARN, CRIT, and UNKNOWN Check_MK services, optionally restricted to one exact host. Set force_refresh=true only when a deliberate re-check of current state is required. Prefer this broad service-problem view for general diagnosis; use get_critical_services only when a distinct actionable CRIT subset is needed, and get_service_context for selected full metrics."""
+        """Get current Check_MK problem services, optionally restricted by exact host and one or more states: WARN, CRIT, UNKNOWN. Set force_refresh=true only when a deliberate re-check of current state is required."""
         arguments = {
             "host": host,
+            "states": states,
             "hard_state_only": hard_state_only,
             "unacknowledged_only": unacknowledged_only,
             "exclude_downtime": exclude_downtime,

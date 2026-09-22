@@ -97,7 +97,6 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         "collect_evidence",
         "plan_context",
         "delegate",
-        "fail_closed",
         "report_provenance",
         "prefetch",
         "plan_response",
@@ -123,11 +122,9 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("understand_request", "resolve_target"),
         ("understand_request", "clarify_request"),
         ("resolve_target", "collect_evidence"),
-        ("resolve_target", "fail_closed"),
+        ("resolve_target", "clarify_request"),
         ("collect_evidence", "plan_response"),
         ("collect_evidence", "delegate"),
-        ("collect_evidence", "fail_closed"),
-        ("fail_closed", "persist"),
         ("plan_context", "plan_response"),
         ("prefetch", "plan_response"),
         ("plan_response", "prepare_prompt"),
@@ -137,7 +134,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("report_provenance", "sanitize_output"),
         ("clarify_request", "sanitize_output"),
         ("execute_action", "sanitize_output"),
-        ("execute_action", "fail_closed"),
+        ("execute_action", "plan_response"),
         ("sanitize_output", "persist"),
         ("persist", "__end__"),
     }
@@ -288,7 +285,7 @@ def test_persist_clears_transitional_request_local_planning_fields() -> None:
     assert result["evidence_bundle"] == {}
 
 
-def test_selected_infra_route_fails_closed_without_a_target_resolver(caplog) -> None:
+def test_selected_infra_route_asks_for_target_without_a_resolver(caplog) -> None:
     router = SimpleNamespace(
         route=AsyncMock(
             return_value=RouteDecision(
@@ -310,11 +307,24 @@ def test_selected_infra_route_fails_closed_without_a_target_resolver(caplog) -> 
         )
 
     payload = _baseline_record(caplog)
-    assert "target_resolution_tool_unavailable" in answer
+    assert answer == "Пожалуйста, уточните целевой объект, требуемое действие или область данных."
     assert payload["routing"]["path_id"] == "infra_evidence"
     assert payload["routing"]["decision_status"] == "selected"
     assert payload["models"]["attempt_count"] == 0
     router.route.assert_awaited_once()
+
+
+def test_incomplete_evidence_is_explained_by_model() -> None:
+    service = _service()
+    state = {
+        "route_decision": {"destination": "infra_evidence", "policy": {}},
+        "evidence_bundle": {
+            "ok": False,
+            "unresolved_data_paths": ["logs.system.syslog"],
+        },
+    }
+
+    assert service._route_after_evidence_collection(state) == "tool_agent"
 
 
 def test_failed_node_is_identified_without_error_content(caplog) -> None:

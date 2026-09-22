@@ -1106,7 +1106,6 @@ class DeadlineSettings(BaseModel):
             "delegate": 600.0,
             "sanitize_output": 30.0,
             "report_provenance": 30.0,
-            "fail_closed": 30.0,
         }
     )
     persistence_warning_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
