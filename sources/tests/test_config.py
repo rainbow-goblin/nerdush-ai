@@ -366,19 +366,17 @@ def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     assert settings.topology.zfs_tool_max_snapshot_records == 200
     assert settings.topology.zfs_tool_max_property_datasets == 50
 
-def test_semantic_cache_embedding_route_must_exist(monkeypatch, tmp_path) -> None:
-    import yaml
+def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
+    from nerdush.config import Settings
 
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
-    payload = yaml.safe_load(_config_path().read_text(encoding="utf-8"))
+    payload = load_settings(_config_path()).model_dump()
     payload["agent"]["context_broker"]["semantic_cache"]["embedding_route"] = "missing"
-    path = tmp_path / "config.yml"
-    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 
     with pytest.raises(
         ValueError,
         match="agent.context_broker.semantic_cache.embedding_route",
     ):
-        load_settings(path)
+        Settings.model_validate(payload)
 
