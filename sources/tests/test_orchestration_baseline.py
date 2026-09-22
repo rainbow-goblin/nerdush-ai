@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage
+from nerdush.agent.context_broker import RequestUnderstanding
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
@@ -81,9 +82,25 @@ def _baseline_record(caplog) -> dict[str, object]:
     return json.loads(message.removeprefix("ORCHESTRATION_BASELINE "))
 
 
+def _conversation_then(answer: str):
+    def invoke(*_args, **kwargs):
+        if str(kwargs.get("log_profile", "")).startswith("request-understanding:"):
+            return AIMessage(
+                content=RequestUnderstanding(
+                    request_type="conversation",
+                    objective="ordinary conversation",
+                    confidence=0.99,
+                    explanation="test classifier result",
+                ).model_dump_json()
+            )
+        return AIMessage(content=answer)
+
+    return invoke
+
+
 def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     service = _service()
-    service._invoke = AsyncMock(return_value=AIMessage(content="Короткий ответ."))
+    service._invoke = AsyncMock(side_effect=_conversation_then("Короткий ответ."))
 
     with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
         answer = asyncio.run(
@@ -96,11 +113,8 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
     assert payload["success"] is True
     assert payload["failure_type"] == ""
-    # A catalog miss now runs understand_request before the response model, so
-    # the baseline records the classifier attempt alongside the answering one.
-    # The fake model in this test emits prose, not the classifier's JSON, so
-    # that first attempt is recorded as failed and the turn degrades to plain
-    # conversation -- which is the intended graceful path, not a regression.
+    # A catalog miss runs understand_request before the response model, and
+    # the fake classifier returns a valid structured conversation decision.
     assert payload["models"]["attempt_count"] == 2
     assert payload["models"]["fallback_count"] == 0
     assert payload["models"]["attempts"][0]["label"].startswith(
@@ -114,8 +128,8 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     assert payload["nodes"]["failed_count"] == 0
     # route_request still reports the compiled router's own verdict; the
     # decision understand_request produces afterwards overwrites it in state.
-    assert payload["routing"]["path_id"] == "llm_unknown"
-    assert payload["routing"]["destination"] == "fallback_conversation"
+    assert payload["routing"]["path_id"] == "llm_conversation"
+    assert payload["routing"]["destination"] == "conversation"
     assert payload["routing"]["decision_status"] == "selected"
     assert payload["routing"]["policy"]["requires_live_evidence"] is False
     assert payload["persistence"]["completed"] is True
@@ -274,6 +288,9 @@ def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
 def test_hard_failure_emits_failure_baseline_without_persistence(caplog) -> None:
     service = _service()
     service.models.candidates = []
+    service.context_broker = service.context_broker.model_copy(
+        update={"classifier_enabled": False}
+    )
 
     with (
         caplog.at_level(logging.INFO, logger="nerdush.orchestration"),
