@@ -541,6 +541,21 @@ agent:
     classifier_history_messages: 4
     classifier_max_output_tokens: 2048
     classifier_temperature: 0.0
+    semantic_cache:
+      enabled: true
+      embedding_route: knowledge
+      similarity_threshold: 0.94
+      ambiguity_margin: 0.02
+      top_k: 5
+      min_confidence_to_store: 0.80
+      retention_seconds: 15552000
+      max_query_chars: 4000
+      hnsw_m: 16
+      hnsw_ef_construction: 200
+      hnsw_ef_runtime: 50
+      index_namespace: request-understanding-cache
+      key_namespace: request-understanding
+      schema_version: v1
     evidence_part_tokens: 4096
     investigation_model_tool_calls: 24
     deep_model_tool_calls: 40
