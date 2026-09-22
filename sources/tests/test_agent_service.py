@@ -12,6 +12,7 @@ from langchain_core.messages import (
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
+from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
 from nerdush.agent.delegation import (
     contains_hidden_reasoning,
     delegation_requires_live_evidence,
@@ -851,3 +852,68 @@ def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:
     assert result["requested_delegation_level"] == "E4"
     assert result["route_decision"]["policy"]["delegation_level"] == "E4"
     assert result["route_decision"]["policy"]["delegation_source"] == "explicit_request"
+
+def test_understanding_cache_hit_bypasses_llm_and_uses_rebound_target() -> None:
+    service = _service("openai")
+    cached = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Покажи проблемы node2",
+        seed_entities=["node2"],
+        information_needed=[
+            InformationRequest(
+                subject="Проблемы node2",
+                target="node2",
+                information_kind="service_health",
+                data_paths=["system.summary"],
+            )
+        ],
+        confidence=0.97,
+        explanation="Cached intent rebound to current host",
+    )
+    cache = SimpleNamespace(
+        lookup=AsyncMock(
+            return_value=SimpleNamespace(
+                hit=SimpleNamespace(
+                    cache_id="cache-1",
+                    similarity=0.98,
+                    understanding=cached,
+                )
+            )
+        ),
+        store=AsyncMock(),
+    )
+    service.understanding_cache = cache
+    service._invoke = AsyncMock(side_effect=AssertionError("LLM must not run"))
+    state = {
+        "request_id": "request-1",
+        "thread_id": "thread-1",
+        "user_text": "Покажи проблемы node2",
+        "detected_language": "ru",
+        "language_confidence": 0.99,
+        "messages": [],
+        "context": {},
+        "route_decision": {
+            "decision_status": "fallback",
+            "path_id": "fallback_investigation",
+            "destination": "conversation",
+            "evidence_requirements": {},
+            "policy": {},
+        },
+    }
+
+    result = asyncio.run(service._understand_request_node(state))
+
+    service._invoke.assert_not_awaited()
+    cache.store.assert_not_awaited()
+    assert result["request_understanding"]["seed_entities"] == ["node2"]
+    assert result["request_understanding"]["information_needed"][0]["target"] == "node2"
+    assert result["route_decision"]["path_id"] == "cache_infrastructure_query"
+    assert (
+        result["route_decision"]["policy"]["understanding_source"]
+        == "semantic_cache"
+    )
+    assert (
+        result["route_decision"]["policy"]["understanding_cache_similarity"]
+        == 0.98
+    )
+
