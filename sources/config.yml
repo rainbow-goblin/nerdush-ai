@@ -490,8 +490,9 @@ llm:
 
   defaults:
     chat_models:
-    - fireworks_deepseek-v4p1-flash
+    - gemini_37_flash
     - openai_gpt56_luna
+    - fireworks_deepseek-v4p1-flash
     consultation_models:
     - openai_gpt56_sol
     - gemini_31_pro
