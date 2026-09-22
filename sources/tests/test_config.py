@@ -28,8 +28,9 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.api_key_env == "FIREWORKS_API_KEY"
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
-        "fireworks_deepseek-v4p1-flash",
         "openai_gpt56_luna",
+        "gemini_37_flash",
+        "fireworks_deepseek-v4p1-flash",
     ]
     assert settings.llm.defaults.consultation_models == [
         "openai_gpt56_sol",
