@@ -67,6 +67,10 @@ class UnderstandingCacheProbe:
     hit: UnderstandingCacheHit | None = None
 
 
+def _as_text(value: Any) -> str:
+    return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+
 def _normalized_text(value: str) -> str:
     return " ".join(str(value).split())
 
@@ -282,9 +286,10 @@ def rebind_understanding(
     rebound.time_window = current_time_window
 
     default_replacements: dict[str, str] = {}
-    if old_entities and len(entities) == 1:
+    if old_entities and entities:
+        current_label = ", ".join(entities)
         default_replacements.update(
-            {previous: entities[0] for previous in old_entities}
+            {previous: current_label for previous in old_entities}
         )
     if understanding.time_window and current_time_window:
         default_replacements[understanding.time_window] = current_time_window
@@ -525,7 +530,7 @@ class UnderstandingSemanticCache:
         for row in rows:
             try:
                 cached = RequestUnderstanding.model_validate_json(
-                    str(row["understanding_json"])
+                    _as_text(row["understanding_json"])
                 )
                 similarity = float(row["vector_distance"])
             except (KeyError, TypeError, ValueError):
@@ -538,12 +543,12 @@ class UnderstandingSemanticCache:
             )
             if rebound is None:
                 continue
-            redis_key = str(row.get("id", ""))
+            redis_key = _as_text(row.get("id", ""))
             candidates.append(
                 UnderstandingCacheCandidate(
                     cache_id=redis_key.rsplit(":", 1)[-1],
                     redis_key=redis_key,
-                    query_text=str(row.get("query", "")),
+                    query_text=_as_text(row.get("query", "")),
                     understanding=rebound,
                     similarity=similarity,
                 )
