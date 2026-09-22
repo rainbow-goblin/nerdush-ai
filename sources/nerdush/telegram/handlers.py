@@ -13,6 +13,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter, TimedOut
 from telegram.ext import ContextTypes
 
+from nerdush import __version__
 from nerdush.bootstrap import Container
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
@@ -569,7 +570,6 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Backward-compatible health check retained from the original bot."""
     container = _container(context)
     try:
         await container.redis.runtime.ping()
@@ -577,7 +577,11 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except Exception as exc:
         redis_status = f"❌ Redis error: {exc}"
     await update.effective_message.reply_text(
-        f"👋 Nerdush bot is alive.\n\n{redis_status}"
+        "👋 Nerdush AI\n"
+        f"Version: {__version__}\n"
+        "Status: ready\n"
+        f"{redis_status}\n\n"
+        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /profiling"
     )
 
 
@@ -617,12 +621,22 @@ async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
 
 
+def _session_timestamp(raw: object, *, now: datetime) -> str:
+    try:
+        timestamp = datetime.fromtimestamp(float(raw), tz=UTC)
+    except (TypeError, ValueError, OSError):
+        return "n/a"
+    age = max(0.0, (now - timestamp).total_seconds())
+    return f"{timestamp:%Y-%m-%d %H:%M:%S UTC} ({_format_elapsed(age)} ago)"
+
+
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     active_requests = _runtime(context).active_requests(_conversation_id(update))
     thread_id = await _current_thread_id(update, container)
     if thread_id is None:
         await update.effective_message.reply_text(
+            "Nerdush AI · chat status\n"
             "No active conversation. Send a message or use /chat_new.",
             do_quote=False,
         )
@@ -631,6 +645,9 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     session_id = metadata.get("session_id", thread_id.rsplit(":", 1)[-1])
     state = metadata.get("state", "active")
     turn_count = metadata.get("turn_count", "0")
+    now = datetime.now(tz=UTC)
+    created_at = _session_timestamp(metadata.get("created_at"), now=now)
+    updated_at = _session_timestamp(metadata.get("updated_at"), now=now)
     llm_calls = int(metadata.get("llm_calls", "0") or 0)
     prompt_tokens = int(metadata.get("llm_prompt_tokens", "0") or 0)
     cached_tokens = min(
@@ -638,6 +655,12 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     uncached_tokens = max(0, prompt_tokens - cached_tokens)
     completion_tokens = int(metadata.get("llm_completion_tokens", "0") or 0)
+    total_tokens_raw = metadata.get("llm_total_tokens")
+    total_tokens = (
+        int(total_tokens_raw)
+        if total_tokens_raw is not None
+        else prompt_tokens + completion_tokens
+    )
     cache_ratio = cached_tokens / prompt_tokens if prompt_tokens else 0.0
     if not llm_calls:
         cache_class = "unknown (usage ещё не получен)"
@@ -654,7 +677,17 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         last_prompt,
         int(metadata.get("llm_last_cached_prompt_tokens", "0") or 0),
     )
+    last_completion = int(
+        metadata.get("llm_last_completion_tokens", "0") or 0
+    )
+    last_total_raw = metadata.get("llm_last_total_tokens")
+    last_total = (
+        int(last_total_raw)
+        if last_total_raw is not None
+        else last_prompt + last_completion
+    )
     last_ratio = last_cached / last_prompt if last_prompt else 0.0
+    last_model = metadata.get("llm_last_model") or "n/a"
 
     request_lines = ["Active requests: none"]
     if active_requests:
@@ -666,15 +699,21 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
     await update.effective_message.reply_text(
-        f"Active session: {session_id}\n"
+        "Nerdush AI · chat status\n"
+        f"Session: {session_id}\n"
         f"State: {state}\n"
+        f"Started: {created_at}\n"
+        f"Last activity: {updated_at}\n"
         f"Turns: {turn_count}\n"
         f"LLM calls: {llm_calls}\n"
-        f"Prompt tokens: {prompt_tokens:,} (cached {cached_tokens:,}, normal {uncached_tokens:,})\n"
-        f"Completion tokens: {completion_tokens:,}\n"
-        f"Cache: {cache_ratio:.1%} — {cache_class}\n"
-        f"Last request: {last_prompt:,} prompt, {last_cached:,} cached ({last_ratio:.1%})\n"
-        f"Model: {metadata.get('llm_last_model', 'n/a')}\n"
+        f"Tokens: {total_tokens:,} total; {prompt_tokens:,} prompt; "
+        f"{completion_tokens:,} completion\n"
+        f"Prompt cache: {cached_tokens:,}/{prompt_tokens:,} "
+        f"({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}\n"
+        f"Last model: {last_model}\n"
+        f"Last request: {last_total:,} total; {last_prompt:,} prompt; "
+        f"{last_cached:,} cached ({last_ratio:.1%}); "
+        f"{last_completion:,} completion\n"
         + "\n".join(request_lines)
     )
 
@@ -1239,7 +1278,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             clock = context.args[1].lower() if len(context.args) > 1 else None
             if clock is not None and clock not in {"wall", "cpu"}:
                 await update.effective_message.reply_text(
-                    "Usage: /system_profile start [wall|cpu]"
+                    "Usage: /profiling start [wall|cpu]"
                 )
                 return
             was_active = profiler.status().active
@@ -1267,7 +1306,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 f"Functions recorded: {report.function_count}",
                 f"pstat: {report.pstat_path}",
                 f"Text report: {report.text_path}",
-                "Use /system_profile top [N] [app|all] to show the slowest functions.",
+                "Use /profiling top [N] [app|all] to show the slowest functions.",
             ]
             await _reply_text_chunks(update, "\n".join(lines), container)
             return
@@ -1286,7 +1325,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     limit = 0
             if limit < 1 or limit > 500:
                 await update.effective_message.reply_text(
-                    "Usage: /system_profile top [1-500] [app|all]"
+                    "Usage: /profiling top [1-500] [app|all]"
                 )
                 return
             rows = profiler.top(limit, scope=scope)
@@ -1319,7 +1358,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     limit = 0
             if limit < 1 or limit > 50:
                 await update.effective_message.reply_text(
-                    "Usage: /system_profile requests [1-50]"
+                    "Usage: /profiling requests [1-50]"
                 )
                 return
             items = container.request_timings.recent(limit)
@@ -1343,7 +1382,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
 
         await update.effective_message.reply_text(
-            "Usage: /system_profile [status|start [wall|cpu]|stop|top [N] [app|all]|requests [N]]"
+            "Usage: /profiling [status|start [wall|cpu]|stop|top [N] [app|all]|requests [N]]"
         )
     except (RuntimeError, ValueError) as exc:
         await update.effective_message.reply_text(f"Profiling error: {exc}")
@@ -1740,19 +1779,12 @@ async def _reply_chunks(
 
 async def set_commands(application) -> None:
     commands = [
+        BotCommand("hello", "Show Nerdush AI version and health"),
+        BotCommand("live_crit", "Show actionable critical problems"),
+        BotCommand("chat_status", "Show conversation and LLM usage status"),
         BotCommand("chat_new", "Start a new conversation"),
         BotCommand("chat_end", "End the active conversation"),
-        BotCommand("chat_status", "Show the active conversation status"),
-        BotCommand("chat_list", "List recent conversations"),
-        BotCommand("live_summary", "Show host and service state counts"),
-        BotCommand("live_crit", "Show actionable critical problems"),
-        BotCommand("live_host", "Show detailed status for one host"),
-        BotCommand("action_status", "Show a pending action proposal"),
-        BotCommand("action_approve", "Approve a pending state-changing action"),
-        BotCommand("action_reject", "Reject a pending state-changing action"),
-        BotCommand("system_health", "Show bot and Redis health"),
-        BotCommand("system_tools", "List tools available to the LLM agent"),
-        BotCommand("system_profile", "Control on-demand Python profiling"),
+        BotCommand("profiling", "Control on-demand Python profiling"),
     ]
     await application.bot.set_my_commands(commands)
     await application.bot.set_my_commands(
