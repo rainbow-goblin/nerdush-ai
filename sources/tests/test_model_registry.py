@@ -81,13 +81,12 @@ def _ollama_registry() -> ModelRegistry:
     )
 
 
-def test_default_candidates_preserve_configured_primary_and_fallback_order(monkeypatch) -> None:
+def test_default_candidates_use_deepseek_then_luna_fallback(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
     assert [candidate.label for candidate in candidates] == [
-        "openai_gpt56_luna@openai_primary",
-        "gemini_37_flash@gemini_primary",
         "fireworks_deepseek-v4p1-flash@fireworks_primary",
+        "openai_gpt56_luna@openai_primary",
     ]
 
 
