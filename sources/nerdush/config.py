@@ -1217,6 +1217,29 @@ class ResponseLanguageSettings(BaseModel):
     )
 
 
+class UnderstandingSemanticCacheSettings(BaseModel):
+    """RedisVL/HNSW cache of LLM-produced request-understanding templates."""
+
+    enabled: bool = True
+    embedding_route: str = Field(default="knowledge", min_length=1)
+    similarity_threshold: float = Field(default=0.94, ge=0.0, le=1.0)
+    ambiguity_margin: float = Field(default=0.02, ge=0.0, le=1.0)
+    top_k: int = Field(default=5, ge=1, le=20)
+    min_confidence_to_store: float = Field(default=0.80, ge=0.0, le=1.0)
+    retention_seconds: int = Field(default=15_552_000, ge=0, le=31_536_000)
+    max_query_chars: int = Field(default=4_000, ge=128, le=32_768)
+    hnsw_m: int = Field(default=16, ge=8, le=64)
+    hnsw_ef_construction: int = Field(default=200, ge=100, le=800)
+    hnsw_ef_runtime: int = Field(default=50, ge=1, le=2_000)
+    index_namespace: str = Field(
+        default="request-understanding-cache", min_length=1, max_length=128
+    )
+    key_namespace: str = Field(
+        default="request-understanding", min_length=1, max_length=128
+    )
+    schema_version: str = Field(default="v1", min_length=1, max_length=32)
+
+
 class ContextBrokerSettings(BaseModel):
     """LLM-led request understanding and capacity-aware evidence delivery."""
 
@@ -1232,6 +1255,9 @@ class ContextBrokerSettings(BaseModel):
     classifier_history_messages: int = Field(default=4, ge=0, le=20)
     classifier_max_output_tokens: int = Field(default=2_048, ge=256, le=16_384)
     classifier_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    semantic_cache: UnderstandingSemanticCacheSettings = Field(
+        default_factory=UnderstandingSemanticCacheSettings
+    )
     evidence_part_tokens: int = Field(default=4_096, ge=128, le=65_536)
     investigation_model_tool_calls: int = Field(default=24, ge=1, le=100)
     deep_model_tool_calls: int = Field(default=40, ge=1, le=200)
@@ -1496,6 +1522,16 @@ class Settings(BaseModel):
                     "agent.tool_prefetch.embedding_route references unknown embedding "
                     f"route: {route_name}"
                 )
+
+        semantic_cache = self.agent.context_broker.semantic_cache
+        if (
+            semantic_cache.enabled
+            and semantic_cache.embedding_route not in self.llm.embeddings
+        ):
+            raise ValueError(
+                "agent.context_broker.semantic_cache.embedding_route references "
+                f"unknown embedding route: {semantic_cache.embedding_route}"
+            )
         return self
 
     def _validate_candidates(
