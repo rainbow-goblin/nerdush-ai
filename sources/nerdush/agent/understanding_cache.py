@@ -1,33 +1,47 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import re
-import sys
 import time
-from array import array
 from dataclasses import dataclass
+from typing import Any, Sequence
 
 from redis.asyncio import Redis
-from redis.commands.search.field import NumericField, TagField, TextField, VectorField
-from redis.commands.search.index_definition import IndexDefinition, IndexType
-from redis.commands.search.query import Query
-from redis.exceptions import ResponseError
+from redis.exceptions import WatchError
+from redisvl.index import AsyncSearchIndex
+from redisvl.query import VectorQuery
+from redisvl.query.filter import Tag
+from redisvl.schema import IndexSchema
 
 from nerdush.config import UnderstandingSemanticCacheSettings
 from nerdush.models.embeddings import EmbeddingDescriptor, EmbeddingRegistry
 
-from .context_broker import RequestUnderstanding
+from .context_broker import InformationRequest, RequestUnderstanding
 
 logger = logging.getLogger(__name__)
 
-_LITERAL_TOKEN = re.compile(r"[^\s]*[0-9_./:@-][^\s]*", re.UNICODE)
+_TEMPORAL_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE | re.UNICODE)
+    for pattern in (
+        r"\b(?:today|yesterday|tomorrow|tonight)\b",
+        r"\b(?:last|past|next)\s+(?:\d+|one|two|three|few)\s+[\w-]+",
+        r"\b(?:since|from)\s+[^,.;!?]+",
+        r"\b(?:сегодня|вчера|завтра|сейчас|за\s+сегодня|за\s+вчера)\b",
+        r"\b(?:за|в\s+течение)\s+последн\w*\s+(?:\d+\s+)?[\w-]+",
+        r"(?:היום|אתמול|מחר|בשעות האחרונות|בימים האחרונים)",
+        r"\b(?:hoy|ayer|mañana|últim[oa]s?|pasad[oa]s?)\b(?:\s+[^,.;!?]+)?",
+        r"\b(?:hoje|ontem|amanhã|últim[oa]s?|passad[oa]s?)\b(?:\s+[^,.;!?]+)?",
+    )
+)
 
 
 @dataclass(frozen=True, slots=True)
 class UnderstandingCacheCandidate:
     cache_id: str
+    redis_key: str
     query_text: str
     understanding: RequestUnderstanding
     similarity: float
@@ -36,6 +50,7 @@ class UnderstandingCacheCandidate:
 @dataclass(frozen=True, slots=True)
 class UnderstandingCacheHit:
     cache_id: str
+    redis_key: str
     understanding: RequestUnderstanding
     similarity: float
 
@@ -43,9 +58,10 @@ class UnderstandingCacheHit:
 @dataclass(frozen=True, slots=True)
 class UnderstandingCacheProbe:
     query_text: str
+    embedding_text: str
     language: str
     context_key: str
-    literal_key: str
+    entities: tuple[str, ...]
     vector: list[float]
     descriptor: EmbeddingDescriptor
     hit: UnderstandingCacheHit | None = None
@@ -55,53 +71,242 @@ def _normalized_text(value: str) -> str:
     return " ".join(str(value).split())
 
 
-def literal_key(value: str) -> str:
-    """Partition high-risk literals such as hosts, paths, ports and time values."""
-
-    tokens = sorted(
-        {
-            token.casefold().strip(".,;!?()[]{}")
-            for token in _LITERAL_TOKEN.findall(_normalized_text(value))
-            if token.strip(".,;!?()[]{}")
-        }
+def _unique(values: Sequence[str]) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            value
+            for raw in values
+            if (value := _normalized_text(str(raw))).strip()
+        )
     )
-    return hashlib.sha256(
-        json.dumps(tokens, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
 
 
-def understanding_is_reusable(
-    understanding: RequestUnderstanding,
+def _contains_value(value: Any, needles: Sequence[str]) -> bool:
+    if isinstance(value, str):
+        folded = value.casefold()
+        return any(needle.casefold() in folded for needle in needles)
+    if isinstance(value, dict):
+        return any(_contains_value(item, needles) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_value(item, needles) for item in value)
+    return False
+
+
+def _replace_text(value: str, replacements: dict[str, str]) -> str:
+    result = str(value)
+    for old in sorted(replacements, key=len, reverse=True):
+        if not old:
+            continue
+        result = re.sub(re.escape(old), replacements[old], result, flags=re.IGNORECASE)
+    return result
+
+
+def _replace_values(value: Any, replacements: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        return _replace_text(value, replacements)
+    if isinstance(value, list):
+        return [_replace_values(item, replacements) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_replace_values(item, replacements) for item in value)
+    if isinstance(value, dict):
+        return {
+            str(key): _replace_values(item, replacements)
+            for key, item in value.items()
+        }
+    return value
+
+
+def extract_time_window(query_text: str) -> str:
+    """Return the explicit temporal phrase carried by the current request."""
+
+    matches: list[tuple[int, str]] = []
+    for pattern in _TEMPORAL_PATTERNS:
+        for match in pattern.finditer(query_text):
+            matches.append((match.start(), _normalized_text(match.group(0))))
+    return "; ".join(dict.fromkeys(value for _, value in sorted(matches)))
+
+
+def normalized_embedding_text(
     query_text: str,
+    *,
+    language: str,
+    entity_mentions: Sequence[str] = (),
+) -> str:
+    """Remove request-local asset values while retaining the semantic operation."""
+
+    replacements = {value: "<asset>" for value in _unique(entity_mentions)}
+    normalized = _normalized_text(_replace_text(query_text, replacements)).casefold()
+    return f"language:{language}\nrequest:{normalized}"
+
+
+def understanding_is_cacheable(
+    understanding: RequestUnderstanding,
     *,
     min_confidence: float,
 ) -> bool:
-    """Reject labels that are unresolved, weak, or bound to another request."""
+    """Accept only resolved, sufficiently confident LLM training examples."""
 
-    if (
-        understanding.request_type == "unknown"
-        or understanding.confidence < min_confidence
-    ):
-        return False
-    current = _normalized_text(query_text).casefold()
-    bound_values = {
-        str(value).strip()
-        for value in understanding.seed_entities
-        if str(value).strip()
-    }
-    bound_values.update(
-        str(item.target).strip()
-        for item in understanding.information_needed
-        if str(item.target).strip()
+    return (
+        understanding.request_type != "unknown"
+        and understanding.confidence >= min_confidence
     )
-    return all(value.casefold() in current for value in bound_values)
 
 
 def _semantic_signature(understanding: RequestUnderstanding) -> str:
-    value = understanding.model_dump(mode="json")
-    for field in ("objective", "explanation", "confidence"):
-        value.pop(field, None)
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    """Describe invariant intent fields, excluding request-local slot values."""
+
+    information = sorted(
+        (
+            {
+                "information_kind": item.information_kind,
+                "data_paths": sorted(dict.fromkeys(item.data_paths)),
+                "priority": item.priority,
+            }
+            for item in understanding.information_needed
+        ),
+        key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
+    )
+    return json.dumps(
+        {
+            "request_type": understanding.request_type,
+            "complexity": understanding.complexity,
+            "information_needed": information,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _bound_entities(understanding: RequestUnderstanding) -> tuple[str, ...]:
+    return _unique(
+        [
+            *understanding.seed_entities,
+            *(
+                item.target
+                for item in understanding.information_needed
+                if item.target.strip()
+            ),
+        ]
+    )
+
+
+def _rebound_information_requests(
+    requests: Sequence[InformationRequest],
+    *,
+    old_entities: Sequence[str],
+    current_entities: Sequence[str],
+    cached_time_window: str,
+    current_time_window: str,
+) -> list[InformationRequest]:
+    result: list[InformationRequest] = []
+    old = _unique(old_entities)
+    current = _unique(current_entities)
+    time_replacements = (
+        {cached_time_window: current_time_window}
+        if cached_time_window and current_time_window
+        else {}
+    )
+
+    for request in requests:
+        payload = request.model_dump(mode="python")
+        is_entity_bound = bool(old) and (
+            request.target.casefold() in {item.casefold() for item in old}
+            or _contains_value(
+                {
+                    "subject": request.subject,
+                    "reason": request.reason,
+                    "parameters": request.parameters,
+                },
+                old,
+            )
+        )
+        if is_entity_bound:
+            for entity in current:
+                replacements = {
+                    **{previous: entity for previous in old},
+                    **time_replacements,
+                }
+                rebound = _replace_values(payload, replacements)
+                rebound["target"] = entity
+                result.append(InformationRequest.model_validate(rebound))
+            continue
+
+        replacements = {
+            **(
+                {previous: current[0] for previous in old}
+                if old and len(current) == 1
+                else {}
+            ),
+            **time_replacements,
+        }
+        result.append(
+            InformationRequest.model_validate(_replace_values(payload, replacements))
+        )
+
+    deduplicated: dict[str, InformationRequest] = {}
+    for request in result:
+        signature = json.dumps(
+            request.model_dump(mode="json"),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        deduplicated.setdefault(signature, request)
+    return list(deduplicated.values())
+
+
+def rebind_understanding(
+    understanding: RequestUnderstanding,
+    query_text: str,
+    *,
+    current_entities: Sequence[str],
+    similarity: float,
+) -> RequestUnderstanding | None:
+    """Bind a cached intent template to the current request's concrete slots."""
+
+    old_entities = _bound_entities(understanding)
+    entities = _unique(current_entities)
+    if old_entities and not entities:
+        return None
+
+    current_time_window = extract_time_window(query_text)
+    if understanding.time_window and not current_time_window:
+        # A cached temporal constraint may never leak into a request whose
+        # current time expression could not be resolved deterministically.
+        return None
+
+    rebound = understanding.model_copy(deep=True)
+    rebound.objective = _normalized_text(query_text)
+    rebound.seed_entities = list(entities)
+    rebound.time_window = current_time_window
+
+    default_replacements: dict[str, str] = {}
+    if old_entities and len(entities) == 1:
+        default_replacements.update(
+            {previous: entities[0] for previous in old_entities}
+        )
+    if understanding.time_window and current_time_window:
+        default_replacements[understanding.time_window] = current_time_window
+
+    rebound.symptoms = [
+        _replace_text(item, default_replacements) for item in understanding.symptoms
+    ]
+    rebound.assumptions = [
+        _replace_text(item, default_replacements) for item in understanding.assumptions
+    ]
+    rebound.information_needed = _rebound_information_requests(
+        understanding.information_needed,
+        old_entities=old_entities,
+        current_entities=entities,
+        cached_time_window=understanding.time_window,
+        current_time_window=current_time_window,
+    )
+    rebound.explanation = _replace_text(
+        understanding.explanation, default_replacements
+    )
+    rebound.confidence = min(understanding.confidence, max(0.0, similarity))
+    return rebound
 
 
 def select_understanding_cache_hit(
@@ -110,7 +315,7 @@ def select_understanding_cache_hit(
     similarity_threshold: float,
     ambiguity_margin: float,
 ) -> UnderstandingCacheHit | None:
-    """Return one unambiguous high-similarity label, otherwise fail open to the LLM."""
+    """Return one high-similarity intent when nearby templates agree."""
 
     eligible = sorted(
         (
@@ -131,13 +336,14 @@ def select_understanding_cache_hit(
             return None
     return UnderstandingCacheHit(
         cache_id=best.cache_id,
+        redis_key=best.redis_key,
         understanding=best.understanding,
         similarity=best.similarity,
     )
 
 
 class UnderstandingSemanticCache:
-    """LLM-supervised semantic cache for request-understanding labels."""
+    """RedisVL/HNSW cache trained by successful request-understanding LLM calls."""
 
     def __init__(
         self,
@@ -148,7 +354,9 @@ class UnderstandingSemanticCache:
         self.redis = redis
         self.embeddings = embeddings
         self.settings = settings
+        self._indexes: dict[str, AsyncSearchIndex] = {}
         self._ready_indexes: set[str] = set()
+        self._index_lock = asyncio.Lock()
 
     def _descriptor(self) -> EmbeddingDescriptor:
         return self.embeddings.descriptor(route_name=self.settings.embedding_route)
@@ -166,23 +374,12 @@ class UnderstandingSemanticCache:
         )
 
     @staticmethod
-    def _vector_bytes(vector: list[float]) -> bytes:
-        values = array("f", vector)
-        if sys.byteorder != "little":
-            values.byteswap()
-        return values.tobytes()
-
-    @staticmethod
-    def _text(value: object) -> str:
-        return value.decode() if isinstance(value, bytes) else str(value)
-
-    @staticmethod
     def _safe_language(language: str) -> str:
         value = re.sub(r"[^a-z0-9_-]", "", str(language).casefold())
         return value or "xx"
 
     @staticmethod
-    def _context_key(language: str, route_hint: dict) -> str:
+    def _context_key(route_hint: dict[str, Any]) -> str:
         requirements = route_hint.get("evidence_requirements", {})
         if not isinstance(requirements, dict):
             requirements = {}
@@ -190,72 +387,101 @@ class UnderstandingSemanticCache:
         if not isinstance(policy, dict):
             policy = {}
         payload = {
-            "language": language,
-            "decision_status": str(route_hint.get("decision_status", "")),
-            "path_id": str(route_hint.get("path_id", "")),
-            "destination": str(route_hint.get("destination", "")),
             "data_paths": sorted(
                 str(item)
                 for item in requirements.get("data_paths", ())
                 if str(item).strip()
             ),
-            "requires_live_evidence": bool(policy.get("requires_live_evidence", False)),
+            "requires_live_evidence": bool(
+                policy.get("requires_live_evidence", False)
+            ),
+            "delegation_level": str(policy.get("delegation_level", "")),
+            "delegation_policy": str(route_hint.get("delegation_policy", "")),
         }
         return hashlib.sha256(
-            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
         ).hexdigest()
 
-    async def _ensure_index(self, descriptor: EmbeddingDescriptor) -> None:
+    def _schema(self, descriptor: EmbeddingDescriptor) -> IndexSchema:
+        return IndexSchema.from_dict(
+            {
+                "index": {
+                    "name": self._index_name(descriptor),
+                    "prefix": self._prefix(descriptor),
+                    "key_separator": "",
+                    "storage_type": "hash",
+                },
+                "fields": [
+                    {"name": "language", "type": "tag"},
+                    {"name": "context_key", "type": "tag"},
+                    {"name": "request_type", "type": "tag"},
+                    {"name": "status", "type": "tag"},
+                    {"name": "created_at", "type": "numeric"},
+                    {
+                        "name": "vector",
+                        "type": "vector",
+                        "attrs": {
+                            "algorithm": "hnsw",
+                            "dims": descriptor.dimensions,
+                            "distance_metric": "cosine",
+                            "datatype": "float32",
+                            "m": self.settings.hnsw_m,
+                            "ef_construction": self.settings.hnsw_ef_construction,
+                            "ef_runtime": self.settings.hnsw_ef_runtime,
+                        },
+                    },
+                ],
+            }
+        )
+
+    def _index(self, descriptor: EmbeddingDescriptor) -> AsyncSearchIndex:
         name = self._index_name(descriptor)
+        index = self._indexes.get(name)
+        if index is None:
+            index = AsyncSearchIndex(
+                schema=self._schema(descriptor),
+                redis_client=self.redis,
+            )
+            self._indexes[name] = index
+        return index
+
+    async def _ensure_index(
+        self, descriptor: EmbeddingDescriptor
+    ) -> AsyncSearchIndex:
+        name = self._index_name(descriptor)
+        index = self._index(descriptor)
         if name in self._ready_indexes:
-            return
+            return index
+        async with self._index_lock:
+            if name not in self._ready_indexes:
+                await index.create()
+                self._ready_indexes.add(name)
+        return index
+
+    async def _record_hit(self, redis_key: str) -> None:
         try:
-            await self.redis.ft(name).info()
-        except ResponseError:
-            try:
-                await self.redis.ft(name).create_index(
-                    [
-                        TextField("query"),
-                        TextField("understanding_json"),
-                        TagField("language"),
-                        TagField("context_key"),
-                        TagField("literal_key"),
-                        TagField("request_type"),
-                        TagField("embedding_identity"),
-                        TagField("status"),
-                        NumericField("created_at", sortable=True),
-                        NumericField("last_hit_at", sortable=True),
-                        NumericField("hit_count", sortable=True),
-                        VectorField(
-                            "vector",
-                            "HNSW",
-                            {
-                                "TYPE": "FLOAT32",
-                                "DIM": descriptor.dimensions,
-                                "DISTANCE_METRIC": "COSINE",
-                                "M": self.settings.hnsw_m,
-                                "EF_CONSTRUCTION": self.settings.hnsw_ef_construction,
-                                "EF_RUNTIME": self.settings.hnsw_ef_runtime,
-                            },
-                        ),
-                    ],
-                    definition=IndexDefinition(
-                        prefix=[self._prefix(descriptor)],
-                        index_type=IndexType.HASH,
-                    ),
-                )
-            except ResponseError as exc:
-                message = str(exc).casefold()
-                if not any(token in message for token in ("already exists", "index exists")):
-                    raise
-        self._ready_indexes.add(name)
+            async with self.redis.pipeline(transaction=True) as pipe:
+                await pipe.watch(redis_key)
+                if not await pipe.exists(redis_key):
+                    await pipe.reset()
+                    return
+                pipe.multi()
+                pipe.hincrby(redis_key, "hit_count", 1)
+                pipe.hset(redis_key, mapping={"last_hit_at": int(time.time())})
+                await pipe.execute()
+        except WatchError:
+            return
 
     async def lookup(
         self,
         query_text: str,
         *,
         language: str,
-        route_hint: dict,
+        route_hint: dict[str, Any],
+        entities: Sequence[str] = (),
+        entity_mentions: Sequence[str] = (),
     ) -> UnderstandingCacheProbe | None:
         text = _normalized_text(query_text)
         if (
@@ -264,74 +490,80 @@ class UnderstandingSemanticCache:
             or len(text) > self.settings.max_query_chars
         ):
             return None
+
         safe_language = self._safe_language(language)
-        context_key = self._context_key(safe_language, route_hint)
-        query_literal_key = literal_key(text)
+        current_entities = _unique(entities)
+        embedding_text = normalized_embedding_text(
+            text,
+            language=safe_language,
+            entity_mentions=entity_mentions,
+        )
         embedding = await self.embeddings.embed_document_result(
-            f"language:{safe_language}\nrequest:{text}",
+            embedding_text,
             route_name=self.settings.embedding_route,
         )
-        descriptor = embedding.descriptor
-        await self._ensure_index(descriptor)
-        search = (
-            Query(
-                "(@status:{ready} "
-                f"@language:{{{safe_language}}} "
-                f"@context_key:{{{context_key}}} "
-                f"@literal_key:{{{query_literal_key}}})"
-                "=>[KNN $limit @vector $query_vector AS distance]"
-            )
-            .sort_by("distance")
-            .return_fields("cache_id", "query", "understanding_json", "distance")
-            .dialect(2)
+        index = await self._ensure_index(embedding.descriptor)
+        context_key = self._context_key(route_hint)
+        filter_expression = (
+            (Tag("status") == "ready")
+            & (Tag("language") == safe_language)
+            & (Tag("context_key") == context_key)
         )
-        result = await self.redis.ft(self._index_name(descriptor)).search(
-            search,
-            query_params={
-                "limit": self.settings.top_k,
-                "query_vector": self._vector_bytes(embedding.vector),
-            },
+        query = VectorQuery(
+            vector=embedding.vector,
+            vector_field_name="vector",
+            return_fields=["query", "understanding_json"],
+            filter_expression=filter_expression,
+            dtype="float32",
+            num_results=self.settings.top_k,
+            return_score=True,
+            ef_runtime=self.settings.hnsw_ef_runtime,
+            normalize_vector_distance=True,
         )
+        rows = await index.query(query)
         candidates: list[UnderstandingCacheCandidate] = []
-        for doc in result.docs:
+        for row in rows:
             try:
-                understanding = RequestUnderstanding.model_validate_json(
-                    self._text(getattr(doc, "understanding_json"))
+                cached = RequestUnderstanding.model_validate_json(
+                    str(row["understanding_json"])
                 )
-            except (TypeError, ValueError):
+                similarity = float(row["vector_distance"])
+            except (KeyError, TypeError, ValueError):
                 continue
-            if not understanding_is_reusable(
-                understanding,
+            rebound = rebind_understanding(
+                cached,
                 text,
-                min_confidence=self.settings.min_confidence_to_store,
-            ):
+                current_entities=current_entities,
+                similarity=similarity,
+            )
+            if rebound is None:
                 continue
-            distance = float(getattr(doc, "distance", 1.0))
+            redis_key = str(row.get("id", ""))
             candidates.append(
                 UnderstandingCacheCandidate(
-                    cache_id=self._text(getattr(doc, "cache_id", "")),
-                    query_text=self._text(getattr(doc, "query", "")),
-                    understanding=understanding,
-                    similarity=max(-1.0, min(1.0, 1.0 - distance)),
+                    cache_id=redis_key.rsplit(":", 1)[-1],
+                    redis_key=redis_key,
+                    query_text=str(row.get("query", "")),
+                    understanding=rebound,
+                    similarity=similarity,
                 )
             )
+
         hit = select_understanding_cache_hit(
             candidates,
             similarity_threshold=self.settings.similarity_threshold,
             ambiguity_margin=self.settings.ambiguity_margin,
         )
         if hit is not None:
-            key = f"{self._prefix(descriptor)}{hit.cache_id}"
-            now = int(time.time())
-            await self.redis.hincrby(key, "hit_count", 1)
-            await self.redis.hset(key, mapping={"last_hit_at": now})
+            await self._record_hit(hit.redis_key)
         return UnderstandingCacheProbe(
             query_text=text,
+            embedding_text=embedding_text,
             language=safe_language,
             context_key=context_key,
-            literal_key=query_literal_key,
+            entities=current_entities,
             vector=embedding.vector,
-            descriptor=descriptor,
+            descriptor=embedding.descriptor,
             hit=hit,
         )
 
@@ -340,45 +572,47 @@ class UnderstandingSemanticCache:
         probe: UnderstandingCacheProbe | None,
         understanding: RequestUnderstanding,
     ) -> bool:
-        if probe is None or not understanding_is_reusable(
+        if probe is None or not understanding_is_cacheable(
             understanding,
-            probe.query_text,
             min_confidence=self.settings.min_confidence_to_store,
         ):
             return False
+
+        index = await self._ensure_index(probe.descriptor)
         cache_id = hashlib.sha256(
             (
                 probe.language
                 + "\0"
                 + probe.context_key
                 + "\0"
-                + probe.literal_key
-                + "\0"
-                + probe.query_text.casefold()
+                + probe.embedding_text
             ).encode("utf-8")
         ).hexdigest()
-        key = f"{self._prefix(probe.descriptor)}{cache_id}"
         now = int(time.time())
-        await self.redis.hset(
-            key,
-            mapping={
-                "cache_id": cache_id,
-                "query": probe.query_text,
-                "understanding_json": understanding.model_dump_json(),
-                "language": probe.language,
-                "context_key": probe.context_key,
-                "literal_key": probe.literal_key,
-                "request_type": understanding.request_type,
-                "embedding_identity": probe.descriptor.identity,
-                "status": "ready",
-                "created_at": now,
-                "last_hit_at": 0,
-                "hit_count": 0,
-                "vector": self._vector_bytes(probe.vector),
-            },
+        await index.load(
+            [
+                {
+                    "cache_id": cache_id,
+                    "query": probe.query_text,
+                    "understanding_json": understanding.model_dump_json(),
+                    "language": probe.language,
+                    "context_key": probe.context_key,
+                    "request_type": understanding.request_type,
+                    "embedding_identity": probe.descriptor.identity,
+                    "status": "ready",
+                    "created_at": now,
+                    "last_hit_at": 0,
+                    "hit_count": 0,
+                    "vector": probe.vector,
+                }
+            ],
+            id_field="cache_id",
+            ttl=(
+                self.settings.retention_seconds
+                if self.settings.retention_seconds > 0
+                else None
+            ),
         )
-        if self.settings.retention_seconds > 0:
-            await self.redis.expire(key, self.settings.retention_seconds)
         logger.info(
             "REQUEST_UNDERSTANDING_CACHE_STORED cache_id=%s request_type=%s",
             cache_id,
