@@ -64,9 +64,6 @@ class RequestLocalState(TypedDict):
     segment_rolled_over: Annotated[bool, UntrackedValue(bool)]
     dynamic_context: Annotated[str, UntrackedValue(str)]
     evidence_records: Annotated[list[EvidenceRecord], UntrackedValue(list)]
-    validation: Annotated[dict, UntrackedValue(dict)]
-    validation_repair_attempts: Annotated[int, UntrackedValue(int)]
-    tool_envelopes_closed: Annotated[bool, UntrackedValue(bool)]
     answer: Annotated[str, UntrackedValue(str)]
 
 

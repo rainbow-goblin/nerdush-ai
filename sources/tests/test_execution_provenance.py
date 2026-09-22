@@ -39,7 +39,7 @@ def _sessions(manifest: dict) -> SimpleNamespace:
 
 def _manifest() -> dict:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "total_calls": 5,
         "tools": [
             {
@@ -71,7 +71,6 @@ def _manifest() -> dict:
             "path_id": "explicit_escalation",
             "decision_status": "selected",
         },
-        "validation": {"ok": True, "error": ""},
     }
 
 
@@ -130,7 +129,6 @@ def test_manifest_is_aggregated_and_contains_no_payload_or_request_identity() ->
             "path_id": "explicit_escalation",
             "decision_status": "selected",
         },
-        validation={"ok": True, "error": ""},
         messages=[],
         now=100.0,
     )

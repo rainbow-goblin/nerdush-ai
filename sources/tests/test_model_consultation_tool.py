@@ -1,7 +1,7 @@
 """register_model_consultation_tools no longer needs the whole tool factory
 built just to exercise it. consult_model has the most branches of any tool
 in this split, so these tests focus on the registration guard and the
-handful of validation branches that don't require faking the full
+handful of policy branches that don't require faking the full
 tool_runtime request-state machinery.
 """
 
@@ -128,8 +128,10 @@ def test_action_evidence_requires_action_dsl_origin() -> None:
     }
 
 
-def test_successful_delegation_returns_the_model_answer() -> None:
-    chat_response = SimpleNamespace(content="the final answer")
+def test_successful_delegation_removes_reasoning_and_keeps_the_model_answer() -> None:
+    chat_response = SimpleNamespace(
+        content="<reasoning>private</reasoning>the final answer"
+    )
     models = SimpleNamespace(
         consultation_profiles=lambda: ["strong-model"],
         chat=lambda profile, **kwargs: SimpleNamespace(
@@ -158,10 +160,6 @@ def test_successful_delegation_returns_the_model_answer() -> None:
         patch(
             "nerdush.agent.model_consultation_tool.delegation_is_mandatory",
             return_value=True,
-        ),
-        patch(
-            "nerdush.agent.model_consultation_tool.contains_hidden_reasoning",
-            return_value=False,
         ),
     ):
         result = _invoke(

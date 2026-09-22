@@ -35,12 +35,12 @@ from nerdush.tool_runtime import (
 )
 
 from .delegation import (
-    contains_hidden_reasoning,
     delegation_baseline_arguments,
     delegation_requires_live_evidence,
     explicit_delegation_level,
     extract_host_candidate,
 )
+from .output_sanitization import sanitize_model_output
 from .tool_execution import (
     _content_text,
     _deterministic_evidence_bundle,
@@ -297,13 +297,9 @@ def register_model_consultation_tools(
                         ).ainvoke([system_message, human_message]),
                         timeout=level_settings.timeout_seconds,
                     )
-                    answer = _content_text(response.content).strip()
+                    answer = sanitize_model_output(_content_text(response.content))
                     if not answer:
                         raise RuntimeError("delegated_model_returned_empty_answer")
-                    if contains_hidden_reasoning(answer):
-                        raise RuntimeError(
-                            "delegated_model_exposed_hidden_reasoning"
-                        )
                     return {
                         "delegated_final": True,
                         "level": normalized_level,

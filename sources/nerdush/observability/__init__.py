@@ -21,7 +21,6 @@ from .orchestration import (
     record_prefix,
     record_resilience_event,
     record_route_decision,
-    record_validation_result,
 )
 from .profiling import ProfileReport, ProfilerService, ProfileStatus
 from .request_timing import RequestTiming, RequestTimingRegistry
@@ -51,6 +50,5 @@ __all__ = [
     "record_prefix",
     "record_resilience_event",
     "record_route_decision",
-    "record_validation_result",
     "redact_log_content",
 ]

@@ -18,8 +18,8 @@ from nerdush.observability import (
 )
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
-from .delegation import contains_hidden_reasoning
 from .resilience import classify_failure, retry_async
+from .output_sanitization import sanitize_model_response
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +28,8 @@ _MODEL_NAME_KEY = "nerdush_model_name"
 _MODEL_CONNECTION_KEY = "nerdush_model_connection"
 
 
-class ModelOutputRejected(RuntimeError):
-    """A bounded final model response is empty or violates an output guard."""
+class ModelOutputMissing(RuntimeError):
+    """The provider returned no usable assistant response."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,17 +85,15 @@ def _response_ai_message(response: ModelResponse) -> AIMessage | None:
     )
 
 
-def _validate_response(response: ModelResponse) -> None:
+def _ensure_response_present(response: ModelResponse) -> None:
     message = _response_ai_message(response)
     if message is None:
-        raise ModelOutputRejected("model call returned no assistant message")
+        raise ModelOutputMissing("model call returned no assistant message")
     if message.tool_calls:
         return
     answer = str(message.text).strip()
     if not answer:
-        raise ModelOutputRejected("model returned no final assistant text")
-    if contains_hidden_reasoning(answer):
-        raise ModelOutputRejected("model output exposed hidden reasoning")
+        raise ModelOutputMissing("model returned no final assistant text")
 
 
 def _stamp_response(
@@ -123,7 +121,7 @@ def _stamp_response(
 def _retryable_model_failure(exc: Exception) -> bool:
     """Separate provider/output failures from policy and programming defects."""
 
-    if isinstance(exc, ModelOutputRejected):
+    if isinstance(exc, ModelOutputMissing):
         return True
     if isinstance(exc, ModelInputBudgetExceeded):
         return False
@@ -135,7 +133,7 @@ def _retryable_model_failure(exc: Exception) -> bool:
 def _retry_same_provider(exc: BaseException) -> bool:
     """Retry transport/provider availability only, never output/policy guards."""
 
-    if isinstance(exc, (ModelOutputRejected, ModelInputBudgetExceeded)):
+    if isinstance(exc, (ModelOutputMissing, ModelInputBudgetExceeded)):
         return False
     return classify_failure(exc, component="provider").retryable
 
@@ -202,8 +200,8 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             async def invoke_candidate(
                 bound_request: ModelRequest = candidate_request,
             ) -> ModelResponse:
-                response = await handler(bound_request)
-                _validate_response(response)
+                response = sanitize_model_response(await handler(bound_request))
+                _ensure_response_present(response)
                 return response
 
             try:

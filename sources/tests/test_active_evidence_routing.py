@@ -291,7 +291,7 @@ def test_selected_nlp_live_evidence_route_uses_target_resolution() -> None:
     service._invoke.assert_not_awaited()
 
 
-def test_russian_request_with_hebrew_final_answer_fails_closed() -> None:
+def test_language_mismatch_is_not_rejected_or_rewritten() -> None:
     service = _service(
         RouteDecision(
             path_id="conversation",
@@ -312,11 +312,11 @@ def test_russian_request_with_hebrew_final_answer_fails_closed() -> None:
         )
     )
 
-    assert "response_language_mismatch" in answer
-    assert service._invoke.await_count == 2
+    assert answer == ("עובדות " * 20).strip()
+    assert service._invoke.await_count == 1
 
 
-def test_language_mismatch_repairs_final_text_without_tools() -> None:
+def test_unsatisfactory_language_does_not_trigger_a_second_model_call() -> None:
     service = _service(
         RouteDecision(
             path_id="conversation",
@@ -327,9 +327,7 @@ def test_language_mismatch_repairs_final_text_without_tools() -> None:
         ),
         [],
     )
-    service._invoke = AsyncMock(
-        side_effect=[AIMessage(content="עובדות " * 20), AIMessage(content="Ответ по-русски.")]
-    )
+    service._invoke = AsyncMock(return_value=AIMessage(content="עובדות " * 20))
 
     answer = asyncio.run(
         service.respond(
@@ -339,5 +337,5 @@ def test_language_mismatch_repairs_final_text_without_tools() -> None:
         )
     )
 
-    assert answer == "Ответ по-русски."
-    assert service._invoke.await_count == 2
+    assert answer == ("עובדות " * 20).strip()
+    assert service._invoke.await_count == 1

@@ -55,8 +55,7 @@ _NODE_PHASES: dict[str, ProgressPhase] = {
     "respond": "generating_response",
     "clarify_request": "generating_response",
     "execute_action": "generating_response",
-    "validate_result": "validating",
-    "repair_final": "validating",
+    "sanitize_output": "generating_response",
     "fail_closed": "validating",
     "persist": "persisting",
 }

@@ -10,15 +10,6 @@ _DELEGATION_LEVEL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_HIDDEN_REASONING_PATTERNS = (
-    re.compile(
-        r"^\s*here(?:'|’)s\s+(?:a|my|the)\s+thinking\s+process\b", re.IGNORECASE
-    ),
-    re.compile(r"^\s*(?:my\s+)?thinking\s+process\s*:", re.IGNORECASE),
-    re.compile(r"<\s*/?\s*think\s*>", re.IGNORECASE),
-    re.compile(r"^\s*hidden\s+reasoning\s*:", re.IGNORECASE),
-)
-
 _CHECKMK_RE = re.compile(r"\bcheck[_ -]?mk\b", re.IGNORECASE)
 _CURRENT_DATA_RE = re.compile(
     r"(?:"
@@ -138,13 +129,6 @@ def delegation_baseline_arguments(host: str) -> dict[str, dict[str, object]]:
         },
         "get_downtime_problems": {"host": host, "limit": 100},
     }
-
-
-def contains_hidden_reasoning(text: str) -> bool:
-    """Detect known provider markers that must never reach the user."""
-
-    value = str(text)
-    return any(pattern.search(value) for pattern in _HIDDEN_REASONING_PATTERNS)
 
 
 def delegation_failure_answer(user_text: str, level: str, error: str) -> str:

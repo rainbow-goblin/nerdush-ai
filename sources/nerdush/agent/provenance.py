@@ -56,7 +56,6 @@ def build_execution_manifest(
     *,
     snapshot: dict[str, Any],
     route_decision: dict[str, Any],
-    validation: dict[str, Any],
     messages: list,
     now: float | None = None,
 ) -> dict[str, Any]:
@@ -132,7 +131,7 @@ def build_execution_manifest(
     metadata = _final_metadata(messages)
     consult_performed = any(item["name"] == "consult_model" for item in tools)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "total_calls": len(calls),
         "tools": tools,
         "evidence_ids": evidence_ids,
@@ -151,10 +150,6 @@ def build_execution_manifest(
         "route": {
             "path_id": str(route_decision.get("path_id", "")),
             "decision_status": str(route_decision.get("decision_status", "")),
-        },
-        "validation": {
-            "ok": validation.get("ok") is True,
-            "error": str(validation.get("error", "")),
         },
     }
 
@@ -210,7 +205,6 @@ def render_execution_manifest(manifest: dict[str, Any], user_text: str) -> str:
     total_calls = int(manifest.get("total_calls", 0))
     lines = _tool_lines(manifest)
     delegation = dict(manifest.get("delegation", {}))
-    validation = dict(manifest.get("validation", {}))
     headings = {
         "ru": (
             "По execution manifest предыдущего содержательного запроса:",
@@ -261,13 +255,5 @@ def render_execution_manifest(manifest: dict[str, Any], user_text: str) -> str:
                 + f"; enforced={str(bool(delegation.get('enforced'))).lower()}",
             ]
         )
-    result.extend(
-        [
-            "",
-            f"Validation: {'passed' if validation.get('ok') else 'failed'}"
-            + (f" ({validation.get('error')})" if validation.get("error") else ""),
-            "",
-            scope,
-        ]
-    )
+    result.extend(["", scope])
     return "\n".join(result)

@@ -19,6 +19,19 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 
+_COMPLETE_EVIDENCE_RE = re.compile(
+    r"(?is)(?:read_evidence_parts.{0,500}(?:all|every|each|вс[её]|всех|кажд)"
+    r"|(?:не\s+делай\s+вывод|do\s+not\s+(?:draw|make)\s+(?:a\s+)?conclusion)"
+    r".{0,500}(?:неполным|incomplete).{0,500}(?:evidence|данн|reference|ref))"
+)
+
+
+def requires_complete_evidence(user_text: str) -> bool:
+    """Return whether the user explicitly requires all evidence parts to be read."""
+
+    return bool(_COMPLETE_EVIDENCE_RE.search(str(user_text)))
+
+
 def estimate_tokens(text: str, *, chars_per_token: float = 3.0) -> int:
     """Conservative provider-neutral estimate used before model selection."""
 

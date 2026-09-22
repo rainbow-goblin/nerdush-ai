@@ -10,10 +10,18 @@ from nerdush.agent.context_broker import (
     RequestUnderstanding,
     context_window_notice,
     parse_understanding,
+    requires_complete_evidence,
     understanding_destination,
     understanding_prompt,
     with_route_evidence_requirements,
 )
+
+
+def test_complete_evidence_request_detection_remains_a_planning_signal() -> None:
+    assert requires_complete_evidence(
+        "Не делай вывод по неполным данным: read_evidence_parts для всех refs."
+    )
+    assert not requires_complete_evidence("Покажи состояние node3")
 
 
 @dataclass

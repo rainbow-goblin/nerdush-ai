@@ -103,8 +103,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         "plan_response",
         "prepare_prompt",
         "respond",
-        "validate_result",
-        "repair_final",
+        "sanitize_output",
         "persist",
         "__end__",
     ]
@@ -133,16 +132,13 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("prefetch", "plan_response"),
         ("plan_response", "prepare_prompt"),
         ("prepare_prompt", "respond"),
-        ("respond", "validate_result"),
-        ("delegate", "validate_result"),
-        ("report_provenance", "validate_result"),
-        ("clarify_request", "validate_result"),
-        ("execute_action", "validate_result"),
+        ("respond", "sanitize_output"),
+        ("delegate", "sanitize_output"),
+        ("report_provenance", "sanitize_output"),
+        ("clarify_request", "sanitize_output"),
+        ("execute_action", "sanitize_output"),
         ("execute_action", "fail_closed"),
-        ("validate_result", "persist"),
-        ("validate_result", "repair_final"),
-        ("validate_result", "fail_closed"),
-        ("repair_final", "validate_result"),
+        ("sanitize_output", "persist"),
         ("persist", "__end__"),
     }
 
@@ -176,7 +172,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "plan_response",
         "prepare_prompt",
         "respond",
-        "validate_result",
+        "sanitize_output",
         "persist",
     ]
     assert payload["nodes"]["completed_count"] == 9
@@ -192,6 +188,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
         "node.plan_response",
         "node.prepare_prompt",
         "node.respond",
+        "node.sanitize_output",
         "node.persist",
     } <= payload["timings_ms"].keys()
     # route_request still records the compiled router's own verdict, but

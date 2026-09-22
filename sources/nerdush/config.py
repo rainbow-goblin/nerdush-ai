@@ -1104,8 +1104,7 @@ class DeadlineSettings(BaseModel):
             "prepare_prompt": 120.0,
             "respond": 600.0,
             "delegate": 600.0,
-            "validate_result": 30.0,
-            "repair_final": 300.0,
+            "sanitize_output": 30.0,
             "report_provenance": 30.0,
             "fail_closed": 30.0,
         }

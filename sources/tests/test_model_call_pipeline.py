@@ -285,7 +285,7 @@ def test_model_specific_budget_fails_closed_without_blind_fallback() -> None:
     assert handler_calls == 0
 
 
-def test_hidden_reasoning_rejection_is_a_bounded_model_call_fallback() -> None:
+def test_hidden_reasoning_is_removed_without_model_fallback() -> None:
     primary = _candidate("primary@openai")
     fallback = _candidate("fallback@fireworks")
     middleware = ModelCallPipelineMiddleware(
@@ -301,11 +301,13 @@ def test_hidden_reasoning_rejection_is_a_bounded_model_call_fallback() -> None:
     async def handler(candidate_request: ModelRequest) -> ModelResponse:
         if candidate_request.model is primary.model:
             return ModelResponse(
-                result=[AIMessage(content="Here's a thinking process:\nprivate")]
+                result=[
+                    AIMessage(content="<think>private</think>Primary final answer")
+                ]
             )
         return ModelResponse(result=[AIMessage(content="Safe final answer")])
 
     response = asyncio.run(middleware.awrap_model_call(request, handler))
 
-    assert response.result[-1].text == "Safe final answer"
-    assert selected_model_candidate(response.result)[0] == "fallback@fireworks"
+    assert response.result[-1].text == "Primary final answer"
+    assert selected_model_candidate(response.result)[0] == "primary@openai"

@@ -14,7 +14,6 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
 from nerdush.agent.delegation import (
-    contains_hidden_reasoning,
     delegation_requires_live_evidence,
     explicit_delegation_level,
     extract_host_candidate,
@@ -423,16 +422,13 @@ def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> N
     assert result["messages"][-1].additional_kwargs["delegated_final"] is True
 
 
-def test_explicit_level_and_hidden_reasoning_guards() -> None:
+def test_explicit_level_parsing() -> None:
     assert explicit_delegation_level("Use E2, but perform E4.") == "E4"
     assert explicit_delegation_level("Проведи E2-анализ node3") == "E2"
     assert explicit_delegation_level("Run an E3-analysis of node3") == "E3"
     assert explicit_delegation_level("Проведи E4–анализ node3") == "E4"
     assert explicit_delegation_level("Проведи E4—анализ node3") == "E4"
     assert explicit_delegation_level("host-e3-cache") is None
-    assert contains_hidden_reasoning("Here's a thinking process:\nsecret") is True
-    assert contains_hidden_reasoning("<think>secret</think>\nanswer") is True
-    assert contains_hidden_reasoning("Краткий итог без внутренних рассуждений") is False
 
 
 def test_live_evidence_contract_and_host_extraction_are_multilingual() -> None:
@@ -602,7 +598,7 @@ def test_normal_request_keeps_compact_primary_output_limit() -> None:
     assert service._invoke.await_args.kwargs["options"]["max_tokens"] == 2400
 
 
-def test_hidden_reasoning_output_is_rejected_before_provider_fallback() -> None:
+def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
     service = _service("fireworks")
     service.models.model = lambda _name: SimpleNamespace(
         mode="plain_chat", options={}
@@ -612,10 +608,7 @@ def test_hidden_reasoning_output_is_rejected_before_provider_fallback() -> None:
         ResolvedChatCandidate("fallback", "fireworks_fallback"),
     ]
     service._invoke = AsyncMock(
-        side_effect=[
-            AIMessage(content="Here's a thinking process:\nprivate reasoning"),
-            AIMessage(content="Safe final answer."),
-        ]
+        return_value=AIMessage(content="<think>private reasoning</think>Safe final answer.")
     )
     state = {
         "request_id": "request-guard",
@@ -632,7 +625,7 @@ def test_hidden_reasoning_output_is_rejected_before_provider_fallback() -> None:
     result = asyncio.run(service._respond_node(state))
 
     assert result["answer"] == "Safe final answer."
-    assert service._invoke.await_count == 2
+    assert service._invoke.await_count == 1
 
 
 def test_prefetch_node_respects_persistent_user_no_live_policy() -> None:
@@ -793,7 +786,6 @@ def test_persist_registers_tool_experience_in_durable_outbox() -> None:
         "context": {},
         "messages": [HumanMessage(content="question"), AIMessage(content="answer")],
         "route_decision": {},
-        "validation": {"ok": True},
     }
 
     with tool_request_scope("request-persist", user_text="question"):
@@ -1028,4 +1020,3 @@ def test_understanding_cache_failure_falls_back_to_llm() -> None:
     cache.store.assert_not_awaited()
     assert result["request_understanding"]["request_type"] == "conversation"
     assert result["route_decision"]["policy"]["understanding_source"] == "llm"
-

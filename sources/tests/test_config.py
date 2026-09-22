@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from nerdush.config import load_settings
+from nerdush.config import DeadlineSettings, load_settings
 from nerdush.models import EmbeddingRegistry
 
 
@@ -9,6 +9,14 @@ def _config_path() -> Path:
     root = Path(__file__).parents[1]
     runtime = root / "config.yml"
     return runtime if runtime.exists() else root / "config.example.yml"
+
+
+def test_output_sanitizer_has_one_runtime_deadline() -> None:
+    timeouts = DeadlineSettings().node_timeout_seconds
+
+    assert timeouts["sanitize_output"] == 30.0
+    assert "validate_result" not in timeouts
+    assert "repair_final" not in timeouts
 
 
 def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
@@ -370,4 +378,3 @@ def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
         match="agent.context_broker.semantic_cache.embedding_route",
     ):
         Settings.model_validate(payload)
-
