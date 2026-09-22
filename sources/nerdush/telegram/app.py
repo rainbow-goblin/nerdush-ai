@@ -15,23 +15,14 @@ from nerdush.bootstrap import Container
 
 from .access import AuthorizedMessageFilter
 from .handlers import (
-    action_approve_command,
-    action_reject_command,
-    action_status_command,
     end_command,
     handle_message,
     hello_command,
     live_crit_command,
-    live_host_command,
-    live_summary_command,
     new_command,
     profile_command,
-    sessions_command,
     set_commands,
-    start_command,
     status_command,
-    tool_run_disabled_command,
-    tools_command,
 )
 from .runtime import TelegramRuntime
 
@@ -287,50 +278,21 @@ def build_telegram_application(container: Container) -> Application:
     application.bot_data["container"] = container
     application.bot_data["telegram_runtime"] = TelegramRuntime()
 
+    application.add_handler(CommandHandler("hello", hello_command, filters=authorized))
     application.add_handler(
-        CommandHandler(("system_health", "hello"), hello_command, filters=authorized)
-    )
-    application.add_handler(CommandHandler("start", start_command, filters=authorized))
-    application.add_handler(
-        CommandHandler(("chat_new", "new"), new_command, filters=authorized)
+        CommandHandler("chat_new", new_command, filters=authorized)
     )
     application.add_handler(
-        CommandHandler(("chat_end", "end"), end_command, filters=authorized)
+        CommandHandler("chat_end", end_command, filters=authorized)
     )
     application.add_handler(
-        CommandHandler(("chat_status", "status"), status_command, filters=authorized)
+        CommandHandler("chat_status", status_command, filters=authorized)
     )
     application.add_handler(
-        CommandHandler(("chat_list", "sessions"), sessions_command, filters=authorized)
+        CommandHandler("live_crit", live_crit_command, filters=authorized)
     )
     application.add_handler(
-        CommandHandler("live_summary", live_summary_command, filters=authorized)
-    )
-    application.add_handler(CommandHandler("live_crit", live_crit_command, filters=authorized))
-    application.add_handler(
-        CommandHandler("live_host", live_host_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler(("system_tools", "tools"), tools_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler(
-            ("tool", "tool_run", "run_tool"),
-            tool_run_disabled_command,
-            filters=authorized,
-        )
-    )
-    application.add_handler(
-        CommandHandler("system_profile", profile_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("action_status", action_status_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("action_approve", action_approve_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("action_reject", action_reject_command, filters=authorized)
+        CommandHandler("profiling", profile_command, filters=authorized)
     )
     application.add_handler(
         MessageHandler(

@@ -256,7 +256,7 @@ llm:
       model: accounts/fireworks/models/deepseek-v4p1-flash
       connections:
       - fireworks_primary
-      priority: 20
+      priority: 10
       mode: tool_agent
       context_length: 1000000
       max_output_tokens: 16384
@@ -297,7 +297,7 @@ llm:
       model: gpt-5.6-luna
       connections:
       - openai_primary
-      priority: 10
+      priority: 20
       mode: tool_agent
       context_length: 1000000
       max_output_tokens: 16384
@@ -490,18 +490,12 @@ llm:
 
   defaults:
     chat_models:
-    - openai_gpt56_luna
     - fireworks_deepseek-v4p1-flash
+    - openai_gpt56_luna
     consultation_models:
-    - openai_gpt56_luna_high
-    - gemini_37_flash
-    - fireworks_minimax_m3
-    - fireworks_qwen3p7_plus
-    - fireworks_qwen38_max
-    - fireworks_deepseek_v4_pro_0813
-    - fireworks_kimi_k3
-    - openai_gpt56_terra
     - openai_gpt56_sol
+    - gemini_31_pro
+    - fireworks_deepseek-v4p1-flash_thinking
     system_prompt_file: prompts/default.yml
     temperature: null
     mode: tool_agent
@@ -538,9 +532,26 @@ agent:
     classifier_enabled: true
     classifier_models:
     - openai_gpt56_terra
+    - gemini_31_pro
+    - fireworks_deepseek-v4p1-flash
     classifier_history_messages: 4
     classifier_max_output_tokens: 2048
     classifier_temperature: 0.0
+    semantic_cache:
+      enabled: true
+      embedding_route: knowledge
+      similarity_threshold: 0.94
+      ambiguity_margin: 0.02
+      top_k: 5
+      min_confidence_to_store: 0.80
+      retention_seconds: 15552000
+      max_query_chars: 4000
+      hnsw_m: 16
+      hnsw_ef_construction: 200
+      hnsw_ef_runtime: 50
+      index_namespace: request-understanding-cache
+      key_namespace: request-understanding
+      schema_version: v1
     evidence_part_tokens: 4096
     investigation_model_tool_calls: 24
     deep_model_tool_calls: 40
@@ -673,11 +684,10 @@ agent:
         min_evidence_calls: 0
       E3:
         models:
-        - gemini_37_flash
         - openai_gpt56_terra
+        - gemini_37_flash
         - fireworks_qwen38_max
         - fireworks_deepseek_v4_pro_0813
-        - fireworks_kimi_k3
         max_output_tokens: 6000
         max_task_chars: 8000
         max_evidence_chars: 48000
@@ -687,7 +697,6 @@ agent:
         models:
         - openai_gpt56_sol
         - fireworks_qwen38_max
-        - fireworks_kimi_k3
         max_output_tokens: 8000
         max_task_chars: 12000
         max_evidence_chars: 48000

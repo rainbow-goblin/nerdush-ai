@@ -28,39 +28,33 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.api_key_env == "FIREWORKS_API_KEY"
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
-        "openai_gpt56_luna",
         "fireworks_deepseek-v4p1-flash",
+        "openai_gpt56_luna",
     ]
     assert settings.llm.defaults.consultation_models == [
-        "openai_gpt56_luna_high",
-        "gemini_37_flash",
-        "fireworks_minimax_m3",
-        "fireworks_qwen3p7_plus",
-        "fireworks_qwen38_max",
-        "fireworks_deepseek_v4_pro_0813",
-        "fireworks_kimi_k3",
-        "openai_gpt56_terra",
         "openai_gpt56_sol",
+        "gemini_31_pro",
+        "fireworks_deepseek-v4p1-flash_thinking",
     ]
-    primary = settings.llm.models["openai_gpt56_luna"]
-    assert primary.model == "gpt-5.6-luna"
-    assert primary.mode == "tool_agent"
-    assert primary.priority == 10
-    assert primary.context_length == 1_000_000
-    assert primary.max_output_tokens == 16_384
-    assert primary.options == {
+    luna_fallback = settings.llm.models["openai_gpt56_luna"]
+    assert luna_fallback.model == "gpt-5.6-luna"
+    assert luna_fallback.mode == "tool_agent"
+    assert luna_fallback.priority == 20
+    assert luna_fallback.context_length == 1_000_000
+    assert luna_fallback.max_output_tokens == 16_384
+    assert luna_fallback.options == {
         "timeout": 180,
         "max_retries": 0,
         "use_responses_api": True,
         "reasoning": {"effort": "low", "summary": "auto"},
         "verbosity": "low",
     }
-    fallback = settings.llm.models["fireworks_deepseek-v4p1-flash"]
-    assert fallback.model == "accounts/fireworks/models/deepseek-v4p1-flash"
-    assert fallback.priority == 20
-    assert fallback.context_length == 1_000_000
-    assert fallback.max_output_tokens == 16_384
-    assert fallback.options["extra_body"] == {
+    deepseek_primary = settings.llm.models["fireworks_deepseek-v4p1-flash"]
+    assert deepseek_primary.model == "accounts/fireworks/models/deepseek-v4p1-flash"
+    assert deepseek_primary.priority == 10
+    assert deepseek_primary.context_length == 1_000_000
+    assert deepseek_primary.max_output_tokens == 16_384
+    assert deepseek_primary.options["extra_body"] == {
         "reasoning_effort": "none",
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -88,11 +82,10 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "fireworks_qwen3p7_plus",
     ]
     assert settings.agent.delegation.levels["E3"].models == [
-        "gemini_37_flash",
         "openai_gpt56_terra",
+        "gemini_37_flash",
         "fireworks_qwen38_max",
         "fireworks_deepseek_v4_pro_0813",
-        "fireworks_kimi_k3",
     ]
     assert not hasattr(settings.agent, "conversation_memory")
     assert settings.agent.conversation_segments.context_length == 131072
@@ -122,6 +115,14 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.tool_prefetch.enabled is True
     assert settings.agent.tool_prefetch.embedding_route == "knowledge"
     assert settings.agent.tool_prefetch.similarity_threshold == 0.80
+    semantic_cache = settings.agent.context_broker.semantic_cache
+    assert semantic_cache.enabled is True
+    assert semantic_cache.embedding_route == "knowledge"
+    assert semantic_cache.similarity_threshold == 0.94
+    assert semantic_cache.ambiguity_margin == 0.02
+    assert semantic_cache.hnsw_m == 16
+    assert semantic_cache.hnsw_ef_construction == 200
+    assert semantic_cache.hnsw_ef_runtime == 50
     assert settings.agent.persistence.enabled is True
     assert settings.agent.persistence.worker_interval_seconds == 1.0
     assert settings.agent.persistence.batch_size == 8
@@ -178,10 +179,7 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     assert "gemini_31_pro" in settings.llm.models
     assert "ollama_qwen3_14b" not in settings.llm.models
     assert settings.llm.connections["fireworks_primary"].driver == "fireworks"
-    assert (
-        settings.llm.models["fireworks_nemotron_lightning_3p5_30b_a3b"].capability
-        == "chat"
-    )
+    assert "fireworks_nemotron_lightning_3p5_30b_a3b" not in settings.llm.models
     assert settings.llm.models["fireworks_deepseek-v4p1-flash"].capability == "chat"
     assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
 
@@ -357,3 +355,18 @@ def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     assert settings.topology.zfs_tool_max_dataset_records == 100
     assert settings.topology.zfs_tool_max_snapshot_records == 200
     assert settings.topology.zfs_tool_max_property_datasets == 50
+
+def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
+    from nerdush.config import Settings
+
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    payload = load_settings(_config_path()).model_dump()
+    payload["agent"]["context_broker"]["semantic_cache"]["embedding_route"] = "missing"
+
+    with pytest.raises(
+        ValueError,
+        match="agent.context_broker.semantic_cache.embedding_route",
+    ):
+        Settings.model_validate(payload)
+

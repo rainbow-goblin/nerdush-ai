@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
+from nerdush.agent.understanding_cache import UnderstandingSemanticCache
 from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.agent.tools import build_agent_tools
 from nerdush.checkmk import LivestatusClient, TopologyService
@@ -45,6 +46,7 @@ class Container:
     incidents: IncidentMemory
     investigation_workspaces: InvestigationWorkspaceRepository
     tool_experience: ToolExperienceMemory
+    understanding_cache: UnderstandingSemanticCache
     persistence_outbox: PersistenceOutbox
     persistence_worker: PersistenceWorker
     l2_profiles: L2ProfileStore
@@ -81,6 +83,11 @@ def build_container(settings: Settings) -> Container:
         settings.llm.connections,
         settings.llm.models,
         settings.llm.embeddings,
+    )
+    understanding_cache = UnderstandingSemanticCache(
+        redis.vectors,
+        embeddings,
+        settings.agent.context_broker.semantic_cache,
     )
     nlp_router = NlpRouter(
         settings.agent.nlp_routing,
@@ -227,6 +234,7 @@ def build_container(settings: Settings) -> Container:
         sessions=sessions,
         tools=tools,
         tool_experience=tool_experience,
+        understanding_cache=understanding_cache,
         request_timings=request_timings,
         segment_manager=segment_manager,
         persistence_outbox=(
@@ -244,6 +252,7 @@ def build_container(settings: Settings) -> Container:
         incidents=incidents,
         investigation_workspaces=investigation_workspaces,
         tool_experience=tool_experience,
+        understanding_cache=understanding_cache,
         persistence_outbox=persistence_outbox,
         persistence_worker=persistence_worker,
         l2_profiles=l2_profiles,

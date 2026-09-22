@@ -12,6 +12,7 @@ from langchain_core.messages import (
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
+from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
 from nerdush.agent.delegation import (
     contains_hidden_reasoning,
     delegation_requires_live_evidence,
@@ -851,3 +852,144 @@ def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:
     assert result["requested_delegation_level"] == "E4"
     assert result["route_decision"]["policy"]["delegation_level"] == "E4"
     assert result["route_decision"]["policy"]["delegation_source"] == "explicit_request"
+
+def test_understanding_cache_hit_bypasses_llm_and_uses_rebound_target() -> None:
+    service = _service("openai")
+    cached = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Покажи проблемы node2",
+        seed_entities=["node2"],
+        information_needed=[
+            InformationRequest(
+                subject="Проблемы node2",
+                target="node2",
+                information_kind="service_health",
+                data_paths=["system.summary"],
+            )
+        ],
+        confidence=0.97,
+        explanation="Cached intent rebound to current host",
+    )
+    cache = SimpleNamespace(
+        lookup=AsyncMock(
+            return_value=SimpleNamespace(
+                hit=SimpleNamespace(
+                    cache_id="cache-1",
+                    similarity=0.98,
+                    understanding=cached,
+                )
+            )
+        ),
+        store=AsyncMock(),
+    )
+    service.understanding_cache = cache
+    service._invoke = AsyncMock(side_effect=AssertionError("LLM must not run"))
+    state = {
+        "request_id": "request-1",
+        "thread_id": "thread-1",
+        "user_text": "Покажи проблемы node2",
+        "detected_language": "ru",
+        "language_confidence": 0.99,
+        "messages": [],
+        "context": {},
+        "route_decision": {
+            "decision_status": "fallback",
+            "path_id": "fallback_investigation",
+            "destination": "conversation",
+            "evidence_requirements": {},
+            "policy": {},
+        },
+    }
+
+    result = asyncio.run(service._understand_request_node(state))
+
+    service._invoke.assert_not_awaited()
+    cache.store.assert_not_awaited()
+    assert result["request_understanding"]["seed_entities"] == ["node2"]
+    assert result["request_understanding"]["information_needed"][0]["target"] == "node2"
+    assert result["route_decision"]["path_id"] == "cache_infrastructure_query"
+    assert (
+        result["route_decision"]["policy"]["understanding_source"]
+        == "semantic_cache"
+    )
+    assert (
+        result["route_decision"]["policy"]["understanding_cache_similarity"]
+        == 0.98
+    )
+
+def _understanding_state(user_text: str) -> dict:
+    return {
+        "request_id": "request-understanding",
+        "thread_id": "thread-understanding",
+        "user_text": user_text,
+        "detected_language": "ru",
+        "language_confidence": 0.99,
+        "messages": [],
+        "context": {},
+        "route_decision": {
+            "decision_status": "fallback",
+            "path_id": "fallback_conversation",
+            "destination": "conversation",
+            "evidence_requirements": {},
+            "policy": {},
+        },
+    }
+
+
+def test_successful_understanding_llm_call_trains_cache() -> None:
+    service = _service("openai")
+    probe = SimpleNamespace(hit=None)
+    cache = SimpleNamespace(
+        lookup=AsyncMock(return_value=probe),
+        store=AsyncMock(return_value=True),
+    )
+    service.understanding_cache = cache
+    trained = RequestUnderstanding(
+        request_type="conversation",
+        objective="Объясни HNSW",
+        confidence=0.96,
+        explanation="General technical question",
+    )
+    service._invoke = AsyncMock(
+        return_value=AIMessage(content=trained.model_dump_json())
+    )
+
+    result = asyncio.run(
+        service._understand_request_node(
+            _understanding_state("Объясни HNSW")
+        )
+    )
+
+    service._invoke.assert_awaited_once()
+    cache.store.assert_awaited_once()
+    assert cache.store.await_args.args[0] is probe
+    assert cache.store.await_args.args[1] == trained
+    assert result["route_decision"]["policy"]["understanding_source"] == "llm"
+
+
+def test_understanding_cache_failure_falls_back_to_llm() -> None:
+    service = _service("openai")
+    cache = SimpleNamespace(
+        lookup=AsyncMock(side_effect=RuntimeError("redis unavailable")),
+        store=AsyncMock(),
+    )
+    service.understanding_cache = cache
+    trained = RequestUnderstanding(
+        request_type="conversation",
+        objective="Привет",
+        confidence=0.99,
+        explanation="Greeting",
+    )
+    service._invoke = AsyncMock(
+        return_value=AIMessage(content=trained.model_dump_json())
+    )
+
+    result = asyncio.run(
+        service._understand_request_node(_understanding_state("Привет"))
+    )
+
+    service._invoke.assert_awaited_once()
+    cache.store.assert_not_awaited()
+    assert result["request_understanding"]["request_type"] == "conversation"
+    assert result["route_decision"]["policy"]["understanding_source"] == "llm"
+

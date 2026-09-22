@@ -81,18 +81,16 @@ def _ollama_registry() -> ModelRegistry:
     )
 
 
-def test_default_candidates_use_luna_then_deepseek_fallback(monkeypatch) -> None:
+def test_default_candidates_use_deepseek_then_luna_fallback(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
     assert [candidate.label for candidate in candidates] == [
+        "fireworks_deepseek-v4p1-flash@fireworks_primary",
         "openai_gpt56_luna@openai_primary",
-        "fireworks_deepseek-v4p1-flash@fireworks_primary"
     ]
 
 
-def test_nemotron_chat_passes_fireworks_reasoning_and_sampling_options(
-    monkeypatch,
-) -> None:
+def test_deepseek_chat_passes_fireworks_reasoning_options(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     captured = {}
 
@@ -104,16 +102,13 @@ def test_nemotron_chat_passes_fireworks_reasoning_and_sampling_options(
 
     monkeypatch.setattr(langchain_openai, "ChatOpenAI", FakeChatOpenAI)
     registry.chat(
-        "fireworks_nemotron_lightning_3p5_30b_a3b",
+        "fireworks_deepseek-v4p1-flash",
         "fireworks_primary",
     )
 
-    assert captured["model"] == (
-        "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b"
-    )
-    assert captured["temperature"] == 1.0
-    assert captured["top_p"] == 0.95
+    assert captured["model"] == "accounts/fireworks/models/deepseek-v4p1-flash"
     assert captured["extra_body"] == {
+        "reasoning_effort": "none",
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
@@ -121,15 +116,9 @@ def test_nemotron_chat_passes_fireworks_reasoning_and_sampling_options(
 def test_consultation_exposes_configured_profiles(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     assert registry.consultation_profiles() == [
-        "openai_gpt56_luna_high",
-        "gemini_37_flash",
-        "fireworks_minimax_m3",
-        "fireworks_qwen3p7_plus",
-        "fireworks_qwen38_max",
-        "fireworks_deepseek_v4_pro_0813",
-        "fireworks_kimi_k3",
-        "openai_gpt56_terra",
         "openai_gpt56_sol",
+        "gemini_31_pro",
+        "fireworks_deepseek-v4p1-flash_thinking",
     ]
 
 

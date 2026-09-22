@@ -62,11 +62,14 @@ def test_core_commands_are_registered(application: Application) -> None:
             if isinstance(handler, CommandHandler):
                 registered_commands.update(handler.commands)
 
-    # A representative slice, not the full 16 — this is here to catch a
-    # handler being dropped from the registration list, not to enumerate
-    # every command by hand every time one is added.
-    for expected in ("start", "hello", "status", "tools", "sessions"):
-        assert expected in registered_commands, expected
+    assert registered_commands == {
+        "hello",
+        "live_crit",
+        "chat_status",
+        "chat_new",
+        "chat_end",
+        "profiling",
+    }
 
 
 def test_application_uses_the_configured_bot_token(application: Application) -> None:

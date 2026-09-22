@@ -13,7 +13,8 @@ PyYAML>=6.0,<7
 torch==2.8.0+cpu; platform_system == "Linux"
 stanza==1.14.0
 langdetect>=1.0.9,<2
-redis[hiredis]>=6.0,<7
+redis[hiredis]>=6.3,<7
+redisvl>=0.27.2,<0.28
 regex>=2024.0,<2027
 ansible-core>=2.18,<3
 ansible-runner>=2.4,<3

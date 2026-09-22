@@ -131,6 +131,10 @@ def understanding_prompt(
         "junos.* or pfsense.* paths for Linux hosts); the runtime validates each one "
         "against the target passport and executes it mandatorily, so an inflated list "
         "means real collection work against real infrastructure, not a free preview. "
+        "Use request_type unknown only when essential intent, target, operation, "
+        "or data scope is too ambiguous to proceed safely; explain what is missing "
+        "without inventing it. Such a result triggers clarification before any "
+        "evidence collection. "
         "Return one JSON object matching the supplied schema, without markdown.\n\n"
         f"Detected language: {language}\n"
         "Deterministic routing hint (advisory only):\n"
@@ -227,24 +231,27 @@ def understanding_destination(
     """Map model understanding to existing graph destinations.
 
     `mandatory_data_paths` carries the UD-owned requirements from the route
-    decision. Those are a runtime obligation, so a "conversation" reading of
-    the request must not be able to discard them: an obligated request is sent
-    to the Context Broker instead, where the collection contract is planned and
-    any gap is reported explicitly as an unresolved data path. Both keyword
-    arguments default to "no obligation", so an unobligated request keeps the
-    exact destination this function returned before they existed.
+    decision. Those are a runtime obligation, so a resolved "conversation"
+    reading cannot discard them: an obligated request is sent to the Context
+    Broker. An `unknown` interpretation is different: missing intent or scope
+    must be clarified before any evidence collection is attempted. The next
+    user turn is then routed normally with the clarified request.
     """
 
     obligated = bool(requires_live_evidence) or any(
         str(path).strip() for path in mandatory_data_paths
     )
+    if understanding.request_type == "unknown":
+        # Clarification supplies missing intent or scope, not infrastructure
+        # evidence. Never collect evidence for an unresolved interpretation.
+        return "clarification"
     if understanding.request_type == "conversation":
         return "tool_agent" if obligated else "conversation"
     if understanding.request_type == "infrastructure_query":
         return "infra_evidence" if len(understanding.seed_entities) == 1 else "tool_agent"
     if understanding.is_investigation:
         return "tool_agent"
-    return "tool_agent" if obligated else "fallback_conversation"
+    return "clarification"
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage
+from nerdush.agent.context_broker import RequestUnderstanding
 from nerdush.agent.service import AgentService
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
@@ -63,6 +64,22 @@ def _baseline_record(caplog) -> dict[str, object]:
         if record.message.startswith("ORCHESTRATION_BASELINE ")
     )
     return json.loads(message.removeprefix("ORCHESTRATION_BASELINE "))
+
+
+def _conversation_then(answer: str):
+    def invoke(*_args, **kwargs):
+        if str(kwargs.get("log_profile", "")).startswith("request-understanding:"):
+            return AIMessage(
+                content=RequestUnderstanding(
+                    request_type="conversation",
+                    objective="ordinary conversation",
+                    confidence=0.99,
+                    explanation="test classifier result",
+                ).model_dump_json()
+            )
+        return AIMessage(content=answer)
+
+    return invoke
 
 
 def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
@@ -132,7 +149,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
 
 def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None:
     service = _service()
-    service._invoke = AsyncMock(return_value=AIMessage(content="Короткий ответ."))
+    service._invoke = AsyncMock(side_effect=_conversation_then("Короткий ответ."))
 
     with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
         answer = asyncio.run(
@@ -180,12 +197,10 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     # route_request still records the compiled router's own verdict, but
     # understand_request overwrites route_decision in state afterwards, so the
     # baseline reports the classifier-owned decision for the turn.
-    assert payload["routing"]["path_id"] == "llm_unknown"
+    assert payload["routing"]["path_id"] == "llm_conversation"
     assert payload["routing"]["decision_status"] == "selected"
     assert payload["routing"]["policy"]["understanding_source"] == "llm"
-    # Two attempts: request-understanding, then the answering call. The fake
-    # model returns prose rather than the classifier's JSON, so the first is
-    # recorded as failed and the turn degrades to plain conversation.
+    # Two successful attempts: request-understanding, then the answering call.
     assert payload["models"]["attempt_count"] == 2
     assert payload["tools"]["total_calls"] == 0
     assert payload["persistence"]["completed"] is True
@@ -240,7 +255,7 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
 
 def test_persist_clears_transitional_request_local_planning_fields() -> None:
     service = _service()
-    service._invoke = AsyncMock(return_value=AIMessage(content="Ответ."))
+    service._invoke = AsyncMock(side_effect=_conversation_then("Ответ."))
 
     result = asyncio.run(
         service.graph.ainvoke(
@@ -308,6 +323,9 @@ def test_selected_infra_route_fails_closed_without_a_target_resolver(caplog) -> 
 def test_failed_node_is_identified_without_error_content(caplog) -> None:
     service = _service()
     service.models.candidates = []
+    service.context_broker = service.context_broker.model_copy(
+        update={"classifier_enabled": False}
+    )
 
     with (
         caplog.at_level(logging.INFO, logger="nerdush.orchestration"),
@@ -347,7 +365,7 @@ def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None
         ),
     )
     service = _service(shadow_router=router)
-    service._invoke = AsyncMock(return_value=AIMessage(content="Обычный ответ."))
+    service._invoke = AsyncMock(side_effect=_conversation_then("Обычный ответ."))
 
     with caplog.at_level(logging.INFO, logger="nerdush.orchestration"):
         answer = asyncio.run(
@@ -364,7 +382,7 @@ def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None
     # route_decision -- so path_id is the classifier-owned id. The explicit
     # E2/E3/E4 directive resolved deterministically in route_request is a
     # contract the classifier may not revoke, so it must survive that rebuild.
-    assert payload["routing"]["path_id"] == "llm_unknown"
+    assert payload["routing"]["path_id"] == "llm_conversation"
     assert payload["routing"]["policy"]["delegation_level"] == "E3"
     assert payload["routing"]["policy"]["delegation_source"] == "explicit_request"
     assert payload["routing"]["delegation_policy"] == "disallowed"
