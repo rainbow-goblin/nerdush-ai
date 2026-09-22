@@ -36,25 +36,25 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "gemini_31_pro",
         "fireworks_deepseek-v4p1-flash_thinking",
     ]
-    primary = settings.llm.models["openai_gpt56_luna"]
-    assert primary.model == "gpt-5.6-luna"
-    assert primary.mode == "tool_agent"
-    assert primary.priority == 10
-    assert primary.context_length == 1_000_000
-    assert primary.max_output_tokens == 16_384
-    assert primary.options == {
+    luna_fallback = settings.llm.models["openai_gpt56_luna"]
+    assert luna_fallback.model == "gpt-5.6-luna"
+    assert luna_fallback.mode == "tool_agent"
+    assert luna_fallback.priority == 20
+    assert luna_fallback.context_length == 1_000_000
+    assert luna_fallback.max_output_tokens == 16_384
+    assert luna_fallback.options == {
         "timeout": 180,
         "max_retries": 0,
         "use_responses_api": True,
         "reasoning": {"effort": "low", "summary": "auto"},
         "verbosity": "low",
     }
-    fallback = settings.llm.models["fireworks_deepseek-v4p1-flash"]
-    assert fallback.model == "accounts/fireworks/models/deepseek-v4p1-flash"
-    assert fallback.priority == 20
-    assert fallback.context_length == 1_000_000
-    assert fallback.max_output_tokens == 16_384
-    assert fallback.options["extra_body"] == {
+    deepseek_primary = settings.llm.models["fireworks_deepseek-v4p1-flash"]
+    assert deepseek_primary.model == "accounts/fireworks/models/deepseek-v4p1-flash"
+    assert deepseek_primary.priority == 10
+    assert deepseek_primary.context_length == 1_000_000
+    assert deepseek_primary.max_output_tokens == 16_384
+    assert deepseek_primary.options["extra_body"] == {
         "reasoning_effort": "none",
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -82,11 +82,10 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "fireworks_qwen3p7_plus",
     ]
     assert settings.agent.delegation.levels["E3"].models == [
-        "gemini_37_flash",
         "openai_gpt56_terra",
+        "gemini_37_flash",
         "fireworks_qwen38_max",
         "fireworks_deepseek_v4_pro_0813",
-        "fireworks_kimi_k3",
     ]
     assert not hasattr(settings.agent, "conversation_memory")
     assert settings.agent.conversation_segments.context_length == 131072
