@@ -4,6 +4,7 @@ from .llm_logging import (
     current_request_id,
     llm_request_context,
     record_llm_usage,
+    record_understanding_usage,
     redact_log_content,
 )
 from .orchestration import (
@@ -50,5 +51,6 @@ __all__ = [
     "record_prefix",
     "record_resilience_event",
     "record_route_decision",
+    "record_understanding_usage",
     "redact_log_content",
 ]

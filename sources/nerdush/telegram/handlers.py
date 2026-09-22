@@ -630,6 +630,21 @@ def _session_timestamp(raw: object, *, now: datetime) -> str:
     return f"{timestamp:%Y-%m-%d %H:%M:%S UTC} ({_format_elapsed(age)} ago)"
 
 
+def _understanding_cache_status(metadata: dict[str, str]) -> str:
+    requests = max(0, int(metadata.get("understanding_requests", "0") or 0))
+    hits = min(
+        requests,
+        max(0, int(metadata.get("understanding_cache_hits", "0") or 0)),
+    )
+    if not requests:
+        return "Understand semantic cache: n/a (0/0 measured requests)"
+    ratio = hits / requests
+    return (
+        f"Understand semantic cache: {ratio:.1%} "
+        f"({hits}/{requests}; {hits} LLM calls avoided)"
+    )
+
+
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     active_requests = _runtime(context).active_requests(_conversation_id(update))
@@ -710,6 +725,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"{completion_tokens:,} completion\n"
         f"Prompt cache: {cached_tokens:,}/{prompt_tokens:,} "
         f"({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}\n"
+        f"{_understanding_cache_status(metadata)}\n"
         f"Last model: {last_model}\n"
         f"Last request: {last_total:,} total; {last_prompt:,} prompt; "
         f"{last_cached:,} cached ({last_ratio:.1%}); "

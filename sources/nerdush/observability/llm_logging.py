@@ -57,6 +57,9 @@ class LLMTokenUsage:
     last_completion_tokens: int = 0
     last_total_tokens: int = 0
     last_model: str = ""
+    understanding_requests: int = 0
+    understanding_cache_hits: int = 0
+    last_understanding_source: str = ""
     delegation_usage: dict[str, dict[str, int | str]] = field(default_factory=dict)
 
     def add(self, usage: object, *, model: str = "", profile: str = "") -> None:
@@ -113,10 +116,24 @@ class LLMTokenUsage:
             "last_completion_tokens": self.last_completion_tokens,
             "last_total_tokens": self.last_total_tokens,
             "last_model": self.last_model,
+            "understanding_requests": self.understanding_requests,
+            "understanding_cache_hits": self.understanding_cache_hits,
+            "last_understanding_source": self.last_understanding_source,
             "delegation_usage": {
                 key: dict(value) for key, value in self.delegation_usage.items()
             },
         }
+
+    def record_understanding(self, source: str) -> None:
+        """Record one cache-or-LLM request-understanding decision."""
+
+        normalized = str(source).strip()
+        if normalized not in {"semantic_cache", "llm"}:
+            return
+        self.understanding_requests += 1
+        if normalized == "semantic_cache":
+            self.understanding_cache_hits += 1
+        self.last_understanding_source = normalized
 
 
 def _number(value: object) -> int:
@@ -162,6 +179,14 @@ def record_llm_usage(
     current = _usage.get()
     if current is not None:
         current.add(usage, model=model, profile=profile)
+
+
+def record_understanding_usage(source: str) -> None:
+    """Attach one understand-stage source decision to the active request."""
+
+    current = _usage.get()
+    if current is not None:
+        current.record_understanding(source)
 
 
 def current_llm_usage() -> dict[str, object]:

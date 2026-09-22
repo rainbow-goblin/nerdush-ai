@@ -3,7 +3,12 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from nerdush.observability.llm_logging import LLMTokenUsage
+from nerdush.observability.llm_logging import (
+    LLMTokenUsage,
+    current_llm_usage,
+    llm_request_context,
+    record_understanding_usage,
+)
 
 
 def test_observability_public_api_preserves_llm_logging_and_profiling_exports() -> None:
@@ -32,6 +37,7 @@ def test_observability_public_api_preserves_llm_logging_and_profiling_exports() 
         "LLMLoggingCallback",
         "current_request_id",
         "llm_request_context",
+        "record_understanding_usage",
         "redact_log_content",
         "ProfileReport",
         "ProfileStatus",
@@ -61,3 +67,15 @@ def test_llm_usage_attributes_delegate_tokens_by_level_and_model() -> None:
     assert bucket["prompt_tokens"] == 100
     assert bucket["completion_tokens"] == 25
     assert bucket["total_tokens"] == 125
+
+
+def test_understanding_cache_usage_is_accumulated_per_request() -> None:
+    with llm_request_context("request-1"):
+        record_understanding_usage("semantic_cache")
+        record_understanding_usage("llm")
+        record_understanding_usage("runtime")
+        payload = current_llm_usage()
+
+    assert payload["understanding_requests"] == 2
+    assert payload["understanding_cache_hits"] == 1
+    assert payload["last_understanding_source"] == "llm"

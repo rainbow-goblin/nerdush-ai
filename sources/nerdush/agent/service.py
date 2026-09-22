@@ -22,6 +22,7 @@ from langchain_core.messages import (
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
 from nerdush.config import (
     AgentSettings,
     ContextBrokerSettings,
@@ -36,11 +37,11 @@ from nerdush.context_budget import (
 )
 from nerdush.memory import (
     ConversationSegmentManager,
+    InvestigationWorkspaceRepository,
     OutboxJob,
     PersistenceOutbox,
     SessionRepository,
     ToolExperienceMemory,
-    InvestigationWorkspaceRepository,
 )
 from nerdush.memory.segment_manager import session_identity
 from nerdush.models import ModelRegistry, ResolvedChatCandidate
@@ -59,6 +60,7 @@ from nerdush.observability import (
     record_prefix,
     record_resilience_event,
     record_route_decision,
+    record_understanding_usage,
 )
 from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
 from nerdush.tool_prefetch import prefetch_block_reason
@@ -92,8 +94,8 @@ from .context_broker import (
 from .delegation import (
     delegation_baseline_arguments,
     delegation_failure_answer,
-    extract_host_candidate,
     explicit_delegation_level,
+    extract_host_candidate,
     operational_failure_answer,
 )
 from .model_pipeline import (
@@ -1029,6 +1031,7 @@ class AgentService:
             understanding_source,
             understanding.model_dump_json(),
         )
+        record_understanding_usage(understanding_source)
         record_route_decision(decision)
         return {
             "request_understanding": understanding.model_dump(mode="json"),

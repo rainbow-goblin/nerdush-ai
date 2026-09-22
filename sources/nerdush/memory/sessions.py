@@ -593,6 +593,10 @@ class SessionRepository:
             value = int(usage.get(name, 0) or 0)
             if value:
                 pipeline.hincrby(key, f"llm_{name}", value)
+        for name in ("understanding_requests", "understanding_cache_hits"):
+            value = int(usage.get(name, 0) or 0)
+            if value:
+                pipeline.hincrby(key, name, value)
         delegation_usage = usage.get("delegation_usage", {})
         if isinstance(delegation_usage, dict):
             for bucket in delegation_usage.values():
@@ -624,6 +628,9 @@ class SessionRepository:
                     int(usage.get("last_total_tokens", 0) or 0)
                 ),
                 "llm_last_model": str(usage.get("last_model", "") or ""),
+                "understanding_last_source": str(
+                    usage.get("last_understanding_source", "") or ""
+                ),
                 "llm_last_delegation_usage": json.dumps(
                     delegation_usage,
                     ensure_ascii=False,
