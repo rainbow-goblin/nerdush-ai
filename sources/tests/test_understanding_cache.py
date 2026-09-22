@@ -1,6 +1,9 @@
+import pytest
+
 from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
 from nerdush.agent.understanding_cache import (
     UnderstandingCacheCandidate,
+    _vector_to_hash_value,
     normalized_embedding_text,
     rebind_understanding,
     select_understanding_cache_hit,
@@ -25,6 +28,22 @@ def _understanding(host: str, *, kind: str = "service_health") -> RequestUnderst
         confidence=0.97,
         explanation=f"Inspect {host}",
     )
+
+
+def test_vector_is_encoded_as_float32_bytes_for_redis_hash() -> None:
+    payload = _vector_to_hash_value(
+        [0.25, -0.5, 1.0], expected_dimensions=3
+    )
+
+    assert isinstance(payload, bytes)
+    assert len(payload) == 3 * 4
+
+
+def test_vector_dimension_mismatch_is_rejected_before_redis_write() -> None:
+    with pytest.raises(
+        ValueError, match=r"expected 3, got 2"
+    ):
+        _vector_to_hash_value([0.25, -0.5], expected_dimensions=3)
 
 
 def test_embedding_text_replaces_current_host_with_asset_placeholder() -> None:
