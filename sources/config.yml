@@ -250,54 +250,7 @@ llm:
       api_key_env: GEMINI_API_KEY
       base_url: null
 
-  models:
-    fireworks_nemotron_lightning_3p5_30b_a3b:
-      capability: chat
-      model: accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b
-      connections:
-      - fireworks_primary
-      priority: 10
-      mode: tool_agent
-      context_length: 131072
-      max_output_tokens: 16384
-      options:
-        timeout: 120
-        max_retries: 0
-        temperature: 1.0
-        top_p: 0.95
-        extra_body:
-          # reasoning_effort: "low" is silently ignored by some deployments of
-          # the nemotron_v3 reasoning parser (vLLM issue #39581) -- the model
-          # still runs full, unbounded chain-of-thought. Confirmed live:
-          # request-understanding calls burned the entire 2048-token budget on
-          # reasoning about the RequestUnderstanding JSON schema itself and
-          # never reached the answer, for a five-word greeting. Going straight
-          # at the native template kwarg sidesteps that translation layer.
-          # force_nonempty_content was removed deliberately: its documented
-          # behaviour is to backfill unfinished/would-be-empty content FROM
-          # the reasoning trace -- exactly the mechanism that surfaced the
-          # raw "Here's a thinking process..." text as `content` here. With
-          # thinking actually off there is nothing to backfill from, and
-          # keeping the flag only recreates the same failure mode if thinking
-          # ever gets re-enabled by mistake.
-          chat_template_kwargs:
-            enable_thinking: false
-
-    fireworks_nemotron_3_ultra_nvfp4:
-      capability: chat
-      model: accounts/fireworks/models/nemotron-3-ultra-nvfp4
-      connections:
-      - fireworks_primary
-      priority: 30
-      mode: plain_chat
-      context_length: 131072
-      max_output_tokens: 16384
-      options:
-        timeout: 420
-        max_retries: 0
-        extra_body:
-          reasoning_effort: high
-            
+  models:        
     fireworks_deepseek-v4p1-flash:
       capability: chat
       model: accounts/fireworks/models/deepseek-v4p1-flash
@@ -584,7 +537,7 @@ agent:
     enabled: true
     classifier_enabled: true
     classifier_models:
-    - fireworks_nemotron_lightning_3p5_30b_a3b
+    - openai_gpt56_terra
     classifier_history_messages: 4
     classifier_max_output_tokens: 2048
     classifier_temperature: 0.0
