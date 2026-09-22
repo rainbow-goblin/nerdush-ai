@@ -156,13 +156,13 @@ def test_blank_data_paths_are_not_an_obligation() -> None:
     )
 
 
-def test_unknown_request_type_with_obligation_reaches_the_broker() -> None:
+def test_unknown_request_type_always_requests_clarification() -> None:
     unknown = RequestUnderstanding(request_type="unknown", objective="check it")
 
-    assert understanding_destination(unknown) == "fallback_conversation"
+    assert understanding_destination(unknown) == "clarification"
     assert (
         understanding_destination(unknown, mandatory_data_paths=["storage.summary"])
-        == "tool_agent"
+        == "clarification"
     )
 
 
