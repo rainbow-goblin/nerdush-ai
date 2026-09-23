@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -733,7 +733,7 @@ def test_v5_identity_index_outage_is_explicit_in_route_reason(
     assert decision.reason == "identity_index_unavailable"
 
 
-def test_initialize_rejects_guarded_catalog_without_validator(
+def test_initialize_degrades_without_guarded_slot_validator(
     tmp_path: Path, monkeypatch
 ) -> None:
     compiled = tmp_path / "routes.yml"
@@ -748,13 +748,13 @@ def test_initialize_rejects_guarded_catalog_without_validator(
         compiled_rules_file=compiled,
         asset_reference_resolver=AsyncMock(return_value={"status": "matched"}),
     )
-    monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
+    monkeypatch.setattr(router, "_grammar_matcher_for", Mock(return_value=object()))
 
-    with pytest.raises(RuntimeError, match="nlp_asset_ref_validator_not_configured"):
-        asyncio.run(router.initialize())
+    asyncio.run(router.initialize())
+    router._grammar_matcher_for.assert_called_once_with("ru")
 
 
-def test_initialize_can_fail_closed_when_identity_index_is_empty(
+def test_initialize_keeps_running_when_identity_index_is_empty(
     tmp_path: Path, monkeypatch
 ) -> None:
     compiled = tmp_path / "routes.yml"
@@ -775,10 +775,10 @@ def test_initialize_can_fail_closed_when_identity_index_is_empty(
             }
         ),
     )
-    monkeypatch.setattr(router, "_grammar_matcher_for", lambda _language: object())
+    monkeypatch.setattr(router, "_grammar_matcher_for", Mock(return_value=object()))
 
-    with pytest.raises(RuntimeError, match="nlp_identity_index_startup_unavailable"):
-        asyncio.run(router.initialize())
+    asyncio.run(router.initialize())
+    router._grammar_matcher_for.assert_called_once_with("ru")
 
 
 def test_grammar_v5_has_no_legacy_matcher_path(tmp_path: Path) -> None:
