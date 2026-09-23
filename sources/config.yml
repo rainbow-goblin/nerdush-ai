@@ -759,7 +759,6 @@ agent:
       models:
       - openai_gpt56_luna_high
       - gemini_37_flash
-      - openai_gpt56_sol
       max_input_tokens: 28000
       temperature: 0.0
       summary_max_tokens: 16384
