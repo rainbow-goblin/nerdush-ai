@@ -331,7 +331,16 @@ class AgentService:
         self.conversation_segments = getattr(
             settings, "conversation_segments", ConversationSegmentSettings()
         )
-        self.collector_registry = CollectorRegistry()
+        topology_settings = getattr(topology_repository, "settings", None)
+        self.collector_registry = CollectorRegistry(
+            timezone_name=str(
+                getattr(
+                    topology_settings,
+                    "discovery_schedule_timezone",
+                    "Asia/Jerusalem",
+                )
+            )
+        )
         self.context_packer = ContextPacker(
             chars_per_token=self.conversation_segments.chars_per_token,
             part_tokens=self.context_broker.evidence_part_tokens,
@@ -1547,6 +1556,8 @@ class AgentService:
         identity = resolved.get("identity", {})
         candidates = identity.get("candidates", []) if isinstance(identity, dict) else []
         candidates = [str(item) for item in candidates if str(item).strip()]
+        reason = str(resolved.get("reason") or identity.get("error") or "")
+        query = str(identity.get("query") or "").strip()
         if candidates:
             listed = ", ".join(candidates)
             if language == "en":
@@ -1559,6 +1570,33 @@ class AgentService:
                 answer = f"A qual host você se refere: {listed}?"
             else:
                 answer = f"Какой именно хост вы имеете в виду: {listed}?"
+        elif reason in {
+            "host_identity_not_found",
+            "host_identity_not_authoritative",
+            "target_not_identified",
+        } and query:
+            answers = {
+                "he": f"המארח `{query}` לא נמצא בטופולוגיה, במלאי או בכינויים הידועים.",
+                "en": (
+                    f"Host `{query}` is not present in the topology, inventory, "
+                    "or known aliases."
+                ),
+                "es": (
+                    f"El host `{query}` no está presente en la topología, "
+                    "el inventario ni los alias conocidos."
+                ),
+                "pt": (
+                    f"O host `{query}` não está presente na topologia, "
+                    "no inventário nem nos aliases conhecidos."
+                ),
+            }
+            answer = answers.get(
+                language,
+                (
+                    f"Хост `{query}` отсутствует в топологии, inventory "
+                    "и известных aliases."
+                ),
+            )
         else:
             answers = {
                 "he": "נא פרט את היעד, הפעולה או טווח הנתונים הנדרש.",
@@ -1654,7 +1692,12 @@ class AgentService:
         return {"answer": sanitized, "messages": message_update}
 
     async def _resolve_target_node(self, state: AgentState) -> dict:
-        """Verify a host through live Check_MK before any evidence fan-out."""
+        """Resolve one authoritative topology identity before evidence fan-out.
+
+        Check_MK owns monitoring state, not asset identity.  A host declared by
+        inventory or verified hardware facts remains a valid target even when it
+        is intentionally absent from Check_MK.
+        """
 
         identity_resolver = self._tools_by_name.get("resolve_host_identity")
         identity: dict = {}
@@ -1698,6 +1741,14 @@ class AgentService:
             # topology-enabled deployments always use the identity resolver.
             canonical_host = extract_host_candidate(state["user_text"]) or ""
         if not canonical_host:
+            if isinstance(identity, dict) and not identity.get("query"):
+                fallback_query = (
+                    seeds[0]
+                    if identity_resolver is not None and len(seeds) == 1
+                    else extract_host_candidate(state["user_text"]) or ""
+                )
+                if fallback_query:
+                    identity = {**identity, "query": fallback_query}
             return {
                 "resolved_target": {
                     "status": str(identity.get("status") or "not_identified"),
@@ -1705,6 +1756,18 @@ class AgentService:
                     "identity": identity,
                 }
             }
+        if identity_resolver is not None:
+            return {
+                "resolved_target": {
+                    "status": "verified",
+                    "target": canonical_host,
+                    "source": "topology",
+                    "identity": identity,
+                }
+            }
+
+        # Compatibility for deployments without a published topology.  Only
+        # this legacy path still uses live Check_MK as its identity source.
         resolver = self._tools_by_name.get("get_host_context")
         if resolver is None:
             return {
@@ -1822,6 +1885,14 @@ class AgentService:
             "explicit_escalation",
             "delegation",
         } or bool(policy.get("delegation_level"))
+        requested_level = str(
+            state.get("requested_delegation_level")
+            or policy.get("delegation_level", "")
+        ).upper()
+        if explicit_delegation:
+            preflight = self._delegation_preflight(requested_level)
+            if preflight.get("ok") is not True:
+                return {"evidence_bundle": preflight, "evidence_records": []}
         if state.get("request_understanding") and not explicit_delegation:
             understanding = RequestUnderstanding.model_validate(
                 state["request_understanding"]
@@ -1942,10 +2013,18 @@ class AgentService:
             .get("policy", {})
             .get("delegation_level", "")
         )
-        outcome = await self._mandatory_consultation(
-            level=level,
-            user_text=state["user_text"],
-        )
+        preflight = state.get("evidence_bundle", {})
+        if isinstance(preflight, Mapping) and preflight.get("ok") is False:
+            outcome = {
+                "delegated_final": False,
+                "level": level,
+                "error": str(preflight.get("error") or "delegation_unavailable"),
+            }
+        else:
+            outcome = await self._mandatory_consultation(
+                level=level,
+                user_text=state["user_text"],
+            )
         delegated = outcome.get("delegated_final") is True
         error = "" if delegated else str(outcome.get("error", "delegation_failed"))
         answer = (
@@ -1982,6 +2061,34 @@ class AgentService:
                 "delegation_error": error,
             },
         )
+
+    def _delegation_preflight(self, level: str) -> dict[str, object]:
+        """Verify delegation configuration before any evidence fan-out."""
+
+        normalized = str(level or "").strip().upper()
+        delegation = self.settings.delegation
+        if not delegation.enabled:
+            # Backward-compatible injected consultation tools remain usable in
+            # tests and transitional deployments. Normal production bootstrap
+            # does not register consult_model when delegation is disabled.
+            if "consult_model" in self._tools_by_name:
+                return {"ok": True, "level": normalized, "models": ["injected"]}
+            return {
+                "ok": False,
+                "error": "delegation_not_enabled",
+                "level": normalized,
+            }
+        if not normalized or not normalized.startswith("E") or not normalized[1:].isdigit():
+            return {"ok": False, "error": "invalid_delegation_level", "level": normalized}
+        if int(normalized[1:]) > delegation.max_level:
+            return {"ok": False, "error": "delegation_level_not_allowed", "level": normalized}
+        level_settings = delegation.levels.get(normalized)
+        if level_settings is None:
+            return {"ok": False, "error": "delegation_level_not_configured", "level": normalized}
+        candidates = self.models.available_chat_profiles(list(level_settings.models))
+        if not candidates:
+            return {"ok": False, "error": "no_available_delegation_model", "level": normalized}
+        return {"ok": True, "level": normalized, "models": candidates}
 
     def _agent(
         self,
@@ -2363,7 +2470,6 @@ class AgentService:
                 if (
                     (entry := lookup_entry(name, arguments)) is None
                     or not entry.visible_to_model
-                    or entry.status != "ok"
                     or not entry_is_fresh(
                         entry,
                         self.settings.tool_cache.live_freshness_seconds,

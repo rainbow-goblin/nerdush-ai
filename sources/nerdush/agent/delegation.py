@@ -132,40 +132,155 @@ def delegation_baseline_arguments(host: str) -> dict[str, dict[str, object]]:
 
 
 def delegation_failure_answer(user_text: str, level: str, error: str) -> str:
-    """Return a deterministic same-script operational failure message."""
+    """Explain a delegation constraint without exposing internal error codes."""
 
     detail = str(error or "delegation_failed")
     text = str(user_text)
+    if detail in {"no_available_delegation_model", "no_configured_delegation_model"}:
+        messages = {
+            "he": (
+                f"לא ניתן לבצע ניתוח ברמה {level}: לאף אחת מהמודלים שהוגדרו "
+                "לרמה זו אין כרגע חיבור זמין. הבדיקה נעצרה לפני איסוף נתונים מיותר."
+            ),
+            "ru": (
+                f"Анализ уровня {level} сейчас недоступен: ни у одной из моделей, "
+                "настроенных для этого уровня, нет рабочего подключения. "
+                "Расследование остановлено до лишнего сбора данных."
+            ),
+            "pt": (
+                f"A análise de nível {level} não está disponível: nenhum dos "
+                "modelos configurados para este nível possui uma conexão ativa. "
+                "A investigação foi interrompida antes da coleta desnecessária de dados."
+            ),
+            "es": (
+                f"El análisis de nivel {level} no está disponible: ninguno de los "
+                "modelos configurados para este nivel tiene una conexión activa. "
+                "La investigación se detuvo antes de recopilar datos innecesarios."
+            ),
+            "en": (
+                f"{level} analysis is currently unavailable: none of the models "
+                "configured for this level has an active connection. The investigation "
+                "stopped before collecting unnecessary evidence."
+            ),
+        }
+        if re.search(r"[\u0590-\u05ff]", text):
+            return messages["he"]
+        if re.search(r"[\u0400-\u04ff]", text):
+            return messages["ru"]
+        lowered = text.casefold()
+        if any(token in lowered for token in (" responda ", " português", "portugues")):
+            return messages["pt"]
+        if any(token in lowered for token in (" responde ", " español", "espanol")):
+            return messages["es"]
+        return messages["en"]
+    if detail == "insufficient_evidence_for_delegation":
+        messages = {
+            "he": f"לא ניתן להשלים ניתוח ברמה {level}, משום שנתוני התשתית הנדרשים אינם זמינים.",
+            "ru": f"Невозможно завершить анализ уровня {level}: необходимые инфраструктурные данные недоступны.",
+            "pt": f"Não foi possível concluir a análise de nível {level}: os dados de infraestrutura necessários não estão disponíveis.",
+            "es": f"No se pudo completar el análisis de nivel {level}: los datos de infraestructura necesarios no están disponibles.",
+            "en": f"The {level} analysis could not be completed because the required infrastructure evidence is unavailable.",
+        }
+        if re.search(r"[\u0590-\u05ff]", text):
+            return messages["he"]
+        if re.search(r"[\u0400-\u04ff]", text):
+            return messages["ru"]
+        lowered = text.casefold()
+        if any(token in lowered for token in (" responda ", " português", "portugues")):
+            return messages["pt"]
+        if any(token in lowered for token in (" responde ", " español", "espanol")):
+            return messages["es"]
+        return messages["en"]
+    configuration_error = detail in {
+        "delegation_not_enabled",
+        "delegation_level_not_allowed",
+        "delegation_level_not_configured",
+        "invalid_delegation_level",
+        "consult_model_not_available",
+    }
     if re.search(r"[\u0590-\u05ff]", text):
-        return f"לא ניתן היה להשלים את ההתייעצות המחייבת ברמה {level}: `{detail}`."
+        return (
+            f"לא ניתן לבצע ניתוח ברמה {level}: רמת הניתוח או המודל שלה אינם מוגדרים."
+            if configuration_error
+            else f"לא ניתן היה להשלים את הניתוח ברמה {level} עקב תקלה זמנית במודל."
+        )
     if re.search(r"[\u0400-\u04ff]", text):
-        return f"Не удалось выполнить обязательную консультацию уровня {level}: `{detail}`."
+        return (
+            f"Анализ уровня {level} не выполнен: этот уровень или его модель не настроены."
+            if configuration_error
+            else f"Анализ уровня {level} не удалось завершить из-за временной ошибки модели."
+        )
     lowered = text.casefold()
     if any(
         token in lowered
         for token in (" responda ", " português", "portugues", " análise", "analise")
     ):
-        return f"Não foi possível concluir a consulta obrigatória de nível {level}: `{detail}`."
+        return (
+            f"A análise de nível {level} não foi executada porque o nível ou seu modelo não estão configurados."
+            if configuration_error
+            else f"Não foi possível concluir a análise de nível {level} devido a uma falha temporária do modelo."
+        )
     if any(
         token in lowered
         for token in (" responde ", " español", "espanol", " análisis", "analisis")
     ):
-        return f"No se pudo completar la consulta obligatoria de nivel {level}: `{detail}`."
-    return f"The mandatory {level} consultation could not be completed: `{detail}`."
+        return (
+            f"El análisis de nivel {level} no se ejecutó porque el nivel o su modelo no están configurados."
+            if configuration_error
+            else f"No se pudo completar el análisis de nivel {level} por un fallo temporal del modelo."
+        )
+    return (
+        f"The {level} analysis was not run because this level or its model is not configured."
+        if configuration_error
+        else f"The {level} analysis could not be completed because of a temporary model failure."
+    )
 
 
 def operational_failure_answer(user_text: str, error: str) -> str:
-    """Return a controlled target/evidence failure in the user's script."""
+    """Explain an infrastructure constraint without exposing internal codes."""
 
     detail = str(error or "request_cannot_be_completed")
     text = str(user_text)
+    identity_problem = detail in {
+        "host_identity_ambiguous",
+        "host_identity_not_found",
+        "host_identity_not_authoritative",
+        "multiple_host_identities_in_request",
+        "target_not_identified",
+    }
+    route_problem = detail in {
+        "route_not_available",
+        "target_resolution_tool_unavailable",
+        "inventory_locator_unavailable",
+        "checkmk_locator_unavailable",
+    }
     if re.search(r"[\u0590-\u05ff]", text):
-        return f"לא ניתן להשלים את בקשת נתוני התשתית: `{detail}`."
+        if identity_problem:
+            return "לא ניתן לזהות מארח יחיד מהשם או מהכתובת שסופקו."
+        if route_problem:
+            return "המארח זוהה, אך אין עבורו מקור נתונים מתאים לבקשה זו."
+        return "לא ניתן להשלים את הבקשה משום שמקור הנתונים הנדרש אינו זמין כרגע."
     if re.search(r"[\u0400-\u04ff]", text):
-        return f"Не удалось выполнить запрос инфраструктурных данных: `{detail}`."
+        if identity_problem:
+            return "По указанному имени или адресу не удалось однозначно определить хост."
+        if route_problem:
+            return "Хост определён, но для этого запроса у него нет подходящего источника данных."
+        return "Запрос не выполнен: необходимый источник инфраструктурных данных сейчас недоступен."
     lowered = text.casefold()
     if any(token in lowered for token in (" português", "portugues", " responda ")):
-        return f"Não foi possível concluir a solicitação de infraestrutura: `{detail}`."
+        if identity_problem:
+            return "Não foi possível identificar um único host pelo nome ou endereço informado."
+        if route_problem:
+            return "O host foi identificado, mas não possui uma fonte de dados adequada para esta solicitação."
+        return "A solicitação não pôde ser concluída porque a fonte de dados necessária está indisponível."
     if any(token in lowered for token in (" español", "espanol", " responde ")):
-        return f"No se pudo completar la solicitud de infraestructura: `{detail}`."
-    return f"The infrastructure request could not be completed: `{detail}`."
+        if identity_problem:
+            return "No se pudo identificar un único host con el nombre o la dirección proporcionados."
+        if route_problem:
+            return "El host fue identificado, pero no dispone de una fuente de datos adecuada para esta solicitud."
+        return "La solicitud no pudo completarse porque la fuente de datos necesaria no está disponible."
+    if identity_problem:
+        return "The supplied name or address does not identify one unique host."
+    if route_problem:
+        return "The host was identified, but it has no suitable data source for this request."
+    return "The request could not be completed because the required infrastructure data source is unavailable."

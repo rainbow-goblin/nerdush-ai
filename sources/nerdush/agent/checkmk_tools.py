@@ -38,6 +38,49 @@ def register_checkmk_tools(
     tool_cache: ToolCacheSettings,
     topology_repository: TopologyRepository | None = None,
 ) -> list:
+    def _problem_service_result(
+        rows: list[dict[str, Any]], *, limit: int
+    ) -> dict[str, Any]:
+        by_state: dict[str, int] = {}
+        hosts: set[str] = set()
+        for row in rows:
+            state = str(row.get("state_name") or "UNKNOWN").upper()
+            by_state[state] = by_state.get(state, 0) + 1
+            if host := str(row.get("host_name") or "").strip():
+                hosts.add(host)
+        bounded_limit = max(1, int(limit))
+        return {
+            "service_count": len(rows),
+            "host_count": len(hosts),
+            "hosts": sorted(hosts),
+            "by_state": by_state,
+            "services": rows,
+            "coverage": {
+                "complete": len(rows) < bounded_limit,
+                "truncated": len(rows) >= bounded_limit,
+                "limit": bounded_limit,
+            },
+        }
+
+    def _problem_host_result(
+        rows: list[dict[str, Any]], *, limit: int
+    ) -> dict[str, Any]:
+        by_state: dict[str, int] = {}
+        for row in rows:
+            state = str(row.get("state_name") or "UNKNOWN").upper()
+            by_state[state] = by_state.get(state, 0) + 1
+        bounded_limit = max(1, int(limit))
+        return {
+            "host_count": len(rows),
+            "by_state": by_state,
+            "hosts": rows,
+            "coverage": {
+                "complete": len(rows) < bounded_limit,
+                "truncated": len(rows) >= bounded_limit,
+                "limit": bounded_limit,
+            },
+        }
+
     async def _canonical_checkmk_arguments(
         arguments: dict[str, Any],
     ) -> tuple[dict[str, Any], dict[str, str] | None]:
@@ -85,10 +128,17 @@ def register_checkmk_tools(
             "limit": limit,
         }
         arguments, identity_error = await _canonical_checkmk_arguments(arguments)
+
+        async def operation() -> object:
+            if identity_error is not None:
+                return identity_error
+            rows = await topology.critical_services(**arguments)
+            return _problem_service_result(rows, limit=limit)
+
         return await execute_tool(
             "get_critical_services",
             arguments,
-            lambda: identity_error or topology.critical_services(**arguments),
+            operation,
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -114,10 +164,17 @@ def register_checkmk_tools(
             "limit": limit,
         }
         arguments, identity_error = await _canonical_checkmk_arguments(arguments)
+
+        async def operation() -> object:
+            if identity_error is not None:
+                return identity_error
+            rows = await topology.problem_hosts(**arguments)
+            return _problem_host_result(rows, limit=limit)
+
         return await execute_tool(
             "get_problem_hosts",
             arguments,
-            lambda: identity_error or topology.problem_hosts(**arguments),
+            operation,
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -145,10 +202,17 @@ def register_checkmk_tools(
             "limit": limit,
         }
         arguments, identity_error = await _canonical_checkmk_arguments(arguments)
+
+        async def operation() -> object:
+            if identity_error is not None:
+                return identity_error
+            rows = await topology.problem_services(**arguments)
+            return _problem_service_result(rows, limit=limit)
+
         return await execute_tool(
             "get_problem_services",
             arguments,
-            lambda: identity_error or topology.problem_services(**arguments),
+            operation,
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,

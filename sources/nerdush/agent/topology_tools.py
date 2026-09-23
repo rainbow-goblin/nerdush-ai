@@ -37,7 +37,7 @@ def register_topology_tools(
 ) -> list:
     @tool
     async def resolve_host_identity(query: str, from_text: bool = False) -> str:
-        """Resolve one explicit host identity to its canonical Check_MK name. query may be an exact Check_MK name, internal hostname, DNS name, non-loopback IPv4 address (with optional CIDR prefix), or MAC address. The resolver verifies all known source-attributed identities in the canonical topology and fails closed on absent or ambiguous matches. Use this before any single-host tool when the user did not provide an exact canonical name."""
+        """Resolve one explicit host identity to its canonical topology asset. query may be an exact inventory or Check_MK name, internal hostname, DNS name, non-loopback IPv4 address (with optional CIDR prefix), or MAC address. The result publishes separate Check_MK, inventory and address locators; absence from monitoring does not invalidate the host. Ambiguous or absent names are returned with candidates or a useful not-found result. Use this before any single-host tool when the user did not provide an exact canonical name."""
         arguments = {"query": query, "from_text": bool(from_text)}
         return await execute_tool(
             "resolve_host_identity",
@@ -316,12 +316,16 @@ def register_topology_tools(
         )
 
     @tool
-    async def get_topology_changes() -> str:
-        """Compare the current canonical topology with the previous retained generation."""
+    async def get_topology_changes(offset: int = 0, limit: int = 100) -> str:
+        """Compare current and previous canonical topology generations. Results are category-counted and cursor-paginated; follow next_offset only when record-level changes are required."""
+        bounded_offset = max(0, int(offset))
+        bounded_limit = max(1, min(int(limit), 500))
         return await execute_tool(
             "get_topology_changes",
-            {},
-            topology_repository.diff_previous_compact,
+            {"offset": bounded_offset, "limit": bounded_limit},
+            lambda: topology_repository.diff_previous_compact(
+                offset=bounded_offset, limit=bounded_limit
+            ),
             tool_logging,
             tool_result_encoding,
         )

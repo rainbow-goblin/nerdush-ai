@@ -218,12 +218,30 @@ def resolve_linux_target(
     settings: TopologySettings,
     aliases: Iterable[str] = (),
 ) -> LinuxTarget | None:
-    """Resolve one exact Linux host and its existing Ansible connection policy."""
-    return resolve_inventory_ssh_target(
+    """Resolve one exact host using its existing Ansible connection policy.
+
+    ``[linux]`` remains the preferred classification, but generated inventories
+    commonly group Linux servers by environment or role instead.  The caller has
+    already resolved the canonical topology identity and supplies its verified
+    aliases, so falling back to all declared inventory groups does not turn DNS
+    or a scan result into SSH authorization.
+    """
+    selected = resolve_inventory_ssh_target(
         path,
         host,
         settings=settings,
         group_names={"linux"},
+        default_user=settings.linux_ssh_default_user,
+        aliases=aliases,
+    )
+    if selected is not None:
+        return selected
+    groups, _children, _variables = _read_inventory(path)
+    return resolve_inventory_ssh_target(
+        path,
+        host,
+        settings=settings,
+        group_names=frozenset(groups),
         default_user=settings.linux_ssh_default_user,
         aliases=aliases,
     )

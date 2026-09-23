@@ -384,7 +384,8 @@ def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None
         )
 
     payload = _baseline_record(caplog)
-    assert "обязательную консультацию уровня E3" in answer
+    assert "Анализ уровня E3 не выполнен" in answer
+    assert "consult_model_not_available" not in answer
     # The turn now passes through understand_request, which rebuilds
     # route_decision -- so path_id is the classifier-owned id. The explicit
     # E2/E3/E4 directive resolved deterministically in route_request is a

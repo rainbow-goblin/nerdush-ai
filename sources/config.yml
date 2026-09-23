@@ -494,10 +494,6 @@ llm:
     - openai_gpt56_luna
     - gemini_37_flash
     - fireworks_deepseek-v4p1-flash
-    consultation_models:
-    - openai_gpt56_sol
-    - gemini_31_pro
-    - fireworks_deepseek-v4p1-flash_thinking
     system_prompt_file: prompts/default.yml
     temperature: null
     mode: tool_agent

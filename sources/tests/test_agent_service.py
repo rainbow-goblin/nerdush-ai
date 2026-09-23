@@ -11,7 +11,6 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
-
 from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
 from nerdush.agent.delegation import (
     delegation_requires_live_evidence,
@@ -44,6 +43,9 @@ class FakeModels:
 
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return [ResolvedChatCandidate("primary", f"{self._driver}_primary")]
+
+    def available_chat_profiles(self, model_names):
+        return list(model_names)
 
 
 def _service(driver: str) -> AgentService:
@@ -407,7 +409,8 @@ def test_failed_delegation_never_reuses_previous_turn_answer() -> None:
     result = asyncio.run(service._respond_node(state))
 
     assert result["answer"] != "OLD ANSWER"
-    assert "no_configured_delegation_model" in result["answer"]
+    assert "Анализ уровня E3 сейчас недоступен" in result["answer"]
+    assert "no_configured_delegation_model" not in result["answer"]
 
 
 def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> None:
@@ -619,7 +622,8 @@ def test_explicit_live_e4_does_not_consult_when_baseline_is_incomplete() -> None
     with tool_request_scope("request-e4-failed-baseline", user_text=user_text):
         result = asyncio.run(service._respond_node(state))
 
-    assert "insufficient_evidence_for_delegation" in result["answer"]
+    assert "необходимые инфраструктурные данные недоступны" in result["answer"]
+    assert "insufficient_evidence_for_delegation" not in result["answer"]
     consult.ainvoke.assert_not_awaited()
 
 

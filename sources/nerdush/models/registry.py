@@ -24,7 +24,6 @@ from nerdush.observability.llm_logging import (
     redact_log_content,
 )
 
-
 llm_logger = logging.getLogger("nerdush.llm")
 
 
@@ -156,15 +155,22 @@ class ModelRegistry:
             if model.capability == "chat"
         ]
 
-    def consultation_profiles(self) -> list[str]:
+    def available_chat_profiles(self, model_names: list[str]) -> list[str]:
+        """Return configured chat profiles while preserving policy order."""
+
         allowed: list[str] = []
-        for model_name in self.defaults.consultation_models:
+        for model_name in model_names:
             if self.resolve_chat_candidates(
                 [ModelCandidate(model=model_name)],
                 append_defaults=False,
             ):
                 allowed.append(model_name)
         return allowed
+
+    def consultation_profiles(self) -> list[str]:
+        """Backward-compatible view of the legacy global consultation list."""
+
+        return self.available_chat_profiles(self.defaults.consultation_models)
 
     def chat(
         self,

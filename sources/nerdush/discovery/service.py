@@ -548,6 +548,41 @@ class DiscoveryOrchestrator:
                 "full_facts": True,
                 "secrets_redacted": True,
             }
+            canonical_hosts = [
+                node
+                for node in graph.get("nodes", [])
+                if isinstance(node, Mapping) and node.get("type") == "host"
+            ]
+            verified_fingerprints = sum(
+                1
+                for node in canonical_hosts
+                if str(
+                    ((node.get("attributes") or {}).get("identity") or {})
+                    .get("fingerprint", {})
+                    .get("status", "")
+                )
+                == "verified"
+            )
+            fact_hosts = sum(
+                1
+                for node in canonical_hosts
+                if bool((node.get("attributes") or {}).get("facts"))
+            )
+            record["steps"]["normalization"]["coverage"] = {
+                "canonical_hosts": len(canonical_hosts),
+                "hosts_with_facts": fact_hosts,
+                "hosts_with_verified_fingerprint": verified_fingerprints,
+                "hosts_without_facts": sorted(
+                    str(node.get("name") or node.get("id"))
+                    for node in canonical_hosts
+                    if not bool((node.get("attributes") or {}).get("facts"))
+                ),
+                "unresolved_observations": dict(
+                    (graph.get("normalization") or {}).get(
+                        "unresolved_observations", {}
+                    )
+                ),
+            }
             inventory_content = render_inventory(
                 graph,
                 baseline,

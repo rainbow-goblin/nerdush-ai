@@ -213,12 +213,22 @@ def register_model_consultation_tools(
                     "level": normalized_level,
                 }
 
-            allowed = set(models.consultation_profiles())
-            candidates = [name for name in level_settings.models if name in allowed]
+            available = getattr(models, "available_chat_profiles", None)
+            if callable(available):
+                candidates = list(available(list(level_settings.models)))
+            else:
+                # Compatibility for small injected test registries and older
+                # integrations. Production ModelRegistry uses the level's
+                # model list directly, so there is no contradictory second
+                # whitelist to keep synchronized.
+                allowed = set(models.consultation_profiles())
+                candidates = [
+                    name for name in level_settings.models if name in allowed
+                ]
             if not candidates:
                 return {
                     "delegated_final": False,
-                    "error": "no_configured_delegation_model",
+                    "error": "no_available_delegation_model",
                     "level": normalized_level,
                 }
 

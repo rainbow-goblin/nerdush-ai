@@ -14,7 +14,9 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -23,6 +25,36 @@ _COMPLETE_EVIDENCE_RE = re.compile(
     r"|(?:не\s+делай\s+вывод|do\s+not\s+(?:draw|make)\s+(?:a\s+)?conclusion)"
     r".{0,500}(?:неполным|incomplete).{0,500}(?:evidence|данн|reference|ref))"
 )
+
+_TODAY_WINDOW_RE = re.compile(
+    r"(?:\btoday\b|\bсегодня\b|за\s+сегодня|היום|\bhoy\b|\bhoje\b)",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def is_today_window(value: object) -> bool:
+    """Return whether an understanding time expression means local today."""
+
+    return bool(_TODAY_WINDOW_RE.search(str(value or "")))
+
+
+def today_window_minutes(
+    timezone_name: str = "Asia/Jerusalem",
+    *,
+    now: datetime | None = None,
+) -> tuple[int, str]:
+    """Return elapsed minutes since midnight in the configured local timezone."""
+
+    selected = str(timezone_name or "Asia/Jerusalem")
+    try:
+        zone = ZoneInfo(selected)
+    except Exception:  # noqa: BLE001 - invalid operator timezone fallback
+        selected = "UTC"
+        zone = UTC
+    local_now = now.astimezone(zone) if now is not None else datetime.now(zone)
+    midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    minutes = math.ceil((local_now - midnight).total_seconds() / 60)
+    return max(1, min(minutes, 10_080)), selected
 
 
 def requires_complete_evidence(user_text: str) -> bool:
@@ -413,6 +445,9 @@ class CollectorRegistry:
         "hardware": ("facts",),
     }
 
+    def __init__(self, *, timezone_name: str = "Asia/Jerusalem") -> None:
+        self.timezone_name = str(timezone_name or "Asia/Jerusalem")
+
     def plan(
         self,
         understanding: RequestUnderstanding,
@@ -589,11 +624,10 @@ class CollectorRegistry:
                     for key in ("since_minutes", "query", "max_events", "include_all"):
                         if key in request.parameters:
                             arguments[key] = request.parameters[key]
-                    if (
-                        time_window.casefold() == "today"
-                        and "since_minutes" not in request.parameters
-                    ):
-                        arguments["since_minutes"] = 1_440
+                    if is_today_window(time_window) and "since_minutes" not in request.parameters:
+                        arguments["since_minutes"] = today_window_minutes(
+                            self.timezone_name
+                        )[0]
                     if log_type.casefold() in {"syslog", "journal", "journalctl"}:
                         arguments["include_all"] = True
                         arguments["max_events"] = 100
@@ -698,7 +732,8 @@ class CollectorRegistry:
                     arguments = {}
             elif name == "get_problem_services":
                 state = arguments.pop("state", "")
-                states = arguments.get("states") or state
+                service_state = arguments.pop("service_state", "")
+                states = arguments.get("states") or service_state or state
                 arguments = {
                     key: value
                     for key, value in arguments.items()
@@ -732,6 +767,8 @@ class CollectorRegistry:
                     or ""
                 ).strip().lower()
                 minutes = arguments.get("minutes")
+                if minutes is None and is_today_window(window):
+                    minutes = today_window_minutes(self.timezone_name)[0]
                 if minutes is None and window:
                     match = re.fullmatch(r"(\d+)\s*([mhd])", window)
                     if match:

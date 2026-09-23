@@ -2,7 +2,6 @@ import json
 from dataclasses import dataclass
 
 import pytest
-
 from nerdush.agent.context_broker import (
     CollectorRegistry,
     ContextPacker,
@@ -311,18 +310,13 @@ def test_explicit_syslog_request_uses_log_lines_and_not_anomaly_only_mode() -> N
 
     calls = CollectorRegistry().plan(understanding, host_card=card)
 
-    assert [(call.name, call.data_path, call.arguments) for call in calls] == [
-        (
-            "search_linux_log_anomalies",
-            "logs.system.lines",
-            {
-                "host": "worker4-hpc",
-                "since_minutes": 1_440,
-                "include_all": True,
-                "max_events": 100,
-            },
-        )
-    ]
+    assert len(calls) == 1
+    assert calls[0].name == "search_linux_log_anomalies"
+    assert calls[0].data_path == "logs.system.lines"
+    assert calls[0].arguments["host"] == "worker4-hpc"
+    assert 1 <= calls[0].arguments["since_minutes"] <= 1_440
+    assert calls[0].arguments["include_all"] is True
+    assert calls[0].arguments["max_events"] == 100
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
 
 

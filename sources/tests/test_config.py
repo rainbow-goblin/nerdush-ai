@@ -40,11 +40,9 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "gemini_37_flash",
         "fireworks_deepseek-v4p1-flash",
     ]
-    assert settings.llm.defaults.consultation_models == [
-        "openai_gpt56_sol",
-        "gemini_31_pro",
-        "fireworks_deepseek-v4p1-flash_thinking",
-    ]
+    # Delegation levels are the single source of model policy. The legacy
+    # global consultation whitelist is deliberately empty.
+    assert settings.llm.defaults.consultation_models == []
     luna_fallback = settings.llm.models["openai_gpt56_luna"]
     assert luna_fallback.model == "gpt-5.6-luna"
     assert luna_fallback.mode == "tool_agent"

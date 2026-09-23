@@ -187,11 +187,42 @@ def compact_graph(graph: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
-def compact_diff(value: Mapping[str, Any]) -> dict[str, Any]:
-    """Project host records in a generation diff without changing edge evidence."""
+def compact_diff(
+    value: Mapping[str, Any], *, offset: int = 0, limit: int = 100
+) -> dict[str, Any]:
+    """Project and paginate a generation diff with explicit category counts."""
 
-    result = dict(value)
+    bounded_offset = max(0, int(offset))
+    bounded_limit = max(1, min(int(limit), 500))
+    result = {
+        key: item
+        for key, item in value.items()
+        if key not in {"nodes_added", "nodes_removed", "edges_added", "edges_removed"}
+    }
     result["view"] = "compact"
+    counts: dict[str, int] = {}
     for key in ("nodes_added", "nodes_removed"):
-        result[key] = [compact_node(node) for node in _items(value.get(key))]
+        rows = _items(value.get(key))
+        counts[key] = len(rows)
+        result[key] = [
+            compact_node(node)
+            for node in rows[bounded_offset : bounded_offset + bounded_limit]
+        ]
+    for key in ("edges_added", "edges_removed"):
+        rows = _items(value.get(key))
+        counts[key] = len(rows)
+        result[key] = rows[bounded_offset : bounded_offset + bounded_limit]
+    total = max(counts.values(), default=0)
+    next_offset = (
+        bounded_offset + bounded_limit
+        if bounded_offset + bounded_limit < total
+        else None
+    )
+    result["counts"] = counts
+    result["pagination"] = {
+        "offset": bounded_offset,
+        "limit": bounded_limit,
+        "next_offset": next_offset,
+        "complete": next_offset is None,
+    }
     return result

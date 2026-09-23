@@ -254,7 +254,10 @@ def classify_inventory_hosts(
         if node.get("type") != "host":
             continue
         sources = {str(source) for source in node.get("sources", [])}
-        if not sources.intersection({"checkmk_livestatus", "nmap"}):
+        # Connection permission comes from active Check_MK ownership or from
+        # the operator-maintained Git baseline.  A baseline-only host must not
+        # disappear merely because Check_MK intentionally does not monitor it.
+        if not sources.intersection({"checkmk_livestatus", "ansible_inventory"}):
             continue
         attrs = node.get("attributes", {})
         name = _safe_host_name(str(node.get("name") or node.get("id")))

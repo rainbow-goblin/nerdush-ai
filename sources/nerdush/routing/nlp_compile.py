@@ -11,14 +11,14 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
-from nerdush.routing.compiled_catalog import ensure_compiled_catalog
-from nerdush.routing.evidence_topics import compile_evidence_requirement_rules
 from nerdush.routing.action_dsl import (
     CATALOG_SCHEMA,
     ActionDefinitionError,
     load_action_definitions,
     load_tool_catalog,
 )
+from nerdush.routing.compiled_catalog import ensure_compiled_catalog
+from nerdush.routing.evidence_topics import compile_evidence_requirement_rules
 from nerdush.routing.grammar_frames import (
     GRAMMAR_FRAME_SCHEMA_V5,
     UD_STANDARD,
@@ -35,6 +35,8 @@ from nerdush.routing.linguistic_backend import (
 )
 from nerdush.routing.stanza_models import (
     MANIFEST_FILENAME as STANZA_MODEL_MANIFEST_FILENAME,
+)
+from nerdush.routing.stanza_models import (
     ensure_stanza_models,
 )
 
@@ -106,7 +108,7 @@ def _backend_metadata(
         "backend": "stanza",
         "model": settings.stanza_model_packages[language],
         "processors": settings.stanza_processors_by_language[language],
-        "stanza_version": importlib.metadata.version("stanza"),
+        "stanza_version": _installed_package_version("stanza"),
         "resources_version": settings.stanza_resources_version,
     }
 
@@ -689,7 +691,7 @@ def compile_action_catalog(
         "source_hash": source_hash.hexdigest(),
         "compiler": {
             "schema_version": 10,
-            "stanza_version": importlib.metadata.version("stanza"),
+            "stanza_version": _installed_package_version("stanza"),
             "stanza_resources_version": settings.stanza_resources_version,
             "normative_syntax": UD_STANDARD,
             "syntax_standards": _syntax_standards(settings),
@@ -732,6 +734,15 @@ def compile_action_catalog(
             encoding="utf-8",
         )
     return compiled
+
+
+def _installed_package_version(name: str) -> str:
+    """Return reproducibility metadata without making test stubs install Stanza."""
+
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "unavailable"
 
 
 def compile_datasets(

@@ -10,11 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 from langchain_core.tools import tool
 
@@ -34,6 +31,7 @@ from .context_broker import (
     CollectorRegistry,
     InformationRequest,
     RequestUnderstanding,
+    today_window_minutes,
 )
 from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool, invoke_internal_tool
@@ -344,21 +342,7 @@ def register_infrastructure_inspection_tools(
                     "Asia/Jerusalem",
                 )
             )
-            try:
-                local_now = datetime.now(ZoneInfo(timezone_name))
-            except Exception:  # noqa: BLE001 - invalid runtime timezone fallback
-                timezone_name = "UTC"
-                local_now = datetime.now(UTC)
-            local_midnight = local_now.replace(
-                hour=0, minute=0, second=0, microsecond=0
-            )
-            bounded_minutes = max(
-                1,
-                min(
-                    math.ceil((local_now - local_midnight).total_seconds() / 60),
-                    10_080,
-                ),
-            )
+            bounded_minutes, timezone_name = today_window_minutes(timezone_name)
         bounded_depth = max(1, min(int(depth), 3))
         arguments = {
             "targets": targets,

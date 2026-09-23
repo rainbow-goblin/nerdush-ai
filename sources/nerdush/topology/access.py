@@ -105,6 +105,11 @@ def derive_access_method(node: Mapping[str, Any]) -> dict[str, Any]:
     attributes = node.get("attributes") or {}
     probes = attributes.get("probes") or {}
     snmp = probes.get("snmp") if isinstance(probes.get("snmp"), Mapping) else {}
+    checkmk_agent = (
+        probes.get("checkmk_agent")
+        if isinstance(probes.get("checkmk_agent"), Mapping)
+        else {}
+    )
     labels = attributes.get("checkmk_labels") or {}
     facts = attributes.get("facts") or {}
     platform_hint = str(attributes.get("nerdush_platform") or "")
@@ -123,6 +128,11 @@ def derive_access_method(node: Mapping[str, Any]) -> dict[str, Any]:
         if method := _OS_FAMILY_METHODS.get(family):
             return _result(method, "checkmk_os_family", considered)
     considered.append("checkmk_os_family")
+
+    agent_os = str(checkmk_agent.get("agent_os") or "").strip()
+    if method := _method_from_description(agent_os, ""):
+        return _result(method, "checkmk_agent_os", considered)
+    considered.append("checkmk_agent_os")
 
     if facts.get("net_serial"):
         return _result("junos", "netconf_facts", considered)

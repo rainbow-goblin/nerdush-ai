@@ -143,7 +143,17 @@ def extract_time_window(query_text: str) -> str:
     for pattern in _TEMPORAL_PATTERNS:
         for match in pattern.finditer(query_text):
             matches.append((match.start(), _normalized_text(match.group(0))))
-    return "; ".join(dict.fromkeys(value for _, value in sorted(matches)))
+    values = list(dict.fromkeys(value for _, value in sorted(matches)))
+    if any(
+        re.search(
+            r"(?:\btoday\b|\bсегодня\b|за\s+сегодня|היום|\bhoy\b|\bhoje\b)",
+            value,
+            re.IGNORECASE | re.UNICODE,
+        )
+        for value in values
+    ):
+        return "today"
+    return "; ".join(values)
 
 
 def normalized_embedding_text(

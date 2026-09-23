@@ -1203,9 +1203,9 @@ class TopologyRepository:
     ) -> dict[str, Any]:
         """Resolve a host name, DNS alias, IPv4/CIDR or MAC to one host.
 
-        Check_MK owns the returned canonical name.  A qualified DNS name may be
-        resolved only to join it to an already authoritative topology identity;
-        a DNS answer alone never becomes a tool target.
+        The normalizer owns the returned canonical asset name. A qualified DNS
+        name may be resolved only to join it to an already authoritative
+        topology identity; a DNS answer alone never becomes a tool target.
         """
 
         graph = await self.get_graph(generation)
@@ -1719,7 +1719,10 @@ class TopologyRepository:
                     match, target = edge.get("to") == current, str(edge.get("from"))
                 else:
                     match, target = edge.get("from") == current, str(edge.get("to"))
-                    if not match and not edge.get("directed"):
+                    # A neighborhood is a structural view, not a causal walk.
+                    # Include incoming membership/ownership edges as well so a
+                    # network can expose hosts connected as host -> network.
+                    if not match:
                         match, target = edge.get("to") == current, str(edge.get("from"))
                 if not match:
                     continue
@@ -1802,8 +1805,14 @@ class TopologyRepository:
             ],
         }
 
-    async def diff_previous_compact(self) -> dict[str, Any]:
-        return compact_diff(await self.diff_previous())
+    async def diff_previous_compact(
+        self, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any]:
+        return compact_diff(
+            await self.diff_previous(),
+            offset=max(0, int(offset)),
+            limit=max(1, min(int(limit), 500)),
+        )
 
     async def save_run(self, run_id: str, value: Mapping[str, Any]) -> None:
         await self.redis.set(

@@ -425,7 +425,7 @@ def _rows(value: object) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [dict(item) for item in value if isinstance(item, dict)]
     if isinstance(value, dict):
-        for key in ("items", "records", "rows"):
+        for key in ("items", "records", "rows", "services", "hosts"):
             if isinstance(value.get(key), list):
                 return [dict(item) for item in value[key] if isinstance(item, dict)]
     return []
