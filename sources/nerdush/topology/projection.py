@@ -111,6 +111,8 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
         "aliases": _items(node.get("aliases")),
         "identity": {
             "asset_id": attributes.get("asset_id") or node.get("id"),
+            "status": _mapping(attributes.get("identity")).get("status")
+            or "unknown",
             "address": _present(
                 attributes.get("address") or attributes.get("ansible_host")
             ),
@@ -124,8 +126,16 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
         "platform": platform,
         "management": {
             "criticality": attributes.get("criticality") or "unknown",
-            "monitored": "checkmk_livestatus" in _items(node.get("sources")),
-            "unaccounted": bool(attributes.get("unaccounted")),
+            "monitoring_status": _mapping(attributes.get("monitoring")).get(
+                "status"
+            )
+            or "unknown",
+            "monitored": _mapping(attributes.get("monitoring")).get("status")
+            == "active",
+            "access_status": _mapping(attributes.get("access")).get("status")
+            or "unknown",
+            "inventory_status": _mapping(attributes.get("inventory")).get("status")
+            or "partial",
             "groups": _items(attributes.get("checkmk_groups")),
         },
         "capacity": {

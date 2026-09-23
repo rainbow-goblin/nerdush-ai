@@ -6,8 +6,9 @@ import json
 import logging
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
@@ -548,14 +549,16 @@ class UnderstandingSemanticCache:
                     _as_text(row["understanding_json"])
                 )
                 similarity = float(row["vector_distance"])
+                rebound = rebind_understanding(
+                    cached,
+                    text,
+                    current_entities=current_entities,
+                    similarity=similarity,
+                )
             except (KeyError, TypeError, ValueError):
+                # One stale or schema-incompatible cache record must not make
+                # the entire semantic-cache lookup unavailable.
                 continue
-            rebound = rebind_understanding(
-                cached,
-                text,
-                current_entities=current_entities,
-                similarity=similarity,
-            )
             if rebound is None:
                 continue
             redis_key = _as_text(row.get("id", ""))

@@ -721,7 +721,10 @@ class TopologyRepository:
             }
 
         all_nodes = list(graph.get("nodes", []))
-        host_nodes = [node for node in all_nodes if node.get("type") == "host"]
+        host_nodes = sorted(
+            (node for node in all_nodes if node.get("type") == "host"),
+            key=lambda node: str(node.get("name") or node.get("id") or "").casefold(),
+        )
         selection_errors: list[dict[str, str]] = []
         if str(hosts).strip():
             selected_nodes: list[dict[str, Any]] = []
@@ -936,8 +939,23 @@ class TopologyRepository:
             attributes = node.get("attributes")
             if isinstance(attributes, Mapping):
                 values.extend(
-                    (attributes.get("address"), attributes.get("ansible_host"))
+                    (
+                        attributes.get("address"),
+                        attributes.get("ansible_host"),
+                        *(
+                            attributes.get("addresses", [])
+                            if isinstance(attributes.get("addresses"), list)
+                            else []
+                        ),
+                    )
                 )
+                identity = attributes.get("identity")
+                if isinstance(identity, Mapping):
+                    identities[node_id]["macs"].update(
+                        mac
+                        for value in identity.get("macs", []) or []
+                        if (mac := normalize_mac(value))
+                    )
             for value in values:
                 text = str(value or "").strip().rstrip(".")
                 if not text:
@@ -998,8 +1016,19 @@ class TopologyRepository:
 
     @staticmethod
     def _is_authoritative_host(node: Mapping[str, Any]) -> bool:
+        """Return whether the normalizer admitted this host as an asset.
+
+        Monitoring ownership is deliberately independent from identity. A
+        baseline-inventory host or a fingerprint-verified host remains a valid
+        target even when Check_MK marks it disabled or does not configure it.
+        """
+
         attributes = node.get("attributes")
         attributes = attributes if isinstance(attributes, Mapping) else {}
+        identity = attributes.get("identity")
+        if isinstance(identity, Mapping):
+            return str(identity.get("status") or "") in {"declared", "verified"}
+        # Backward-compatible read for retained pre-v3 generations.
         return "checkmk_livestatus" in node.get("sources", []) and not bool(
             attributes.get("unaccounted")
         )
@@ -1528,6 +1557,44 @@ class TopologyRepository:
             )
         return catalog
 
+    async def network_identity_catalog(
+        self,
+        limit: int = 100,
+        *,
+        generation: str = "current",
+    ) -> list[dict[str, Any]]:
+        """Return configured canonical networks for request understanding."""
+
+        graph = await self.get_graph(generation)
+        if not graph:
+            return []
+        bounded = max(1, min(int(limit), 500))
+        result: list[dict[str, Any]] = []
+        for node in sorted(
+            (
+                item
+                for item in graph.get("nodes", [])
+                if isinstance(item, Mapping) and item.get("type") == "network"
+            ),
+            key=lambda item: str(
+                (item.get("attributes") or {}).get("network_id")
+                or item.get("name")
+                or ""
+            ).casefold(),
+        )[:bounded]:
+            attributes = node.get("attributes")
+            attributes = attributes if isinstance(attributes, Mapping) else {}
+            result.append(
+                {
+                    "id": str(attributes.get("network_id") or node.get("name") or ""),
+                    "name": str(node.get("name") or ""),
+                    "cidr": str(attributes.get("cidr") or ""),
+                    "role_hint": attributes.get("role_hint"),
+                    "dns_servers": list(attributes.get("dns_servers") or []),
+                }
+            )
+        return result
+
     async def list_hosts(
         self,
         limit: int = 500,
@@ -1539,9 +1606,14 @@ class TopologyRepository:
         if not graph:
             return []
         bounded = max(1, min(int(limit), 500))
-        hosts = [node for node in graph.get("nodes", []) if node.get("type") == "host"][
-            :bounded
-        ]
+        hosts = sorted(
+            (
+                node
+                for node in graph.get("nodes", [])
+                if node.get("type") == "host"
+            ),
+            key=lambda node: str(node.get("name") or node.get("id") or "").casefold(),
+        )[:bounded]
         return [compact_node(node) for node in hosts] if compact else hosts
 
     async def get_unaccounted(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -1558,6 +1630,27 @@ class TopologyRepository:
 
     async def get_unaccounted_compact(self, limit: int = 100) -> list[dict[str, Any]]:
         return [compact_node(node) for node in await self.get_unaccounted(limit)]
+
+    async def get_unresolved_observation_summary(self) -> dict[str, Any]:
+        """Report raw observations withheld from the canonical asset graph."""
+
+        graph = await self.get_graph()
+        if not graph:
+            return {"error": "topology_unavailable"}
+        normalization = graph.get("normalization")
+        normalization = normalization if isinstance(normalization, Mapping) else {}
+        unresolved = normalization.get("unresolved_observations")
+        unresolved = unresolved if isinstance(unresolved, Mapping) else {}
+        return {
+            "generation": graph.get("generation"),
+            "canonical_host_nodes_created": 0,
+            "storage": "source_scoped_raw",
+            "counts": {
+                str(key): value
+                for key, value in unresolved.items()
+                if key != "storage"
+            },
+        }
 
     async def get_neighbors(
         self,

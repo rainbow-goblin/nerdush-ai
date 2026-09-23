@@ -15,7 +15,7 @@ from .identity import host_fingerprint, normalize_hardware_identifier
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 CAUSAL_RELATIONS = {"depends_on", "hosted_on", "mounts_from", "runs_on"}
 MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
 
@@ -57,10 +57,14 @@ def _ip(value: Any) -> str | None:
     or the answer.
     """
 
+    text = str(value).strip()
     try:
-        address = ipaddress.ip_address(str(value).strip())
+        address = ipaddress.ip_address(text)
     except ValueError:
-        return None
+        try:
+            address = ipaddress.ip_interface(text).ip
+        except ValueError:
+            return None
     if address.is_loopback:
         return None
     if address.version == 4 and any(
@@ -133,6 +137,7 @@ class GraphBuilder:
         self.nodes: dict[str, dict[str, Any]] = {}
         self.edges: dict[str, dict[str, Any]] = {}
         self.sources: dict[str, Any] = {}
+        self.normalization: dict[str, Any] = {}
 
     def node(
         self,
@@ -237,6 +242,7 @@ class GraphBuilder:
                 "nodes": len(nodes),
                 "edges": len(edges),
                 "hosts": sum(item["type"] == "host" for item in nodes),
+                "networks": sum(item["type"] == "network" for item in nodes),
                 "services": sum(item["type"] == "service" for item in nodes),
                 "unaccounted_hosts": sum(
                     item["type"] == "host"
@@ -244,6 +250,7 @@ class GraphBuilder:
                     for item in nodes
                 ),
             },
+            "normalization": self.normalization,
             "nodes": nodes,
             "edges": edges,
         }
@@ -544,6 +551,343 @@ def _host_interface_identities(builder: GraphBuilder) -> dict[str, dict[str, set
             elif address := _routable_ip(value):
                 identities[host_id_value]["ips"].add(address)
     return identities
+
+
+def _unique_index(
+    values_by_host: Mapping[str, Mapping[str, set[str]]], field: str
+) -> dict[str, str]:
+    """Index only identity values that name exactly one canonical host."""
+
+    candidates: dict[str, set[str]] = {}
+    for node_id, values in values_by_host.items():
+        for value in values.get(field, set()):
+            candidates.setdefault(value, set()).add(node_id)
+    return {
+        value: next(iter(node_ids))
+        for value, node_ids in candidates.items()
+        if len(node_ids) == 1
+    }
+
+
+def _verified_observation_indexes(
+    builder: GraphBuilder,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return unambiguous authenticated IP and physical-MAC indexes.
+
+    A raw scan may enrich a confirmed asset, but it may not create an asset or
+    use a DNS name as proof of identity.  IP attachment therefore uses only
+    addresses reported by authenticated facts.  Physical MACs remain a strong
+    identity anchor when present on both sides.
+    """
+
+    values: dict[str, dict[str, set[str]]] = {}
+    for node_id, node in builder.nodes.items():
+        if node.get("type") != "host":
+            continue
+        attributes = node.get("attributes") or {}
+        identity = attributes.get("identity") or {}
+        values[node_id] = {
+            "ips": {
+                address
+                for item in identity.get("verified_ips", [])
+                if (address := _routable_ip(item))
+            },
+            "macs": {
+                mac
+                for item in identity.get("macs", [])
+                if (mac := _mac(item))
+            },
+        }
+    return _unique_index(values, "ips"), _unique_index(values, "macs")
+
+
+def _apply_nmap_observations(
+    builder: GraphBuilder, snapshot: Mapping[str, Any] | None
+) -> int:
+    """Attach raw Nmap evidence to confirmed assets and return unresolved count."""
+
+    verified_ips, physical_macs = _verified_observation_indexes(builder)
+    unresolved = 0
+    for network_id, ip, row in _nmap_rows(snapshot):
+        hid = verified_ips.get(ip)
+        if not hid and (mac := _mac(row.get("mac"))):
+            hid = physical_macs.get(mac)
+        if not hid or hid not in builder.nodes:
+            unresolved += 1
+            continue
+
+        hostnames = _list(row.get("hostnames"))
+        if row.get("hostname") and str(row.get("hostname")) not in hostnames:
+            hostnames.insert(0, str(row.get("hostname")))
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={
+                "nmap_observations": {
+                    ip: {
+                        "network_id": network_id,
+                        "status": row.get("status"),
+                        "hostnames": hostnames,
+                        "os": row.get("os"),
+                        "uptime": row.get("uptime"),
+                        "distance": row.get("distance"),
+                    }
+                }
+            },
+            aliases=hostnames,
+            source="nmap",
+            confidence=0.9,
+        )
+        for port in row.get("ports", []):
+            if not isinstance(port, Mapping) or str(port.get("state")) != "open":
+                continue
+            protocol = str(port.get("protocol") or "tcp")
+            number = int(port.get("port") or port.get("portid") or 0)
+            service_data = port.get("service")
+            if not isinstance(service_data, Mapping):
+                service_data = {"name": service_data} if service_data else {}
+            endpoint_name = str(service_data.get("name") or f"{protocol}/{number}")
+            sid = stable_id("endpoint", hid, protocol, number)
+            builder.node(
+                sid,
+                "service",
+                endpoint_name,
+                attributes={
+                    "service_kind": "network_endpoint",
+                    "protocol": protocol,
+                    "port": number,
+                    "product": service_data.get("product"),
+                    "version": service_data.get("version"),
+                },
+                source="nmap",
+            )
+            builder.edge("runs_on", sid, hid, source="nmap", confidence=0.9)
+    return unresolved
+
+
+def _apply_service_probes(
+    builder: GraphBuilder,
+    probes: Mapping[str, Mapping[str, Any]],
+) -> int:
+    """Attach bounded reachability probes only to an existing asset."""
+
+    names, ips, _ = _identity_index(builder.nodes)
+    unresolved = 0
+    for probe_name, probe in probes.items():
+        address = _ip(probe.get("address"))
+        hid = _lookup_identity(names, ips, name=probe_name, address=address)
+        if not hid:
+            unresolved += 1
+            continue
+        builder.node(
+            hid,
+            "host",
+            builder.nodes[hid]["name"],
+            attributes={
+                "probes": {
+                    key: dict(value)
+                    for key, value in probe.items()
+                    if key in {"snmp", "checkmk_agent", "netconf"}
+                    and isinstance(value, Mapping)
+                }
+            },
+            source="service_probes",
+        )
+        netconf = probe.get("netconf")
+        if isinstance(netconf, Mapping) and netconf.get("available"):
+            number = int(netconf.get("port") or 830)
+            sid = stable_id("endpoint", hid, "tcp", number)
+            builder.node(
+                sid,
+                "service",
+                "netconf-ssh",
+                attributes={
+                    "service_kind": "network_endpoint",
+                    "protocol": "tcp",
+                    "port": number,
+                },
+                source="service_probes",
+            )
+            builder.edge("runs_on", sid, hid, source="service_probes", confidence=1.0)
+    return unresolved
+
+
+def _network_id(value: Any) -> str:
+    return f"network:{str(value or '').strip()}"
+
+
+def _add_configured_networks(
+    builder: GraphBuilder, networks: Iterable[Mapping[str, Any]]
+) -> dict[str, ipaddress.IPv4Network]:
+    """Create trusted network objects from the explicit discovery config."""
+
+    parsed: dict[str, ipaddress.IPv4Network] = {}
+    for row in networks:
+        network_id = str(row.get("id") or row.get("network_id") or "").strip()
+        if not network_id:
+            continue
+        try:
+            cidr = ipaddress.ip_network(str(row.get("cidr") or ""), strict=False)
+        except ValueError:
+            logger.warning("TOPOLOGY_NETWORK_CONFIG_INVALID id=%s", network_id)
+            continue
+        if cidr.version != 4:
+            continue
+        parsed[network_id] = cidr
+        name = str(row.get("name") or network_id).strip() or network_id
+        dns_servers = [
+            address
+            for value in row.get("dns_servers", []) or []
+            if (address := _ip(value))
+        ]
+        builder.node(
+            _network_id(network_id),
+            "network",
+            name,
+            attributes={
+                "network_id": network_id,
+                "cidr": str(cidr),
+                "role_hint": row.get("role_hint"),
+                "dns_servers": dns_servers,
+                "declaration": "configured",
+                "data_access": {
+                    "tool": "run_network_diagnostics",
+                    "arguments": {
+                        "operation": "discover",
+                        "network_id": network_id,
+                    },
+                    "data_path": "network.discovery",
+                },
+            },
+            aliases=[network_id, str(cidr)],
+            source="network_config",
+        )
+    return parsed
+
+
+def _connect_configured_networks(
+    builder: GraphBuilder, networks: Mapping[str, ipaddress.IPv4Network]
+) -> None:
+    """Connect canonical hosts to every configured network they inhabit."""
+
+    host_ips: dict[str, set[str]] = {}
+    verified_ips: dict[str, set[str]] = {}
+    for node_id, values in _host_interface_identities(builder).items():
+        host_ips[node_id] = set(values.get("ips", set()))
+        node = builder.nodes.get(node_id, {})
+        identity = (node.get("attributes") or {}).get("identity") or {}
+        verified_ips[node_id] = {
+            address
+            for value in identity.get("verified_ips", [])
+            if (address := _routable_ip(value))
+        }
+
+    for host_id_value, addresses in host_ips.items():
+        for network_id, cidr in networks.items():
+            matched = sorted(
+                address
+                for address in addresses
+                if ipaddress.ip_address(address) in cidr
+            )
+            if not matched:
+                continue
+            verified = sorted(set(matched) & verified_ips.get(host_id_value, set()))
+            builder.edge(
+                "member_of_network",
+                host_id_value,
+                _network_id(network_id),
+                source="network_config",
+                attributes={
+                    "addresses": matched,
+                    "identity_status": "verified" if verified else "declared",
+                    "verified_addresses": verified,
+                    "causal_evidence": False,
+                },
+            )
+
+    unique_ips = _unique_index(
+        {
+            node_id: {"ips": addresses}
+            for node_id, addresses in host_ips.items()
+        },
+        "ips",
+    )
+    for network_id in networks:
+        network = builder.nodes.get(_network_id(network_id), {})
+        dns_servers = (network.get("attributes") or {}).get("dns_servers", [])
+        for address in dns_servers:
+            if target := unique_ips.get(str(address)):
+                builder.edge(
+                    "uses_dns_server",
+                    _network_id(network_id),
+                    target,
+                    source="network_config",
+                    attributes={"address": address, "causal_evidence": False},
+                )
+
+
+def _finalize_host_statuses(builder: GraphBuilder) -> None:
+    """Derive orthogonal identity, monitoring, access and inventory states."""
+
+    for node in builder.nodes.values():
+        if node.get("type") != "host":
+            continue
+        attributes = node.setdefault("attributes", {})
+        sources = {str(value) for value in node.get("sources", [])}
+        identity = attributes.setdefault("identity", {})
+        fingerprint = identity.get("fingerprint") or {}
+        identity["status"] = (
+            "verified" if fingerprint.get("status") == "verified" else "declared"
+        )
+        if "checkmk_livestatus" in sources:
+            monitoring_status = "active"
+        elif "checkmk_config" in sources:
+            monitoring_status = str(
+                (attributes.get("monitoring") or {}).get("status") or "disabled"
+            )
+        elif (
+            isinstance(builder.sources.get("checkmk_config"), Mapping)
+            and builder.sources["checkmk_config"].get("state") == "completed"
+        ):
+            monitoring_status = "not_configured"
+        elif (
+            isinstance(builder.sources.get("checkmk"), Mapping)
+            and builder.sources["checkmk"].get("state") == "completed"
+        ):
+            # Livestatus proves that monitoring is not active for this asset,
+            # but cannot distinguish an intentionally disabled Check_MK object
+            # from one that has no Check_MK configuration at all.
+            monitoring_status = "inactive"
+        else:
+            # Absence from Livestatus cannot distinguish an intentionally
+            # disabled Check_MK object from a host not configured there.
+            monitoring_status = "unknown"
+        monitoring = attributes.get("monitoring")
+        if not isinstance(monitoring, dict):
+            monitoring = {}
+        monitoring["status"] = monitoring_status
+        if monitoring_status == "inactive":
+            monitoring["configuration_status"] = "unknown"
+        attributes["monitoring"] = monitoring
+        if sources.intersection({"ansible_facts", "openssh_netconf", "pfsense_config"}):
+            access_status = "authenticated"
+        elif sources.intersection({"service_probes", "nmap"}):
+            access_status = "reachable"
+        else:
+            access_status = "unknown"
+        attributes["access"] = {"status": access_status}
+        attributes["inventory"] = {
+            "status": (
+                "complete"
+                if sources.intersection(
+                    {"ansible_facts", "openssh_netconf", "pfsense_config"}
+                )
+                else "partial"
+            )
+        }
+        # Compatibility only. New code must use the four explicit dimensions.
+        attributes["unaccounted"] = False
 
 
 def _rewire_host_edges(builder: GraphBuilder, old_id: str, new_id: str) -> None:
@@ -861,6 +1205,8 @@ def _nvdct_owner(
 def build_canonical_graph(
     *,
     checkmk: Mapping[str, Any],
+    checkmk_config: Mapping[str, Any] | None = None,
+    configured_networks: Iterable[Mapping[str, Any]] = (),
     nmap: Mapping[str, Any] | None = None,
     nvdct: Mapping[str, Any] | None = None,
     inventory_hosts: Mapping[str, Mapping[str, Any]] | None = None,
@@ -869,10 +1215,15 @@ def build_canonical_graph(
     pfsense_configs: Mapping[str, Mapping[str, Any]] | None = None,
     source_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compile a source-attributed graph with Check_MK as authority."""
+    """Compile trusted declarations and authenticated facts into one graph.
+
+    Check_MK owns monitoring state, not physical identity. Raw network
+    observations may enrich a confirmed asset but cannot create host nodes.
+    """
     generated_at = utc_now()
     builder = GraphBuilder(generated_at)
     builder.sources = dict(source_status or {})
+    parsed_networks = _add_configured_networks(builder, configured_networks)
 
     for row in checkmk.get("hosts", []):
         name = str(row.get("name") or "").strip()
@@ -913,113 +1264,41 @@ def build_canonical_graph(
                 attributes={"causal_evidence": False},
             )
 
-    names, ips, macs = _identity_index(builder.nodes)
-    for network_id, ip, row in _nmap_rows(nmap):
-        hostnames = _list(row.get("hostnames"))
-        if row.get("hostname") and str(row.get("hostname")) not in hostnames:
-            hostnames.insert(0, str(row.get("hostname")))
-        hid = ips.get(ip)
-        if not hid:
-            for hostname in hostnames:
-                if hid := _lookup_identity(names, ips, name=hostname):
-                    break
-        if not hid and (mac := _mac(row.get("mac"))):
-            hid = macs.get(mac)
-        if not hid:
-            candidate = hostnames[0] if hostnames else ip
-            hid = f"host:unaccounted:{ip}"
-            builder.node(
-                hid,
-                "host",
-                candidate,
-                attributes={
-                    "address": ip,
-                    "criticality": "unmonitored",
-                    "unaccounted": True,
-                    "discovery_network": network_id,
-                },
-                aliases=[ip, *hostnames],
-                source="nmap",
-                confidence=0.9,
-            )
-        builder.node(
-            hid,
-            "host",
-            builder.nodes[hid]["name"],
-            attributes={
-                "nmap": {
-                    "status": row.get("status"),
-                    "hostnames": hostnames,
-                    "os": row.get("os"),
-                    "uptime": row.get("uptime"),
-                    "distance": row.get("distance"),
-                },
-                "macs": [value for value in [_mac(row.get("mac"))] if value],
-            },
-            aliases=hostnames,
-            source="nmap",
-        )
-        for port in row.get("ports", []):
-            if not isinstance(port, Mapping) or str(port.get("state")) != "open":
-                continue
-            protocol = str(port.get("protocol") or "tcp")
-            number = int(port.get("port") or port.get("portid") or 0)
-            service_data = port.get("service")
-            if not isinstance(service_data, Mapping):
-                service_data = {"name": service_data} if service_data else {}
-            endpoint_name = str(service_data.get("name") or f"{protocol}/{number}")
-            sid = stable_id("endpoint", hid, protocol, number)
-            builder.node(
-                sid,
-                "service",
-                endpoint_name,
-                attributes={
-                    "service_kind": "network_endpoint",
-                    "protocol": protocol,
-                    "port": number,
-                    "product": service_data.get("product"),
-                    "version": service_data.get("version"),
-                },
-                source="nmap",
-            )
-            builder.edge("runs_on", sid, hid, source="nmap", confidence=0.9)
-
-    names, ips, macs = _identity_index(builder.nodes)
-    for probe_name, probe in (service_probes or {}).items():
-        address = _ip(probe.get("address"))
-        hid = _lookup_identity(names, ips, name=probe_name, address=address)
-        if not hid:
+    for row in (checkmk_config or {}).get("hosts", []):
+        if not isinstance(row, Mapping):
             continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        hid = host_id(name)
+        configured_aliases = _list(row.get("aliases"))
+        configured_addresses = [
+            address
+            for value in row.get("addresses", []) or []
+            if (address := _ip(value))
+        ]
+        status = str(row.get("status") or "disabled").strip().lower()
+        if status not in {"active", "disabled"}:
+            status = "disabled"
         builder.node(
             hid,
             "host",
-            builder.nodes[hid]["name"],
+            name,
             attributes={
-                "probes": {
-                    key: dict(value)
-                    for key, value in probe.items()
-                    if key in {"snmp", "checkmk_agent", "netconf"}
-                    and isinstance(value, Mapping)
-                }
-            },
-            source="service_probes",
-        )
-        netconf = probe.get("netconf")
-        if isinstance(netconf, Mapping) and netconf.get("available"):
-            number = int(netconf.get("port") or 830)
-            sid = stable_id("endpoint", hid, "tcp", number)
-            builder.node(
-                sid,
-                "service",
-                "netconf-ssh",
-                attributes={
-                    "service_kind": "network_endpoint",
-                    "protocol": "tcp",
-                    "port": number,
+                "canonical_name": name,
+                "display_name": row.get("display_name") or name,
+                "criticality": str(row.get("criticality") or "unmonitored"),
+                "monitoring": {
+                    "status": status,
+                    "configured_aliases": configured_aliases,
+                    "configured_addresses": configured_addresses,
                 },
-                source="service_probes",
-            )
-            builder.edge("runs_on", sid, hid, source="service_probes", confidence=1.0)
+                "checkmk_groups": _list(row.get("groups")),
+                "checkmk_labels": _labels(row.get("labels")),
+            },
+            aliases=[row.get("display_name")],
+            source="checkmk_config",
+        )
 
     # Merge the trusted Git inventory, retaining only non-secret variables.
     names, ips, macs = _identity_index(builder.nodes)
@@ -1027,14 +1306,17 @@ def build_canonical_graph(
         ip = _ip(variables.get("ansible_host"))
         hid = _lookup_identity(names, ips, name=inventory_name, address=ip)
         if not hid:
-            hid = f"host:unaccounted:{ip or inventory_name}"
+            hid = host_id(str(inventory_name))
             builder.node(
                 hid,
                 "host",
                 str(inventory_name),
-                attributes={"criticality": "unmonitored", "unaccounted": True},
+                attributes={
+                    "canonical_name": str(inventory_name),
+                    "criticality": "unmonitored",
+                },
                 source="ansible_inventory",
-                confidence=0.9,
+                confidence=1.0,
             )
         builder.node(
             hid,
@@ -1050,6 +1332,7 @@ def build_canonical_graph(
         )
 
     names, ips, macs = _identity_index(builder.nodes)
+    unresolved_facts = 0
     for fact_name, facts in (ansible_facts or {}).items():
         default_ipv4 = facts.get("ansible_default_ipv4", {})
         fact_ip = (
@@ -1058,8 +1341,6 @@ def build_canonical_graph(
             else None
         )
         hid = _lookup_identity(names, ips, name=fact_name, address=fact_ip)
-        if not hid:
-            continue
         fact_source = (
             "openssh_netconf" if facts.get("ansible_net_system") else "ansible_facts"
         )
@@ -1068,10 +1349,8 @@ def build_canonical_graph(
             data = facts.get(f"ansible_{str(iface).replace('-', '_')}", {})
             if not isinstance(data, Mapping):
                 continue
-            iface_id = stable_id("interface", hid, iface)
             ipv4 = data.get("ipv4", {})
             attrs = {
-                "owner": hid,
                 "name": iface,
                 "mac": _mac(data.get("macaddress")),
                 "ipv4": _ip(ipv4.get("address")) if isinstance(ipv4, Mapping) else None,
@@ -1097,15 +1376,42 @@ def build_canonical_graph(
                 "parent": data.get("parent"),
                 "link_type": data.get("link_type"),
             }
+            interfaces.append(attrs)
+
+        identity = _host_identity(facts, interfaces)
+        addresses = _host_addresses(facts, interfaces)
+        identity["verified_ips"] = addresses
+        if not hid:
+            fingerprint = identity.get("fingerprint") or {}
+            if fingerprint.get("status") != "verified":
+                unresolved_facts += 1
+                continue
+            hid = host_id(str(fact_name))
+            builder.node(
+                hid,
+                "host",
+                str(fact_name),
+                attributes={
+                    "canonical_name": str(fact_name),
+                    "criticality": "unmonitored",
+                },
+                aliases=[facts.get("ansible_hostname"), facts.get("ansible_fqdn")],
+                source=fact_source,
+                confidence=1.0,
+            )
+
+        for attrs in interfaces:
+            iface = str(attrs.get("name") or "")
+            attrs["owner"] = hid
+            iface_id = stable_id("interface", hid, iface)
             builder.node(
                 iface_id,
                 "interface",
-                str(iface),
+                iface,
                 attributes=attrs,
                 source=fact_source,
             )
             builder.edge("part_of", iface_id, hid, source=fact_source)
-            interfaces.append(attrs)
         collected_hardware = hardware_summary(facts)
         builder.node(
             hid,
@@ -1140,8 +1446,8 @@ def build_canonical_graph(
                         "ansible_net_discovery_warnings", []
                     ),
                 },
-                "identity": _host_identity(facts, interfaces),
-                "addresses": _host_addresses(facts, interfaces),
+                "identity": identity,
+                "addresses": addresses,
                 "macs": [
                     iface["mac"]
                     for iface in interfaces
@@ -1208,10 +1514,16 @@ def build_canonical_graph(
                 confidence=0.9,
             )
 
-    # Nmap runs before Ansible facts, so a secondary IP may initially be a
-    # standalone observation.  Reconcile only when later interface evidence
-    # proves it belongs to exactly one Check_MK-owned host.
-    _reconcile_unaccounted_observations(builder)
+    # Raw Nmap rows are source observations, never host declarations. Attach
+    # them only after authenticated facts have established a unique identity.
+    unresolved_nmap = _apply_nmap_observations(builder, nmap)
+    unresolved_probes = _apply_service_probes(builder, service_probes or {})
+    builder.normalization["unresolved_observations"] = {
+        "nmap": unresolved_nmap,
+        "ansible_facts": unresolved_facts,
+        "service_probes": unresolved_probes,
+        "storage": "source_scoped_raw",
+    }
 
     # pfSense configuration is retained as a normalized document outside the
     # graph. The canonical graph receives only the operationally meaningful
@@ -1400,18 +1712,17 @@ def build_canonical_graph(
             owner = _nvdct_owner(str(object_id), obj, names, ips, macs)
             if owner:
                 if owner not in builder.nodes:
-                    owner_name = owner.split(":", 1)[-1]
+                    owner_name = str(obj.get("name") or owner.split(":", 1)[-1])
+                    external = stable_id("external", "nvdct", str(object_id))
                     builder.node(
-                        owner,
-                        "host",
+                        external,
+                        "external",
                         owner_name,
-                        attributes={
-                            "criticality": "unmonitored",
-                            "unaccounted": True,
-                        },
+                        attributes={"nvdct_object_id": object_id},
                         source="nvdct_lldp",
                         confidence=0.8,
                     )
+                    owner = external
                 owners[str(object_id)] = owner
             else:
                 external = stable_id("external", object_id)
@@ -1449,4 +1760,6 @@ def build_canonical_graph(
             )
 
     _canonicalize_asset_ids(builder)
+    _finalize_host_statuses(builder)
+    _connect_configured_networks(builder, parsed_networks)
     return builder.graph()

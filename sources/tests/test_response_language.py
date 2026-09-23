@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
+
+from langchain_core.messages import HumanMessage
 
 from nerdush.agent.service import AgentService
 from nerdush.config import ResponseLanguageSettings
@@ -57,3 +60,29 @@ def test_block_is_empty_when_disabled() -> None:
     )
 
     assert block == ""
+
+
+def test_host_literal_inherits_previous_natural_language() -> None:
+    class Router:
+        @staticmethod
+        def detect_language(text: str) -> tuple[str, float]:
+            if text == "node2":
+                return "pt", 0.99
+            return "en", 0.98
+
+    service = AgentService.__new__(AgentService)
+    service.nlp_router = Router()
+    state = {
+        "request_id": "request-1",
+        "user_text": "node2",
+        "routing_text": "node2",
+        "request_fingerprint": "",
+        "messages": [
+            HumanMessage(content="What operating system does this host run?"),
+            HumanMessage(content="node2"),
+        ],
+    }
+
+    result = asyncio.run(service._detect_language_node(state))
+
+    assert result == {"detected_language": "en", "language_confidence": 0.98}

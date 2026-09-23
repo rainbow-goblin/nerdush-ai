@@ -4,6 +4,7 @@ import asyncio
 import json
 
 from nerdush.config import TopologySettings
+from nerdush.topology.card import build_host_card
 from nerdush.topology.graph import build_canonical_graph
 from nerdush.topology.identity import host_fingerprint
 from nerdush.topology.normalizer import TopologyNormalizer
@@ -76,6 +77,279 @@ def test_host_without_physical_mac_is_retained_with_explicit_identity_gap() -> N
     fingerprint = host["attributes"]["identity"]["fingerprint"]
     assert fingerprint["status"] == "insufficient"
     assert fingerprint["reason"] == "no_physical_mac"
+
+
+def test_raw_nmap_address_never_becomes_a_canonical_host() -> None:
+    graph = build_canonical_graph(
+        checkmk={"hosts": []},
+        nmap={
+            "networks": [
+                {
+                    "network_id": "NET52",
+                    "hosts": [
+                        {
+                            "ip": "192.168.55.230",
+                            "hostnames": ["stale.example.internal"],
+                            "ports": [
+                                {"state": "open", "protocol": "tcp", "port": 22}
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert not [node for node in graph["nodes"] if node["type"] == "host"]
+    assert not [node for node in graph["nodes"] if node["type"] == "service"]
+    assert graph["normalization"]["unresolved_observations"]["nmap"] == 1
+
+
+def test_inventory_host_is_declared_even_when_not_active_in_checkmk() -> None:
+    graph = build_canonical_graph(
+        checkmk={"hosts": []},
+        inventory_hosts={"node2": {"ansible_host": "192.168.22.162"}},
+    )
+
+    host = next(node for node in graph["nodes"] if node["type"] == "host")
+    assert host["name"] == "node2"
+    assert host["attributes"]["identity"]["status"] == "declared"
+    assert host["attributes"]["monitoring"]["status"] == "unknown"
+    assert host["attributes"]["unaccounted"] is False
+
+
+def test_completed_livestatus_marks_absent_declared_host_inactive() -> None:
+    graph = build_canonical_graph(
+        checkmk={"hosts": []},
+        inventory_hosts={"node2": {"ansible_host": "192.168.22.162"}},
+        source_status={"checkmk": {"state": "completed"}},
+    )
+
+    host = next(node for node in graph["nodes"] if node["type"] == "host")
+    assert host["attributes"]["monitoring"] == {
+        "status": "inactive",
+        "configuration_status": "unknown",
+    }
+
+
+def test_disabled_checkmk_host_is_declared_without_promoting_stale_ip_aliases() -> None:
+    graph = build_canonical_graph(
+        checkmk={"hosts": []},
+        checkmk_config={
+            "hosts": [
+                {
+                    "name": "node2",
+                    "status": "disabled",
+                    "addresses": ["192.168.21.203", "0.11.11.162"],
+                    "aliases": ["192.168.53.208", "old-node2.example"],
+                }
+            ]
+        },
+    )
+
+    host = next(node for node in graph["nodes"] if node["type"] == "host")
+    assert host["attributes"]["monitoring"]["status"] == "disabled"
+    assert host["attributes"]["identity"]["status"] == "declared"
+    assert "192.168.21.203" not in host["aliases"]
+    assert "192.168.53.208" not in host["aliases"]
+    assert host["attributes"]["monitoring"]["configured_addresses"] == [
+        "192.168.21.203",
+        "0.11.11.162",
+    ]
+
+
+def test_configured_networks_are_topology_assets_with_host_membership() -> None:
+    facts = _facts("node2", mac="d8:5e:d3:6d:64:8b")
+    facts["ansible_default_ipv4"] = {
+        "interface": "eno1",
+        "address": "192.168.75.162",
+    }
+    facts["ansible_eno1"]["addresses"] = [
+        {"address": "192.168.75.162/22"},
+        {"address": "192.168.73.202/22"},
+    ]
+    graph = build_canonical_graph(
+        checkmk={"hosts": []},
+        configured_networks=[
+            {
+                "id": "NET72",
+                "name": "NET72",
+                "cidr": "192.168.72.0/22",
+                "role_hint": None,
+                "dns_servers": ["192.168.75.230"],
+            }
+        ],
+        inventory_hosts={"node2": {"ansible_host": "192.168.22.162"}},
+        ansible_facts={"node2": facts},
+    )
+
+    network = next(node for node in graph["nodes"] if node["type"] == "network")
+    host = next(node for node in graph["nodes"] if node["type"] == "host")
+    assert network["id"] == "network:NET72"
+    assert network["attributes"]["cidr"] == "192.168.72.0/22"
+    assert network["attributes"]["dns_servers"] == ["192.168.75.230"]
+    membership = next(
+        edge for edge in graph["edges"] if edge["relation"] == "member_of_network"
+    )
+    assert membership["from"] == host["id"]
+    assert membership["to"] == network["id"]
+    assert membership["attributes"]["identity_status"] == "verified"
+    assert membership["attributes"]["verified_addresses"] == [
+        "192.168.73.202",
+        "192.168.75.162",
+    ]
+    assert not [
+        node
+        for node in graph["nodes"]
+        if node["type"] == "host" and node["name"] == "192.168.75.230"
+    ]
+
+
+def test_configured_dns_server_links_only_to_one_known_host() -> None:
+    graph = build_canonical_graph(
+        checkmk={
+            "hosts": [
+                {"name": "dns72", "address": "192.168.75.230"},
+            ]
+        },
+        configured_networks=[
+            {
+                "id": "NET72",
+                "name": "NET72",
+                "cidr": "192.168.72.0/22",
+                "dns_servers": ["192.168.75.230"],
+            }
+        ],
+    )
+
+    edge = next(
+        item for item in graph["edges"] if item["relation"] == "uses_dns_server"
+    )
+    assert edge["from"] == "network:NET72"
+    assert edge["to"] == "host:dns72"
+    assert edge["attributes"]["address"] == "192.168.75.230"
+
+
+def test_multihomed_node2_is_one_asset_across_three_networks() -> None:
+    interfaces = {
+        "enp216s0f0": {
+            "macaddress": "d8:5e:d3:41:87:2c",
+            "pciid": "0000:d8:00.0",
+            "ipv4": {"address": "192.168.55.162"},
+            "ipv4_secondaries": [
+                {"address": "192.168.53.202"},
+                {"address": "192.168.53.205"},
+            ],
+        },
+        "eno1": {
+            "macaddress": "d8:5e:d3:6d:64:8b",
+            "pciid": "0000:01:00.0",
+            "ipv4": {"address": "192.168.75.162"},
+            "ipv4_secondaries": [
+                {"address": "192.168.73.202"},
+                {"address": "192.168.73.205"},
+            ],
+        },
+        "eno2": {
+            "macaddress": "d8:5e:d3:6d:64:8c",
+            "pciid": "0000:01:00.1",
+            "ipv4": {"address": "192.168.22.162"},
+            "ipv4_secondaries": [
+                {"address": "192.168.21.202"},
+                {"address": "192.168.21.205"},
+            ],
+        },
+    }
+    facts = {
+        "ansible_hostname": "node2",
+        "ansible_fqdn": "node2.evogrid.internal",
+        "ansible_product_uuid": "db938000-fd74-11e7-8000-d85ed36d648b",
+        "ansible_product_serial": "GLN7N0812A0001",
+        "ansible_board_serial": "LI7N0800013",
+        "ansible_chassis_serial": "01234567890123456789AB",
+        "ansible_default_ipv4": {
+            "interface": "eno1",
+            "address": "192.168.75.162",
+        },
+        "ansible_interfaces": list(interfaces),
+        **{f"ansible_{name}": value for name, value in interfaces.items()},
+    }
+    addresses = [
+        "192.168.55.162",
+        "192.168.53.202",
+        "192.168.53.205",
+        "192.168.75.162",
+        "192.168.73.202",
+        "192.168.73.205",
+        "192.168.22.162",
+        "192.168.21.202",
+        "192.168.21.205",
+    ]
+    graph = build_canonical_graph(
+        checkmk={"hosts": []},
+        configured_networks=[
+            {"id": "NET52", "name": "NET52", "cidr": "192.168.52.0/22"},
+            {"id": "NET22", "name": "NET22", "cidr": "192.168.20.0/22"},
+            {"id": "NET72", "name": "NET72", "cidr": "192.168.72.0/22"},
+        ],
+        inventory_hosts={"node2": {"ansible_host": "192.168.22.162"}},
+        ansible_facts={"node2": facts},
+        nmap={
+            "networks": [
+                {
+                    "network_id": "all",
+                    "hosts": [
+                        {
+                            "ip": address,
+                            "hostnames": (
+                                ["ceph-node2.evogene.secure"]
+                                if address == "192.168.22.162"
+                                else []
+                            ),
+                            "ports": [],
+                        }
+                        for address in addresses
+                    ],
+                }
+            ]
+        },
+    )
+
+    hosts = [node for node in graph["nodes"] if node["type"] == "host"]
+    assert len(hosts) == 1
+    host = hosts[0]
+    assert host["id"].startswith("asset:sha256:")
+    assert host["attributes"]["identity"]["status"] == "verified"
+    assert set(host["attributes"]["addresses"]) == set(addresses)
+    assert "ceph-node2.evogene.secure" in host["aliases"]
+    memberships = {
+        edge["to"]
+        for edge in graph["edges"]
+        if edge["relation"] == "member_of_network"
+    }
+    assert memberships == {"network:NET22", "network:NET52", "network:NET72"}
+    assert graph["normalization"]["unresolved_observations"]["nmap"] == 0
+
+
+def test_pfsense_evidence_overrides_generic_freebsd_family() -> None:
+    node = {
+        "id": "host:pf01",
+        "type": "host",
+        "name": "pf01",
+        "attributes": {
+            "facts": {"system": "FreeBSD"},
+            "pfsense": {"version": "2.7"},
+        },
+        "sources": ["checkmk_livestatus", "pfsense_config"],
+    }
+
+    card = build_host_card(node)
+
+    assert card["platform_family"] == "pfsense"
+    assert card["volatile"]["pfsense_config_interfaces"]["state"] == "fetch"
+    assert card["volatile"]["pfsense_config_interfaces"]["candidates"][0][
+        "tool"
+    ] == "get_pfsense_config"
 
 
 class _Redis:

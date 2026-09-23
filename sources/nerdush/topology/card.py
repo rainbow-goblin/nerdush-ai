@@ -505,26 +505,24 @@ def build_host_card(
 
 def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
     labels = _mapping(attributes.get("checkmk_labels"))
-    for key in ("cmk/os_family", "cmk/os_type", "cmk/os_platform", "cmk/os_name"):
-        if family := str(labels.get(key) or "").strip().lower():
-            return family
     if platform := str(
         _mapping(attributes.get("nerdush")).get("platform") or ""
     ).strip():
         return platform.lower()
-    for key in ("ansible_system", "ansible_os_family"):
-        if system := str(facts.get(key) or "").strip().lower():
-            return system
     summary = _mapping(attributes.get("facts"))
     evidence = " ".join(
         str(value or "")
         for value in (
+            *labels.values(),
+            facts.get("ansible_distribution"),
+            facts.get("ansible_system"),
+            facts.get("ansible_os_family"),
             summary.get("system"),
             summary.get("distribution"),
             summary.get("model"),
         )
     ).lower()
-    if "pfsense" in evidence:
+    if attributes.get("pfsense") or "pfsense" in evidence:
         return "pfsense"
     if "junos" in evidence or "juniper" in evidence:
         return "junos"
@@ -1010,6 +1008,10 @@ def _capabilities(
 
 def _management(attributes: Mapping[str, Any], observed_at: str) -> dict[str, Any]:
     sources = [str(item) for item in attributes.get("sources") or []]
+    monitoring_status = str(
+        _mapping(attributes.get("monitoring")).get("status")
+        or ("active" if "checkmk_livestatus" in sources else "not_configured")
+    )
     return {
         "criticality": value_branch(
             attributes.get("criticality") or "unmonitored",
@@ -1017,10 +1019,25 @@ def _management(attributes: Mapping[str, Any], observed_at: str) -> dict[str, An
             observed_at=observed_at,
         ),
         "monitored": value_branch(
-            "checkmk_livestatus" in sources, source="graph", observed_at=observed_at
+            monitoring_status == "active", source="graph", observed_at=observed_at
         ),
-        "unaccounted": value_branch(
-            bool(attributes.get("unaccounted")), source="graph", observed_at=observed_at
+        "monitoring_status": value_branch(
+            monitoring_status, source="graph", observed_at=observed_at
+        ),
+        "identity_status": value_branch(
+            _mapping(attributes.get("identity")).get("status") or "unknown",
+            source="graph",
+            observed_at=observed_at,
+        ),
+        "access_status": value_branch(
+            _mapping(attributes.get("access")).get("status") or "unknown",
+            source="graph",
+            observed_at=observed_at,
+        ),
+        "inventory_status": value_branch(
+            _mapping(attributes.get("inventory")).get("status") or "partial",
+            source="graph",
+            observed_at=observed_at,
         ),
         "checkmk_groups": value_branch(
             list(attributes.get("checkmk_groups") or []),

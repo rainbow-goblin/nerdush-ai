@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass
 
 import pytest
+
 from nerdush.agent.context_broker import (
     CollectorRegistry,
     ContextPacker,
@@ -14,6 +15,7 @@ from nerdush.agent.context_broker import (
     understanding_prompt,
     with_route_evidence_requirements,
 )
+from nerdush.agent.service import AgentService
 
 
 def test_complete_evidence_request_detection_remains_a_planning_signal() -> None:
@@ -144,14 +146,66 @@ def test_information_need_fans_out_across_multiple_seed_entities() -> None:
         ],
     )
     calls = CollectorRegistry().plan(understanding)
-    assert {
-        (item.name, item.arguments.get("asset") or item.arguments.get("target"))
-        for item in calls
-    } == {
-        ("get_topology_subgraph", "app-api"),
-        ("run_network_probe", "app-api"),
-        ("get_topology_subgraph", "sw-remote"),
-        ("run_network_probe", "sw-remote"),
+    assert [(item.name, item.arguments) for item in calls] == [
+        ("get_topology_subgraph", {"asset": "app-api", "depth": 2}),
+        ("get_topology_subgraph", {"asset": "sw-remote", "depth": 2}),
+        (
+            "run_network_probe",
+            {"source": "app-api", "target": "sw-remote", "probe": "mtr"},
+        ),
+    ]
+
+
+def test_configured_network_scope_uses_network_collectors_not_host_collectors() -> None:
+    understanding = RequestUnderstanding(
+        request_type="network_diagnostics",
+        objective="Inspect NET52",
+        seed_entities=["NET52"],
+        information_needed=[
+            InformationRequest(
+                subject="NET52",
+                information_kind="comparison_group",
+                reason="List current network observations",
+                parameters={"network_id": "NET52"},
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(understanding)
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("get_topology_subgraph", {"asset": "NET52"}),
+        ("discover_network_hosts", {"network_id": "NET52"}),
+    ]
+
+
+def test_network_path_never_uses_concatenated_prose_as_probe_target() -> None:
+    understanding = RequestUnderstanding(
+        request_type="network_diagnostics",
+        objective="Inspect the path",
+        seed_entities=["worker4-hpc", "ex4550-01"],
+        information_needed=[
+            InformationRequest(
+                subject="worker4-hpc to ex4550-01",
+                target="worker4-hpc to ex4550-01",
+                information_kind="network_path",
+                reason="Trace both endpoints",
+                parameters={
+                    "source": "worker4-hpc",
+                    "destination": "ex4550-01",
+                    "probe": "tracepath",
+                },
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(understanding)
+
+    probe = next(call for call in calls if call.name == "run_network_probe")
+    assert probe.arguments == {
+        "source": "worker4-hpc",
+        "target": "ex4550-01",
+        "probe": "tracepath",
     }
 
 
@@ -172,6 +226,48 @@ def test_fleet_service_state_request_does_not_turn_subject_into_host() -> None:
 
     assert [(call.name, call.arguments) for call in calls] == [
         ("get_problem_services", {"states": ["CRIT"]})
+    ]
+
+
+def test_fleet_current_state_uses_monitoring_summary_without_prose_arguments() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Check the monitoring system",
+        information_needed=[
+            InformationRequest(
+                subject="All monitored infrastructure",
+                information_kind="current_state",
+                parameters={"scope": "all monitored hosts", "include_counts": True},
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(understanding)
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("get_monitoring_summary", {})
+    ]
+
+
+def test_state_history_converts_window_and_drops_unsupported_parameters() -> None:
+    understanding = RequestUnderstanding(
+        request_type="incident_investigation",
+        objective="Recent changes",
+        seed_entities=["node3"],
+        information_needed=[
+            InformationRequest(
+                subject="node3 changes",
+                target="node3",
+                information_kind="state_history",
+                parameters={"window": "7d", "focus": ["reboot"]},
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(understanding)
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("get_recent_state_changes", {"minutes": 10080, "host": "node3"})
     ]
 
 
@@ -494,6 +590,55 @@ def test_understanding_prompt_includes_stable_host_identity_catalog() -> None:
     assert "canonical name, alias, or IP address" in prompt
     assert "identity context, not live monitoring evidence" in prompt
     assert "leave target empty for fleet-wide requests" in prompt
+    assert "'monitoring system' means the overall monitored environment" in prompt
+    assert "not the host whose canonical name happens to be 'monitoring'" in prompt
+
+
+def test_understanding_prompt_distinguishes_configured_networks_from_hosts() -> None:
+    prompt = understanding_prompt(
+        "Show NET52",
+        known_networks=[
+            {
+                "id": "NET52",
+                "name": "NET52",
+                "cidr": "192.168.52.0/22",
+                "role_hint": None,
+                "dns_servers": ["192.168.55.230"],
+            }
+        ],
+    )
+
+    assert (
+        '[{"id":"NET52","name":"NET52","cidr":"192.168.52.0/22",'
+        '"role_hint":null,"dns_servers":["192.168.55.230"]}]' in prompt
+    )
+    assert "never treat it as a host" in prompt
+    assert "parameters.network_id" in prompt
+
+
+def test_monitoring_system_scope_is_not_the_host_named_monitoring() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Check whether monitoring is available",
+        seed_entities=["monitoring"],
+        information_needed=[
+            InformationRequest(
+                subject="Monitoring host state",
+                target="monitoring",
+                information_kind="current_state",
+            )
+        ],
+    )
+
+    normalized = AgentService._normalize_monitoring_system_scope(
+        understanding, "Is the monitoring system available?"
+    )
+
+    assert normalized.seed_entities == []
+    assert normalized.information_needed[0].target == ""
+    assert normalized.information_needed[0].parameters == {
+        "scope": "monitored_environment"
+    }
 
 
 def test_understanding_prompt_still_carries_the_required_sections() -> None:

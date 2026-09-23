@@ -44,8 +44,8 @@ def register_topology_exploration_tools(
 
         Resolve accepts a name, DNS alias, IP or MAC and returns the canonical host.
         Search finds assets, neighborhood follows bounded relations, impact follows
-        only causal dependencies, and unaccounted lists observations without a
-        verified canonical owner.
+        only causal dependencies, and unaccounted reports counts of unresolved
+        raw observations that were withheld from canonical topology.
         """
         bounded_depth = max(1, min(int(depth), 3))
         bounded_limit = max(1, min(int(limit), 500))

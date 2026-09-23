@@ -53,10 +53,12 @@ def build_telegram_application(container: Container) -> Application:
                 raise RuntimeError(
                     "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
                 )
-            application.job_queue.run_repeating(
+            # The worker may spend several seconds summarizing a large closed
+            # session. Schedule the next poll after completion instead of using
+            # a fixed one-second interval that emits max_instances warnings.
+            application.job_queue.run_once(
                 persistence_worker_job,
-                interval=persistence.worker_interval_seconds,
-                first=persistence.worker_first_run_seconds,
+                when=persistence.worker_first_run_seconds,
                 name="persistence-outbox",
             )
             logger.info(
@@ -236,6 +238,16 @@ def build_telegram_application(container: Container) -> Application:
                 logger.info("Persistence outbox completed stats=%s", stats)
         except Exception:
             logger.exception("Persistence outbox worker failed")
+        finally:
+            job_queue = context.application.job_queue
+            if context.application.running and job_queue is not None:
+                job_queue.run_once(
+                    persistence_worker_job,
+                    when=(
+                        container.settings.agent.persistence.worker_interval_seconds
+                    ),
+                    name="persistence-outbox",
+                )
 
     async def weekly_network_discovery_job(context) -> None:
         started = time.perf_counter()

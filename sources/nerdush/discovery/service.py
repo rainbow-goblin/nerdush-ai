@@ -222,6 +222,20 @@ class DiscoveryOrchestrator:
                 )
                 return record
 
+            configured_networks = self.network.configured_networks()
+            await self.repository.save_observation(
+                selected_run_id,
+                "network_config",
+                {
+                    "source": "network_config",
+                    "networks": configured_networks,
+                },
+            )
+            record["steps"]["network_config"] = {
+                "state": "completed",
+                "networks": len(configured_networks),
+            }
+
             nmap: dict[str, Any] | None = None
             try:
                 # The fast scan is sufficient for endpoint/service discovery.
@@ -305,6 +319,7 @@ class DiscoveryOrchestrator:
             )
             source_status = {
                 "checkmk": record["steps"].get("checkmk"),
+                "network_config": record["steps"].get("network_config"),
                 "network": record["steps"].get("network"),
                 "nvdct": record["steps"].get("nvdct"),
                 "ansible_inventory": record["steps"].get("inventory_baseline"),

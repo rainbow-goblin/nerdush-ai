@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -615,6 +616,28 @@ class AgentService:
                 type(exc).__name__,
             )
             language, confidence = "xx", None
+        if (
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}", routing_text)
+            and any(
+                character.isdigit() or character in ".:-"
+                for character in routing_text
+            )
+        ):
+            for message in reversed(state.get("messages", [])[:-1]):
+                if not isinstance(message, HumanMessage):
+                    continue
+                previous = _content_text(message.content).strip()
+                if len(previous.split()) < 3:
+                    continue
+                try:
+                    inherited, inherited_confidence = self.nlp_router.detect_language(
+                        previous
+                    )
+                except Exception:  # noqa: BLE001,S112 - keep current detection
+                    continue
+                if inherited != "xx":
+                    language, confidence = inherited, inherited_confidence
+                    break
         set_tool_request_language(language)
         logger.info(
             "NLP_LANGUAGE %s",
@@ -739,6 +762,109 @@ class AgentService:
 
         return tuple(hosts)
 
+    async def _understanding_network_catalog(
+        self,
+    ) -> tuple[dict[str, Any], ...]:
+        """Return configured network assets for request understanding."""
+
+        if self.topology_repository is None:
+            return ()
+        try:
+            networks = await self.topology_repository.network_identity_catalog(
+                limit=100,
+            )
+        except Exception as exc:  # noqa: BLE001 - classifier remains fail-open
+            logger.warning(
+                "REQUEST_UNDERSTANDING_NETWORK_CATALOG_FAILED error_type=%s",
+                type(exc).__name__,
+            )
+            return ()
+        return tuple(networks)
+
+    async def _normalize_network_understanding(
+        self, understanding: RequestUnderstanding
+    ) -> RequestUnderstanding:
+        """Keep configured network IDs out of the single-host resolver path."""
+
+        networks = await self._understanding_network_catalog()
+        by_key: dict[str, str] = {}
+        for network in networks:
+            network_id = str(network.get("id") or "").strip()
+            name = str(network.get("name") or "").strip()
+            if network_id:
+                by_key[network_id.casefold()] = network_id
+            if name and network_id:
+                by_key[name.casefold()] = network_id
+        if not by_key:
+            return understanding
+
+        scoped = understanding.model_copy(deep=True)
+        matched = {
+            canonical
+            for value in scoped.seed_entities
+            if (canonical := by_key.get(str(value).strip().casefold()))
+        }
+        for request in scoped.information_needed:
+            for value in (request.target, request.subject):
+                if canonical := by_key.get(str(value).strip().casefold()):
+                    matched.add(canonical)
+                    parameters = dict(request.parameters)
+                    parameters["network_id"] = canonical
+                    request.parameters = parameters
+                    if str(request.target).strip().casefold() in by_key:
+                        request.target = ""
+        if not matched:
+            return understanding
+        if scoped.request_type == "infrastructure_query":
+            scoped.request_type = "network_diagnostics"
+        return scoped
+
+    @staticmethod
+    def _normalize_monitoring_system_scope(
+        understanding: RequestUnderstanding, user_text: str
+    ) -> RequestUnderstanding:
+        """Disambiguate the ordinary fleet phrase from the host named monitoring."""
+
+        text = " ".join(str(user_text).casefold().split())
+        fleet_phrase = any(
+            phrase in text
+            for phrase in (
+                "monitoring system",
+                "monitored environment",
+                "monitored infrastructure",
+                "система мониторинга",
+                "системы мониторинга",
+                "мониторинговая система",
+            )
+        )
+        explicit_host = any(
+            phrase in text
+            for phrase in (
+                "monitoring host",
+                "host monitoring",
+                "monitoring server",
+                "server monitoring",
+                "хост monitoring",
+                "сервер monitoring",
+            )
+        )
+        if not fleet_phrase or explicit_host:
+            return understanding
+
+        scoped = understanding.model_copy(deep=True)
+        scoped.seed_entities = [
+            item
+            for item in scoped.seed_entities
+            if str(item).strip().casefold() != "monitoring"
+        ]
+        for request in scoped.information_needed:
+            if str(request.target).strip().casefold() == "monitoring":
+                request.target = ""
+                parameters = dict(request.parameters)
+                parameters.setdefault("scope", "monitored_environment")
+                request.parameters = parameters
+        return scoped
+
     async def _understanding_entity_bindings(
         self, query_text: str
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -843,13 +969,17 @@ class AgentService:
                     ]
                     if isinstance(message, (HumanMessage, AIMessage))
                 ]
-                known_hosts = await self._understanding_host_catalog()
+                known_hosts, known_networks = await asyncio.gather(
+                    self._understanding_host_catalog(),
+                    self._understanding_network_catalog(),
+                )
                 prompt = understanding_prompt(
                     state["user_text"],
                     language=str(state.get("detected_language", "xx")),
                     route_hint=route_hint,
                     conversation_tail=tail,
                     known_hosts=known_hosts,
+                    known_networks=known_networks,
                 )
                 candidates = self._classifier_candidates(broker)
                 model_call_index = begin_model_call()
@@ -927,6 +1057,11 @@ class AgentService:
                             state["request_id"],
                             type(exc).__name__,
                         )
+
+        understanding = await self._normalize_network_understanding(understanding)
+        understanding = self._normalize_monitoring_system_scope(
+            understanding, state["user_text"]
+        )
 
         route_requirements = (
             route_hint.get("evidence_requirements", {})
@@ -2057,7 +2192,7 @@ class AgentService:
                 )
                 entry = lookup_entry(item.name, item.arguments)
                 return item, entry, None
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - prefetch is fail-open
                 logger.warning(
                     "Prefetch tool failed request_id=%s tool=%s error=%s",
                     state["request_id"],
@@ -2241,7 +2376,7 @@ class AgentService:
                     cache_arguments=baseline[name],
                     origin="runtime-evidence",
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - report per-tool gaps
                 failures.append({"tool": name, "error": type(exc).__name__})
                 logger.warning(
                     "Runtime evidence tool failed request_id=%s host=%s "
@@ -2628,15 +2763,17 @@ class AgentService:
             )
 
         if package.pending_refs and complete_evidence_required:
-            dynamic_context = "\n\n".join(
-                (
-                    dynamic_context,
-                    "MANDATORY EVIDENCE COMPLETENESS\n"
-                    "The user explicitly requires every pending evidence part. "
-                    "Call read_evidence_parts repeatedly with max_parts=16 until all "
-                    "pending references are read. Do not produce an RCA or a final "
-                    "conclusion while any pending reference remains unread.",
-                )
+            completeness_instruction = (
+                "MANDATORY EVIDENCE COMPLETENESS\n"
+                "The user explicitly requires every pending evidence part. "
+                "Call read_evidence_parts repeatedly with max_parts=16 until all "
+                "pending references are read. Do not produce an RCA or a final "
+                "conclusion while any pending reference remains unread."
+            )
+            dynamic_context = (
+                f"{dynamic_context}\n\n{completeness_instruction}"
+                if dynamic_context
+                else completeness_instruction
             )
 
         workspace_payload = workspace

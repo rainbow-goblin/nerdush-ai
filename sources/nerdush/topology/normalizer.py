@@ -9,6 +9,8 @@ from .graph import build_canonical_graph
 
 OBSERVATION_SOURCES = (
     "checkmk",
+    "checkmk_config",
+    "network_config",
     "nmap",
     "nvdct",
     "ansible_inventory",
@@ -58,6 +60,10 @@ class TopologyNormalizer:
         )
         return build_canonical_graph(
             checkmk=checkmk,
+            checkmk_config=observations["checkmk_config"],
+            configured_networks=(observations["network_config"] or {}).get(
+                "networks", []
+            ),
             nmap=observations["nmap"],
             nvdct=observations["nvdct"],
             inventory_hosts=_hosts(observations["ansible_inventory"]),

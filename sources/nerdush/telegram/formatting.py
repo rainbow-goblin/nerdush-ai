@@ -5,7 +5,6 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
-
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(?:\s*[\w.+-]+)?\s*$")
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _ORDERED_LIST_RE = re.compile(r"^(\s*)(\d+)[.)]\s+(.+)$")
@@ -174,6 +173,10 @@ def _safe_link(url: str) -> bool:
 
 
 def _render_emphasis(text: str) -> str:
+    # Some providers escape CommonMark emphasis even though Telegram receives
+    # an HTML projection. Normalize only emphasis punctuation outside code so
+    # users never see literal ``\*\*`` markers.
+    text = re.sub(r"\\([*_~])", r"\1", text)
     value = html.escape(text)
     value = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", value)
     value = re.sub(r"__(?=\S)(.+?)(?<=\S)__", r"<b>\1</b>", value)

@@ -53,7 +53,7 @@ def register_topology_tools(
 
     @tool
     async def get_topology_asset(query: str) -> str:
-        """Resolve one host, service, interface or external asset from the current topology. Host results use the normalized compact summary and advertise public facade/data-path access instead of embedding large raw inventories or internal collectors. Use exact names, aliases, IP addresses or canonical IDs. Returns no result when the name is ambiguous."""
+        """Resolve one host, configured network, service, interface or external asset from the current topology. Host results use the normalized compact summary and advertise public facade/data-path access instead of embedding large raw inventories or internal collectors. Use exact names, aliases, IP addresses, network IDs, CIDRs or canonical IDs. Returns no result when the name is ambiguous."""
         arguments = {"query": query}
         return await execute_tool(
             "get_topology_asset",
@@ -67,7 +67,7 @@ def register_topology_tools(
     async def search_topology_assets(
         query: str, node_type: str = "", limit: int = 20
     ) -> str:
-        """Search the compiled infrastructure topology by name, alias, IP or ID. Host matches use the normalized compact summary. node_type may be host, service, interface, external, group or storage_endpoint."""
+        """Search the compiled infrastructure topology by name, alias, IP, CIDR or ID. Host matches use the normalized compact summary. node_type may be host, network, service, interface, external, group or storage_endpoint."""
         bounded = max(1, min(int(limit), 100))
         arguments = {"query": query, "node_type": node_type, "limit": bounded}
         types = [node_type] if node_type else []
@@ -132,13 +132,13 @@ def register_topology_tools(
 
     @tool
     async def get_unaccounted_hosts(limit: int = 100) -> str:
-        """List compact host summaries discovered by network, LLDP or Ansible sources but absent from Check_MK. They are classified unmonitored and require separate review."""
+        """Return counts of unresolved collector observations retained in source-scoped raw storage. These observations are deliberately not canonical hosts and never enter host identity resolution."""
         bounded = max(1, min(int(limit), 500))
         arguments = {"limit": bounded}
         return await execute_tool(
             "get_unaccounted_hosts",
             arguments,
-            lambda: topology_repository.get_unaccounted_compact(bounded),
+            topology_repository.get_unresolved_observation_summary,
             tool_logging,
             tool_result_encoding,
         )

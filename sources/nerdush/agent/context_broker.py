@@ -124,6 +124,7 @@ def understanding_prompt(
     route_hint: Mapping[str, Any] | None = None,
     conversation_tail: Sequence[str] = (),
     known_hosts: Sequence[Mapping[str, Any]] = (),
+    known_networks: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Build the small, tool-free prompt used to understand a free-form request."""
 
@@ -149,6 +150,24 @@ def understanding_prompt(
         )
         host_catalog.append({"name": name, "aliases": aliases, "ips": ips})
     host_catalog.sort(key=lambda host: str(host["name"]).casefold())
+    network_catalog = []
+    for network in known_networks:
+        if not isinstance(network, Mapping):
+            continue
+        network_id = str(network.get("id") or "").strip()
+        cidr = str(network.get("cidr") or "").strip()
+        if not network_id or not cidr:
+            continue
+        network_catalog.append(
+            {
+                "id": network_id,
+                "name": str(network.get("name") or network_id),
+                "cidr": cidr,
+                "role_hint": network.get("role_hint"),
+                "dns_servers": list(network.get("dns_servers") or []),
+            }
+        )
+    network_catalog.sort(key=lambda network: str(network["id"]).casefold())
     return (
         "You are the request-understanding stage of an infrastructure assistant. "
         "Interpret the user's objective; do not answer it and do not claim that any "
@@ -175,6 +194,16 @@ def understanding_prompt(
         f"{json.dumps(host_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
         "When the request explicitly refers to a host by canonical name, alias, "
         "or IP address, use its canonical name in seed_entities and target. "
+        "Configured infrastructure networks are separate topology assets:\n"
+        f"{json.dumps(network_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
+        "When a request names one of these network IDs, never treat it as a host. "
+        "Use request_type network_diagnostics, retain the network ID in "
+        "seed_entities, and put it in information_needed.parameters.network_id; "
+        "leave the host target empty unless the user separately names a host. "
+        "The phrase 'monitoring system' means the overall monitored environment, "
+        "not the host whose canonical name happens to be 'monitoring'. Treat it as "
+        "that individual host only when the user explicitly says host/server named "
+        "monitoring or supplies one of that host's other exact identifiers. "
         "Never use descriptive fleet scope such as 'monitored environment' or "
         "'all monitored services' as a target identifier; leave target empty for "
         "fleet-wide requests.\n\n"
@@ -358,6 +387,94 @@ class CollectorRegistry:
             key=lambda item: item.priority,
             reverse=True,
         ):
+            network_id = str(request.parameters.get("network_id") or "").strip()
+            if network_id:
+                network_calls = (
+                    CollectorCall(
+                        name="get_topology_subgraph",
+                        arguments={"asset": network_id},
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        data_path="topology.subgraph",
+                    ),
+                    CollectorCall(
+                        name="discover_network_hosts",
+                        arguments={"network_id": network_id},
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        data_path="network.discovery",
+                    ),
+                )
+                for call in network_calls:
+                    key = (
+                        f"{call.data_path}:{call.name}:"
+                        f"{json.dumps(call.arguments, sort_keys=True, default=str)}"
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        calls.append(call)
+                continue
+            if request.information_kind == "network_path":
+                seeds = list(
+                    dict.fromkeys(
+                        str(item).strip()
+                        for item in understanding.seed_entities
+                        if str(item).strip()
+                    )
+                )
+                source = str(
+                    request.parameters.get("source")
+                    or request.parameters.get("source_host")
+                    or request.parameters.get("from")
+                    or ""
+                ).strip()
+                destination = str(
+                    request.parameters.get("destination")
+                    or request.parameters.get("destination_host")
+                    or request.parameters.get("to")
+                    or ""
+                ).strip()
+                if not source and len(seeds) >= 2:
+                    source = seeds[0]
+                if not destination and len(seeds) >= 2:
+                    destination = seeds[1]
+                if source and destination:
+                    path_calls = [
+                        CollectorCall(
+                            name="get_topology_subgraph",
+                            arguments={"asset": endpoint, "depth": 2},
+                            information_kind=request.information_kind,
+                            reason=request.reason,
+                            data_path="topology.subgraph",
+                        )
+                        for endpoint in (source, destination)
+                    ]
+                    probe_arguments = {
+                        "source": source,
+                        "target": destination,
+                        "probe": str(request.parameters.get("probe") or "mtr"),
+                    }
+                    for key in ("port", "path", "scheme", "count"):
+                        if key in request.parameters:
+                            probe_arguments[key] = request.parameters[key]
+                    path_calls.append(
+                        CollectorCall(
+                            name="run_network_probe",
+                            arguments=probe_arguments,
+                            information_kind=request.information_kind,
+                            reason=request.reason,
+                            data_path="network.path_probe",
+                        )
+                    )
+                    for call in path_calls:
+                        key = (
+                            f"{call.data_path}:{call.name}:"
+                            f"{json.dumps(call.arguments, sort_keys=True, default=str)}"
+                        )
+                        if key not in seen:
+                            seen.add(key)
+                            calls.append(call)
+                    continue
             targets = self._targets(request, understanding.seed_entities)
             for target in targets:
                 card = cards.get(target)
@@ -526,9 +643,19 @@ class CollectorRegistry:
         self, request: InformationRequest, target: str
     ) -> list[CollectorCall]:
         result: list[CollectorCall] = []
-        for name in self._DEFAULTS.get(request.information_kind, ()):
+        for configured_name in self._DEFAULTS.get(request.information_kind, ()):
+            name = configured_name
             arguments = dict(request.parameters)
-            if name == "get_problem_services":
+            if name == "get_host_context":
+                if target:
+                    arguments = {"host": target}
+                else:
+                    # Fleet scope has no valid single-host selector. Use the
+                    # live aggregate instead of forwarding model prose into a
+                    # strict host tool schema.
+                    name = "get_monitoring_summary"
+                    arguments = {}
+            elif name == "get_problem_services":
                 state = arguments.pop("state", "")
                 states = arguments.get("states") or state
                 arguments = {
@@ -545,6 +672,55 @@ class CollectorRegistry:
                 }
                 if states:
                     arguments["states"] = states
+            elif name == "get_problem_hosts":
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key
+                    in {
+                        "hard_state_only",
+                        "unacknowledged_only",
+                        "exclude_downtime",
+                        "limit",
+                    }
+                }
+            elif name == "get_recent_state_changes":
+                window = str(
+                    arguments.get("window")
+                    or arguments.get("time_window")
+                    or ""
+                ).strip().lower()
+                minutes = arguments.get("minutes")
+                if minutes is None and window:
+                    match = re.fullmatch(r"(\d+)\s*([mhd])", window)
+                    if match:
+                        amount, unit = int(match.group(1)), match.group(2)
+                        minutes = amount * {"m": 1, "h": 60, "d": 1440}[unit]
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key in {"problems_only", "limit"}
+                }
+                if minutes is not None:
+                    arguments["minutes"] = minutes
+            elif name == "get_downtime_problems":
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key == "limit"
+                }
+            elif name == "get_topology_subgraph":
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key in {"depth", "relations"}
+                }
+            elif name == "run_network_probe":
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key in {"source", "probe", "port", "path", "scheme", "count"}
+                }
             if target:
                 if name == "get_topology_subgraph":
                     arguments.setdefault("asset", target)
