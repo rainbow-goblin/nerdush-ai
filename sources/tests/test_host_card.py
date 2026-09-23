@@ -7,6 +7,7 @@ from nerdush.topology.card import (
     build_host_passport,
     completeness,
     fact_name,
+    passport_model_interfaces,
 )
 
 
@@ -126,11 +127,29 @@ def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
         }
     ]
 
-
     lines = passport["volatile"]["logs_system_lines"]
     assert lines["data_path"] == "logs.system.lines"
     assert lines["candidates"][0]["arguments"]["include_all"] is True
     assert lines["candidates"][0]["arguments"]["max_events"] == 100
+
+
+def test_model_interface_projection_contains_paths_not_internal_collectors() -> None:
+    passport = build_host_passport(_node(), facts=_facts(), services=_services())
+
+    interfaces = passport_model_interfaces(passport)
+
+    assert interfaces["inspection"]["tool"] == "inspect_infrastructure"
+    assert interfaces["inspection"]["sections"]["zfs"]["data_paths"] == [
+        "zfs.datasets",
+        "zfs.performance",
+        "zfs.pool_properties",
+        "zfs.properties",
+        "zfs.snapshots",
+        "zfs.summary",
+    ]
+    assert interfaces["topology"]["tool"] == "explore_topology"
+    assert interfaces["network_probe"]["tool"] == "run_network_diagnostics"
+    assert "get_linux_" not in str(interfaces)
 
 
 def test_a_branch_meaningless_here_says_so() -> None:
@@ -276,7 +295,6 @@ def test_the_schema_is_named_and_the_new_passport_api_is_compatible() -> None:
     assert card == passport
     assert card["schema"] == CARD_SCHEMA == HOST_PASSPORT_SCHEMA == "host-card/v1"
     assert card["platform_family"] == "linux"
-
 
 
 def test_every_fetch_branch_is_a_mandatory_named_collection_contract() -> None:

@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-HOST_SUMMARY_SCHEMA_VERSION = 2
+from .card import build_host_passport, passport_model_interfaces
+
+HOST_SUMMARY_SCHEMA_VERSION = 3
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -36,9 +38,9 @@ def _platform(node: Mapping[str, Any]) -> dict[str, Any]:
     ).strip()
     agent_os = str(agent.get("agent_os") or "").strip()
     description = str(snmp.get("sys_description") or "").strip()
-    evidence = " ".join(
-        (system, distribution, label_family, agent_os, description)
-    ).lower()
+    evidence = (
+        f"{system} {distribution} {label_family} {agent_os} {description}".lower()
+    )
     if "pfsense" in evidence:
         family, kind = "pfsense", "network_security_device"
     elif "junos" in evidence or system.lower().startswith("junos-"):
@@ -81,168 +83,6 @@ def _capabilities(node: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _detail_tools(node: Mapping[str, Any], family: str) -> dict[str, Any]:
-    host = str(node.get("name") or node.get("id") or "")
-    facts = _mapping(_mapping(node.get("attributes")).get("facts"))
-    common: dict[str, Any] = {
-        "topology": {
-            "status": "available",
-            "tool": "get_topology_subgraph",
-            "arguments": {"asset": host, "depth": 1},
-        }
-    }
-    if facts.get("hardware_inventory_available"):
-        common["discovery_hardware"] = {
-            "status": "available",
-            "tool": "get_hardware_inventory",
-            "arguments": {"host": host, "section": "summary"},
-            "sections": [
-                "summary",
-                "identity",
-                "cpu",
-                "memory",
-                "storage",
-                "network",
-                "os",
-                "virtualization",
-                "all",
-            ],
-        }
-    if "checkmk_livestatus" in _items(node.get("sources")):
-        common["monitoring"] = {
-            "status": "available",
-            "tool": "get_host_context",
-            "arguments": {"host": host},
-        }
-    if family == "pfsense":
-        common.update(
-            {
-                "configuration": {
-                    "status": "available",
-                    "tool": "get_pfsense_config",
-                    "arguments": {"host": host, "section": "summary"},
-                    "sections": [
-                        "system",
-                        "interfaces",
-                        "gateways",
-                        "static_routes",
-                        "virtual_ips",
-                        "high_availability",
-                        "dns",
-                        "ntp",
-                        "haproxy",
-                        "firewall",
-                        "nat",
-                        "aliases",
-                        "packages",
-                        "certificates",
-                        "dependencies",
-                    ],
-                }
-            }
-        )
-    elif family == "junos":
-        common.update(
-            {
-                "system": {
-                    "status": "available",
-                    "tool": "get_junos_system",
-                    "arguments": {"host": host},
-                },
-                "hardware": {
-                    "status": "available",
-                    "tool": "get_junos_chassis",
-                    "arguments": {"host": host},
-                },
-                "interfaces": {
-                    "status": "available",
-                    "tool": "get_junos_interfaces",
-                    "arguments": {"host": host},
-                },
-                "diagnostics": {
-                    "status": "available",
-                    "tool": "get_junos_diagnostics",
-                    "arguments": {"host": host, "diagnostic": "environment"},
-                },
-            }
-        )
-    elif family == "linux":
-        common.update(
-            {
-                "system": {
-                    "status": "available",
-                    "tool": "get_linux_system",
-                    "arguments": {"host": host},
-                },
-                "hardware": {
-                    "status": "available",
-                    "tool": "get_linux_hardware",
-                    "arguments": {"host": host},
-                },
-                "interfaces": {
-                    "status": "available",
-                    "tool": "get_linux_interfaces",
-                    "arguments": {"host": host},
-                },
-                "storage": {
-                    "status": "available",
-                    "tool": "get_linux_storage",
-                    "arguments": {"host": host},
-                },
-                "logs": {
-                    "status": "available",
-                    "tool": "search_linux_log_anomalies",
-                    "arguments": {"host": host, "since_minutes": 360},
-                },
-                "diagnostics": {
-                    "status": "available",
-                    "tool": "get_linux_diagnostics",
-                    "arguments": {"host": host, "diagnostic": "pressure"},
-                    "diagnostics": [
-                        "cpu",
-                        "memory",
-                        "pressure",
-                        "cgroups",
-                        "network_stack",
-                        "sockets",
-                        "firewall",
-                        "conntrack",
-                        "services",
-                        "timers",
-                        "virtualization",
-                        "lldp",
-                        "checkmk_agent",
-                    ],
-                },
-                "path_probe": {
-                    "status": "available",
-                    "tool": "run_network_probe",
-                    "arguments": {
-                        "source": "monitoring",
-                        "target": host,
-                        "probe": "ping",
-                    },
-                },
-            }
-        )
-    else:
-        common["platform_details"] = {
-            "status": "planned",
-            "tool": "get_host_details",
-            "arguments": {"host": host, "section": "<section>"},
-            "sections": [
-                "system",
-                "hardware",
-                "interfaces",
-                "storage",
-                "services",
-                "processes",
-                "events",
-            ],
-        }
-    return common
-
-
 def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
     """Return a stable LLM-facing host summary without mutating canonical data."""
 
@@ -253,6 +93,10 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
     warnings = _items(facts.get("collector_warnings"))
     conflicts = _mapping(facts.get("_conflicts"))
     evidence = _items(node.get("evidence"))
+    passport = build_host_passport(
+        node,
+        facts=facts if facts.get("hardware_inventory_available") else None,
+    )
     observed = [
         str(item.get("observed_at"))
         for item in evidence
@@ -266,12 +110,16 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
         "name": node.get("name"),
         "aliases": _items(node.get("aliases")),
         "identity": {
+            "asset_id": attributes.get("asset_id") or node.get("id"),
             "address": _present(
                 attributes.get("address") or attributes.get("ansible_host")
             ),
             "fqdn": _present(facts.get("fqdn")),
             "model": _present(facts.get("model")),
             "serial_number": _present(facts.get("serial_number")),
+            "fingerprint": _mapping(attributes.get("identity"))
+            .get("fingerprint", {})
+            .get("value"),
         },
         "platform": platform,
         "management": {
@@ -310,7 +158,7 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
             "conflicting_fields": len(conflicts),
             "observed_at": max(observed) if observed else None,
         },
-        "detail_tools": _detail_tools(node, str(platform["family"])),
+        "data_access": passport_model_interfaces(passport),
     }
 
 

@@ -59,7 +59,7 @@ def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
 
     summary = compact_host_node(node)
 
-    assert summary["schema"] == "host-summary/v2"
+    assert summary["schema"] == "host-summary/v3"
     assert summary["platform"]["family"] == "junos"
     assert summary["identity"]["model"] == "qfx5110-48s-4c"
     assert summary["inventory_counts"] == {
@@ -70,11 +70,16 @@ def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
     }
     assert "facts" not in summary
     assert "interfaces" not in summary
-    assert summary["detail_tools"]["interfaces"]["tool"] == "get_junos_interfaces"
+    access = summary["data_access"]
+    assert access["inspection"]["tool"] == "inspect_infrastructure"
+    assert access["inspection"]["sections"]["interfaces"]["data_paths"] == [
+        "network.interfaces"
+    ]
+    assert "get_junos_interfaces" not in json.dumps(access)
     assert len(node["attributes"]["facts"]["interfaces"]) == 48
 
 
-def test_compact_graph_keeps_canonical_edges_and_marks_future_host_provider():
+def test_compact_graph_keeps_edges_and_exposes_only_model_visible_interfaces():
     graph = {
         "generation": "test",
         "nodes": [
@@ -108,15 +113,23 @@ def test_compact_graph_keeps_canonical_edges_and_marks_future_host_provider():
     assert projected["edges"] == graph["edges"]
     host = projected["nodes"][0]
     assert host["platform"]["family"] == "windows"
-    bookmark = host["detail_tools"]["platform_details"]
-    assert bookmark["status"] == "planned"
-    assert bookmark["tool"] == "get_host_details"
+    access = host["data_access"]
+    assert access["inspection"]["tool"] == "inspect_infrastructure"
+    assert set(access["inspection"]["sections"]) >= {
+        "status",
+        "problems",
+        "changes",
+        "downtime",
+    }
+    assert access["topology"]["tool"] == "explore_topology"
+    assert access["network_probe"]["tool"] == "run_network_diagnostics"
+    assert "get_host_details" not in json.dumps(access)
     assert graph["nodes"][0]["attributes"]["checkmk_labels"] == {
         "cmk/os_type": "windows"
     }
 
 
-def test_compact_linux_host_points_to_read_only_diagnostic_tools():
+def test_compact_linux_host_points_to_public_facades_and_passport_paths():
     summary = compact_host_node(
         {
             "id": "host:node1",
@@ -131,13 +144,18 @@ def test_compact_linux_host_points_to_read_only_diagnostic_tools():
         }
     )
 
-    details = summary["detail_tools"]
-    assert details["system"]["tool"] == "get_linux_system"
-    assert details["hardware"]["tool"] == "get_linux_hardware"
-    assert details["interfaces"]["tool"] == "get_linux_interfaces"
-    assert details["storage"]["tool"] == "get_linux_storage"
-    assert details["logs"]["tool"] == "search_linux_log_anomalies"
-    assert set(details["diagnostics"]["diagnostics"]) >= {
+    access = summary["data_access"]
+    inspection = access["inspection"]
+    assert inspection["tool"] == "inspect_infrastructure"
+    assert inspection["sections"]["os"]["data_paths"] == ["system.summary"]
+    assert inspection["sections"]["hardware"]["data_paths"] == ["hardware.live"]
+    assert inspection["sections"]["interfaces"]["data_paths"] == ["network.interfaces"]
+    assert inspection["sections"]["storage"]["data_paths"] == ["storage.summary"]
+    assert inspection["sections"]["logs"]["data_paths"] == [
+        "logs.system.anomalies",
+        "logs.system.lines",
+    ]
+    assert set(inspection["sections"]["diagnostics"]["selectors"]) >= {
         "cpu",
         "memory",
         "pressure",
@@ -147,7 +165,8 @@ def test_compact_linux_host_points_to_read_only_diagnostic_tools():
         "firewall",
         "services",
     }
-    assert details["path_probe"]["tool"] == "run_network_probe"
+    assert access["network_probe"]["tool"] == "run_network_diagnostics"
+    assert "get_linux_" not in json.dumps(access)
 
 
 def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
@@ -1295,9 +1314,9 @@ def test_repository_host_identity_catalog_groups_aliases_and_all_ipv4s():
             ],
         }
         redis.values[repository._key("current")] = generation
-        redis.values[
-            repository._key("generation", generation, "graph")
-        ] = json.dumps(graph)
+        redis.values[repository._key("generation", generation, "graph")] = json.dumps(
+            graph
+        )
         return await repository.host_identity_catalog()
 
     import asyncio

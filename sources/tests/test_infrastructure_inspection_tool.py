@@ -110,9 +110,7 @@ def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
         get_linux_system=linux_system,
     )
 
-    result = _invoke(
-        tools["inspect_infrastructure"], targets="node2", sections="os"
-    )
+    result = _invoke(tools["inspect_infrastructure"], targets="node2", sections="os")
 
     record = result["records"][0]
     assert record["platform"] == "linux"
@@ -148,6 +146,42 @@ def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
     assert record["platform"] == "junos"
     assert record["sections"]["os"]["result"] == {"model": "ex4550"}
     junos_system.ainvoke.assert_awaited_once_with({"host": "junos-314"})
+
+
+def test_freebsd_zfs_uses_the_passport_collection_contract() -> None:
+    topology_repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(
+            return_value={
+                "status": "verified",
+                "canonical_name": "zfs-freebsd",
+                "locators": {
+                    "checkmk_host": "zfs-freebsd",
+                    "inventory_host": "zfs-freebsd",
+                },
+            }
+        )
+    )
+    zfs = _fake_tool('{"view": "datasets"}')
+    tools = _tools(
+        topology_repository=topology_repository,
+        get_topology_asset=_fake_tool(
+            '{"id": "host:zfs-freebsd", "platform": {"family": "freebsd"}}'
+        ),
+        get_linux_zfs=zfs,
+    )
+
+    result = _invoke(
+        tools["inspect_infrastructure"],
+        targets="zfs-freebsd",
+        sections="zfs",
+        selector="datasets",
+    )
+
+    record = result["records"][0]
+    assert record["platform"] == "freebsd"
+    assert record["sections"]["zfs"]["result"] == {"view": "datasets"}
+    assert record["sections"]["zfs"]["data_path"] == "zfs.datasets"
+    zfs.ainvoke.assert_awaited_once_with({"host": "zfs-freebsd", "view": "datasets"})
 
 
 def test_today_time_window_does_not_raise_without_targets() -> None:

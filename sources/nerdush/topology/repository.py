@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as dt
 import json
 import socket
+import time
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -36,9 +38,19 @@ class _HostIdentitySnapshot:
     authoritative_host_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class _GraphSnapshot:
+    generation: str
+    graph: dict[str, Any]
+
+
 def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
     """Return the hardware uuid recorded for one host node, if any."""
-    facts = ((node or {}).get("attributes") or {}).get("facts") or {}
+    attributes = (node or {}).get("attributes") or {}
+    identity = attributes.get("identity") or {}
+    if isinstance(identity, Mapping) and identity.get("uuid"):
+        return str(identity["uuid"]).strip()
+    facts = attributes.get("facts") or {}
     hardware = facts.get("hardware") if isinstance(facts, Mapping) else None
     if not isinstance(hardware, Mapping):
         return ""
@@ -69,6 +81,9 @@ class TopologyRepository:
         self.redis = redis_client
         self.settings = settings
         self.prefix = settings.redis_prefix.rstrip(":")
+        self._graph_snapshot: _GraphSnapshot | None = None
+        self._graph_snapshot_lock = asyncio.Lock()
+        self._next_graph_snapshot_refresh = 0.0
         self._host_identity_snapshot: _HostIdentitySnapshot | None = None
         self._host_identity_snapshot_lock = asyncio.Lock()
 
@@ -148,6 +163,7 @@ class TopologyRepository:
         ):
             raise ValueError("topology graph contains missing nodes or dangling edges")
         ttl = self.settings.generation_ttl_seconds
+        previous_generation = await self.current_generation()
         pipe = self.redis.pipeline(transaction=True)
         graph_key = self._key("generation", generation, "graph")
         pipe.set(graph_key, json.dumps(dict(graph), ensure_ascii=False), ex=ttl)
@@ -197,11 +213,22 @@ class TopologyRepository:
             )
         pipe.expire(self._key("generation", generation, "nodes"), ttl)
         pipe.expire(self._key("generation", generation, "edges"), ttl)
-        pipe.lpush(self._key("generations"), generation)
+        if previous_generation != generation:
+            pipe.lpush(self._key("generations"), generation)
         pipe.ltrim(self._key("generations"), 0, self.settings.retained_generations - 1)
         pipe.expire(self._key("generations"), ttl)
         pipe.set(self._key("current"), generation, ex=ttl)
         await pipe.execute()
+        # Publish the fully validated local document in one assignment. Other
+        # processes observe it on their next cheap generation-pointer refresh.
+        self._graph_snapshot = _GraphSnapshot(
+            generation=generation,
+            graph=copy.deepcopy(dict(graph)),
+        )
+        self._next_graph_snapshot_refresh = (
+            time.monotonic() + self.settings.graph_snapshot_refresh_seconds
+        )
+        self._host_identity_snapshot = None
         await self.cleanup_unretained_generations()
         await self.enforce_observation_ttl()
         return generation
@@ -210,14 +237,63 @@ class TopologyRepository:
         value = await self.redis.get(self._key("current"))
         return str(value) if value else None
 
-    async def get_graph(self, generation: str = "current") -> dict[str, Any] | None:
-        selected = generation
-        if generation in {"", "current", "latest"}:
-            selected = await self.current_generation() or ""
-        if not selected:
+    async def initialize(self) -> None:
+        """Warm the current immutable graph snapshot during process startup."""
+
+        await self._refresh_graph_snapshot(force=True)
+
+    async def _load_graph(self, generation: str) -> dict[str, Any] | None:
+        raw = await self.redis.get(self._key("generation", generation, "graph"))
+        if not raw:
             return None
-        raw = await self.redis.get(self._key("generation", selected, "graph"))
-        return json.loads(raw) if raw else None
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    async def _refresh_graph_snapshot(
+        self, *, force: bool = False
+    ) -> _GraphSnapshot | None:
+        now = time.monotonic()
+        cached = self._graph_snapshot
+        if not force and cached is not None and now < self._next_graph_snapshot_refresh:
+            return cached
+        async with self._graph_snapshot_lock:
+            now = time.monotonic()
+            cached = self._graph_snapshot
+            if (
+                not force
+                and cached is not None
+                and now < self._next_graph_snapshot_refresh
+            ):
+                return cached
+            generation = await self.current_generation()
+            self._next_graph_snapshot_refresh = (
+                now + self.settings.graph_snapshot_refresh_seconds
+            )
+            if not generation:
+                self._graph_snapshot = None
+                self._host_identity_snapshot = None
+                return None
+            if cached is not None and cached.generation == generation:
+                return cached
+            graph = await self._load_graph(generation)
+            if graph is None:
+                # Keep the last complete snapshot if a pointer is temporarily
+                # visible while its generation document cannot be read.
+                return cached
+            snapshot = _GraphSnapshot(generation=generation, graph=graph)
+            self._graph_snapshot = snapshot
+            self._host_identity_snapshot = None
+            return snapshot
+
+    async def get_graph(self, generation: str = "current") -> dict[str, Any] | None:
+        if generation in {"", "current", "latest"}:
+            snapshot = await self._refresh_graph_snapshot()
+            return copy.deepcopy(snapshot.graph) if snapshot else None
+        graph = await self._load_graph(str(generation))
+        return copy.deepcopy(graph) if graph else None
 
     async def save_host_services(
         self,
@@ -299,9 +375,7 @@ class TopologyRepository:
             if isinstance(item, Mapping) and item.get("id")
         }
         for node_id in list(current_by_id):
-            if not await self.redis.get(
-                self._key("hardware", "current", node_id)
-            ):
+            if not await self.redis.get(self._key("hardware", "current", node_id)):
                 current_by_id.pop(node_id, None)
         generation_index: list[dict[str, Any]] = []
         for node_id, document in documents.items():
@@ -316,9 +390,7 @@ class TopologyRepository:
                 "observed_at": value.get("observed_at"),
                 "generation": selected,
                 "fact_count": (
-                    summary.get("fact_count")
-                    if isinstance(summary, Mapping)
-                    else None
+                    summary.get("fact_count") if isinstance(summary, Mapping) else None
                 ),
             }
             generation_index.append(item)
@@ -377,9 +449,7 @@ class TopologyRepository:
             "collection": {
                 "run_id": run.get("run_id") if isinstance(run, Mapping) else None,
                 "ansible_facts": (
-                    steps.get("ansible_facts", {})
-                    if isinstance(steps, Mapping)
-                    else {}
+                    steps.get("ansible_facts", {}) if isinstance(steps, Mapping) else {}
                 ),
                 "hardware_inventory": (
                     steps.get("hardware_inventory", {})
@@ -446,9 +516,7 @@ class TopologyRepository:
         return [dict(item) for item in value if isinstance(item, Mapping)]
 
     async def _hardware_document(self, node_id: str) -> dict[str, Any] | None:
-        raw = await self.redis.get(
-            self._key("hardware", "current", str(node_id))
-        )
+        raw = await self.redis.get(self._key("hardware", "current", str(node_id)))
         return json.loads(raw) if raw else None
 
     async def _select_hardware_entries(self, hosts: str) -> dict[str, Any]:
@@ -602,9 +670,7 @@ class TopologyRepository:
                     if remaining <= 0:
                         truncated = True
                         break
-                    matches, cut = search_inventory_value(
-                        node, needle, limit=remaining
-                    )
+                    matches, cut = search_inventory_value(node, needle, limit=remaining)
                     for match in matches:
                         results.append(
                             {
@@ -826,9 +892,19 @@ class TopologyRepository:
     async def get_node(
         self, node_id: str, generation: str = "current"
     ) -> dict[str, Any] | None:
-        selected = generation
         if generation in {"", "current", "latest"}:
-            selected = await self.current_generation() or ""
+            graph = await self.get_graph()
+            if not graph:
+                return None
+            return next(
+                (
+                    dict(node)
+                    for node in graph.get("nodes", [])
+                    if str(node.get("id")) == str(node_id)
+                ),
+                None,
+            )
+        selected = generation
         if not selected:
             return None
         raw = await self.redis.get(
@@ -837,7 +913,9 @@ class TopologyRepository:
         return json.loads(raw) if raw else None
 
     @staticmethod
-    def _host_identity_index(graph: Mapping[str, Any]) -> dict[str, dict[str, set[str]]]:
+    def _host_identity_index(
+        graph: Mapping[str, Any],
+    ) -> dict[str, dict[str, set[str]]]:
         """Return exact identity values indexed by canonical host node id.
 
         The graph is the source of truth for host membership.  Interface IP/MAC
@@ -851,14 +929,15 @@ class TopologyRepository:
             if isinstance(node, Mapping) and node.get("type") == "host"
         }
         identities = {
-            node_id: {"names": set(), "ips": set(), "macs": set()}
-            for node_id in hosts
+            node_id: {"names": set(), "ips": set(), "macs": set()} for node_id in hosts
         }
         for node_id, node in hosts.items():
             values = [node.get("name"), *node.get("aliases", [])]
             attributes = node.get("attributes")
             if isinstance(attributes, Mapping):
-                values.extend((attributes.get("address"), attributes.get("ansible_host")))
+                values.extend(
+                    (attributes.get("address"), attributes.get("ansible_host"))
+                )
             for value in values:
                 text = str(value or "").strip().rstrip(".")
                 if not text:
@@ -921,9 +1000,8 @@ class TopologyRepository:
     def _is_authoritative_host(node: Mapping[str, Any]) -> bool:
         attributes = node.get("attributes")
         attributes = attributes if isinstance(attributes, Mapping) else {}
-        return (
-            "checkmk_livestatus" in node.get("sources", [])
-            and not bool(attributes.get("unaccounted"))
+        return "checkmk_livestatus" in node.get("sources", []) and not bool(
+            attributes.get("unaccounted")
         )
 
     @staticmethod
@@ -970,8 +1048,7 @@ class TopologyRepository:
         return _HostIdentitySnapshot(
             generation=generation,
             references={
-                key: tuple(sorted(node_ids))
-                for key, node_ids in references.items()
+                key: tuple(sorted(node_ids)) for key, node_ids in references.items()
             },
             reference_kinds=reference_kinds,
             canonical_names=canonical_names,
@@ -983,7 +1060,10 @@ class TopologyRepository:
     ) -> _HostIdentitySnapshot | None:
         selected = str(generation or "current")
         if selected in {"", "current", "latest"}:
-            selected = await self.current_generation() or ""
+            graph = await self.get_graph()
+            selected = str((graph or {}).get("generation") or "")
+        else:
+            graph = None
         if not selected:
             return None
         cached = self._host_identity_snapshot
@@ -993,7 +1073,7 @@ class TopologyRepository:
             cached = self._host_identity_snapshot
             if cached is not None and cached.generation == selected:
                 return cached
-            graph = await self.get_graph(selected)
+            graph = graph or await self.get_graph(selected)
             if not graph:
                 return None
             snapshot = self._build_host_identity_snapshot(selected, graph)
@@ -1045,8 +1125,7 @@ class TopologyRepository:
                     "reference_type": snapshot.reference_kinds.get(key, span.kind),
                     "asset_ids": list(host_ids),
                     "canonical_names": [
-                        snapshot.canonical_names[node_id]
-                        for node_id in host_ids
+                        snapshot.canonical_names[node_id] for node_id in host_ids
                     ],
                 }
             )
@@ -1074,9 +1153,9 @@ class TopologyRepository:
         snapshot = await self._host_identity_snapshot_for(generation)
         if snapshot is None:
             return False
-        return len(
-            snapshot.references.get(self._host_reference_key(requested), ())
-        ) == 1
+        return (
+            len(snapshot.references.get(self._host_reference_key(requested), ())) == 1
+        )
 
     async def resolve_host_identity(
         self, selector: str, generation: str = "current"
@@ -1091,7 +1170,11 @@ class TopologyRepository:
         graph = await self.get_graph(generation)
         requested = str(selector or "").strip()
         if not graph or not requested:
-            return {"status": "not_found", "error": "host_identity_not_found", "query": requested}
+            return {
+                "status": "not_found",
+                "error": "host_identity_not_found",
+                "query": requested,
+            }
         normalized_ip = normalize_ipv4(requested)
         normalized_mac = normalize_mac(requested)
         normalized_name = requested.rstrip(".").casefold()
@@ -1111,11 +1194,7 @@ class TopologyRepository:
         }
 
         dns_addresses: set[str] = set()
-        if (
-            not normalized_ip
-            and not normalized_mac
-            and "." in normalized_name
-        ):
+        if not normalized_ip and not normalized_mac and "." in normalized_name:
             dns_addresses = await self._resolve_dns_ipv4(normalized_name)
             for node_id, values in identities.items():
                 if dns_addresses.intersection(values["ips"]):
@@ -1190,7 +1269,9 @@ class TopologyRepository:
             "asset_id": node_id,
             "matched": {"selector": requested, "kinds": sorted(matched[node_id])},
             "locators": {
-                "checkmk_host": canonical_name if "checkmk_livestatus" in node.get("sources", []) else "",
+                "checkmk_host": canonical_name
+                if "checkmk_livestatus" in node.get("sources", [])
+                else "",
                 "inventory_host": inventory_name,
                 "address": str(attributes.get("address") or ""),
             },
@@ -1198,7 +1279,11 @@ class TopologyRepository:
                 "aliases": sorted(
                     {
                         *identities[node_id]["names"],
-                        *({normalized_name} if "dns_ipv4" in matched[node_id] else set()),
+                        *(
+                            {normalized_name}
+                            if "dns_ipv4" in matched[node_id]
+                            else set()
+                        ),
                     }
                 ),
                 "ipv4": sorted(identities[node_id]["ips"]),
@@ -1206,6 +1291,11 @@ class TopologyRepository:
                 # Published so a connection can confirm which machine answered.
                 # Published so a connection can confirm which machine answered.
                 "product_uuid": _node_product_uuid(nodes.get(node_id)),
+                "fingerprint": (
+                    (attributes.get("identity") or {}).get("fingerprint")
+                    if isinstance(attributes.get("identity"), Mapping)
+                    else None
+                ),
             },
         }
 
@@ -1263,6 +1353,36 @@ class TopologyRepository:
             services=await self.get_host_services(host),
             retired_zones=self.settings.retired_dns_zones,
         )
+
+    async def fleet_host_passports(
+        self, generation: str = "current"
+    ) -> list[dict[str, Any]]:
+        """Build complete passports for every host in one graph generation."""
+
+        graph = await self.get_graph(generation)
+        if not graph:
+            return []
+        passports: list[dict[str, Any]] = []
+        for node in sorted(
+            (
+                item
+                for item in graph.get("nodes", [])
+                if isinstance(item, Mapping) and item.get("type") == "host"
+            ),
+            key=lambda item: str(item.get("name") or item.get("id")),
+        ):
+            document = await self._hardware_document(str(node.get("id") or ""))
+            stored_facts = (document or {}).get("facts")
+            facts = dict(stored_facts) if isinstance(stored_facts, Mapping) else None
+            passports.append(
+                build_host_card(
+                    node,
+                    facts=facts,
+                    services=await self.get_host_services(str(node.get("name") or "")),
+                    retired_zones=self.settings.retired_dns_zones,
+                )
+            )
+        return passports
 
     async def resolve_asset(
         self, query: str, generation: str = "current"
@@ -1385,9 +1505,7 @@ class TopologyRepository:
                 if str(value).strip() and normalize_ipv4(value) is None
             )
             aliases = {
-                value
-                for value in aliases
-                if value.casefold() != name.casefold()
+                value for value in aliases if value.casefold() != name.casefold()
             }
             catalog.append(
                 {
@@ -1409,9 +1527,9 @@ class TopologyRepository:
         if not graph:
             return []
         bounded = max(1, min(int(limit), 500))
-        hosts = [
-            node for node in graph.get("nodes", []) if node.get("type") == "host"
-        ][:bounded]
+        hosts = [node for node in graph.get("nodes", []) if node.get("type") == "host"][
+            :bounded
+        ]
         return [compact_node(node) for node in hosts] if compact else hosts
 
     async def get_unaccounted(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -1426,9 +1544,7 @@ class TopologyRepository:
             and bool(node.get("attributes", {}).get("unaccounted"))
         ][:bounded]
 
-    async def get_unaccounted_compact(
-        self, limit: int = 100
-    ) -> list[dict[str, Any]]:
+    async def get_unaccounted_compact(self, limit: int = 100) -> list[dict[str, Any]]:
         return [compact_node(node) for node in await self.get_unaccounted(limit)]
 
     async def get_neighbors(
@@ -1606,6 +1722,18 @@ class TopologyRepository:
             ex=self.settings.observation_ttl_seconds,
         )
 
+    async def get_observation(self, run_id: str, source: str) -> dict[str, Any] | None:
+        """Load one collector-owned observation for deterministic recompilation."""
+
+        raw = await self.redis.get(self._key("observation", run_id, source))
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return value if isinstance(value, dict) else None
+
     async def delete_run_artifacts(self, run_id: str) -> None:
         """Delete one incomplete run and all source observations it produced."""
         selected = str(run_id).strip()
@@ -1648,6 +1776,18 @@ class TopologyRepository:
             json.dumps(dict(value), ensure_ascii=False, default=str),
             ex=300,
         )
+
+    async def get_state_overlay(self) -> dict[str, Any] | None:
+        """Return the short-lived monitoring overlay for the canonical graph."""
+
+        raw = await self.redis.get(self._key("state", "current"))
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return value if isinstance(value, dict) else None
 
     async def get_run(self, run_id: str = "latest") -> dict[str, Any] | None:
         selected = run_id

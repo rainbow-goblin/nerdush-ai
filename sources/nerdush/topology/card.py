@@ -185,6 +185,25 @@ _PFSENSE_CONFIG_SECTIONS = (
     "dependencies",
 )
 
+# Model-facing sections are derived from passport data paths here, beside the
+# collector contracts that define those paths. Higher-level tools translate a
+# requested section into a data path; they never maintain a second
+# platform-to-collector table.
+_INSPECTION_SECTION_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("system.summary", "os"),
+    ("hardware.live", "hardware"),
+    ("network.interfaces", "interfaces"),
+    ("storage.summary", "storage"),
+    ("logs.system.", "logs"),
+    ("diagnostics.virtualization", "virtualization"),
+    ("diagnostics.", "diagnostics"),
+    ("zfs.", "zfs"),
+    ("junos.diagnostics.storage", "storage"),
+    ("junos.diagnostics.", "diagnostics"),
+    ("junos.configuration.", "configuration"),
+    ("pfsense.configuration.", "configuration"),
+)
+
 
 def fact_name(key: str) -> str:
     """Drop the collector prefix from one fact key."""
@@ -236,6 +255,177 @@ def not_implemented_branch(reason: str) -> dict[str, Any]:
     return {"state": "not_implemented", "reason": reason}
 
 
+def passport_fetch_contracts(
+    passport: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Return every live data-path contract declared by one host passport."""
+
+    contracts: dict[str, dict[str, Any]] = {}
+
+    def walk(node: Any) -> None:
+        if not isinstance(node, Mapping):
+            return
+        if node.get("state") == "fetch" and node.get("data_path"):
+            contracts[str(node["data_path"])] = dict(node)
+            return
+        for value in node.values():
+            walk(value)
+
+    walk(passport)
+    return contracts
+
+
+def _inspection_section(data_path: str) -> str:
+    for prefix, section in _INSPECTION_SECTION_PREFIXES:
+        if data_path == prefix or data_path.startswith(prefix):
+            return section
+    return ""
+
+
+def _contract_selector(
+    section: str, data_path: str, contract: Mapping[str, Any]
+) -> str:
+    candidate = next(
+        (
+            item
+            for item in contract.get("candidates") or []
+            if isinstance(item, Mapping)
+        ),
+        {},
+    )
+    arguments = _mapping(candidate.get("arguments"))
+    if section == "zfs":
+        return str(arguments.get("view") or data_path.rsplit(".", 1)[-1])
+    if section == "diagnostics":
+        return str(arguments.get("diagnostic") or data_path.rsplit(".", 1)[-1])
+    if section == "configuration":
+        return str(
+            arguments.get("hierarchy")
+            or arguments.get("section")
+            or data_path.rsplit(".", 1)[-1]
+        )
+    if section == "logs":
+        return "all" if data_path == "logs.system.lines" else "anomalies"
+    return ""
+
+
+def passport_model_interfaces(passport: Mapping[str, Any]) -> dict[str, Any]:
+    """Project passport contracts onto tools the answering model can call.
+
+    Internal collector names deliberately stay in the broker-side passport.
+    This projection exposes only stable data paths and the public facades that
+    can request them.
+    """
+
+    host = str(passport.get("host") or "")
+    inspection_sections: dict[str, dict[str, Any]] = {}
+    topology_paths: list[str] = []
+    probe_paths: list[str] = []
+    for data_path, contract in passport_fetch_contracts(passport).items():
+        if data_path == "topology.subgraph":
+            topology_paths.append(data_path)
+            continue
+        if data_path == "network.path_probe":
+            probe_paths.append(data_path)
+            continue
+        section = _inspection_section(data_path)
+        if not section:
+            continue
+        entry = inspection_sections.setdefault(
+            section, {"data_paths": [], "selectors": []}
+        )
+        entry["data_paths"].append(data_path)
+        selector = _contract_selector(section, data_path, contract)
+        if selector and selector not in entry["selectors"]:
+            entry["selectors"].append(selector)
+
+    management = _mapping(passport.get("management"))
+    monitored = _mapping(management.get("monitored"))
+    if monitored.get("state") == "value" and monitored.get("value") is True:
+        for section in ("status", "problems", "changes", "downtime"):
+            inspection_sections.setdefault(section, {"data_paths": [], "selectors": []})
+    facts = _mapping(passport.get("facts"))
+    if facts and not facts.get("state"):
+        for section in ("hardware", "interfaces", "storage", "os", "virtualization"):
+            inspection_sections.setdefault(section, {"data_paths": [], "selectors": []})
+
+    interfaces: dict[str, Any] = {}
+    if inspection_sections:
+        interfaces["inspection"] = {
+            "tool": "inspect_infrastructure",
+            "arguments": {"targets": host},
+            "sections": {
+                name: {
+                    "data_paths": sorted(value["data_paths"]),
+                    **(
+                        {"selectors": sorted(value["selectors"])}
+                        if value["selectors"]
+                        else {}
+                    ),
+                }
+                for name, value in sorted(inspection_sections.items())
+            },
+        }
+    if topology_paths:
+        interfaces["topology"] = {
+            "tool": "explore_topology",
+            "arguments": {"operation": "neighborhood", "target": host},
+            "data_paths": topology_paths,
+        }
+    if probe_paths:
+        interfaces["network_probe"] = {
+            "tool": "run_network_diagnostics",
+            "arguments": {"operation": "probe", "target": host},
+            "data_paths": probe_paths,
+        }
+    return interfaces
+
+
+def passport_inspection_data_paths(
+    passport: Mapping[str, Any], section: str, *, selector: str = ""
+) -> list[str]:
+    """Resolve one public inspection section to passport-owned data paths."""
+
+    inspection = _mapping(passport_model_interfaces(passport).get("inspection"))
+    sections = _mapping(inspection.get("sections"))
+    capability = _mapping(sections.get(str(section).strip().lower()))
+    paths = [str(item) for item in capability.get("data_paths") or []]
+    selected = str(selector or "").strip().casefold()
+    variable_sections = {"configuration", "diagnostics", "logs", "zfs"}
+    normalized_section = str(section).strip().lower()
+    if normalized_section not in variable_sections or len(paths) <= 1:
+        return paths
+    contracts = passport_fetch_contracts(passport)
+    if not selected:
+        preferences = {
+            "configuration": ("system", "summary"),
+            "diagnostics": ("pressure", "environment"),
+            "logs": ("anomalies",),
+            "zfs": ("summary",),
+        }
+        selectors = {
+            path: _contract_selector(normalized_section, path, contracts.get(path, {}))
+            .strip()
+            .casefold()
+            for path in paths
+        }
+        for preferred in preferences[normalized_section]:
+            if matched := [
+                path for path, value in selectors.items() if value == preferred
+            ]:
+                return matched
+        return paths[:1]
+    exact = [
+        path
+        for path in paths
+        if _contract_selector(
+            normalized_section, path, contracts.get(path, {})
+        ).casefold()
+        == selected
+    ]
+    return exact
+
+
 def _type_name(item: Any) -> str:
     if isinstance(item, bool):
         return "bool"
@@ -266,6 +456,10 @@ def build_host_passport(
     stated gap rather than a silently thinner card.
     """
     attributes = _mapping(node.get("attributes"))
+    # Source ownership lives on the canonical node. Copy it into the local
+    # assembly view so management/collection branches describe the real host
+    # instead of silently treating every host as unmonitored.
+    attributes.setdefault("sources", list(node.get("sources") or []))
     observed_at = str(
         _mapping(attributes.get("collection")).get("observed_at")
         or attributes.get("observed_at")
@@ -322,6 +516,24 @@ def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) ->
         if system := str(facts.get(key) or "").strip().lower():
             return system
     summary = _mapping(attributes.get("facts"))
+    evidence = " ".join(
+        str(value or "")
+        for value in (
+            summary.get("system"),
+            summary.get("distribution"),
+            summary.get("model"),
+        )
+    ).lower()
+    if "pfsense" in evidence:
+        return "pfsense"
+    if "junos" in evidence or "juniper" in evidence:
+        return "junos"
+    if "freebsd" in evidence:
+        return "freebsd"
+    if "windows" in evidence:
+        return "windows"
+    if "linux" in evidence or summary.get("distribution"):
+        return "linux"
     if summary.get("net_serial") or summary.get("chassis_inventory"):
         return "junos"
     if str(labels.get("cmk/device_type") or "").strip().lower() == "switch":
@@ -337,13 +549,30 @@ def _identity(
     observed_at: str,
     retired_zones: Iterable[str],
 ) -> dict[str, Any]:
+    graph_identity = _mapping(attributes.get("identity"))
     identity: dict[str, Any] = {
+        "asset_id": value_branch(
+            attributes.get("asset_id") or node.get("id"),
+            source="graph_normalizer",
+            observed_at=observed_at,
+        ),
         "canonical_name": value_branch(
             attributes.get("canonical_name") or attributes.get("display_name"),
             source="checkmk",
             observed_at=observed_at,
-        )
+        ),
     }
+    fingerprint = _mapping(graph_identity.get("fingerprint"))
+    if fingerprint.get("status") == "verified" and fingerprint.get("value"):
+        identity["fingerprint"] = value_branch(
+            fingerprint,
+            source="graph_normalizer",
+            observed_at=observed_at,
+        )
+    else:
+        identity["fingerprint"] = not_implemented_branch(
+            str(fingerprint.get("reason") or "no physical NIC identity was collected")
+        )
     for key in _IDENTITY_FACTS:
         name = fact_name(key)
         if key in facts:
@@ -562,9 +791,7 @@ def _volatile(
         )
         if shell
         else (
-            not_applicable_branch(
-                f"OpenZFS datasets cannot apply to {family}"
-            )
+            not_applicable_branch(f"OpenZFS datasets cannot apply to {family}")
             if family in _NON_ANSIBLE_PLATFORMS
             else not_implemented_branch(
                 f"no OpenZFS dataset collector is implemented for {family}"
@@ -622,10 +849,34 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
         )
 
     if family == "linux":
-        add("system_summary", "system.summary", "linux_ssh", "get_linux_system", {"host": host})
-        add("hardware_live", "hardware.live", "linux_ssh", "get_linux_hardware", {"host": host})
-        add("network_interfaces", "network.interfaces", "linux_ssh", "get_linux_interfaces", {"host": host})
-        add("storage_summary", "storage.summary", "linux_ssh", "get_linux_storage", {"host": host})
+        add(
+            "system_summary",
+            "system.summary",
+            "linux_ssh",
+            "get_linux_system",
+            {"host": host},
+        )
+        add(
+            "hardware_live",
+            "hardware.live",
+            "linux_ssh",
+            "get_linux_hardware",
+            {"host": host},
+        )
+        add(
+            "network_interfaces",
+            "network.interfaces",
+            "linux_ssh",
+            "get_linux_interfaces",
+            {"host": host},
+        )
+        add(
+            "storage_summary",
+            "storage.summary",
+            "linux_ssh",
+            "get_linux_storage",
+            {"host": host},
+        )
         add(
             "logs_system_lines",
             "logs.system.lines",
@@ -687,9 +938,27 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
         return branches
 
     if family == "junos":
-        add("system_summary", "system.summary", "junos_netconf", "get_junos_system", {"host": host})
-        add("hardware_live", "hardware.live", "junos_netconf", "get_junos_chassis", {"host": host})
-        add("network_interfaces", "network.interfaces", "junos_netconf", "get_junos_interfaces", {"host": host})
+        add(
+            "system_summary",
+            "system.summary",
+            "junos_netconf",
+            "get_junos_system",
+            {"host": host},
+        )
+        add(
+            "hardware_live",
+            "hardware.live",
+            "junos_netconf",
+            "get_junos_chassis",
+            {"host": host},
+        )
+        add(
+            "network_interfaces",
+            "network.interfaces",
+            "junos_netconf",
+            "get_junos_interfaces",
+            {"host": host},
+        )
         for diagnostic in _JUNOS_DIAGNOSTICS:
             add(
                 f"junos_diagnostic_{diagnostic}",

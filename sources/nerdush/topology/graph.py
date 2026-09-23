@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import hashlib
 import ipaddress
@@ -10,10 +11,11 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .hardware import hardware_summary
+from .identity import host_fingerprint, normalize_hardware_identifier
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CAUSAL_RELATIONS = {"depends_on", "hosted_on", "mounts_from", "runs_on"}
 MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
 
@@ -218,16 +220,16 @@ class GraphBuilder:
         nodes = [self.nodes[key] for key in sorted(self.nodes)]
         edges = [self.edges[key] for key in sorted(self.edges)]
         canonical = json.dumps(
-            {"nodes": nodes, "edges": edges},
+            _structural_value({"nodes": nodes, "edges": edges}),
             ensure_ascii=False,
             sort_keys=True,
             default=str,
         )
         digest = hashlib.sha256(canonical.encode()).hexdigest()[:16]
-        stamp = re.sub(r"[^0-9]", "", self.generated_at)[:14]
         return {
             "schema_version": SCHEMA_VERSION,
-            "generation": f"{stamp}-{digest}",
+            "generation": f"topology-{digest}",
+            "structural_hash": digest,
             "generated_at": self.generated_at,
             "edge_direction": "from depends on/runs on/is connected to to",
             "sources": self.sources,
@@ -245,6 +247,33 @@ class GraphBuilder:
             "nodes": nodes,
             "edges": edges,
         }
+
+
+_VOLATILE_GRAPH_FIELDS = frozenset(
+    {
+        "confirmed_at",
+        "finished_at",
+        "generated_at",
+        "last_seen",
+        "observed_at",
+        "started_at",
+        "uptime",
+    }
+)
+
+
+def _structural_value(value: Any) -> Any:
+    """Remove observation clocks from the canonical topology checksum."""
+
+    if isinstance(value, Mapping):
+        return {
+            str(key): _structural_value(item)
+            for key, item in value.items()
+            if str(key) not in _VOLATILE_GRAPH_FIELDS
+        }
+    if isinstance(value, list):
+        return [_structural_value(item) for item in value]
+    return value
 
 
 def _nmap_rows(
@@ -311,23 +340,9 @@ def _is_logical_object(row: Mapping[str, Any]) -> bool:
     return str(row.get("address") or "").strip() in _UNROUTABLE_ADDRESSES
 
 
-_DEGENERATE_UUID = "00000000-0000-0000-0000-000000000000"
-_PLACEHOLDER_SERIALS = frozenset(
-    {
-        "",
-        "na",
-        "none",
-        "not specified",
-        "unknown",
-        "default string",
-        "to be filled by o.e.m.",
-    }
-)
-
-
 def _clean_serial(value: Any) -> str | None:
     text = str(value or "").strip()
-    return None if text.lower() in _PLACEHOLDER_SERIALS else text
+    return text if normalize_hardware_identifier(text) else None
 
 
 def _host_identity(
@@ -335,9 +350,10 @@ def _host_identity(
 ) -> dict[str, Any]:
     """Collect identity anchors and the weaker signals kept for diagnosis.
 
-    ``product_uuid`` is the primary anchor; physical interface MACs are the
-    fallback and the cross-check. ``machine_id`` and SSH host keys are kept as
-    signals only: cloned images share them across distinct machines.
+    The asset fingerprint is anchored by one deterministic physical-interface
+    MAC and strengthened by non-degenerate UUID/serial values. ``machine_id``
+    and SSH host keys are kept as signals only: cloned images share them across
+    distinct machines.
     """
     uuid = str(facts.get("ansible_product_uuid") or "").strip()
     host_keys = sorted(
@@ -345,17 +361,41 @@ def _host_identity(
         for key, value in facts.items()
         if key.startswith("ansible_ssh_host_key_") and key.endswith("_public") and value
     )
+    physical_interfaces = [
+        iface for iface in interfaces if iface.get("physical") and iface.get("mac")
+    ]
+    default_ipv4 = facts.get("ansible_default_ipv4")
+    default_interface = (
+        str(default_ipv4.get("interface") or "")
+        if isinstance(default_ipv4, Mapping)
+        else ""
+    )
+    preferred_mac = next(
+        (
+            iface.get("mac")
+            for iface in physical_interfaces
+            if str(iface.get("name") or "") == default_interface
+        ),
+        None,
+    )
+    serial = _clean_serial(facts.get("ansible_product_serial"))
+    board_serial = _clean_serial(facts.get("ansible_board_serial"))
+    chassis_serial = _clean_serial(facts.get("ansible_chassis_serial"))
+    net_serial = _clean_serial(facts.get("ansible_net_serialnum"))
+    fingerprint = host_fingerprint(
+        physical_macs=[iface["mac"] for iface in physical_interfaces],
+        preferred_mac=preferred_mac,
+        product_uuid=uuid,
+        serials=(serial, chassis_serial, board_serial, net_serial),
+    )
     return {
-        "uuid": uuid if uuid and uuid.lower() != _DEGENERATE_UUID else None,
-        "macs": [
-            iface["mac"]
-            for iface in interfaces
-            if iface.get("physical") and iface.get("mac")
-        ],
-        "serial": _clean_serial(facts.get("ansible_product_serial")),
-        "board_serial": _clean_serial(facts.get("ansible_board_serial")),
-        "chassis_serial": _clean_serial(facts.get("ansible_chassis_serial")),
-        "net_serial": _clean_serial(facts.get("ansible_net_serialnum")),
+        "uuid": normalize_hardware_identifier(uuid),
+        "macs": fingerprint["physical_macs"],
+        "serial": serial,
+        "board_serial": board_serial,
+        "chassis_serial": chassis_serial,
+        "net_serial": net_serial,
+        "fingerprint": fingerprint,
         "machine_id": facts.get("ansible_machine_id") or None,
         "host_keys": host_keys,
     }
@@ -391,6 +431,7 @@ def _normalized_interface_address_entries(data: Mapping[str, Any]) -> list[Any]:
         if _ip(raw):
             entries.append(value)
     return entries
+
 
 def _interface_addresses(data: Mapping[str, Any]) -> list[str]:
     """Collect every IPv4 address carried by one interface.
@@ -596,6 +637,168 @@ def _reconcile_unaccounted_observations(builder: GraphBuilder) -> None:
         builder.nodes.pop(node_id, None)
 
 
+def _replace_node_references(value: Any, node_ids: Mapping[str, str]) -> Any:
+    """Rewrite exact node-id references inside canonical attributes."""
+
+    if isinstance(value, Mapping):
+        return {
+            str(key): _replace_node_references(item, node_ids)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_replace_node_references(item, node_ids) for item in value]
+    if isinstance(value, str):
+        return node_ids.get(value, value)
+    return value
+
+
+def _canonical_node_order(node: Mapping[str, Any]) -> tuple[int, int, str]:
+    """Prefer authoritative Check_MK names while merging identity aliases."""
+
+    attributes = node.get("attributes") or {}
+    authoritative = "checkmk_livestatus" in node.get("sources", []) and not bool(
+        attributes.get("unaccounted")
+    )
+    return (
+        0 if authoritative else 1,
+        0 if node.get("type") == "host" else 1,
+        str(node.get("name") or node.get("id") or "").casefold(),
+    )
+
+
+def _owned_node_id(node: Mapping[str, Any], canonical_owner: str) -> str | None:
+    """Return a host-independent id for directly owned repeatable objects."""
+
+    node_type = str(node.get("type") or "")
+    attributes = node.get("attributes") or {}
+    if node_type == "interface":
+        return stable_id("interface", canonical_owner, node.get("name"))
+    if node_type == "service":
+        return stable_id(
+            "service",
+            canonical_owner,
+            attributes.get("service_kind"),
+            node.get("name"),
+            attributes.get("protocol"),
+            attributes.get("port"),
+            attributes.get("address"),
+        )
+    return None
+
+
+def _canonicalize_asset_ids(builder: GraphBuilder) -> None:
+    """Promote verified fingerprints to asset ids and deduplicate observations.
+
+    Hosts without a usable physical MAC deliberately keep their existing ids.
+    They remain queryable and carry an explicit insufficient fingerprint; the
+    normalizer never drops an observation merely because identity is incomplete.
+    """
+
+    node_ids: dict[str, str] = {}
+    for node_id, node in builder.nodes.items():
+        if node.get("type") != "host":
+            continue
+        attributes = node.get("attributes") or {}
+        identity = attributes.get("identity") or {}
+        fingerprint = identity.get("fingerprint") or {}
+        digest = (
+            str(fingerprint.get("value") or "").strip().lower()
+            if fingerprint.get("status") == "verified"
+            else ""
+        )
+        if digest:
+            node_ids[node_id] = f"asset:sha256:{digest}"
+
+    # Rekey repeatable children after their owner changes. This prevents two
+    # aliases for one machine from leaving duplicate eth0 or tcp/22 objects.
+    direct_owners: dict[str, set[str]] = {}
+    for edge in builder.edges.values():
+        if edge.get("relation") not in {"part_of", "runs_on", "hosted_on"}:
+            continue
+        source_id = str(edge.get("from") or "")
+        target_id = str(edge.get("to") or "")
+        if target_id in node_ids:
+            direct_owners.setdefault(source_id, set()).add(node_ids[target_id])
+    for old_id, owners in direct_owners.items():
+        if len(owners) != 1 or old_id not in builder.nodes:
+            continue
+        if new_id := _owned_node_id(builder.nodes[old_id], next(iter(owners))):
+            node_ids[old_id] = new_id
+
+    if not node_ids:
+        return
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for old_id, raw_node in builder.nodes.items():
+        grouped.setdefault(node_ids.get(old_id, old_id), []).append(
+            copy.deepcopy(raw_node)
+        )
+
+    merged_nodes: dict[str, dict[str, Any]] = {}
+    for canonical_id, candidates in grouped.items():
+        ordered = sorted(candidates, key=_canonical_node_order)
+        merged = ordered[0]
+        merged["id"] = canonical_id
+        for candidate in ordered[1:]:
+            _merge_dict(
+                merged.setdefault("attributes", {}), candidate.get("attributes", {})
+            )
+            for key in ("aliases", "sources", "evidence"):
+                target = merged.setdefault(key, [])
+                for value in candidate.get(key, []):
+                    if value not in target:
+                        target.append(value)
+            candidate_name = str(candidate.get("name") or "").strip()
+            if candidate_name and candidate_name not in merged.setdefault(
+                "aliases", []
+            ):
+                merged["aliases"].append(candidate_name)
+
+        if merged.get("type") == "host" and canonical_id.startswith("asset:sha256:"):
+            attributes = merged.setdefault("attributes", {})
+            attributes["asset_id"] = canonical_id
+            identity = attributes.setdefault("identity", {})
+            legacy_ids = sorted(
+                {
+                    str(candidate.get("id"))
+                    for candidate in candidates
+                    if candidate.get("id") and candidate.get("id") != canonical_id
+                }
+            )
+            if legacy_ids:
+                identity["legacy_node_ids"] = legacy_ids
+        merged["attributes"] = _replace_node_references(
+            merged.get("attributes", {}), node_ids
+        )
+        merged_nodes[canonical_id] = merged
+
+    old_edges = list(builder.edges.values())
+    builder.nodes = merged_nodes
+    builder.edges = {}
+    for edge in old_edges:
+        source_id = node_ids.get(str(edge.get("from")), str(edge.get("from")))
+        target_id = node_ids.get(str(edge.get("to")), str(edge.get("to")))
+        if source_id not in builder.nodes or target_id not in builder.nodes:
+            continue
+        confidence_by_source = {
+            str(item.get("source")): float(item.get("confidence", 1.0))
+            for item in edge.get("evidence", [])
+            if isinstance(item, Mapping) and item.get("source")
+        }
+        for source in edge.get("sources", []):
+            builder.edge(
+                str(edge.get("relation")),
+                source_id,
+                target_id,
+                source=str(source),
+                directed=bool(edge.get("directed", True)),
+                attributes=_replace_node_references(
+                    edge.get("attributes", {}), node_ids
+                ),
+                confidence=confidence_by_source.get(str(source), 1.0),
+            )
+
+
 def _nvdct_parts(connection: Any) -> tuple[Any, Any, dict[str, Any]] | None:
     if not isinstance(connection, list):
         return None
@@ -643,12 +846,12 @@ def _nvdct_owner(
         return names.get(core.lower().split(".", 1)[0]) or host_id(core)
     if isinstance(core, list) and core:
         return names.get(str(core[0]).lower().split(".", 1)[0]) or host_id(str(core[0]))
-        values = [object_id, obj.get("name")]
-        for value in values:
-            if (ip := _ip(value)) and ip in ips:
-                return ips[ip]
-            if (mac := _mac(value)) and mac in macs:
-                return macs[mac]
+    values = [object_id, obj.get("name")]
+    for value in values:
+        if (ip := _ip(value)) and ip in ips:
+            return ips[ip]
+        if (mac := _mac(value)) and mac in macs:
+            return macs[mac]
         normalized = str(value or "").lower().split(".", 1)[0].split("@", 1)[0]
         if normalized in names:
             return names[normalized]
@@ -879,7 +1082,11 @@ def build_canonical_graph(
                 ),
                 "addresses": _normalized_interface_address_entries(data),
                 "ipv4_addresses": _interface_addresses(data),
-                "physical": bool(data.get("pciid")),
+                # Only explicit hardware evidence qualifies a NIC for host
+                # identity. Interface names and link types are not sufficient:
+                # bridges, bonds, VLANs and hypervisor TAPs commonly look like
+                # Ethernet while remaining software-defined.
+                "physical": bool(data.get("physical") or data.get("pciid")),
                 "driver": data.get("module"),
                 "active": data.get("active"),
                 "admin_status": data.get("admin_status"),
@@ -1007,8 +1214,8 @@ def build_canonical_graph(
     _reconcile_unaccounted_observations(builder)
 
     # pfSense configuration is retained as a normalized document outside the
-    # graph.  The canonical graph receives only the operationally meaningful
-    # control-plane projection and a bookmark to the section tool.
+    # graph. The canonical graph receives only the operationally meaningful
+    # control-plane projection plus public facade/data-path metadata.
     names, ips, _ = _identity_index(builder.nodes)
     for config_name, config in (pfsense_configs or {}).items():
         system = config.get("system", {})
@@ -1042,11 +1249,16 @@ def build_canonical_graph(
                     "summary": config.get("summary", {}),
                     "config_sha256": config.get("source", {}).get("config_sha256"),
                     "high_availability": config.get("high_availability", {}),
-                    "detail_tool": {
-                        "tool": "get_pfsense_config",
-                        "arguments": {"host": config_name, "section": "summary"},
-                        "sections": sorted(
-                            key for key in config if key not in {"schema", "source"}
+                    "data_access": {
+                        "tool": "inspect_infrastructure",
+                        "arguments": {
+                            "targets": config_name,
+                            "sections": "configuration",
+                        },
+                        "data_paths": sorted(
+                            f"pfsense.configuration.{key}"
+                            for key in config
+                            if key not in {"schema", "source"}
                         ),
                     },
                 },
@@ -1236,4 +1448,5 @@ def build_canonical_graph(
                 confidence=0.95,
             )
 
+    _canonicalize_asset_ids(builder)
     return builder.graph()

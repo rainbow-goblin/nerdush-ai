@@ -53,7 +53,7 @@ def register_topology_tools(
 
     @tool
     async def get_topology_asset(query: str) -> str:
-        """Resolve one host, service, interface or external asset from the current topology. Host results use the normalized compact summary and point to detail tools instead of embedding large raw inventories. Use exact names, aliases, IP addresses or canonical IDs. Returns no result when the name is ambiguous."""
+        """Resolve one host, service, interface or external asset from the current topology. Host results use the normalized compact summary and advertise public facade/data-path access instead of embedding large raw inventories or internal collectors. Use exact names, aliases, IP addresses or canonical IDs. Returns no result when the name is ambiguous."""
         arguments = {"query": query}
         return await execute_tool(
             "get_topology_asset",
@@ -87,7 +87,7 @@ def register_topology_tools(
         depth: int = 1,
         relations: str = "",
     ) -> str:
-        """Get a bounded compact neighborhood around one topology asset. Host nodes contain summaries and detail-tool bookmarks, not raw interface or LLDP arrays. relations is an optional comma-separated allow-list. LLDP connected_to and Check_MK reachability_parent are structural, not causal evidence."""
+        """Get a bounded compact neighborhood around one topology asset. Host nodes contain summaries and public facade/data-path metadata, not raw interface or LLDP arrays. relations is an optional comma-separated allow-list. LLDP connected_to and Check_MK reachability_parent are structural, not causal evidence."""
         bounded_depth = max(1, min(int(depth), 3))
         arguments = {"asset": asset, "depth": bounded_depth, "relations": relations}
 
@@ -95,9 +95,7 @@ def register_topology_tools(
             node = await topology_repository.resolve_asset(asset)
             if not node:
                 return {"error": "asset_not_found_or_ambiguous", "query": asset}
-            allowed = [
-                item.strip() for item in relations.split(",") if item.strip()
-            ]
+            allowed = [item.strip() for item in relations.split(",") if item.strip()]
             return await topology_repository.get_subgraph_compact(
                 str(node["id"]), depth=bounded_depth, relations=allowed
             )
@@ -230,9 +228,7 @@ def register_topology_tools(
         return await execute_tool(
             "search_infrastructure_inventory",
             arguments,
-            lambda: topology_repository.search_infrastructure_inventory(
-                **arguments
-            ),
+            lambda: topology_repository.search_infrastructure_inventory(**arguments),
             tool_logging,
             tool_result_encoding,
         )

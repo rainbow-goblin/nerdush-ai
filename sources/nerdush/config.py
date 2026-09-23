@@ -219,6 +219,7 @@ class TopologySettings(BaseModel):
     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     observation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     retained_generations: int = Field(default=3, ge=1, le=20)
+    graph_snapshot_refresh_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
     nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
     runtime_inventory_path: str = "/opt/nerdush/ansible-hosts"
@@ -277,9 +278,7 @@ class TopologySettings(BaseModel):
     linux_proc_tool_singleflight_wait_seconds: float = Field(
         default=5.0, ge=0.2, le=30.0
     )
-    linux_proc_tool_host_lock_wait_seconds: float = Field(
-        default=5.0, ge=0.2, le=30.0
-    )
+    linux_proc_tool_host_lock_wait_seconds: float = Field(default=5.0, ge=0.2, le=30.0)
     linux_proc_tool_max_file_bytes: int = Field(default=32_768, ge=1024, le=262_144)
     linux_proc_tool_max_result_chars: int = Field(default=20_000, ge=1000, le=200_000)
     # OpenZFS is available only through the fixed read-only Linux SSH collector.
@@ -1266,9 +1265,7 @@ class ContextBrokerSettings(BaseModel):
     investigation_min_context_tokens: int = Field(
         default=65_536, ge=2_048, le=1_000_000
     )
-    deep_min_context_tokens: int = Field(
-        default=131_072, ge=2_048, le=1_000_000
-    )
+    deep_min_context_tokens: int = Field(default=131_072, ge=2_048, le=1_000_000)
 
     @model_validator(mode="after")
     def context_profiles_are_valid(self) -> ContextBrokerSettings:

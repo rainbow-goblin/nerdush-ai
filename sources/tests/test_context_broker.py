@@ -2,7 +2,6 @@ import json
 from dataclasses import dataclass
 
 import pytest
-
 from nerdush.agent.context_broker import (
     CollectorRegistry,
     ContextPacker,
@@ -73,11 +72,14 @@ def test_unknown_understanding_requires_clarification_before_evidence() -> None:
     )
 
     assert understanding_destination(understanding) == "clarification"
-    assert understanding_destination(
-        understanding,
-        mandatory_data_paths=("system.summary",),
-        requires_live_evidence=True,
-    ) == "clarification"
+    assert (
+        understanding_destination(
+            understanding,
+            mandatory_data_paths=("system.summary",),
+            requires_live_evidence=True,
+        )
+        == "clarification"
+    )
 
 
 def test_resolved_conversation_cannot_drop_mandatory_evidence() -> None:
@@ -87,10 +89,13 @@ def test_resolved_conversation_cannot_drop_mandatory_evidence() -> None:
     )
 
     assert understanding_destination(understanding) == "conversation"
-    assert understanding_destination(
-        understanding,
-        mandatory_data_paths=("system.summary",),
-    ) == "tool_agent"
+    assert (
+        understanding_destination(
+            understanding,
+            mandatory_data_paths=("system.summary",),
+        )
+        == "tool_agent"
+    )
 
 
 def test_host_card_fetch_branch_drives_collector_selection() -> None:
@@ -247,9 +252,7 @@ def test_context_packer_keeps_multiple_targets_and_names_pending_parts() -> None
 
 
 def test_context_packer_never_exposes_runtime_only_evidence() -> None:
-    hidden = _Entry(
-        "E1", "req:E1", "get_pfsense_config", "pfsense", "pf01", "secret"
-    )
+    hidden = _Entry("E1", "req:E1", "get_pfsense_config", "pfsense", "pf01", "secret")
     hidden.visible_to_model = False
     package = ContextPacker().pack([hidden], budget_tokens=2_000)
     assert package.manifest.items == []
@@ -257,9 +260,7 @@ def test_context_packer_never_exposes_runtime_only_evidence() -> None:
 
 
 def test_context_metadata_cannot_overrun_a_tiny_budget() -> None:
-    entry = _Entry(
-        "E1", "req:E1", "get_host_context", "checkmk", "node1", "A" * 900
-    )
+    entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", "A" * 900)
     package = ContextPacker(chars_per_token=3.0, part_tokens=100).pack(
         [entry], budget_tokens=8
     )
@@ -284,12 +285,9 @@ def test_already_loaded_parts_are_not_repeated() -> None:
     entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", "A" * 900)
     packer = ContextPacker(chars_per_token=3.0, part_tokens=100)
     first = packer.pack([entry], budget_tokens=1_000)
-    second = packer.pack(
-        [entry], budget_tokens=1_000, already_loaded=first.loaded_refs
-    )
+    second = packer.pack([entry], budget_tokens=1_000, already_loaded=first.loaded_refs)
     assert second.loaded_refs == first.loaded_refs
     assert "result=\n" not in second.text
-
 
 
 def _dynamic_passport() -> dict:
@@ -352,6 +350,7 @@ def test_route_evidence_requirements_cannot_be_omitted_by_model_understanding() 
     assert merged.information_needed[0].data_paths == ["zfs.datasets"]
     assert merged.information_needed[0].priority == 100
 
+
 def test_named_dynamic_paths_drive_mandatory_collectors() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -400,6 +399,36 @@ def test_wildcard_paths_expand_and_unresolved_paths_are_reported() -> None:
     ]
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == [
         "zfs.performance"
+    ]
+
+
+def test_explicit_passport_path_never_falls_back_to_another_platform() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Read FreeBSD logs",
+        seed_entities=["freebsd-node"],
+        information_needed=[
+            InformationRequest(
+                target="freebsd-node",
+                information_kind="logs",
+                data_paths=["logs.system.lines"],
+            )
+        ],
+    )
+    passport = {
+        "volatile": {
+            "logs": {
+                "state": "not_implemented",
+                "reason": "no FreeBSD journal collector",
+            }
+        }
+    }
+
+    calls = CollectorRegistry().plan(understanding, host_card=passport)
+
+    assert calls == []
+    assert CollectorRegistry.unresolved_data_paths(understanding, calls) == [
+        "logs.system.lines"
     ]
 
 
@@ -457,8 +486,7 @@ def test_understanding_prompt_includes_stable_host_identity_catalog() -> None:
     assert (
         '[{"name":"monitoring","aliases":["monitoring.evogene.secure"],'
         '"ips":["192.168.52.22"]},{"name":"node3","aliases":["ceph-node3"],'
-        '"ips":["192.168.22.167"]}]'
-        in prompt
+        '"ips":["192.168.22.167"]}]' in prompt
     )
     assert prompt.index("Known infrastructure hosts") < prompt.index(
         "Detected language:"

@@ -145,15 +145,9 @@ def understanding_prompt(
             key=str.casefold,
         )
         ips = sorted(
-            {
-                str(value).strip()
-                for value in host.get("ips", ())
-                if str(value).strip()
-            }
+            {str(value).strip() for value in host.get("ips", ()) if str(value).strip()}
         )
-        host_catalog.append(
-            {"name": name, "aliases": aliases, "ips": ips}
-        )
+        host_catalog.append({"name": name, "aliases": aliases, "ips": ips})
     host_catalog.sort(key=lambda host: str(host["name"]).casefold())
     return (
         "You are the request-understanding stage of an infrastructure assistant. "
@@ -192,19 +186,21 @@ def understanding_prompt(
         f"{json.dumps(list(conversation_tail)[-4:], ensure_ascii=False)}\n\n"
         f"Current user request:\n{user_text}\n\n"
         "The tail exists only to resolve pronouns and references the current request "
-        "makes explicitly (\"it\", \"that host\", \"the same one\") and to see whether "
+        'makes explicitly ("it", "that host", "the same one") and to see whether '
         "the current request is a direct follow-up repeating the same ask. If the "
         "current request does not itself refer back to the tail -- a greeting, an "
         "acknowledgement, a change of subject, or anything else not asking about the "
         "tail's content -- then seed_entities and information_needed must be empty "
-        "and request_type must be \"conversation\", regardless of which entities or "
+        'and request_type must be "conversation", regardless of which entities or '
         "hosts appear in the tail.\n\n"
         "JSON schema:\n"
         f"{json.dumps(schema, ensure_ascii=False, default=str)}"
     )
 
 
-_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.I)
+_FENCED_JSON_RE = re.compile(
+    r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE
+)
 
 
 def parse_understanding(text: str) -> RequestUnderstanding:
@@ -242,9 +238,7 @@ def with_route_evidence_requirements(
     """
 
     paths = tuple(
-        dict.fromkeys(
-            str(path).strip() for path in data_paths if str(path).strip()
-        )
+        dict.fromkeys(str(path).strip() for path in data_paths if str(path).strip())
     )
     if not paths:
         return understanding
@@ -296,7 +290,9 @@ def understanding_destination(
     if understanding.request_type == "conversation":
         return "tool_agent" if obligated else "conversation"
     if understanding.request_type == "infrastructure_query":
-        return "infra_evidence" if len(understanding.seed_entities) == 1 else "tool_agent"
+        return (
+            "infra_evidence" if len(understanding.seed_entities) == 1 else "tool_agent"
+        )
     if understanding.is_investigation:
         return "tool_agent"
     return "clarification"
@@ -368,7 +364,15 @@ class CollectorRegistry:
                 if card is None and len(targets) == 1:
                     card = host_card
                 card_calls = self._card_calls(request, card, target)
-                candidates = card_calls or self._default_calls(request, target)
+                # An explicit passport path is a concrete collection contract.
+                # If the target passport does not declare it, report the path as
+                # unresolved instead of silently substituting a generic collector
+                # that may belong to another platform.
+                candidates = (
+                    card_calls
+                    if card is not None and request.data_paths
+                    else card_calls or self._default_calls(request, target)
+                )
                 for call in candidates:
                     key = (
                         f"{call.data_path}:{call.name}:"
@@ -424,11 +428,26 @@ class CollectorRegistry:
                 if candidate["tool"] == "search_linux_log_anomalies":
                     time_window = str(request.parameters.get("time_window") or "")
                     log_type = str(request.parameters.get("log_type") or "")
-                    if time_window.casefold() == "today":
+                    for key in ("since_minutes", "query", "max_events", "include_all"):
+                        if key in request.parameters:
+                            arguments[key] = request.parameters[key]
+                    if (
+                        time_window.casefold() == "today"
+                        and "since_minutes" not in request.parameters
+                    ):
                         arguments["since_minutes"] = 1_440
                     if log_type.casefold() in {"syslog", "journal", "journalctl"}:
                         arguments["include_all"] = True
                         arguments["max_events"] = 100
+                elif candidate["tool"] == "get_topology_subgraph":
+                    if "depth" in request.parameters:
+                        arguments["depth"] = request.parameters["depth"]
+                    if "relations" in request.parameters:
+                        arguments["relations"] = request.parameters["relations"]
+                elif candidate["tool"] == "run_network_probe":
+                    for key in ("source", "probe", "port", "path"):
+                        if key in request.parameters:
+                            arguments[key] = request.parameters[key]
                 if target and not any(
                     key in arguments for key in ("host", "asset", "target", "device")
                 ):
@@ -441,8 +460,7 @@ class CollectorRegistry:
                         reason=request.reason,
                         data_path=data_path,
                         required=(
-                            node.get("collection_policy")
-                            == "mandatory_when_requested"
+                            node.get("collection_policy") == "mandatory_when_requested"
                         ),
                     )
                 )
@@ -461,7 +479,7 @@ class CollectorRegistry:
                 return
             if node.get("state") == "fetch" and node.get("data_path"):
                 actual = str(node["data_path"])
-                if any(cls._data_path_matches(item, actual) for item in requested_paths):
+                if any(cls.data_path_matches(item, actual) for item in requested_paths):
                     nodes.append(node)
                 return
             for value in node.values():
@@ -471,7 +489,7 @@ class CollectorRegistry:
         return nodes
 
     @staticmethod
-    def _data_path_matches(requested: str, actual: str) -> bool:
+    def data_path_matches(requested: str, actual: str) -> bool:
         expected = str(requested).strip()
         aliases = {
             "logs.system.syslog": "logs.system.lines",
@@ -481,6 +499,10 @@ class CollectorRegistry:
         if expected.endswith(".*"):
             return actual.startswith(expected[:-1])
         return actual == expected
+
+    # Compatibility for callers and tests written before the public helper was
+    # needed by model-facing facades.
+    _data_path_matches = data_path_matches
 
     @classmethod
     def unresolved_data_paths(
@@ -497,7 +519,7 @@ class CollectorRegistry:
         return [
             path
             for path in dict.fromkeys(requested)
-            if not any(cls._data_path_matches(path, actual) for actual in planned)
+            if not any(cls.data_path_matches(path, actual) for actual in planned)
         ]
 
     def _default_calls(
@@ -612,7 +634,10 @@ def split_evidence_payload(
             # slice is labelled as a part by the outer envelope, so omission is
             # explicit and the original evidence remains available by reference.
             max_chars = max(1, int(max_tokens * chars_per_token))
-            slices = [unit[index : index + max_chars] for index in range(0, len(unit), max_chars)]
+            slices = [
+                unit[index : index + max_chars]
+                for index in range(0, len(unit), max_chars)
+            ]
         else:
             slices = [unit]
         for item in slices:
@@ -634,7 +659,9 @@ def split_evidence_payload(
 class ContextPacker:
     """Package visible evidence into one pass while naming every pending part."""
 
-    def __init__(self, *, chars_per_token: float = 3.0, part_tokens: int = 4_096) -> None:
+    def __init__(
+        self, *, chars_per_token: float = 3.0, part_tokens: int = 4_096
+    ) -> None:
         self.chars_per_token = chars_per_token
         self.part_tokens = max(128, part_tokens)
 
@@ -669,7 +696,9 @@ class ContextPacker:
                 observed_at=float(_entry_value(entry, "fetched_at", 0.0)),
                 fresh_until=float(_entry_value(entry, "fresh_until", 0.0)),
                 payload_hash=str(_entry_value(entry, "payload_hash")),
-                payload_tokens=estimate_tokens(payload, chars_per_token=self.chars_per_token),
+                payload_tokens=estimate_tokens(
+                    payload, chars_per_token=self.chars_per_token
+                ),
                 part_count=len(parts),
             )
             prepared.append((item, parts))
@@ -702,8 +731,7 @@ class ContextPacker:
             f"loaded_parts={len(loaded_before)} pending_parts={len(all_refs)} "
             "loaded_payload_tokens=0 "
             f"total_payload_tokens={sum(item.payload_tokens for item, _ in prepared)}\n"
-            "Pending references:\n"
-            + json.dumps(all_refs, ensure_ascii=False)
+            "Pending references:\n" + json.dumps(all_refs, ensure_ascii=False)
         )
         used = estimate_tokens(
             f"{header}\n\n{initial_status}",
@@ -729,9 +757,10 @@ class ContextPacker:
                 "The complete manifest remains in the evidence registry; use "
                 "read_evidence_parts in later passes."
             )
-            if estimate_tokens(
-                compact, chars_per_token=self.chars_per_token
-            ) > budget_tokens:
+            if (
+                estimate_tokens(compact, chars_per_token=self.chars_per_token)
+                > budget_tokens
+            ):
                 compact = ""
             return ContextPackage(
                 text=compact,
@@ -777,8 +806,7 @@ class ContextPacker:
             f"loaded_parts={len(loaded_refs)} pending_parts={len(pending_refs)} "
             f"loaded_payload_tokens={loaded_tokens} "
             f"total_payload_tokens={manifest.total_payload_tokens}\n"
-            "Pending references:\n"
-            + json.dumps(pending_refs, ensure_ascii=False)
+            "Pending references:\n" + json.dumps(pending_refs, ensure_ascii=False)
         )
         text = "\n\n".join([header, status, *blocks])
         return ContextPackage(

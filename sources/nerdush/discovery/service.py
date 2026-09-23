@@ -13,7 +13,7 @@ from typing import Any
 from nerdush.checkmk import TopologyService
 from nerdush.config import TopologySettings
 from nerdush.network import NetworkDiscoveryService
-from nerdush.topology import TopologyRepository, build_canonical_graph
+from nerdush.topology import TopologyNormalizer, TopologyRepository
 from nerdush.topology.hardware import (
     build_hardware_documents,
     matched_hardware_collectors,
@@ -49,6 +49,7 @@ class DiscoveryOrchestrator:
         self.topology = topology
         self.network = network
         self.repository = repository
+        self.normalizer = TopologyNormalizer(repository)
         self.settings = settings
 
     @property
@@ -261,14 +262,12 @@ class DiscoveryOrchestrator:
                     "DISCOVERY_STEP_FAILED run_id=%s step=network", selected_run_id
                 )
 
-            nvdct = None
             nvdct_path = Path(self.settings.nvdct_path).expanduser()
             try:
                 if nvdct_path.is_file():
                     value = json.loads(nvdct_path.read_text(encoding="utf-8"))
                     if not isinstance(value, dict):
                         raise RuntimeError("NVDCT root is not a JSON object")
-                    nvdct = value
                     await self.repository.save_observation(
                         selected_run_id, "nvdct", value
                     )
@@ -286,6 +285,9 @@ class DiscoveryOrchestrator:
             except Exception as exc:
                 record["steps"]["nvdct"] = {"state": "failed"}
                 record["errors"].append(_error("nvdct", exc))
+                logger.exception(
+                    "DISCOVERY_STEP_FAILED run_id=%s step=nvdct", selected_run_id
+                )
 
             baseline, disabled = parse_inventory_baseline(
                 self.settings.ansible_inventory_baseline
@@ -307,12 +309,11 @@ class DiscoveryOrchestrator:
                 "nvdct": record["steps"].get("nvdct"),
                 "ansible_inventory": record["steps"].get("inventory_baseline"),
             }
-            preliminary = build_canonical_graph(
-                checkmk=checkmk,
-                nmap=nmap,
-                nvdct=nvdct,
-                inventory_hosts=baseline,
-                source_status=source_status,
+            await self.repository.save_observation(
+                selected_run_id, "source_status", source_status
+            )
+            preliminary = await self.normalizer.normalize_run(
+                selected_run_id, source_status=source_status
             )
             service_probes: dict[str, dict[str, Any]] = {}
             if self.settings.service_probes_enabled:
@@ -365,13 +366,11 @@ class DiscoveryOrchestrator:
                     "reason": "disabled",
                 }
             source_status["service_probes"] = record["steps"]["service_probes"]
-            preliminary = build_canonical_graph(
-                checkmk=checkmk,
-                nmap=nmap,
-                nvdct=nvdct,
-                inventory_hosts=baseline,
-                service_probes=service_probes,
-                source_status=source_status,
+            await self.repository.save_observation(
+                selected_run_id, "source_status", source_status
+            )
+            preliminary = await self.normalizer.normalize_run(
+                selected_run_id, source_status=source_status
             )
             inventory_content = render_inventory(
                 preliminary,
@@ -411,15 +410,7 @@ class DiscoveryOrchestrator:
                     await self.repository.save_observation(
                         selected_run_id,
                         "pfsense_config",
-                        {
-                            "hosts": {
-                                name: {
-                                    "source": value.get("source", {}),
-                                    "summary": value.get("summary", {}),
-                                }
-                                for name, value in pfsense_configs.items()
-                            }
-                        },
+                        {"hosts": pfsense_configs},
                     )
                     record["steps"]["pfsense_config"] = pfsense_status
                 except Exception as exc:
@@ -500,16 +491,23 @@ class DiscoveryOrchestrator:
                     if str(item).startswith("openssh-netconf:")
                 ],
             }
-            graph = build_canonical_graph(
-                checkmk=checkmk,
-                nmap=nmap,
-                nvdct=nvdct,
-                inventory_hosts=baseline,
-                ansible_facts=facts,
-                service_probes=service_probes,
-                pfsense_configs=pfsense_configs,
-                source_status=source_status,
+            await self.repository.save_observation(
+                selected_run_id, "source_status", source_status
             )
+            record["steps"]["normalization"] = {
+                "state": "running",
+                "phase": "final",
+            }
+            await self._checkpoint(selected_run_id, record)
+            graph = await self.normalizer.normalize_run(
+                selected_run_id, source_status=source_status
+            )
+            record["steps"]["normalization"] = {
+                "state": "completed",
+                "phase": "final",
+                "generation": graph["generation"],
+                "sources": sorted(source_status),
+            }
             hardware_documents = build_hardware_documents(
                 graph,
                 facts,
@@ -697,9 +695,7 @@ def _collect_ansible_facts(
                 "tasks": [
                     {
                         "name": "Gather bounded host facts",
-                        "ansible.builtin.setup": {
-                            "gather_subset": gather_subset
-                        },
+                        "ansible.builtin.setup": {"gather_subset": gather_subset},
                     }
                 ],
             },

@@ -1,20 +1,9 @@
-"""The inspect_infrastructure tool -- the last of the eight tools the model
-can actually choose (see INTERNAL_RUNTIME_TOOL_NAMES in agent/tools.py and
-tests/test_agent_tool_visibility.py, the safety net this split must keep
-passing).
+"""Public infrastructure inspection facade backed by Host Passports.
 
-The biggest and most consequential tool in the system: it dispatches to
-roughly half of the 39 already-extracted internal collectors by name,
-depending on which sections are requested and the target's platform family.
-Three module-level helpers move with it -- _zfs_view_from_selector,
-_required_inspection_sections, _apply_selector_to_outcome -- since nothing
-else in agent/tools.py used any of the three.
-
-Verbatim move, diffed line for line against the original. This module does
-NOT take the outer `topology: TopologyService` build_agent_tools parameter:
-every reference to `topology` inside this tool's body is a locally shadowed
-variable (the resolved topology-asset outcome from get_topology_asset), not
-the TopologyService itself.
+The answering model requests semantic sections. The target's complete
+host-card/v1 contract translates those sections into stable data paths, and
+CollectorRegistry selects the internal runtime collector. Unsupported paths
+remain explicit gaps; this facade has no second platform-to-tool dispatch map.
 """
 
 from __future__ import annotations
@@ -22,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -33,7 +23,18 @@ from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.routing.evidence_topics import log_domain_anchor_terms
 from nerdush.tool_runtime import current_tool_state
 from nerdush.topology import TopologyRepository
+from nerdush.topology.card import (
+    build_host_passport,
+    passport_inspection_data_paths,
+    passport_model_interfaces,
+)
 
+from .context_broker import (
+    CollectorCall,
+    CollectorRegistry,
+    InformationRequest,
+    RequestUnderstanding,
+)
 from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool, invoke_internal_tool
 
@@ -59,7 +60,10 @@ def _effective_selector(selector: str, requested_sections: list[str]) -> str:
     is actually among the requested sections -- outside that context the
     same word is much more likely a deliberate, real filter.
     """
-    if "logs" in requested_sections and selector.strip().casefold() in _LOG_DOMAIN_TERMS:
+    if (
+        "logs" in requested_sections
+        and selector.strip().casefold() in _LOG_DOMAIN_TERMS
+    ):
         return ""
     return selector
 
@@ -75,18 +79,48 @@ def _zfs_view_from_selector(selector: str) -> str:
             value = None
         if isinstance(value, dict):
             selected = str(value.get("view") or "").strip().lower()
-            if selected in {"summary", "datasets", "properties", "pool_properties", "snapshots", "performance"}:
+            if selected in {
+                "summary",
+                "datasets",
+                "properties",
+                "pool_properties",
+                "snapshots",
+                "performance",
+            }:
                 return selected
     text = raw.casefold()
     if any(word in text for word in ("snapshot", "снимк")):
         return "snapshots"
     if any(word in text for word in ("performance", "iostat", "arc", "производител")):
         return "performance"
-    if any(word in text for word in ("zpool", "pool option", "pool setting", "параметр пула", "настройк пула")):
+    if any(
+        word in text
+        for word in (
+            "zpool",
+            "pool option",
+            "pool setting",
+            "параметр пула",
+            "настройк пула",
+        )
+    ):
         return "pool_properties"
-    if any(word in text for word in ("property", "option", "setting", "compression", "recordsize", "свойств", "компрес")):
+    if any(
+        word in text
+        for word in (
+            "property",
+            "option",
+            "setting",
+            "compression",
+            "recordsize",
+            "свойств",
+            "компрес",
+        )
+    ):
         return "properties"
-    if any(word in text for word in ("dataset", "filesystem", "datasets", "датасет", "файлов")):
+    if any(
+        word in text
+        for word in ("dataset", "filesystem", "datasets", "датасет", "файлов")
+    ):
         return "datasets"
     return "summary"
 
@@ -222,6 +256,8 @@ def register_infrastructure_inspection_tools(
     topology_repository: TopologyRepository | None = None,
     linux_proc: LinuxProcService | None = None,
 ) -> list:
+    collector_registry = CollectorRegistry()
+
     def _selected_sections(value: str) -> tuple[list[str], list[str]]:
         requested = [
             item.strip().lower()
@@ -365,11 +401,6 @@ def register_infrastructure_inspection_tools(
                     internal_tools, "get_topology_asset", {"query": requested}
                 )
                 topology_result = topology.get("result")
-                platform = ""
-                if isinstance(topology_result, dict):
-                    platform = str(
-                        topology_result.get("platform", {}).get("family") or ""
-                    ).lower()
                 canonical, _, identity_error = await resolve_host_locator(
                     topology_repository,
                     requested,
@@ -386,52 +417,167 @@ def register_infrastructure_inspection_tools(
                         "error": identity_error,
                         "topology": topology,
                     }
-                calls: list[tuple[str, str, dict[str, Any]]] = []
-                if "status" in requested_sections:
-                    calls.append(("status", "get_host_context", {"host": canonical}))
-                if "problems" in requested_sections:
-                    calls.append(
-                        (
-                            "problems",
-                            "get_problem_services",
-                            {
-                                "host": canonical,
-                                "hard_state_only": False,
-                                "unacknowledged_only": False,
-                                "exclude_downtime": False,
-                                "limit": 100,
+
+                passport: Mapping[str, Any] | None = None
+                passport_loader = getattr(topology_repository, "host_card", None)
+                if callable(passport_loader):
+                    try:
+                        loaded = await passport_loader(canonical)
+                    except Exception:  # noqa: BLE001 - gap is returned below
+                        loaded = None
+                    if isinstance(loaded, Mapping):
+                        passport = loaded
+                if passport is None:
+                    summary = (
+                        topology_result if isinstance(topology_result, Mapping) else {}
+                    )
+                    platform_summary = summary.get("platform")
+                    platform = (
+                        str(platform_summary.get("family") or "")
+                        if isinstance(platform_summary, Mapping)
+                        else ""
+                    )
+                    collection = summary.get("collection")
+                    sources = (
+                        list(collection.get("sources") or [])
+                        if isinstance(collection, Mapping)
+                        else []
+                    )
+                    passport = build_host_passport(
+                        {
+                            "id": summary.get("id") or f"host:{canonical}",
+                            "type": "host",
+                            "name": canonical,
+                            "aliases": list(summary.get("aliases") or []),
+                            "sources": sources,
+                            "attributes": {
+                                "canonical_name": canonical,
+                                "checkmk_labels": {"cmk/os_family": platform}
+                                if platform
+                                else {},
                             },
-                        )
+                        }
                     )
-                if "changes" in requested_sections:
-                    calls.append(
-                        (
-                            "changes",
-                            "get_recent_state_changes",
-                            {
-                                "host": canonical,
-                                "minutes": bounded_minutes,
-                                "problems_only": True,
-                                "limit": 100,
-                            },
-                        )
+
+                platform = str(passport.get("platform_family") or "unknown").lower()
+                calls: list[tuple[str, CollectorCall, bool]] = []
+                gaps: dict[str, dict[str, Any]] = {}
+
+                def add_request(
+                    output_section: str,
+                    request: InformationRequest,
+                    *,
+                    live: bool = False,
+                ) -> None:
+                    understanding = RequestUnderstanding(
+                        request_type="infrastructure_query",
+                        objective=f"Inspect {output_section} for {canonical}",
+                        seed_entities=[canonical],
+                        information_needed=[request],
+                        confidence=1.0,
                     )
-                if "downtime" in requested_sections:
-                    calls.append(
-                        (
-                            "downtime",
-                            "get_downtime_problems",
-                            {"host": canonical, "limit": 100},
+                    planned = collector_registry.plan(understanding, host_card=passport)
+                    if not planned:
+                        gaps[output_section] = {
+                            "status": "not_available",
+                            "reason": "passport_has_no_collection_contract",
+                            "data_paths": list(request.data_paths),
+                        }
+                        return
+                    for index, planned_call in enumerate(planned, start=1):
+                        label = (
+                            output_section
+                            if index == 1
+                            else f"{output_section}_{index}"
                         )
-                    )
+                        calls.append((label, planned_call, live))
+
+                monitoring_requests = {
+                    "status": InformationRequest(
+                        target=canonical,
+                        information_kind="current_state",
+                    ),
+                    "problems": InformationRequest(
+                        target=canonical,
+                        information_kind="service_health",
+                        parameters={
+                            "hard_state_only": False,
+                            "unacknowledged_only": False,
+                            "exclude_downtime": False,
+                            "limit": 100,
+                        },
+                    ),
+                    "changes": InformationRequest(
+                        target=canonical,
+                        information_kind="state_history",
+                        parameters={
+                            "minutes": bounded_minutes,
+                            "problems_only": True,
+                            "limit": 100,
+                        },
+                    ),
+                    "downtime": InformationRequest(
+                        target=canonical,
+                        information_kind="downtime",
+                        parameters={"limit": 100},
+                    ),
+                }
+                for section, request in monitoring_requests.items():
+                    if section in requested_sections:
+                        add_request(section, request)
+
                 if "topology" in requested_sections:
-                    calls.append(
-                        (
-                            "topology",
-                            "get_topology_subgraph",
-                            {"asset": canonical, "depth": bounded_depth},
-                        )
+                    add_request(
+                        "topology",
+                        InformationRequest(
+                            target=canonical,
+                            information_kind="topology_neighborhood",
+                            parameters={"depth": bounded_depth},
+                            data_paths=["topology.subgraph"],
+                        ),
+                        live=True,
                     )
+
+                inspection = passport_model_interfaces(passport).get("inspection", {})
+                section_contracts = (
+                    inspection.get("sections", {})
+                    if isinstance(inspection, Mapping)
+                    else {}
+                )
+                mandatory_paths = (
+                    current_tool_state().evidence_data_paths
+                    if current_tool_state() is not None
+                    else ()
+                )
+
+                def live_paths(section: str, preferred: str = "") -> list[str]:
+                    capability = (
+                        section_contracts.get(section, {})
+                        if isinstance(section_contracts, Mapping)
+                        else {}
+                    )
+                    available = [
+                        str(item)
+                        for item in (
+                            capability.get("data_paths", ())
+                            if isinstance(capability, Mapping)
+                            else ()
+                        )
+                    ]
+                    required = [
+                        actual
+                        for requested_path in mandatory_paths
+                        for actual in available
+                        if collector_registry.data_path_matches(
+                            str(requested_path), actual
+                        )
+                    ]
+                    if required:
+                        return list(dict.fromkeys(required))
+                    return passport_inspection_data_paths(
+                        passport, section, selector=preferred
+                    )
+
                 inventory_sections = {
                     "hardware": "summary",
                     "interfaces": "network",
@@ -440,153 +586,109 @@ def register_infrastructure_inspection_tools(
                     "virtualization": "virtualization",
                 }
                 for section, inventory_section in inventory_sections.items():
-                    if section in requested_sections:
-                        output_section = (
-                            f"{section}_inventory"
-                            if (
-                                platform == "linux"
-                                and section in {"interfaces", "storage", "os", "virtualization"}
-                            )
-                            or (
-                                platform == "junos"
-                                and section in {"interfaces", "storage", "os"}
-                            )
-                            else section
-                        )
-                        calls.append(
-                            (
-                                output_section,
-                                "get_hardware_inventory",
-                                {"host": canonical, "section": inventory_section},
-                            )
-                        )
-                live_sections: dict[str, tuple[str, dict[str, Any]]] = {}
-                if platform == "linux":
-                    live_sections = {
-                        "os": ("get_linux_system", {"host": canonical}),
-                        "interfaces": ("get_linux_interfaces", {"host": canonical}),
-                        "storage": ("get_linux_storage", {"host": canonical}),
-                        "virtualization": (
-                            "get_linux_diagnostics",
-                            {"host": canonical, "diagnostic": "virtualization"},
+                    if section not in requested_sections:
+                        continue
+                    paths = live_paths(section)
+                    add_request(
+                        f"{section}_inventory" if paths else section,
+                        InformationRequest(
+                            target=canonical,
+                            information_kind="hardware",
+                            parameters={"section": inventory_section},
                         ),
-                        "zfs": (
-                            "get_linux_zfs",
-                            {
-                                "host": canonical,
-                                "view": _zfs_view_from_selector(selector),
-                            },
-                        ),
-                    }
-                elif platform == "junos":
-                    live_sections = {
-                        "os": ("get_junos_system", {"host": canonical}),
-                        "interfaces": ("get_junos_interfaces", {"host": canonical}),
-                        "storage": (
-                            "get_junos_diagnostics",
-                            {"host": canonical, "diagnostic": "storage", "selector": ""},
-                        ),
-                    }
-                for section in requested_sections:
-                    source = live_sections.get(section)
-                    if source is not None:
-                        source_name, source_arguments = source
-                        calls.append((section, source_name, source_arguments))
-                if "zfs" in requested_sections and platform != "linux":
-                    calls.append(
-                        (
-                            "zfs",
-                            "get_host_details",
-                            {"host": canonical, "section": "zfs"},
-                        )
                     )
-                if "diagnostics" in requested_sections:
-                    if platform == "junos":
-                        calls.append(
-                            (
-                                "diagnostics",
-                                "get_junos_diagnostics",
-                                {
-                                    "host": canonical,
-                                    "diagnostic": selector or "environment",
-                                    "selector": "",
-                                },
-                            )
+                    if paths:
+                        add_request(
+                            section,
+                            InformationRequest(
+                                target=canonical,
+                                information_kind="dynamic_data",
+                                data_paths=paths,
+                            ),
+                            live=True,
                         )
-                    elif platform == "linux":
-                        calls.append(
-                            (
-                                "diagnostics",
-                                "get_linux_diagnostics",
-                                {
-                                    "host": canonical,
-                                    "diagnostic": selector or "pressure",
-                                },
-                            )
-                        )
-                if "logs" in requested_sections and platform == "linux":
-                    calls.append(
-                        (
-                            "logs",
-                            "search_linux_log_anomalies",
-                            {
-                                "host": canonical,
-                                "since_minutes": bounded_minutes,
-                                "query": effective_selector,
-                                "max_events": 100 if detail == "details" else 50,
-                                "include_all": log_mode == "all",
-                            },
-                        )
+
+                variable_sections = {
+                    "zfs": _zfs_view_from_selector(selector),
+                    "diagnostics": selector,
+                    "logs": "all" if log_mode == "all" else "",
+                    "configuration": selector,
+                }
+                for section, preferred in variable_sections.items():
+                    if section not in requested_sections:
+                        continue
+                    paths = live_paths(section, preferred)
+                    if not paths:
+                        gaps[section] = {
+                            "status": "not_available",
+                            "reason": "passport_has_no_collection_contract",
+                            "data_paths": [],
+                        }
+                        continue
+                    parameters: dict[str, Any] = {}
+                    if section == "logs":
+                        parameters = {
+                            "since_minutes": bounded_minutes,
+                            "query": effective_selector,
+                            "max_events": 100 if detail == "details" else 50,
+                            "include_all": (
+                                log_mode == "all" or "logs.system.lines" in paths
+                            ),
+                            "time_window": time_window,
+                        }
+                    add_request(
+                        section,
+                        InformationRequest(
+                            target=canonical,
+                            information_kind=(
+                                "logs" if section == "logs" else "dynamic_data"
+                            ),
+                            parameters=parameters,
+                            data_paths=paths,
+                        ),
+                        live=True,
                     )
-                if "configuration" in requested_sections:
-                    if platform == "junos":
-                        calls.append(
-                            (
-                                "configuration",
-                                "get_junos_committed_config",
-                                {
-                                    "host": canonical,
-                                    "hierarchy": selector or "system",
-                                },
-                            )
-                        )
-                    elif platform == "pfsense":
-                        calls.append(
-                            (
-                                "configuration",
-                                "get_pfsense_config",
-                                {
-                                    "host": canonical,
-                                    "section": selector or "summary",
-                                },
-                            )
-                        )
+
+                async def invoke_planned(call: CollectorCall) -> dict[str, Any]:
+                    if call.name not in internal_tools:
+                        return {
+                            "error": "collector_not_installed",
+                            "collector": call.name,
+                        }
+                    return await invoke_internal_tool(
+                        internal_tools,
+                        call.name,
+                        call.arguments,
+                        force_refresh=force_refresh,
+                    )
+
                 outcomes = await asyncio.gather(
-                    *(
-                        invoke_internal_tool(
-                            internal_tools,
-                            source_name,
-                            source_arguments,
-                            force_refresh=force_refresh,
-                        )
-                        for _, source_name, source_arguments in calls
-                    )
+                    *(invoke_planned(call) for _, call, _ in calls)
                 )
                 live_failures: list[dict[str, str]] = []
-                for (section, source_name, _), outcome in zip(calls, outcomes):
-                    live_source = live_sections.get(section)
-                    if live_source is None or source_name != live_source[0]:
+                live_sections = {section for section, _, is_live in calls if is_live}
+                for (section, call, is_live), outcome in zip(calls, outcomes):
+                    if not is_live:
                         continue
                     result = outcome.get("result")
                     error = str(outcome.get("error") or "")
-                    if not error and isinstance(result, dict):
+                    if not error and isinstance(result, Mapping):
                         error = str(result.get("error") or "")
                     if error:
                         live_failures.append(
                             {
                                 "section": section,
-                                "source_tool": source_name,
+                                "source_tool": call.name,
                                 "error": error,
+                            }
+                        )
+                for section, gap in gaps.items():
+                    if section in requested_sections:
+                        live_failures.append(
+                            {
+                                "section": section,
+                                "source_tool": "",
+                                "error": str(gap["reason"]),
                             }
                         )
                 if effective_selector:
@@ -594,24 +696,34 @@ def register_infrastructure_inspection_tools(
                         (
                             outcome
                             if section == "zfs"
-                            else _apply_selector_to_outcome(section, outcome, effective_selector)
+                            else _apply_selector_to_outcome(
+                                section, outcome, effective_selector
+                            )
                         )
                         for (section, _, _), outcome in zip(calls, outcomes)
                     ]
+                sections_payload = dict(gaps)
+                sections_payload.update(
+                    {
+                        section: {
+                            **outcome,
+                            **({"data_path": call.data_path} if call.data_path else {}),
+                        }
+                        for (section, call, _), outcome in zip(calls, outcomes)
+                    }
+                )
                 return {
                     "requested_target": requested,
                     "canonical_host": canonical,
-                    "platform": platform or "unknown",
-                    "sections": {
-                        section: outcome
-                        for (section, _, _), outcome in zip(calls, outcomes)
-                    },
+                    "platform": platform,
+                    "sections": sections_payload,
                     "available_sections": requested_sections,
                     "topology_identity": topology,
                     "coverage": {
                         "complete": not live_failures,
                         "live_sections": sorted(live_sections),
                         "live_unavailable": live_failures,
+                        "passport_schema": passport.get("schema"),
                     },
                 }
 
@@ -632,7 +744,9 @@ def register_infrastructure_inspection_tools(
                     "live_unavailable": [
                         failure
                         for item in inspected
-                        for failure in item.get("coverage", {}).get("live_unavailable", [])
+                        for failure in item.get("coverage", {}).get(
+                            "live_unavailable", []
+                        )
                     ],
                 },
                 "time_window": {

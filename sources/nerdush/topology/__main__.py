@@ -7,6 +7,7 @@ import json
 import redis.asyncio as redis
 
 from nerdush.config import load_settings
+from nerdush.topology.context_audit import audit_fleet_context
 from nerdush.topology.export import (
     project_host_detail,
     select_view,
@@ -29,9 +30,40 @@ async def _run(args: argparse.Namespace) -> int:
         if not graph:
             raise RuntimeError("no published topology; run nerdush.discovery first")
 
-        selected_view = args.view or (
-            "all" if args.format == "json" else "overview"
-        )
+        if args.command == "context-audit":
+            passports = await repository.fleet_host_passports()
+            windows = {
+                name: int(
+                    definition.context_length
+                    or settings.agent.conversation_segments.context_length
+                )
+                for name, definition in settings.llm.models.items()
+                if definition.capability == "chat"
+            }
+            report = audit_fleet_context(
+                graph,
+                passports,
+                model_context_windows=windows,
+                chars_per_token=settings.agent.conversation_segments.chars_per_token,
+            )
+            if args.output:
+                target = write_json(report, args.output)
+                print(
+                    json.dumps(
+                        {
+                            "state": "completed",
+                            "path": str(target),
+                            "generation": graph.get("generation"),
+                            "host_passports": len(passports),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0
+
+        selected_view = args.view or ("all" if args.format == "json" else "overview")
         network_groups = [
             item.model_dump(include={"id", "name", "cidr"})
             for item in settings.network_discovery.networks
@@ -55,9 +87,7 @@ async def _run(args: argparse.Namespace) -> int:
                     network_groups=network_groups,
                 )
                 if args.format == "svg"
-                else await repository.get_subgraph(
-                    str(node["id"]), depth=args.depth
-                )
+                else await repository.get_subgraph(str(node["id"]), depth=args.depth)
             )
         elif selected_view != "all":
             graph = select_view(
@@ -133,6 +163,14 @@ def main() -> None:
         help="include hosts without topology links in overview",
     )
     export.add_argument("--output", required=True)
+    audit = sub.add_parser(
+        "context-audit",
+        help="compare compact and lossless full-fleet LLM context sizes",
+    )
+    audit.add_argument(
+        "--output",
+        help="optional JSON report path; prints the full report when omitted",
+    )
     args = parser.parse_args()
     raise SystemExit(asyncio.run(_run(args)))
 

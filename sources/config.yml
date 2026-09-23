@@ -109,6 +109,7 @@ topology:
   generation_ttl_seconds: 1209600
   observation_ttl_seconds: 1209600
   retained_generations: 3
+  graph_snapshot_refresh_seconds: 5.0
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts
   runtime_inventory_path: /opt/nerdush/ansible-hosts

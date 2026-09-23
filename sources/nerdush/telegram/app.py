@@ -37,6 +37,7 @@ def build_telegram_application(container: Container) -> Application:
 
     async def post_init(application: Application) -> None:
         await container.redis.ping()
+        await container.topology_repository.initialize()
         await container.agent.initialize()
         await container.conversation_segments.ensure_index()
         persistence = container.settings.agent.persistence
@@ -182,7 +183,7 @@ def build_telegram_application(container: Container) -> Application:
                 warmup.keep_alive,
                 round((time.perf_counter() - started) * 1000),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - startup warmup must be best-effort
             logger.warning(
                 "OLLAMA_CHAT_WARMUP status=error model=%s duration_ms=%d "
                 "error_type=%s error=%s",
@@ -206,7 +207,7 @@ def build_telegram_application(container: Container) -> Application:
                 result.descriptor.model,
                 round((time.perf_counter() - started) * 1000),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - scheduled warmup must be best-effort
             logger.warning(
                 "EMBEDDING_WARMUP status=error route=%s duration_ms=%d "
                 "error_type=%s error=%s",
@@ -279,12 +280,8 @@ def build_telegram_application(container: Container) -> Application:
     application.bot_data["telegram_runtime"] = TelegramRuntime()
 
     application.add_handler(CommandHandler("hello", hello_command, filters=authorized))
-    application.add_handler(
-        CommandHandler("chat_new", new_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("chat_end", end_command, filters=authorized)
-    )
+    application.add_handler(CommandHandler("chat_new", new_command, filters=authorized))
+    application.add_handler(CommandHandler("chat_end", end_command, filters=authorized))
     application.add_handler(
         CommandHandler("chat_status", status_command, filters=authorized)
     )
