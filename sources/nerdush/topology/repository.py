@@ -762,13 +762,13 @@ class TopologyRepository:
         if str(hosts).strip():
             selected_nodes: list[dict[str, Any]] = []
             seen_host_ids: set[str] = set()
-            for selector in dict.fromkeys(
+            for host_selector in dict.fromkeys(
                 item.strip() for item in str(hosts).split(",") if item.strip()
             ):
-                node = await self.resolve_asset(selector)
+                node = await self.resolve_asset(host_selector)
                 if not node or node.get("type") != "host":
                     selection_errors.append(
-                        {"host": selector, "error": "host_not_found_or_ambiguous"}
+                        {"host": host_selector, "error": "host_not_found_or_ambiguous"}
                     )
                 else:
                     node_id = str(node.get("id"))
