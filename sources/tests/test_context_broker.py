@@ -8,6 +8,7 @@ from nerdush.agent.context_broker import (
     InformationRequest,
     RequestUnderstanding,
     context_window_notice,
+    normalize_service_discovery,
     parse_understanding,
     requires_complete_evidence,
     understanding_destination,
@@ -228,6 +229,115 @@ def test_fleet_service_state_request_does_not_turn_subject_into_host() -> None:
     assert [(call.name, call.arguments) for call in calls] == [
         ("get_problem_services", {"states": ["CRIT"]})
     ]
+
+
+def test_fleet_hardware_need_uses_paged_inventory_instead_of_a_host_tool() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Compare hardware for all Linux servers",
+        information_needed=[
+            InformationRequest(
+                information_kind="hardware",
+                subject="fleet hardware",
+                scope="fleet",
+                parameters={"selector": "platform:linux"},
+            )
+        ],
+    )
+    assert [(item.name, item.arguments) for item in CollectorRegistry().plan(understanding)] == [
+        (
+            "get_network_inventory",
+            {
+                "fields": "vendor,model,memory_mb,processor_vcpus,storage_devices",
+                "offset": 0,
+                "limit": 500,
+                "selector": "platform:linux",
+            },
+        )
+    ]
+
+
+def test_service_without_a_seed_is_discovered_instead_of_filtered_to_problems() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Find NFS servers in our infrastructure",
+        information_needed=[
+            InformationRequest(
+                information_kind="service_health",
+                subject="Hosts with active NFS server services or NFS exports",
+                parameters={"scope": "fleet-wide"},
+            )
+        ],
+    )
+    normalized = normalize_service_discovery(understanding)
+    assert normalized.seed_entities == []
+    assert [(item.name, item.arguments["query"]) for item in CollectorRegistry().plan(normalized)] == [
+        ("find_monitored_objects", "NFS"),
+        ("search_infrastructure_inventory", "NFS"),
+    ]
+
+
+def test_service_name_seeds_are_discovered_before_host_resolution() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Find hosts running HAProxy",
+        seed_entities=["HAProxy"],
+        information_needed=[
+            InformationRequest(
+                information_kind="service_health",
+                subject="HAProxy services across the monitored fleet",
+                parameters={"scope": "fleet", "service_search_terms": ["HAProxy"]},
+                data_paths=["system.summary"],
+            )
+        ],
+    )
+
+    normalized = normalize_service_discovery(understanding)
+
+    assert normalized.seed_entities == []
+    assert normalized.information_needed[0].target_kind == "service"
+    assert normalized.information_needed[0].data_paths == []
+    assert understanding_destination(normalized) == "tool_agent"
+    assert [(call.name, call.arguments["query"]) for call in CollectorRegistry().plan(normalized)] == [
+        ("find_monitored_objects", "HAProxy"),
+        ("search_infrastructure_inventory", "HAProxy"),
+    ]
+
+
+def test_explicit_service_role_does_not_become_an_exact_host_target() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        objective="Identify the HAProxy provider",
+        seed_entities=["haproxy"],
+        assumptions=["HAProxy is a service role rather than a host named haproxy."],
+        information_needed=[
+            InformationRequest(
+                information_kind="topology_neighborhood",
+                target="haproxy",
+                subject="Service-to-host placement for HAProxy",
+                data_paths=["topology.subgraph"],
+            )
+        ],
+    )
+    normalized = normalize_service_discovery(understanding)
+
+    assert normalized.seed_entities == []
+    assert normalized.information_needed[0].target == ""
+    assert normalized.information_needed[0].search_query == "haproxy"
+    assert CollectorRegistry().plan(normalized)[0].name == "find_monitored_objects"
+
+
+def test_explicit_host_still_uses_host_resolution() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        seed_entities=["pf01"],
+        primary_entity_kind="host",
+        information_needed=[
+            InformationRequest(information_kind="current_state", target="pf01", target_kind="host")
+        ],
+    )
+
+    assert understanding_destination(normalize_service_discovery(understanding)) == "infra_evidence"
 
 
 def test_fleet_current_state_uses_monitoring_summary_without_prose_arguments() -> None:

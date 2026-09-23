@@ -653,6 +653,17 @@ class TopologyRepository:
             graph = await self.get_graph()
             if graph:
                 nodes = list(graph.get("nodes", []))
+                host_names = {
+                    str(node.get("id")): str(node.get("name"))
+                    for node in nodes
+                    if node.get("type") == "host" and node.get("name")
+                }
+                providers: dict[str, set[str]] = defaultdict(set)
+                for edge in graph.get("edges", []):
+                    if edge.get("relation") in {"runs_on", "hosted_on", "part_of"}:
+                        name = host_names.get(str(edge.get("to")))
+                        if name:
+                            providers[str(edge.get("from"))].add(name)
                 if host:
                     owners = {
                         str(edge.get("from")): str(edge.get("to"))
@@ -680,6 +691,9 @@ class TopologyRepository:
                                     "type": node.get("type"),
                                     "name": node.get("name"),
                                 },
+                                "provider_hosts": sorted(
+                                    providers.get(str(node.get("id")), ())
+                                ),
                                 **match,
                             }
                         )
@@ -702,6 +716,8 @@ class TopologyRepository:
         offset: int = 0,
         limit: int = 500,
         view: str = "summary",
+        fields: str = "",
+        selector: str = "",
     ) -> dict[str, Any]:
         """Return a bounded inventory view with explicit coverage metadata.
 
@@ -719,6 +735,23 @@ class TopologyRepository:
                 "view": selected_view,
                 "supported_views": ["summary", "details"],
             }
+        requested_fields = list(
+            dict.fromkeys(
+                value.strip() for value in str(fields).split(",") if value.strip()
+            )
+        )
+        supported_fields = {
+            "vendor", "model", "memory_mb", "processor_vcpus",
+            "storage_devices", "observed_at", "sources",
+        }
+        unknown_fields = sorted(set(requested_fields) - supported_fields)
+        if unknown_fields or (requested_fields and selected_view != "summary"):
+            return {
+                "error": "unsupported_inventory_fields",
+                "unsupported": unknown_fields,
+                "supported_fields": sorted(supported_fields),
+                "view": selected_view,
+            }
 
         all_nodes = list(graph.get("nodes", []))
         host_nodes = sorted(
@@ -728,17 +761,107 @@ class TopologyRepository:
         selection_errors: list[dict[str, str]] = []
         if str(hosts).strip():
             selected_nodes: list[dict[str, Any]] = []
-            for selector in dict.fromkeys(
+            seen_host_ids: set[str] = set()
+            for host_selector in dict.fromkeys(
                 item.strip() for item in str(hosts).split(",") if item.strip()
             ):
-                node = await self.resolve_asset(selector)
+                node = await self.resolve_asset(host_selector)
                 if not node or node.get("type") != "host":
                     selection_errors.append(
-                        {"host": selector, "error": "host_not_found_or_ambiguous"}
+                        {"host": host_selector, "error": "host_not_found_or_ambiguous"}
                     )
                 else:
-                    selected_nodes.append(node)
+                    node_id = str(node.get("id"))
+                    if node_id not in seen_host_ids:
+                        seen_host_ids.add(node_id)
+                        selected_nodes.append(node)
             host_nodes = selected_nodes
+
+        selector_clauses = [
+            clause.strip() for clause in str(selector).split(";") if clause.strip()
+        ]
+        for clause in selector_clauses:
+            kind, separator, value = clause.partition(":")
+            kind, value = kind.casefold().strip(), value.strip()
+            if not separator or not value or kind not in {
+                "network", "group", "platform", "exclude"
+            }:
+                return {
+                    "error": "unsupported_asset_selector",
+                    "selector": clause,
+                    "supported": [
+                        "network:NET52", "group:group-name", "platform:linux",
+                        "exclude:host1,host2",
+                    ],
+                }
+            if kind == "network":
+                networks = [
+                    node for node in all_nodes
+                    if node.get("type") == "network"
+                    and (
+                        str(node.get("name") or "").casefold() == value.casefold()
+                        or str((node.get("attributes") or {}).get("network_id") or "").casefold()
+                        == value.casefold()
+                    )
+                ]
+                if not networks:
+                    return {"error": "network_not_found", "selector": clause}
+                network_ids = {str(node.get("id")) for node in networks}
+                members = {
+                    str(edge.get("from")) for edge in graph.get("edges", [])
+                    if edge.get("relation") == "member_of_network"
+                    and str(edge.get("to")) in network_ids
+                }
+                host_nodes = [node for node in host_nodes if str(node.get("id")) in members]
+            elif kind == "group":
+                known_groups = {
+                    str(group)
+                    for node in all_nodes if node.get("type") == "host"
+                    for group in (node.get("attributes") or {}).get("checkmk_groups", [])
+                }
+                if value.casefold() not in {name.casefold() for name in known_groups}:
+                    return {
+                        "error": "group_not_found",
+                        "selector": clause,
+                        "available_groups": sorted(known_groups),
+                    }
+                host_nodes = [
+                    node for node in host_nodes
+                    if value.casefold() in {
+                        str(group).casefold()
+                        for group in (node.get("attributes") or {}).get("checkmk_groups", [])
+                    }
+                ]
+            elif kind == "platform":
+                known_platforms = {
+                    str(compact_node(node).get("platform", {}).get("family") or "")
+                    for node in all_nodes if node.get("type") == "host"
+                }
+                if value.casefold() not in {name.casefold() for name in known_platforms}:
+                    return {
+                        "error": "platform_not_found",
+                        "selector": clause,
+                        "available_platforms": sorted(known_platforms),
+                    }
+                host_nodes = [
+                    node for node in host_nodes
+                    if str(compact_node(node).get("platform", {}).get("family") or "").casefold()
+                    == value.casefold()
+                ]
+            else:
+                excluded = {name.strip().casefold() for name in value.split(",")}
+                known_names = {
+                    str(node.get("name") or "").casefold() for node in all_nodes
+                    if node.get("type") == "host"
+                }
+                selection_errors.extend(
+                    {"host": name, "error": "excluded_host_not_found"}
+                    for name in sorted(excluded - known_names)
+                )
+                host_nodes = [
+                    node for node in host_nodes
+                    if str(node.get("name") or "").casefold() not in excluded
+                ]
 
         bounded_offset = max(0, int(offset))
         bounded_limit = max(1, min(int(limit), 500))
@@ -767,8 +890,20 @@ class TopologyRepository:
                 capacity = summary.get("capacity", {})
                 management = summary.get("management", {})
                 collection = summary.get("collection", {})
-                results.append(
-                    {
+                hardware = summary.get("hardware", {})
+                available = {
+                    "vendor": hardware.get("system_vendor"),
+                    "model": hardware.get("product_name") or identity.get("model"),
+                    "memory_mb": capacity.get("memory_mb"),
+                    "processor_vcpus": capacity.get("processor_vcpus"),
+                    "storage_devices": (
+                        summary.get("inventory_counts", {}).get("storage_devices")
+                        if collection.get("facts_available") else None
+                    ),
+                    "observed_at": collection.get("observed_at"),
+                    "sources": collection.get("sources"),
+                }
+                row = {
                         "canonical_host": node.get("name"),
                         "primary_ip": identity.get("address"),
                         "os": platform.get("os_name") or platform.get("family"),
@@ -783,7 +918,13 @@ class TopologyRepository:
                             "facts_available"
                         ),
                     }
-                )
+                row.update({name: available[name] for name in requested_fields})
+                if requested_fields:
+                    row["field_status"] = {
+                        name: "present" if available[name] is not None else "unavailable"
+                        for name in requested_fields
+                    }
+                results.append(row)
                 continue
 
             document = await self._hardware_document(node_id)
@@ -870,10 +1011,15 @@ class TopologyRepository:
             "hosts": results,
             "relationships": relationships,
             "selection_errors": selection_errors,
+            "selector": selector or None,
             "coverage": {
                 "complete": complete,
                 "returned_hosts": len(results),
                 "available_hosts": len(host_nodes),
+                "requested_fields_complete": not selection_errors and all(
+                    all(status == "present" for status in row.get("field_status", {}).values())
+                    for row in results
+                ),
             },
         }
         if selected_view == "summary":
@@ -888,6 +1034,7 @@ class TopologyRepository:
                     "virtualization",
                     "monitoring",
                     "hardware_inventory_available",
+                    *requested_fields,
                 ],
             }
         return result

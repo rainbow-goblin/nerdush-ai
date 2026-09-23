@@ -240,6 +240,8 @@ def register_topology_tools(
         offset: int = 0,
         limit: int = 500,
         view: Literal["summary", "details"] = "summary",
+        fields: str = "",
+        selector: str = "",
     ) -> str:
         """Return an inventory view with explicit coverage.
 
@@ -261,6 +263,10 @@ def register_topology_tools(
             "limit": bounded_limit,
             "view": view,
         }
+        if fields:
+            arguments["fields"] = fields
+        if selector:
+            arguments["selector"] = selector
         return await execute_tool(
             "get_network_inventory",
             arguments,

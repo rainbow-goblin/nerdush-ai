@@ -79,6 +79,22 @@ def test_monitoring_summary_adds_problem_totals() -> None:
     assert summary["services"]["problem"] == 3
 
 
+def test_service_discovery_searches_all_states_and_check_output() -> None:
+    client = FakeLivestatus()
+    topology = TopologyService(client)
+
+    result = asyncio.run(topology.find_monitored_objects("NFS"))
+
+    service_query = next(query for query in client.queries if query["table"] == "services")
+    assert service_query["filters"] == [
+        "host_name ~~ NFS", "description ~~ NFS", "plugin_output ~~ NFS",
+        "check_command ~~ NFS",
+    ]
+    assert service_query["filter_or"] == 4
+    assert "state != 0" not in service_query["filters"]
+    assert result["coverage"]["complete"] is True
+
+
 def test_group_hosts_by_problem_service_uses_closed_selector_query() -> None:
     client = FakeLivestatus()
     topology = TopologyService(client)

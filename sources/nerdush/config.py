@@ -206,6 +206,7 @@ class NetworkDiscoverySettings(BaseModel):
 class TopologySettings(BaseModel):
     """Canonical topology and generated Ansible inventory settings."""
 
+    bulk_inspection_concurrency: int = Field(default=4, ge=1, le=32)
     enabled: bool = True
     redis_prefix: str = "nerdush:topology:v1"
     # Facts that describe the machine rather than one snapshot outlive any
@@ -1243,6 +1244,7 @@ class UnderstandingSemanticCacheSettings(BaseModel):
 class ContextBrokerSettings(BaseModel):
     """LLM-led request understanding and capacity-aware evidence delivery."""
 
+    max_concurrent_collectors: int = Field(default=8, ge=1, le=64)
     enabled: bool = True
     classifier_enabled: bool = True
     # Own model list for the request-understanding call, isolated from the

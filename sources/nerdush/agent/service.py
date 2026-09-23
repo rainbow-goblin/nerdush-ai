@@ -86,6 +86,7 @@ from .context_broker import (
     InformationRequest,
     RequestUnderstanding,
     context_window_notice,
+    normalize_service_discovery,
     parse_understanding,
     requires_complete_evidence,
     understanding_destination,
@@ -1076,6 +1077,7 @@ class AgentService:
                             type(exc).__name__,
                         )
 
+        understanding = normalize_service_discovery(understanding)
         understanding = await self._normalize_network_understanding(understanding)
         understanding = self._normalize_monitoring_system_scope(
             understanding, state["user_text"]
@@ -1241,11 +1243,14 @@ class AgentService:
         )
 
         cards: dict[str, dict[str, Any]] = {}
+        collector_limit = self.context_broker.max_concurrent_collectors
+        card_semaphore = asyncio.Semaphore(collector_limit)
         if self.topology_repository is not None:
 
             async def load_card(entity: str) -> None:
                 try:
-                    card = await self.topology_repository.host_card(entity)
+                    async with card_semaphore:
+                        card = await self.topology_repository.host_card(entity)
                     if card:
                         cards[entity] = card
                 except Exception as exc:  # noqa: BLE001 - gap is reported below
@@ -1320,27 +1325,29 @@ class AgentService:
             lanes.setdefault(lane, []).append(item)
 
         async def invoke_lane(items):
-            results = []
-            completed: dict[str, dict[str, Any]] = {}
-            for item in items:
-                invocation_key = (
-                    f"{item.name}:"
-                    f"{json.dumps(item.arguments, sort_keys=True, default=str)}"
-                )
-                if invocation_key not in completed:
-                    completed[invocation_key] = await invoke_one(item)
-                result = dict(completed[invocation_key])
-                result.update(
-                    {
-                        "information_kind": item.information_kind,
-                        "reason": item.reason,
-                        "data_path": item.data_path,
-                        "required": item.required,
-                    }
-                )
-                results.append(result)
-            return results
+            async with lane_semaphore:
+                results = []
+                completed: dict[str, dict[str, Any]] = {}
+                for item in items:
+                    invocation_key = (
+                        f"{item.name}:"
+                        f"{json.dumps(item.arguments, sort_keys=True, default=str)}"
+                    )
+                    if invocation_key not in completed:
+                        completed[invocation_key] = await invoke_one(item)
+                    result = dict(completed[invocation_key])
+                    result.update(
+                        {
+                            "information_kind": item.information_kind,
+                            "reason": item.reason,
+                            "data_path": item.data_path,
+                            "required": item.required,
+                        }
+                    )
+                    results.append(result)
+                return results
 
+        lane_semaphore = asyncio.Semaphore(collector_limit)
         lane_results = await asyncio.gather(
             *(invoke_lane(items) for items in lanes.values())
         )
@@ -1359,19 +1366,34 @@ class AgentService:
             for item in unavailable
         )
 
-        required_paths = list(
-            dict.fromkeys(
-                item.data_path for item in planned if item.required and item.data_path
-            )
-        )
-        failed_required_paths = [
-            path
-            for path in required_paths
-            if not any(
-                outcome.get("data_path") == path and outcome.get("status") == "ok"
+        def collection_target(arguments: Mapping[str, Any]) -> str:
+            return str(next(
+                (
+                    arguments.get(key)
+                    for key in ("host", "device", "asset", "target", "query")
+                    if arguments.get(key)
+                ),
+                "",
+            ))
+
+        failed_required_targets = [
+            {
+                "data_path": item.data_path,
+                "tool": item.name,
+                "target": collection_target(item.arguments),
+            }
+            for item in planned
+            if item.required and item.data_path and not any(
+                outcome.get("data_path") == item.data_path
+                and collection_target(outcome.get("arguments") or {})
+                == collection_target(item.arguments)
+                and outcome.get("status") == "ok"
                 for outcome in outcomes
             )
         ]
+        failed_required_paths = list(dict.fromkeys(
+            item["data_path"] for item in failed_required_targets
+        ))
         failed_required_calls = [
             str(outcome.get("tool") or "")
             for outcome in outcomes
@@ -1401,6 +1423,7 @@ class AgentService:
                 "calls": outcomes,
                 "unresolved_data_paths": unresolved_paths,
                 "failed_required_data_paths": failed_required_paths,
+                "failed_required_targets": failed_required_targets,
                 "failed_required_calls": failed_required_calls,
                 "unavailable_tools": [item.name for item in unavailable],
                 "host_cards_used": sorted(cards),
@@ -1576,25 +1599,25 @@ class AgentService:
             "target_not_identified",
         } and query:
             answers = {
-                "he": f"המארח `{query}` לא נמצא בטופולוגיה, במלאי או בכינויים הידועים.",
+                "he": f"לא מצאתי מארח בשם `{query}`. האם התכוונת למארח או לשירות, ומהו השם המדויק?",
                 "en": (
-                    f"Host `{query}` is not present in the topology, inventory, "
-                    "or known aliases."
+                    f"I couldn't find a host named `{query}`. Did you mean a "
+                    "host or a service, and what name should I search for?"
                 ),
                 "es": (
-                    f"El host `{query}` no está presente en la topología, "
-                    "el inventario ni los alias conocidos."
+                    f"No encontré un host llamado `{query}`. ¿Se refiere a un "
+                    "host o a un servicio, y qué nombre debo buscar?"
                 ),
                 "pt": (
-                    f"O host `{query}` não está presente na topologia, "
-                    "no inventário nem nos aliases conhecidos."
+                    f"Não encontrei um host chamado `{query}`. Você se refere a "
+                    "um host ou a um serviço, e qual nome devo procurar?"
                 ),
             }
             answer = answers.get(
                 language,
                 (
-                    f"Хост `{query}` отсутствует в топологии, inventory "
-                    "и известных aliases."
+                    f"Не удалось найти хост `{query}`. Вы имеете в виду "
+                    "хост или сервис и по какому имени его искать?"
                 ),
             )
         else:

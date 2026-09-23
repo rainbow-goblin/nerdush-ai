@@ -106,6 +106,9 @@ class InformationRequest(BaseModel):
         description="What must be learned; this may be descriptive text.",
     )
     information_kind: InformationKind
+    target_kind: Literal["auto", "host", "service", "network", "group", "software"] = "auto"
+    scope: Literal["auto", "single", "set", "fleet"] = "auto"
+    search_query: str = Field(default="", max_length=256)
     reason: str = Field(default="", max_length=2_000)
     target: str = Field(
         default="",
@@ -130,6 +133,9 @@ class RequestUnderstanding(BaseModel):
     request_type: RequestType = "unknown"
     objective: str = Field(default="", max_length=4_000)
     seed_entities: list[str] = Field(default_factory=list, max_length=32)
+    primary_entity_kind: Literal[
+        "auto", "host", "service", "network", "group", "software"
+    ] = "auto"
     time_window: str = Field(default="", max_length=512)
     symptoms: list[str] = Field(default_factory=list, max_length=32)
     assumptions: list[str] = Field(default_factory=list, max_length=32)
@@ -228,6 +234,12 @@ def understanding_prompt_prefix(
         f"{json.dumps(host_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
         "When the request explicitly refers to a host by canonical name, alias, "
         "or IP address, use its canonical name in seed_entities and target. "
+        "A software or service name such as HAProxy or NFS is not a host identity. "
+        "For 'which hosts run service X' or 'search Check_MK for X', use "
+        "primary_entity_kind=service, information_needed.target_kind=service, "
+        "scope=fleet, search_query=X, and leave seed_entities and target empty "
+        "unless the user also names a specific host. Do not use host-only "
+        "passport paths such as system.summary for fleet-wide service searches. "
         "Configured infrastructure networks are separate topology assets:\n"
         f"{json.dumps(network_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
         "When a request names one of these network IDs, never treat it as a host. "
@@ -392,12 +404,143 @@ def understanding_destination(
     if understanding.request_type == "conversation":
         return "tool_agent" if obligated else "conversation"
     if understanding.request_type == "infrastructure_query":
+        if understanding.primary_entity_kind in {
+            "service", "group", "software", "network"
+        }:
+            return "tool_agent"
+        if any(_is_set_or_service_request(item) for item in understanding.information_needed):
+            return "tool_agent"
+        if any(
+            "rather than a host" in assumption.casefold()
+            for assumption in understanding.assumptions
+        ):
+            return "tool_agent"
         return (
             "infra_evidence" if len(understanding.seed_entities) == 1 else "tool_agent"
         )
     if understanding.is_investigation:
         return "tool_agent"
     return "clarification"
+
+
+def _is_set_or_service_request(request: InformationRequest) -> bool:
+    """Avoid treating a service search term as a verified host identity."""
+
+    if request.target_kind in {"service", "group", "software", "network"}:
+        return True
+    if request.scope in {"set", "fleet"}:
+        return True
+    scope = str(request.parameters.get("scope") or "").casefold()
+    if scope in {"fleet", "fleet-wide", "all", "matching_hosts_only"}:
+        return True
+    return any(
+        request.parameters.get(key)
+        for key in ("service", "search_term", "search_terms", "service_search_terms")
+    )
+
+
+def normalize_service_discovery(
+    understanding: RequestUnderstanding,
+) -> RequestUnderstanding:
+    """Keep a service name out of the host-identity and host-passport paths."""
+
+    # Compatibility for older classifier output that named a service in prose
+    # but left both the structured entity kind and search term empty.
+    legacy_term = ""
+    if not understanding.seed_entities:
+        for item in understanding.information_needed:
+            if item.information_kind != "service_health" or item.target:
+                continue
+            phrase = f"{item.subject} {understanding.objective}"
+            match = re.search(
+                r"\b(?:[A-Z]{2,}[A-Z0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*)\b",
+                phrase,
+            )
+            if match:
+                legacy_term = match.group(0)
+                break
+
+    service_scope = understanding.primary_entity_kind in {"service", "software"}
+    service_scope = service_scope or bool(legacy_term)
+    service_scope = service_scope or any(
+        item.target_kind in {"service", "software"}
+        or (
+            item.information_kind in {"service_health", "topology_neighborhood"}
+            and _is_set_or_service_request(item)
+        )
+        for item in understanding.information_needed
+    )
+    service_scope = service_scope or any(
+        "rather than a host" in assumption.casefold()
+        for assumption in understanding.assumptions
+    )
+    if not service_scope:
+        return understanding
+
+    seeds = list(understanding.seed_entities)
+    normalized: list[InformationRequest] = []
+    for item in understanding.information_needed:
+        if item.information_kind not in {"service_health", "topology_neighborhood"}:
+            if item.information_kind == "configuration" and not item.target:
+                normalized.append(
+                    item.model_copy(
+                        update={
+                            "parameters": {
+                                **item.parameters,
+                                "deferred_until_targets": True,
+                            },
+                            "data_paths": [],
+                        }
+                    )
+                )
+            else:
+                normalized.append(item)
+            continue
+        terms = (
+            item.search_query
+            or item.parameters.get("search_term")
+            or item.parameters.get("service_search_terms")
+            or item.parameters.get("search_terms")
+            or item.parameters.get("service")
+        )
+        if isinstance(terms, list):
+            terms = next((str(value) for value in terms if str(value).strip()), "")
+        if not terms and len(seeds) == 1:
+            terms = seeds[0]
+        if not terms:
+            terms = legacy_term
+        if not str(terms or "").strip():
+            normalized.append(item)
+            continue
+        # The first wave discovers providers. Topology and host-specific paths
+        # become meaningful only after the providers have been identified.
+        normalized.append(
+            item.model_copy(
+                update={
+                    "information_kind": "service_health",
+                    "target_kind": "service",
+                    "scope": "fleet",
+                    "target": "",
+                    "search_query": str(terms).strip(),
+                    "data_paths": [],
+                }
+            )
+        )
+    return understanding.model_copy(
+        update={
+            "primary_entity_kind": "service",
+            "seed_entities": [
+                seed
+                for seed in seeds
+                if not any(
+                    item.target_kind == "service"
+                    and seed.casefold() == item.search_query.casefold()
+                    for item in normalized
+                )
+            ],
+            "information_needed": normalized,
+        }
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,6 +606,8 @@ class CollectorRegistry:
             key=lambda item: item.priority,
             reverse=True,
         ):
+            if request.parameters.get("deferred_until_targets"):
+                continue
             network_id = str(request.parameters.get("network_id") or "").strip()
             if network_id:
                 network_calls = (
@@ -580,6 +725,12 @@ class CollectorRegistry:
     def _targets(
         request: InformationRequest, seed_entities: Sequence[str]
     ) -> list[str]:
+        if request.scope == "fleet" or str(request.parameters.get("scope") or "").casefold() in {
+            "fleet", "fleet-wide", "all"
+        }:
+            return [""]
+        if request.target_kind in {"service", "group", "software"}:
+            return [""]
         if request.target:
             return [request.target]
         seeds = list(dict.fromkeys(item for item in seed_entities if item))
@@ -717,6 +868,58 @@ class CollectorRegistry:
     def _default_calls(
         self, request: InformationRequest, target: str
     ) -> list[CollectorCall]:
+        if request.information_kind == "hardware" and not target:
+            return [
+                CollectorCall(
+                    name="get_network_inventory",
+                    arguments={
+                        "fields": "vendor,model,memory_mb,processor_vcpus,storage_devices",
+                        "offset": 0,
+                        "limit": 500,
+                        **(
+                            {"selector": str(request.parameters["selector"])}
+                            if request.parameters.get("selector")
+                            else {}
+                        ),
+                    },
+                    information_kind=request.information_kind,
+                    reason=request.reason,
+                    data_path="inventory.hardware",
+                )
+            ]
+        if request.information_kind == "service_health" and not target:
+            terms = (
+                request.search_query
+                or request.parameters.get("search_term")
+                or request.parameters.get("service_search_terms")
+                or request.parameters.get("search_terms")
+            )
+            if isinstance(terms, list):
+                terms = next((str(item) for item in terms if str(item).strip()), "")
+            if str(terms or "").strip():
+                query = str(terms).strip()
+                return [
+                    CollectorCall(
+                        name="find_monitored_objects",
+                        arguments={"query": query, "limit": 50},
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        data_path="checkmk.service.search",
+                    ),
+                    CollectorCall(
+                        name="search_infrastructure_inventory",
+                        arguments={
+                            "query": query,
+                            "host": "",
+                            "include_hardware": True,
+                            "include_topology": True,
+                            "limit": 100,
+                        },
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        data_path="topology.search",
+                    ),
+                ]
         result: list[CollectorCall] = []
         for configured_name in self._DEFAULTS.get(request.information_kind, ()):
             name = configured_name

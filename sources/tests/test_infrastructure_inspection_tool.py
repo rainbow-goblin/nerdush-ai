@@ -72,6 +72,30 @@ def test_no_targets_falls_back_to_fleet_overview() -> None:
     problems.ainvoke.assert_awaited_once_with({"limit": 100})
 
 
+def test_fleet_hardware_section_returns_hardware_fields_not_monitoring_only() -> None:
+    inventory = _fake_tool(
+        '{"hosts": [{"canonical_host": "node1", "model": "PowerEdge"}], '
+        '"coverage": {"complete": true, "requested_fields_complete": true}}'
+    )
+    tools = _tools(get_network_inventory=inventory)
+
+    result = _invoke(
+        tools["inspect_infrastructure"], sections="hardware", targets=""
+    )
+
+    assert result["sections"]["inventory"]["result"]["hosts"][0]["model"] == "PowerEdge"
+    assert "monitoring_overview" not in result["sections"]
+    assert result["coverage"]["complete"] is True
+    inventory.ainvoke.assert_awaited_once_with(
+        {
+            "view": "summary",
+            "fields": "vendor,model,memory_mb,processor_vcpus,storage_devices",
+            "offset": 0,
+            "limit": 100,
+        }
+    )
+
+
 def test_unverified_target_reports_the_identity_error() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -91,6 +115,7 @@ def test_unverified_target_reports_the_identity_error() -> None:
         "query": "node2",
     }
     assert record["requested_target"] == "node2"
+    assert result["coverage"]["complete"] is False
 
 
 def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:

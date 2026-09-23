@@ -470,12 +470,17 @@ class TopologyService:
             ),
             self.client.query(
                 "services",
-                ["host_name", "description", "state", "groups"],
+                [
+                    "host_name", "description", "state", "groups",
+                    "plugin_output", "check_command",
+                ],
                 [
                     f"host_name ~~ {pattern}",
                     f"description ~~ {pattern}",
+                    f"plugin_output ~~ {pattern}",
+                    f"check_command ~~ {pattern}",
                 ],
-                filter_or=2,
+                filter_or=4,
                 limit=bounded_limit,
                 order_by=["host_name", "description"],
             ),
@@ -484,6 +489,10 @@ class TopologyService:
             "query": search,
             "hosts": self._decorate(hosts, kind="host"),
             "services": self._decorate(services, kind="service"),
+            "coverage": {
+                "complete": len(hosts) < bounded_limit and len(services) < bounded_limit,
+                "limit_per_kind": bounded_limit,
+            },
         }
 
     async def host_context(self, host: str) -> dict[str, Any]:
