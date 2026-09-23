@@ -303,6 +303,8 @@ def register_infrastructure_inspection_tools(
         time_window: Literal["rolling", "today"] = "rolling",
         log_mode: Literal["anomalies", "all"] = "anomalies",
         force_refresh: bool = False,
+        offset: int = 0,
+        limit: int = 100,
     ) -> str:
         """Inspect current infrastructure through one capability-oriented interface.
 
@@ -353,6 +355,8 @@ def register_infrastructure_inspection_tools(
             "detail": detail,
             "time_window": time_window,
             "log_mode": log_mode,
+            "offset": max(0, int(offset)),
+            "limit": max(1, min(int(limit), 500)),
         }
 
         async def operation() -> object:
@@ -365,19 +369,72 @@ def register_infrastructure_inspection_tools(
                 item.strip() for item in str(targets).split(",") if item.strip()
             ]
             if not raw_targets:
-                overview = await invoke_internal_tool(
-                    internal_tools, "get_monitoring_summary", {}
-                )
-                problems = await invoke_internal_tool(
-                    internal_tools, "get_problem_hosts", {"limit": 100}
+                # A fleet hardware request must never silently become a
+                # monitoring-only overview. Read a compact, paginated view.
+                fleet_sections = {"hardware", "os", "virtualization", "storage"}
+                original_summary = str(sections or "summary").strip().lower() == "summary"
+                unsupported = set(requested_sections) - fleet_sections - {
+                    "status", "problems"
+                }
+                if unsupported and not original_summary:
+                    return {
+                        "error": "fleet_sections_require_targets",
+                        "sections": sorted(unsupported),
+                        "supported_fleet_sections": sorted(fleet_sections | {"status", "problems"}),
+                    }
+                inventory_fields = [
+                    field
+                    for section, names in (
+                        ("hardware", ("vendor", "model", "memory_mb", "processor_vcpus", "storage_devices")),
+                        ("storage", ("storage_devices",)),
+                    )
+                    if section in requested_sections
+                    for field in names
+                ]
+                sections_payload: dict[str, Any] = {}
+                if fleet_sections.intersection(requested_sections):
+                    sections_payload["inventory"] = await invoke_internal_tool(
+                        internal_tools,
+                        "get_network_inventory",
+                        {
+                            "view": "summary",
+                            "fields": ",".join(dict.fromkeys(inventory_fields)),
+                            "offset": max(0, int(offset)),
+                            "limit": max(1, min(int(limit), 500)),
+                        },
+                    )
+                if original_summary or "status" in requested_sections:
+                    sections_payload["monitoring_overview"] = await invoke_internal_tool(
+                        internal_tools, "get_monitoring_summary", {}
+                    )
+                if original_summary or "problems" in requested_sections:
+                    sections_payload["problem_hosts"] = await invoke_internal_tool(
+                        internal_tools, "get_problem_hosts", {"limit": 100}
+                    )
+                inventory_result = sections_payload.get("inventory", {}).get("result", {})
+                inventory_coverage = (
+                    inventory_result.get("coverage", {})
+                    if isinstance(inventory_result, Mapping)
+                    else {}
                 )
                 return {
                     "scope": "infrastructure",
-                    "sections": {
-                        "monitoring_overview": overview,
-                        "problem_hosts": problems,
+                    "requested_sections": requested_sections,
+                    "sections": sections_payload,
+                    "coverage": {
+                        "complete": all(
+                            not outcome.get("error")
+                            and not (
+                                isinstance(outcome.get("result"), Mapping)
+                                and outcome["result"].get("error")
+                            )
+                            for outcome in sections_payload.values()
+                        ) and (not inventory_fields or inventory_coverage.get("complete", False)),
+                        "next_offset": inventory_result.get("next_offset")
+                        if isinstance(inventory_result, Mapping) else None,
+                        "requested_fields_complete": inventory_coverage.get("requested_fields_complete")
+                        if inventory_fields else None,
                     },
-                    "coverage": {"complete": True},
                 }
 
             async def inspect_one(requested: str) -> dict[str, Any]:
@@ -650,31 +707,31 @@ def register_infrastructure_inspection_tools(
                     *(invoke_planned(call) for _, call, _ in calls)
                 )
                 live_failures: list[dict[str, str]] = []
+                section_failures: list[dict[str, str]] = []
                 live_sections = {section for section, _, is_live in calls if is_live}
                 for (section, call, is_live), outcome in zip(calls, outcomes):
-                    if not is_live:
-                        continue
                     result = outcome.get("result")
                     error = str(outcome.get("error") or "")
                     if not error and isinstance(result, Mapping):
                         error = str(result.get("error") or "")
                     if error:
-                        live_failures.append(
-                            {
-                                "section": section,
-                                "source_tool": call.name,
-                                "error": error,
-                            }
-                        )
+                        failure = {
+                            "section": section,
+                            "source_tool": call.name,
+                            "error": error,
+                        }
+                        section_failures.append(failure)
+                        if is_live:
+                            live_failures.append(failure)
                 for section, gap in gaps.items():
                     if section in requested_sections:
-                        live_failures.append(
-                            {
-                                "section": section,
-                                "source_tool": "",
-                                "error": str(gap["reason"]),
-                            }
-                        )
+                        failure = {
+                            "section": section,
+                            "source_tool": "",
+                            "error": str(gap["reason"]),
+                        }
+                        section_failures.append(failure)
+                        live_failures.append(failure)
                 if effective_selector:
                     outcomes = [
                         (
@@ -704,15 +761,26 @@ def register_infrastructure_inspection_tools(
                     "available_sections": requested_sections,
                     "topology_identity": topology,
                     "coverage": {
-                        "complete": not live_failures,
+                        "complete": not section_failures,
                         "live_sections": sorted(live_sections),
                         "live_unavailable": live_failures,
+                        "section_unavailable": section_failures,
                         "passport_schema": passport.get("schema"),
                     },
                 }
 
+            concurrency = getattr(
+                getattr(topology_repository, "settings", None),
+                "bulk_inspection_concurrency", 4,
+            )
+            semaphore = asyncio.Semaphore(max(1, int(concurrency)))
+
+            async def inspect_bounded(target: str) -> dict[str, Any]:
+                async with semaphore:
+                    return await inspect_one(target)
+
             inspected = await asyncio.gather(
-                *(inspect_one(item) for item in raw_targets)
+                *(inspect_bounded(item) for item in raw_targets)
             )
             return {
                 "scope": "targets",
@@ -720,7 +788,8 @@ def register_infrastructure_inspection_tools(
                 "records": inspected,
                 "coverage": {
                     "complete": all(
-                        bool(item.get("coverage", {}).get("complete", True))
+                        bool(item.get("coverage", {}).get("complete", False))
+                        and not item.get("error")
                         for item in inspected
                     ),
                     "requested_targets": len(raw_targets),
@@ -730,6 +799,13 @@ def register_infrastructure_inspection_tools(
                         for item in inspected
                         for failure in item.get("coverage", {}).get(
                             "live_unavailable", []
+                        )
+                    ],
+                    "section_unavailable": [
+                        failure
+                        for item in inspected
+                        for failure in item.get("coverage", {}).get(
+                            "section_unavailable", []
                         )
                     ],
                 },

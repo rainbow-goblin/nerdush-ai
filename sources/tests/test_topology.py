@@ -1330,3 +1330,59 @@ def test_repository_host_identity_catalog_groups_aliases_and_all_ipv4s():
             "ips": ["10.10.10.1", "192.168.22.165"],
         }
     ]
+
+
+def test_network_selector_projects_hardware_fields_and_reports_missing_values():
+    import asyncio
+
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(redis, TopologySettings())
+        generation = "selection-1"
+        redis.values[repository._key("current")] = generation
+        graph = {
+            "nodes": [
+                {"id": "network:NET52", "type": "network", "name": "NET52",
+                 "attributes": {"network_id": "NET52"}},
+                {"id": "host:node1", "type": "host", "name": "node1",
+                 "attributes": {"facts": {"system": "Linux", "memory_mb": 32768,
+                                          "hardware_inventory_available": True,
+                                          "hardware": {"product_name": "PowerEdge", "system_vendor": "Dell"}},
+                                "checkmk_groups": ["storage"]}},
+                {"id": "host:node2", "type": "host", "name": "node2",
+                 "attributes": {"facts": {"system": "Linux"}}},
+                {"id": "service:haproxy", "type": "service", "name": "HAProxy frontend"},
+            ],
+            "edges": [
+                {"relation": "member_of_network", "from": "host:node1", "to": "network:NET52"},
+                {"relation": "runs_on", "from": "service:haproxy", "to": "host:node1"},
+            ],
+        }
+        redis.values[repository._key("generation", generation, "graph")] = json.dumps(graph)
+        projected = await repository.get_network_inventory(
+            selector="network:NET52;group:storage;platform:linux",
+            fields="model,memory_mb",
+        )
+        missing = await repository.get_network_inventory(
+            hosts="node2", fields="model,memory_mb",
+        )
+        searched = await repository.search_infrastructure_inventory(
+            "HAProxy", include_hardware=False,
+        )
+        return projected, missing, searched
+
+    projected, missing, searched = asyncio.run(scenario())
+    assert projected["available_hosts"] == 1
+    assert projected["hosts"][0]["model"] == "PowerEdge"
+    assert projected["hosts"][0]["memory_mb"] == 32768
+    assert projected["coverage"]["requested_fields_complete"] is True
+    assert missing["hosts"][0]["field_status"]["memory_mb"] == "unavailable"
+    assert missing["coverage"]["requested_fields_complete"] is False
+    assert any(
+        item["provider_hosts"] == ["node1"]
+        for item in searched["results"]
+        if item.get("asset", {}).get("type") == "service"
+    )

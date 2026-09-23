@@ -49,7 +49,7 @@ def test_search_dispatches_to_search_infrastructure_inventory() -> None:
     tools, _ = _tools(search_infrastructure_inventory=search)
 
     result = _invoke(
-        tools["query_infrastructure"], operation="search", query="00:11:22"
+        tools["query_infrastructure"], operation="search", query="00:11:22", source="inventory"
     )
 
     assert result["source_tool"] == "search_infrastructure_inventory"
@@ -62,6 +62,25 @@ def test_search_dispatches_to_search_infrastructure_inventory() -> None:
             "limit": 500,
         }
     )
+
+
+def test_search_discovers_monitoring_services_and_retained_assets() -> None:
+    monitoring = AsyncMock()
+    monitoring.ainvoke = AsyncMock(return_value='{"services": [{"host_name": "pf01", "description": "HAProxy"}]}')
+    inventory = AsyncMock()
+    inventory.ainvoke = AsyncMock(return_value='{"results": [{"provider_hosts": ["pf01"]}]}')
+    tools, _ = _tools(
+        find_monitored_objects=monitoring,
+        search_infrastructure_inventory=inventory,
+    )
+
+    result = _invoke(tools["query_infrastructure"], operation="search", query="HAProxy")
+
+    monitoring.ainvoke.assert_awaited_once_with({"query": "HAProxy", "limit": 50})
+    inventory.ainvoke.assert_awaited_once()
+    assert result["sources"]["find_monitored_objects"]["result"]["services"][0]["host_name"] == "pf01"
+    assert result["sources"]["search_infrastructure_inventory"]["result"]["results"][0]["provider_hosts"] == ["pf01"]
+    assert result["coverage"]["failed"] == []
 
 
 def test_fields_requires_field_paths() -> None:
@@ -82,6 +101,31 @@ def test_list_dispatches_to_get_network_inventory_with_view() -> None:
             "hosts": "",
             "view": "details",
             "include_dependencies": False,
+            "limit": 500,
+            "offset": 0,
+        }
+    )
+
+
+def test_list_projects_selected_fields_over_a_topology_cohort() -> None:
+    inventory = AsyncMock()
+    inventory.ainvoke = AsyncMock(return_value='{"hosts": [], "coverage": {"complete": true}}')
+    tools, _ = _tools(get_network_inventory=inventory)
+
+    _invoke(
+        tools["query_infrastructure"],
+        operation="list",
+        fields="model,memory_mb",
+        selector="network:NET52;platform:linux",
+    )
+
+    inventory.ainvoke.assert_awaited_once_with(
+        {
+            "hosts": "",
+            "view": "summary",
+            "include_dependencies": False,
+            "fields": "model,memory_mb",
+            "selector": "network:NET52;platform:linux",
             "limit": 500,
             "offset": 0,
         }
@@ -117,6 +161,7 @@ def test_targets_list_is_joined_into_comma_separated_text() -> None:
         tools["query_infrastructure"],
         operation="search",
         query="disk",
+        source="inventory",
         targets=["node2", "node3", ""],
     )
 

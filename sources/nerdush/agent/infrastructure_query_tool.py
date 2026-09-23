@@ -15,6 +15,7 @@ Verbatim move, diffed line for line against the original.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from langchain_core.tools import tool
@@ -93,6 +94,8 @@ def register_infrastructure_query_tools(
         targets: str | list[str] = "",
         query: str = "",
         fields: str = "",
+        source: Literal["all", "monitoring", "inventory"] = "all",
+        selector: str = "",
         view: Literal["summary", "details"] = "summary",
         include_dependencies: bool = False,
         limit: int = 500,
@@ -100,14 +103,22 @@ def register_infrastructure_query_tools(
     ) -> str:
         """Query, filter or compare retained infrastructure data across sources.
 
-        Use list for complete compact asset coverage, search for an unknown
-        identifier such as an IP/MAC/serial, fields for allow-listed fact-path
+        Use list for compact asset coverage (fields may request model, vendor,
+        memory_mb, processor_vcpus or storage_devices). Search covers both
+        Check_MK hosts/services (including OK checks, output and check command)
+        and retained inventory/topology by default. Set source=monitoring to
+        search Check_MK only, or source=inventory for identifiers such as
+        IP/MAC/serial. An absent service from Check_MK does not prove it is not
+        configured on a host. Use fields for allow-listed fact-path
         selection, compare for retained facts across named targets, evidence for
         registered live Check_MK paths across named targets, fleet_evidence for
         the same symmetric paths across every monitored canonical host, changes for topology
         generations, monitoring_overview for live fleet counts, and group for one
         allow-listed monitoring selector supplied in query.
         Results are bounded and always include coverage/truncation information.
+        For list, fields or fleet_evidence, selector accepts semicolon-separated
+        network:NET52, group:group-name, platform:linux, exclude:host1,host2.
+        Network membership is taken from the configured topology graph.
         """
         target_text = (
             ",".join(str(item).strip() for item in targets if str(item).strip())
@@ -121,6 +132,8 @@ def register_infrastructure_query_tools(
             "targets": target_text,
             "query": query,
             "fields": fields,
+            "source": source,
+            "selector": selector,
             "view": view,
             "include_dependencies": include_dependencies,
             "limit": bounded_limit,
@@ -141,6 +154,7 @@ def register_infrastructure_query_tools(
                         "include_dependencies": False,
                         "limit": bounded_limit,
                         "offset": bounded_offset,
+                        **({"selector": selector} if selector else {}),
                     },
                 )
                 inventory = inventory_outcome.get("result")
@@ -171,6 +185,25 @@ def register_infrastructure_query_tools(
                         and str(item.get("canonical_host") or "").strip()
                     }
                 )
+                if not requested_targets:
+                    return {
+                        "schema": "nerdush-evidence-projection/v1",
+                        "targets": [],
+                        "paths": requested_paths,
+                        "records": {},
+                        "coverage": {
+                            "complete": bool(inventory.get("coverage", {}).get("complete")),
+                            "expected_leaves": 0,
+                            "returned_leaves": 0,
+                            "symmetric": True,
+                        },
+                        "fleet_coverage": {
+                            "inventory_hosts": inventory.get("available_hosts", 0),
+                            "monitored_hosts": 0,
+                            "offset": bounded_offset,
+                            "limit": bounded_limit,
+                        },
+                    }
                 try:
                     result = (
                         await evidence_resolver.resolve(
@@ -229,6 +262,8 @@ def register_infrastructure_query_tools(
                         "hosts": target_text,
                         "view": view,
                         "include_dependencies": include_dependencies,
+                        **({"fields": fields} if fields else {}),
+                        **({"selector": selector} if selector else {}),
                         "limit": bounded_limit,
                         "offset": bounded_offset,
                     },
@@ -236,8 +271,7 @@ def register_infrastructure_query_tools(
             if operation == "search":
                 if not str(query).strip():
                     return {"error": "search_query_required"}
-                return await invoke_internal_tool(
-                    internal_tools,
+                inventory_call = (
                     "search_infrastructure_inventory",
                     {
                         "query": query,
@@ -247,9 +281,128 @@ def register_infrastructure_query_tools(
                         "limit": bounded_limit,
                     },
                 )
+                monitoring_call = (
+                    "find_monitored_objects",
+                    {"query": query, "limit": min(bounded_limit, 50)},
+                )
+                selected = {
+                    "all": (monitoring_call, inventory_call),
+                    "monitoring": (monitoring_call,),
+                    "inventory": (inventory_call,),
+                }[source]
+                outcomes = await asyncio.gather(
+                    *(
+                        invoke_internal_tool(internal_tools, name, args)
+                        for name, args in selected
+                    )
+                )
+                if len(outcomes) == 1:
+                    return outcomes[0]
+                return {
+                    "query": query,
+                    "sources": {
+                        name: outcome for (name, _), outcome in zip(selected, outcomes)
+                    },
+                    "coverage": {
+                        "searched": [name for name, _ in selected],
+                        "failed": [
+                            name
+                            for (name, _), outcome in zip(selected, outcomes)
+                            if outcome.get("error")
+                            or (
+                                isinstance(outcome.get("result"), dict)
+                                and outcome["result"].get("error")
+                            )
+                        ],
+                    },
+                }
             if operation in {"fields", "compare"}:
                 if not str(fields).strip():
                     return {"error": "field_paths_required"}
+                if selector:
+                    selected = await invoke_internal_tool(
+                        internal_tools,
+                        "get_network_inventory",
+                        {
+                            "hosts": target_text,
+                            "view": "summary",
+                            "selector": selector,
+                            "limit": bounded_limit,
+                            "offset": bounded_offset,
+                        },
+                    )
+                    inventory = selected.get("result")
+                    if not isinstance(inventory, dict) or inventory.get("error"):
+                        return {
+                            "error": "asset_selection_failed",
+                            "selection": selected,
+                        }
+                    rows = inventory.get("hosts", [])
+                    if isinstance(rows, dict) and rows.get("format") == "table-v1":
+                        columns = [str(name) for name in rows.get("columns", [])]
+                        rows = [
+                            dict(zip(columns, row, strict=False))
+                            for row in rows.get("rows", []) if isinstance(row, list)
+                        ]
+                    names = [
+                        str(row.get("canonical_host")) for row in rows
+                        if isinstance(row, dict) and row.get("canonical_host")
+                    ]
+                    if not names:
+                        return {
+                            "results": [],
+                            "selection": inventory,
+                            "coverage": inventory.get("coverage", {}),
+                        }
+                    facts = await invoke_internal_tool(
+                        internal_tools,
+                        "query_hardware_inventory",
+                        {
+                            "paths": fields,
+                            "hosts": ",".join(names),
+                            "limit": len(names),
+                            "offset": 0,
+                        },
+                    )
+                    facts_result = facts.get("result")
+                    fact_rows = facts_result.get("results", []) if isinstance(facts_result, dict) else []
+                    if isinstance(fact_rows, dict) and fact_rows.get("format") == "table-v1":
+                        columns = [str(name) for name in fact_rows.get("columns", [])]
+                        fact_rows = [
+                            dict(zip(columns, row, strict=False))
+                            for row in fact_rows.get("rows", []) if isinstance(row, list)
+                        ]
+                    facts_coverage = (
+                        isinstance(facts_result, dict)
+                        and facts_result.get("count") == len(names)
+                        and not facts_result.get("selection_errors")
+                        and isinstance(fact_rows, list)
+                        and len(fact_rows) == len(names)
+                        and all(
+                            isinstance(row, dict) and bool(row.get("values"))
+                            for row in fact_rows
+                        )
+                    )
+                    return {
+                        "selection": {
+                            "selector": selector,
+                            "available_hosts": inventory.get("available_hosts"),
+                            "next_offset": inventory.get("next_offset"),
+                            "selection_errors": inventory.get("selection_errors", []),
+                        },
+                        "facts": facts,
+                        "coverage": {
+                            "complete": bool(inventory.get("coverage", {}).get("complete"))
+                            and not bool(inventory.get("selection_errors"))
+                            and bool(facts_coverage)
+                            and not facts.get("error")
+                            and not (
+                                isinstance(facts.get("result"), dict)
+                                and facts["result"].get("error")
+                            ),
+                            "selected_hosts": len(names),
+                        },
+                    }
                 return await invoke_internal_tool(
                     internal_tools,
                     "query_hardware_inventory",
