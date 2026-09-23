@@ -1059,11 +1059,23 @@ class TopologyRepository:
         self, generation: str = "current"
     ) -> _HostIdentitySnapshot | None:
         selected = str(generation or "current")
+        graph: Mapping[str, Any] | None = None
         if selected in {"", "current", "latest"}:
-            graph = await self.get_graph()
-            selected = str((graph or {}).get("generation") or "")
-        else:
-            graph = None
+            # Normal repositories share the periodically refreshed in-memory
+            # graph with the identity index.  A small number of compatibility
+            # callers construct the repository without __init__; preserve the
+            # original current-generation lookup for those callers as well.
+            if hasattr(self, "_graph_snapshot") and hasattr(
+                self, "_graph_snapshot_lock"
+            ):
+                graph_snapshot = await self._refresh_graph_snapshot()
+                if graph_snapshot is not None:
+                    selected = graph_snapshot.generation
+                    graph = graph_snapshot.graph
+                else:
+                    selected = ""
+            else:
+                selected = await self.current_generation() or ""
         if not selected:
             return None
         cached = self._host_identity_snapshot

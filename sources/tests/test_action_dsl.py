@@ -375,7 +375,7 @@ def test_router_extracts_slot_from_stanza_ud_frame(tmp_path: Path, monkeypatch) 
     assert decision.route_plan[0]["slots"] == {"host": "node3"}
 
 
-def test_langgraph_routes_deterministic_action_to_executor_and_validation() -> None:
+def test_langgraph_routes_action_results_to_sanitizer_or_explanation() -> None:
     service = AgentService.__new__(AgentService)
     service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=True))
 
@@ -395,13 +395,13 @@ def test_langgraph_routes_deterministic_action_to_executor_and_validation() -> N
         service._route_after_action_execution(
             {"action_execution": {"status": "completed"}}
         )
-        == "validate"
+        == "sanitize"
     )
     assert (
         service._route_after_action_execution(
             {"action_execution": {"status": "failed"}}
         )
-        == "failure"
+        == "explain"
     )
 
 
