@@ -147,8 +147,8 @@ def test_query_hardware_inventory_bounds_offset_and_limit() -> None:
     )
 
 
-def test_get_topology_changes_takes_no_arguments() -> None:
+def test_get_topology_changes_uses_first_page_by_default() -> None:
     tools, repository = _tools()
     result = _invoke(tools["get_topology_changes"])
     assert result["ok"] is True
-    repository.diff_previous_compact.assert_awaited_once_with()
+    repository.diff_previous_compact.assert_awaited_once_with(offset=0, limit=100)

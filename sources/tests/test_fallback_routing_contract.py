@@ -364,22 +364,6 @@ def test_classifier_rebuild_preserves_the_explicit_delegation_contract() -> None
 
 
 def _resolve_target_service(host_context_result: str) -> AgentService:
-    async def identity(arguments):
-        payload = (
-            '{"status":"verified","canonical_name":"node3",'
-            '"asset_id":"host:node3"}'
-        )
-        remember_entry(
-            name="resolve_host_identity",
-            arguments=arguments,
-            payload=payload,
-            payload_chars=len(payload),
-            baseline_chars=len(payload),
-            encoding="json",
-            visible_to_model=False,
-        )
-        return payload
-
     async def host_context(arguments):
         remember_entry(
             name="get_host_context",
@@ -394,7 +378,6 @@ def _resolve_target_service(host_context_result: str) -> AgentService:
 
     service = AgentService.__new__(AgentService)
     service._tools_by_name = {
-        "resolve_host_identity": SimpleNamespace(ainvoke=identity),
         "get_host_context": SimpleNamespace(ainvoke=host_context),
     }
     service.resilience = ResilienceSettings(

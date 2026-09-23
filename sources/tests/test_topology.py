@@ -302,7 +302,7 @@ def _checkmk():
     }
 
 
-def test_checkmk_is_authoritative_and_unknown_nmap_host_is_unaccounted():
+def test_checkmk_is_authoritative_and_unknown_nmap_host_stays_an_observation():
     graph = build_canonical_graph(
         checkmk=_checkmk(),
         nmap={
@@ -320,9 +320,9 @@ def test_checkmk_is_authoritative_and_unknown_nmap_host_is_unaccounted():
     by_id = {node["id"]: node for node in graph["nodes"]}
     assert by_id["host:node3"]["name"] == "node3"
     assert by_id["host:node3"]["attributes"]["criticality"] == "production"
-    unknown = by_id["host:unaccounted:192.0.2.44"]
-    assert unknown["attributes"]["criticality"] == "unmonitored"
-    assert unknown["attributes"]["unaccounted"] is True
+    assert "host:unaccounted:192.0.2.44" not in by_id
+    # Check_MK alone does not authenticate the IP used by a raw scan.
+    assert graph["normalization"]["unresolved_observations"]["nmap"] == 2
 
 
 def test_reachability_parent_is_not_causal():
@@ -503,7 +503,7 @@ def test_inventory_excludes_logical_hosts_without_connectable_addresses():
     assert "node3 ansible_host=192.0.2.3" in content
 
 
-def test_inventory_excludes_baseline_only_hosts_without_live_evidence():
+def test_inventory_includes_host_explicitly_permitted_by_the_baseline():
     graph = {
         "generation": "test",
         "nodes": [
@@ -539,7 +539,7 @@ def test_inventory_excludes_baseline_only_hosts_without_live_evidence():
         },
         set(),
     )
-    assert "winitu" not in content
+    assert "winitu ansible_host=192.0.2.166" in content
     assert "node3 ansible_host=192.0.2.3" in content
 
 
@@ -682,7 +682,7 @@ def test_openshift_production_worker_uses_core_with_sudo():
     assert "ansible_become_user=root" in content
 
 
-def test_probe_targets_include_all_real_network_hosts():
+def test_probe_targets_exclude_unverified_scans_and_include_permitted_baseline():
     graph = {
         "nodes": [
             {
@@ -713,7 +713,7 @@ def test_probe_targets_include_all_real_network_hosts():
     }
     assert probe_targets_from_graph(graph) == {
         "windows-node": "192.0.2.30",
-        "switch": "192.0.2.31",
+        "baseline-only": "192.0.2.32",
     }
 
 
@@ -839,7 +839,9 @@ def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
     assert temporary.exists() is False
 
 
-def test_ansible_facts_default_gather_subset_is_broad() -> None:
+def test_ansible_facts_default_gather_subset_is_broad(tmp_path: Path) -> None:
+    inventory = tmp_path / "ansible-hosts"
+    inventory.write_text("[linux]\nnode3 ansible_host=192.0.2.3\n", encoding="utf-8")
     captured = {}
 
     def fake_run(**kwargs):
@@ -862,7 +864,7 @@ def test_ansible_facts_default_gather_subset_is_broad() -> None:
         # No ansible_gather_subset argument at all -- the function must fall
         # back to the broad default rather than requiring every caller to
         # know the literal.
-        _collect_ansible_facts("/opt/nerdush/ansible-hosts", 60, 10)
+        _collect_ansible_facts(str(inventory), 60, 10)
 
     task = captured["playbook_content"][0]["tasks"][0]
     assert task["ansible.builtin.setup"]["gather_subset"] == [
@@ -872,7 +874,11 @@ def test_ansible_facts_default_gather_subset_is_broad() -> None:
     ]
 
 
-def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal() -> None:
+def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal(
+    tmp_path: Path,
+) -> None:
+    inventory = tmp_path / "ansible-hosts"
+    inventory.write_text("[linux]\nnode3 ansible_host=192.0.2.3\n", encoding="utf-8")
     captured = {}
 
     def fake_run(**kwargs):
@@ -893,7 +899,7 @@ def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal() -> No
         ),
     ):
         _collect_ansible_facts(
-            "/opt/nerdush/ansible-hosts",
+            str(inventory),
             60,
             10,
             ansible_gather_subset=["min", "network"],
@@ -904,6 +910,8 @@ def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal() -> No
 
 
 def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
+    inventory = tmp_path / "ansible-hosts"
+    inventory.write_text("[linux]\nnode3 ansible_host=192.0.2.3\n", encoding="utf-8")
     ansible_config = tmp_path / "ansible.cfg"
     vault_vars = tmp_path / "secrets.yml"
     vault_password = tmp_path / "vault_pass.txt"
@@ -942,7 +950,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
         ) as junos_collect,
     ):
         facts, status = _collect_ansible_facts(
-            "/opt/nerdush/ansible-hosts",
+            str(inventory),
             60,
             10,
             str(ansible_config),
@@ -978,7 +986,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     assert status["junos_hosts_targeted"] == 1
     assert status["junos_hosts_ok"] == 1
     junos_collect.assert_called_once_with(
-        "/opt/nerdush/ansible-hosts",
+        str(inventory),
         ssh_binary="ssh",
         ssh_common_args="-o PubkeyAcceptedAlgorithms=+ssh-rsa",
         timeout_seconds=30,

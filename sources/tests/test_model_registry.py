@@ -150,8 +150,14 @@ def test_deepseek_chat_passes_fireworks_reasoning_options(monkeypatch) -> None:
     }
 
 
-def test_consultation_exposes_configured_profiles(monkeypatch) -> None:
+def test_legacy_consultation_profiles_require_an_explicit_policy(monkeypatch) -> None:
     registry = _registry(monkeypatch)
+    assert registry.consultation_profiles() == []
+    registry.defaults.consultation_models = [
+        "openai_gpt56_sol",
+        "gemini_31_pro",
+        "fireworks_deepseek-v4p1-flash_thinking",
+    ]
     assert registry.consultation_profiles() == [
         "openai_gpt56_sol",
         "gemini_31_pro",
