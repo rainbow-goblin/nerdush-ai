@@ -35,13 +35,20 @@ def _ip(value: Any) -> str | None:
 
 
 def probe_targets_from_graph(graph: Mapping[str, Any]) -> dict[str, str]:
-    """Return real Check_MK/nmap targets, excluding logical and baseline-only hosts."""
+    """Return trusted machine targets, excluding raw scan-only observations.
+
+    Active baseline inventory entries are operator-authorized targets even when
+    Check_MK intentionally does not monitor them. Disabled baseline entries
+    never enter the graph, and Nmap alone still cannot authorize a probe.
+    """
     targets: dict[str, str] = {}
     for node in graph.get("nodes", []):
         if node.get("type") != "host":
             continue
         sources = {str(item) for item in node.get("sources", [])}
-        if not sources.intersection({"checkmk_livestatus", "nmap"}):
+        if not sources.intersection(
+            {"checkmk_livestatus", "ansible_inventory"}
+        ):
             continue
         attrs = node.get("attributes", {})
         if not isinstance(attrs, Mapping):
@@ -136,7 +143,7 @@ async def _probe_snmp(
     except TimeoutError:
         result["error"] = "timeout"
         return result
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate one bounded probe failure
         result["error"] = f"{type(exc).__name__}: {exc}"[:200]
         return result
 

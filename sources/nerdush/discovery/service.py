@@ -25,6 +25,7 @@ from .inventory import (
     render_inventory,
     write_validated_inventory,
 )
+from .linux_openssh import inventory_ssh_targets
 from .netconf_openssh import collect_inventory_juniper_facts
 from .pfsense_config import PfSenseConfigService
 from .probes import probe_graph_hosts
@@ -553,6 +554,22 @@ class DiscoveryOrchestrator:
                 for node in graph.get("nodes", [])
                 if isinstance(node, Mapping) and node.get("type") == "host"
             ]
+            logical_objects = [
+                node
+                for node in graph.get("nodes", [])
+                if isinstance(node, Mapping)
+                and node.get("type") == "logical_object"
+            ]
+            checkmk_machine_hosts = sum(
+                1
+                for node in canonical_hosts
+                if "checkmk_livestatus" in (node.get("sources") or [])
+            )
+            checkmk_logical_objects = sum(
+                1
+                for node in logical_objects
+                if "checkmk_livestatus" in (node.get("sources") or [])
+            )
             verified_fingerprints = sum(
                 1
                 for node in canonical_hosts
@@ -570,8 +587,23 @@ class DiscoveryOrchestrator:
             )
             record["steps"]["normalization"]["coverage"] = {
                 "canonical_hosts": len(canonical_hosts),
+                "logical_objects": len(logical_objects),
+                "checkmk_machine_hosts": checkmk_machine_hosts,
+                "checkmk_logical_objects": checkmk_logical_objects,
                 "hosts_with_facts": fact_hosts,
                 "hosts_with_verified_fingerprint": verified_fingerprints,
+                "hosts_by_monitoring_status": _host_dimension_counts(
+                    canonical_hosts, "monitoring"
+                ),
+                "hosts_by_identity_status": _host_dimension_counts(
+                    canonical_hosts, "identity"
+                ),
+                "hosts_by_access_status": _host_dimension_counts(
+                    canonical_hosts, "access"
+                ),
+                "hosts_by_inventory_status": _host_dimension_counts(
+                    canonical_hosts, "inventory"
+                ),
                 "hosts_without_facts": sorted(
                     str(node.get("name") or node.get("id"))
                     for node in canonical_hosts
@@ -618,7 +650,15 @@ class DiscoveryOrchestrator:
                 "state": "completed",
                 "generation": generation,
             }
-            record["state"] = "partial" if record["errors"] else "completed"
+            partial_steps = sorted(
+                name
+                for name, step in record["steps"].items()
+                if isinstance(step, Mapping) and step.get("state") == "partial"
+            )
+            record["partial_steps"] = partial_steps
+            record["state"] = (
+                "partial" if record["errors"] or partial_steps else "completed"
+            )
             await self._checkpoint(selected_run_id, record)
             logger.info(
                 "DISCOVERY_RUN_COMPLETED run_id=%s state=%s generation=%s",
@@ -700,6 +740,17 @@ def _collect_ansible_facts(
     gather_subset = ansible_gather_subset or ["all", "!facter", "!ohai"]
     facts: dict[str, dict[str, Any]] = {}
     failures: list[dict[str, Any]] = []
+    linux_candidates = inventory_ssh_targets(
+        inventory_path,
+        {"linux", "freebsd"},
+    )
+    pfsense_names = {
+        target.name
+        for target in inventory_ssh_targets(inventory_path, {"pfsense"})
+    }
+    linux_target_names = {
+        target.name for target in linux_candidates if target.name not in pfsense_names
+    }
 
     def event_handler(event: dict[str, Any]) -> bool:
         data = event.get("event_data", {})
@@ -783,7 +834,22 @@ def _collect_ansible_facts(
             envvars=envvars,
             timeout=int(timeout_seconds),
         )
-    linux_hosts_ok = len(facts)
+    linux_fact_names = set(facts)
+    linux_hosts_ok = len(linux_fact_names)
+    linux_hosts_missing = sorted(linux_target_names - linux_fact_names)
+    if linux_hosts_missing:
+        failures.append(
+            {
+                "component": "ansible-runner",
+                "event": "facts_missing",
+                "count": len(linux_hosts_missing),
+                "hosts": linux_hosts_missing,
+                "message": (
+                    "The generated inventory selected Linux/FreeBSD targets, "
+                    "but setup facts were not returned for all of them."
+                ),
+            }
+        )
     junos_facts, junos_failures = collect_inventory_juniper_facts(
         inventory_path,
         ssh_binary=juniper_netconf_ssh_binary,
@@ -817,7 +883,9 @@ def _collect_ansible_facts(
             ansible_vault_vars_path and ansible_vault_password_file
         ),
         "hosts_ok": len(facts),
+        "linux_hosts_targeted": len(linux_target_names),
         "linux_hosts_ok": linux_hosts_ok,
+        "linux_hosts_missing": linux_hosts_missing,
         "junos_backend": "openssh-netconf",
         "junos_hosts_targeted": len(junos_facts) + len(junos_failures),
         "junos_hosts_ok": len(junos_facts),
@@ -840,6 +908,24 @@ def _services_by_host(
         if host:
             grouped.setdefault(host, []).append(dict(service))
     return grouped
+
+
+def _host_dimension_counts(
+    nodes: list[Mapping[str, Any]], dimension: str
+) -> dict[str, int]:
+    """Count one explicit host-status dimension without conflating its axes."""
+
+    counts: dict[str, int] = {}
+    for node in nodes:
+        attributes = node.get("attributes") or {}
+        branch = attributes.get(dimension) if isinstance(attributes, Mapping) else {}
+        status = (
+            str(branch.get("status") or "unknown")
+            if isinstance(branch, Mapping)
+            else "unknown"
+        )
+        counts[status] = counts.get(status, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _utc_now() -> str:

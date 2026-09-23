@@ -279,10 +279,22 @@ def classify_inventory_hosts(
         _apply_connection_overrides(output_name, variables)
         if not _is_permitted(node, sources, output_name, baseline):
             continue
-        access = attrs.get("access") or derive_access_method(node)
+        # ``access.status`` answers whether the machine was merely observed or
+        # authenticated. It is intentionally independent from the connection
+        # method. A truthy status-only mapping must not suppress method
+        # derivation, otherwise every probed host falls out of [linux],
+        # [freebsd], [windows], and [snmp].
+        existing_access = attrs.get("access")
+        access = (
+            dict(existing_access) if isinstance(existing_access, Mapping) else {}
+        )
+        if not str(access.get("method") or "").strip():
+            access.update(derive_access_method(node))
         classified[output_name] = {
             "method": str(access.get("method") or UNCLASSIFIED),
             "criticality": str(attrs.get("criticality") or "unmonitored"),
+            "access_status": str(access.get("status") or "unknown"),
+            "decided_by": access.get("decided_by"),
             "considered": list(access.get("considered") or ()),
         }
         result[output_name] = variables

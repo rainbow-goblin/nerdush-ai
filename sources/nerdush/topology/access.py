@@ -115,10 +115,6 @@ def derive_access_method(node: Mapping[str, Any]) -> dict[str, Any]:
     platform_hint = str(attributes.get("nerdush_platform") or "")
     considered: list[str] = []
 
-    if method := _method_from_object_id(snmp.get("sys_object_id")):
-        return _result(method, "sys_object_id", considered)
-    considered.append("sys_object_id")
-
     if platform_hint and (method := _method_from_description("", platform_hint)):
         return _result(method, "inventory_platform", considered)
     considered.append("inventory_platform")
@@ -137,6 +133,13 @@ def derive_access_method(node: Mapping[str, Any]) -> dict[str, Any]:
     if facts.get("net_serial"):
         return _result("junos", "netconf_facts", considered)
     considered.append("netconf_facts")
+
+    # A Check_MK agent identifies the operating system directly. A generic
+    # vendor enterprise OID may describe a server's management agent as HP,
+    # Dell, etc. and must not demote that Linux server to SNMP-only access.
+    if method := _method_from_object_id(snmp.get("sys_object_id")):
+        return _result(method, "sys_object_id", considered)
+    considered.append("sys_object_id")
 
     description = decode_snmp_text(snmp.get("sys_description"))
     system = str(facts.get("system") or "").strip()
