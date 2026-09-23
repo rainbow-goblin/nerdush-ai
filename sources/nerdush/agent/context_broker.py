@@ -117,16 +117,12 @@ class RequestUnderstanding(BaseModel):
         }
 
 
-def understanding_prompt(
-    user_text: str,
+def understanding_prompt_prefix(
     *,
-    language: str = "xx",
-    route_hint: Mapping[str, Any] | None = None,
-    conversation_tail: Sequence[str] = (),
     known_hosts: Sequence[Mapping[str, Any]] = (),
     known_networks: Sequence[Mapping[str, Any]] = (),
 ) -> str:
-    """Build the small, tool-free prompt used to understand a free-form request."""
+    """Build the byte-stable, provider-cacheable request-understanding prefix."""
 
     schema = RequestUnderstanding.model_json_schema()
     host_catalog = []
@@ -164,7 +160,13 @@ def understanding_prompt(
                 "name": str(network.get("name") or network_id),
                 "cidr": cidr,
                 "role_hint": network.get("role_hint"),
-                "dns_servers": list(network.get("dns_servers") or []),
+                "dns_servers": sorted(
+                    {
+                        str(value).strip()
+                        for value in network.get("dns_servers") or []
+                        if str(value).strip()
+                    }
+                ),
             }
         )
     network_catalog.sort(key=lambda network: str(network["id"]).casefold())
@@ -206,24 +208,63 @@ def understanding_prompt(
         "monitoring or supplies one of that host's other exact identifiers. "
         "Never use descriptive fleet scope such as 'monitored environment' or "
         "'all monitored services' as a target identifier; leave target empty for "
-        "fleet-wide requests.\n\n"
+        "fleet-wide requests. "
+        "The recent conversation tail exists only to resolve pronouns and references "
+        'the current request makes explicitly ("it", "that host", "the same one") '
+        "and to see whether the current request is a direct follow-up repeating the "
+        "same ask. If the current request does not itself refer back to the tail -- "
+        "a greeting, an acknowledgement, a change of subject, or anything else not "
+        "asking about the tail's content -- then seed_entities and "
+        "information_needed must be empty and request_type must be \"conversation\", "
+        "regardless of which entities or hosts appear in the tail.\n\n"
+        "JSON schema:\n"
+        f"{json.dumps(schema, ensure_ascii=False, sort_keys=True, default=str)}"
+    )
+
+
+def understanding_prompt_request(
+    user_text: str,
+    *,
+    language: str = "xx",
+    route_hint: Mapping[str, Any] | None = None,
+    conversation_tail: Sequence[str] = (),
+) -> str:
+    """Build the request-local suffix that must remain outside the cached prefix."""
+
+    return (
         f"Detected language: {language}\n"
         "Deterministic routing hint (advisory only):\n"
         f"{json.dumps(dict(route_hint or {}), ensure_ascii=False, default=str)}\n\n"
         "Recent conversation tail (context only -- do not treat it as what the "
         "current request is about):\n"
         f"{json.dumps(list(conversation_tail)[-4:], ensure_ascii=False)}\n\n"
-        f"Current user request:\n{user_text}\n\n"
-        "The tail exists only to resolve pronouns and references the current request "
-        'makes explicitly ("it", "that host", "the same one") and to see whether '
-        "the current request is a direct follow-up repeating the same ask. If the "
-        "current request does not itself refer back to the tail -- a greeting, an "
-        "acknowledgement, a change of subject, or anything else not asking about the "
-        "tail's content -- then seed_entities and information_needed must be empty "
-        'and request_type must be "conversation", regardless of which entities or '
-        "hosts appear in the tail.\n\n"
-        "JSON schema:\n"
-        f"{json.dumps(schema, ensure_ascii=False, default=str)}"
+        f"Current user request:\n{user_text}"
+    )
+
+
+def understanding_prompt(
+    user_text: str,
+    *,
+    language: str = "xx",
+    route_hint: Mapping[str, Any] | None = None,
+    conversation_tail: Sequence[str] = (),
+    known_hosts: Sequence[Mapping[str, Any]] = (),
+    known_networks: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """Build the complete tool-free prompt for compatibility and diagnostics."""
+
+    return (
+        understanding_prompt_prefix(
+            known_hosts=known_hosts,
+            known_networks=known_networks,
+        )
+        + "\n\n"
+        + understanding_prompt_request(
+            user_text,
+            language=language,
+            route_hint=route_hint,
+            conversation_tail=conversation_tail,
+        )
     )
 
 

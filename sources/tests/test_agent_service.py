@@ -86,11 +86,62 @@ def test_openai_static_prompt_has_explicit_cache_breakpoint() -> None:
     assert message.content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
 
 
+def test_openai_understanding_prefix_has_explicit_cache_breakpoint() -> None:
+    service = _service("openai")
+    message = service._understanding_prefix_message(
+        ResolvedChatCandidate("primary", "openai_primary"),
+        "UNDERSTANDING_PREFIX",
+    )
+
+    assert isinstance(message, HumanMessage)
+    assert message.content[0]["text"] == "UNDERSTANDING_PREFIX"
+    assert message.content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+
+
 def test_fireworks_static_prompt_is_plain_exact_prefix() -> None:
     message = _service("fireworks")._static_system_message(
         ResolvedChatCandidate("fallback", "fireworks_primary")
     )
     assert message.content == "STATIC"
+
+
+def test_fireworks_understanding_prefix_is_plain_exact_prefix() -> None:
+    service = _service("fireworks")
+    message = service._understanding_prefix_message(
+        ResolvedChatCandidate("fallback", "fireworks_primary"),
+        "UNDERSTANDING_PREFIX",
+    )
+
+    assert isinstance(message, HumanMessage)
+    assert message.content == "UNDERSTANDING_PREFIX"
+
+
+def test_openai_understanding_cache_boundary_precedes_only_dynamic_suffix() -> None:
+    service = _service("openai")
+    candidate = ResolvedChatCandidate("primary", "openai_primary")
+    prefix = service._understanding_prefix_message(candidate, "STABLE_CATALOG")
+
+    prompt = service._build_prompt_messages(
+        candidate,
+        [prefix, HumanMessage(content="CURRENT_REQUEST")],
+        catalog_context="",
+        retrieval_context="",
+        dynamic_context="",
+        prefetch_context="",
+    )
+
+    assert [type(message).__name__ for message in prompt] == [
+        "SystemMessage",
+        "HumanMessage",
+        "HumanMessage",
+    ]
+    assert prompt[0].content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert prompt[1].content[0] == {
+        "type": "text",
+        "text": "STABLE_CATALOG",
+        "prompt_cache_breakpoint": {"mode": "explicit"},
+    }
+    assert prompt[2].content == "CURRENT_REQUEST"
 
 
 def test_fireworks_session_affinity_is_stable_opaque_and_session_scoped() -> None:
@@ -956,12 +1007,22 @@ def test_understanding_llm_receives_host_identity_catalog() -> None:
     service.topology_repository.host_identity_catalog.assert_awaited_once_with(
         limit=500,
     )
-    prompt = service._invoke.await_args.args[1][0].content
+    messages = service._invoke.await_args.args[1]
+    assert [type(message).__name__ for message in messages] == [
+        "HumanMessage",
+        "HumanMessage",
+    ]
+    prompt_prefix = messages[0].content[0]["text"]
+    prompt_request = messages[1].content
     assert (
         '{"name":"monitoring","aliases":["monitoring.evogene.secure"],'
         '"ips":["192.168.52.22"]}'
-        in prompt
+        in prompt_prefix
     )
+    assert "JSON schema:" in prompt_prefix
+    assert "Current user request:" not in prompt_prefix
+    assert "Current user request:\nПривет" in prompt_request
+    assert "Known infrastructure hosts" not in prompt_request
 
 
 def test_successful_understanding_llm_call_trains_cache() -> None:

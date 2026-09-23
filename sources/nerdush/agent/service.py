@@ -89,7 +89,8 @@ from .context_broker import (
     parse_understanding,
     requires_complete_evidence,
     understanding_destination,
-    understanding_prompt,
+    understanding_prompt_prefix,
+    understanding_prompt_request,
     with_route_evidence_requirements,
 )
 from .delegation import (
@@ -973,13 +974,15 @@ class AgentService:
                     self._understanding_host_catalog(),
                     self._understanding_network_catalog(),
                 )
-                prompt = understanding_prompt(
+                prompt_prefix = understanding_prompt_prefix(
+                    known_hosts=known_hosts,
+                    known_networks=known_networks,
+                )
+                prompt_request = understanding_prompt_request(
                     state["user_text"],
                     language=str(state.get("detected_language", "xx")),
                     route_hint=route_hint,
                     conversation_tail=tail,
-                    known_hosts=known_hosts,
-                    known_networks=known_networks,
                 )
                 candidates = self._classifier_candidates(broker)
                 model_call_index = begin_model_call()
@@ -987,7 +990,13 @@ class AgentService:
                     try:
                         result = await self._invoke(
                             candidate,
-                            [HumanMessage(content=prompt)],
+                            [
+                                self._understanding_prefix_message(
+                                    candidate,
+                                    prompt_prefix,
+                                ),
+                                HumanMessage(content=prompt_request),
+                            ],
                             dynamic_context="",
                             prefetch_context="",
                             catalog_context="",
@@ -3284,6 +3293,26 @@ class AgentService:
             )
         # Fireworks prompt caching is automatic for exact common prefixes.
         return SystemMessage(content=self.system_prompt)
+
+    def _understanding_prefix_message(
+        self,
+        candidate: ResolvedChatCandidate,
+        content: str,
+    ) -> HumanMessage:
+        """Mark the stable understand instructions and catalogs as cacheable."""
+
+        connection = self.models.connection(candidate.connection_name)
+        if connection.driver == "openai":
+            return HumanMessage(
+                content=[
+                    {
+                        "type": "text",
+                        "text": content,
+                        "prompt_cache_breakpoint": {"mode": "explicit"},
+                    }
+                ]
+            )
+        return HumanMessage(content=content)
 
     async def _invoke(
         self,

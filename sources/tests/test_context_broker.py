@@ -13,6 +13,8 @@ from nerdush.agent.context_broker import (
     requires_complete_evidence,
     understanding_destination,
     understanding_prompt,
+    understanding_prompt_prefix,
+    understanding_prompt_request,
     with_route_evidence_requirements,
 )
 from nerdush.agent.service import AgentService
@@ -655,3 +657,63 @@ def test_understanding_prompt_still_carries_the_required_sections() -> None:
     assert '["previous turn"]' in prompt
     assert "Current user request:\nnode3 status" in prompt
     assert "JSON schema:" in prompt
+
+
+def test_understanding_prompt_prefix_is_byte_stable_for_equivalent_catalogs() -> None:
+    first = understanding_prompt_prefix(
+        known_hosts=[
+            {
+                "name": "node3",
+                "aliases": ["ceph-node3", "node3", "ceph-node3"],
+                "ips": ["192.168.75.167", "192.168.22.167"],
+            },
+            {"name": "node1", "aliases": [], "ips": ["192.168.22.165"]},
+        ],
+        known_networks=[
+            {
+                "id": "NET72",
+                "name": "NET72",
+                "cidr": "192.168.72.0/22",
+                "dns_servers": ["192.168.75.231", "192.168.75.230"],
+            }
+        ],
+    )
+    reordered = understanding_prompt_prefix(
+        known_hosts=[
+            {"name": "node1", "aliases": [], "ips": ["192.168.22.165"]},
+            {
+                "name": "node3",
+                "aliases": ["ceph-node3"],
+                "ips": ["192.168.22.167", "192.168.75.167"],
+            },
+        ],
+        known_networks=[
+            {
+                "id": "NET72",
+                "name": "NET72",
+                "cidr": "192.168.72.0/22",
+                "dns_servers": ["192.168.75.230", "192.168.75.231"],
+            }
+        ],
+    )
+
+    assert first == reordered
+    assert "Current user request:" not in first
+    assert "Detected language:" not in first
+    assert "JSON schema:" in first
+
+
+def test_understanding_prompt_request_contains_only_request_local_context() -> None:
+    request = understanding_prompt_request(
+        "Show node3",
+        language="en",
+        route_hint={"destination": "infra_evidence"},
+        conversation_tail=["Previous request"],
+    )
+
+    assert "Detected language: en" in request
+    assert '"destination": "infra_evidence"' in request
+    assert '["Previous request"]' in request
+    assert "Current user request:\nShow node3" in request
+    assert "Known infrastructure hosts" not in request
+    assert "JSON schema:" not in request
