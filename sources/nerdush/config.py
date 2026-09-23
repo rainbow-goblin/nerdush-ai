@@ -728,7 +728,10 @@ class NlpRoutingSettings(BaseModel):
         }
     )
     matcher_mode: Literal["grammar_v5"] = "grammar_v5"
-    identity_index_startup_policy: Literal["warn", "fail"] = "fail"
+    # Kept for configuration compatibility. Identity enrichment is optional at
+    # startup: the router degrades to conversation/tool routing and refreshes
+    # from the topology repository on later requests.
+    identity_index_startup_policy: Literal["warn", "fail"] = "warn"
 
     @property
     def selected_compiled_rules_file(self) -> str:

@@ -14,16 +14,18 @@ from typing import Any
 import yaml
 
 from nerdush.config import NlpRoutingSettings
+from nerdush.routing.compiled_catalog import ensure_compiled_catalog
+from nerdush.routing.evidence_topics import evidence_topics_from_matches
 from nerdush.routing.grammar_frames import (
     GRAMMAR_FRAME_SCHEMA_V5,
     GrammarFrameMatcher,
     slot_surrogate,
 )
-from nerdush.routing.compiled_catalog import ensure_compiled_catalog
-from nerdush.routing.evidence_topics import evidence_topics_from_matches
 from nerdush.routing.linguistic_backend import AnalysisDocument, StanzaBackend
 from nerdush.routing.stanza_models import (
     MANIFEST_FILENAME as STANZA_MODEL_MANIFEST_FILENAME,
+)
+from nerdush.routing.stanza_models import (
     ensure_stanza_models,
 )
 
@@ -713,25 +715,36 @@ class NlpRouter:
                     raise
         if self._catalog_requires_guarded_slot("asset_ref"):
             if "asset_ref" not in self._slot_validators:
-                raise RuntimeError("nlp_asset_ref_validator_not_configured")
-            if (
-                self.settings.matcher_mode in _GRAMMAR_ASSET_MODES
-                and self._asset_reference_resolver is None
-            ):
-                raise RuntimeError("nlp_asset_reference_resolver_not_configured")
+                logger.warning(
+                    "NLP_ASSET_REF_VALIDATOR_STARTUP_UNAVAILABLE "
+                    "fallback=conversation_tool_routing"
+                )
             if self.settings.matcher_mode in _GRAMMAR_ASSET_MODES:
-                identity_state = await self._asset_reference_resolver("")
+                if self._asset_reference_resolver is None:
+                    identity_state: Mapping[str, Any] = {
+                        "status": "unavailable",
+                        "error": "asset_reference_resolver_not_configured",
+                        "authoritative_host_count": 0,
+                    }
+                else:
+                    try:
+                        identity_state = await self._asset_reference_resolver("")
+                    except Exception as exc:  # noqa: BLE001 - optional enrichment
+                        identity_state = {
+                            "status": "unavailable",
+                            "error": f"asset_reference_resolver:{type(exc).__name__}",
+                            "authoritative_host_count": 0,
+                        }
                 identity_unavailable = (
                     identity_state.get("status") == "unavailable"
                     or int(identity_state.get("authoritative_host_count", 0)) < 1
                 )
                 if identity_unavailable:
-                    logger.error(
-                        "NLP_IDENTITY_INDEX_STARTUP_UNAVAILABLE policy=%s",
-                        self.settings.identity_index_startup_policy,
+                    logger.warning(
+                        "NLP_IDENTITY_INDEX_STARTUP_UNAVAILABLE "
+                        "fallback=conversation_tool_routing error=%s",
+                        identity_state.get("error", "no_authoritative_hosts"),
                     )
-                    if self.settings.identity_index_startup_policy == "fail":
-                        raise RuntimeError("nlp_identity_index_startup_unavailable")
         for language in sorted(self.settings.supported_languages):
             self._grammar_matcher_for(language)
         if self.settings.compile_on_startup and self.settings.stanza_preload_on_startup:
@@ -820,7 +833,7 @@ class NlpRouter:
                         asset_resolution = await self._asset_reference_resolver(
                             user_text
                         )
-                    except Exception as exc:  # noqa: BLE001 - fail closed
+                    except Exception as exc:  # noqa: BLE001 - optional enrichment
                         logger.warning(
                             "NLP asset reference resolution unavailable error_type=%s",
                             type(exc).__name__,
@@ -836,7 +849,7 @@ class NlpRouter:
                 )
                 if asset_resolution.get("status") == "unavailable":
                     if not self._asset_index_unavailable_logged:
-                        logger.error(
+                        logger.warning(
                             "NLP_IDENTITY_INDEX_UNAVAILABLE error=%s",
                             asset_resolution.get("error", "unknown"),
                         )

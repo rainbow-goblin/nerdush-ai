@@ -581,7 +581,7 @@ agent:
     fail_on_compile_error: true
     emit_compilation_analysis: false
     matcher_mode: grammar_v5
-    identity_index_startup_policy: fail
+    identity_index_startup_policy: warn
     asset_selector_allowlist:
       - monitoring.host_state
       - monitoring.service_state
