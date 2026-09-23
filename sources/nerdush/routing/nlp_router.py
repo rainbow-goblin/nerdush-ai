@@ -715,6 +715,8 @@ class NlpRouter:
                     raise
         if self._catalog_requires_guarded_slot("asset_ref"):
             if "asset_ref" not in self._slot_validators:
+                if self.settings.identity_index_startup_policy == "fail":
+                    raise RuntimeError("nlp_asset_ref_validator_not_configured")
                 logger.warning(
                     "NLP_ASSET_REF_VALIDATOR_STARTUP_UNAVAILABLE "
                     "fallback=conversation_tool_routing"
@@ -740,6 +742,8 @@ class NlpRouter:
                     or int(identity_state.get("authoritative_host_count", 0)) < 1
                 )
                 if identity_unavailable:
+                    if self.settings.identity_index_startup_policy == "fail":
+                        raise RuntimeError("nlp_identity_index_startup_unavailable")
                     logger.warning(
                         "NLP_IDENTITY_INDEX_STARTUP_UNAVAILABLE "
                         "fallback=conversation_tool_routing error=%s",

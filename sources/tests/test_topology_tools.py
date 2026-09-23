@@ -1,5 +1,5 @@
 """register_topology_tools no longer needs the whole tool factory built just
-to exercise it. These tests cover all thirteen tools directly against a
+to exercise it. These tests cover its internal tools directly against a
 fake topology_repository, including the asset-not-found short-circuit shared
 by get_topology_subgraph/get_topology_blast_radius and the placeholder
 behavior of get_host_details.
@@ -31,6 +31,7 @@ def _repository(**overrides):
         "query_hardware_inventory": AsyncMock(return_value={"ok": True}),
         "search_infrastructure_inventory": AsyncMock(return_value={"ok": True}),
         "get_network_inventory": AsyncMock(return_value={"ok": True}),
+        "network_identity_catalog": AsyncMock(return_value=[{"id": "NET52", "cidr": "192.168.52.0/22"}]),
         "diff_previous_compact": AsyncMock(return_value={"ok": True}),
     }
     base.update(overrides)
@@ -51,7 +52,7 @@ def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
-def test_registers_all_thirteen_tools() -> None:
+def test_registers_all_topology_tools() -> None:
     tools, _ = _tools()
     assert set(tools) == {
         "resolve_host_identity",
@@ -67,7 +68,15 @@ def test_registers_all_thirteen_tools() -> None:
         "query_hardware_inventory",
         "search_infrastructure_inventory",
         "get_network_inventory",
+        "list_configured_networks",
     }
+
+
+def test_network_catalog_returns_only_configured_networks() -> None:
+    tools, repository = _tools()
+    result = _invoke(tools["list_configured_networks"])
+    assert result == [{"id": "NET52", "cidr": "192.168.52.0/22"}]
+    repository.network_identity_catalog.assert_awaited_once_with(limit=500)
 
 
 def test_resolve_host_identity_picks_the_from_text_variant() -> None:
@@ -147,8 +156,8 @@ def test_query_hardware_inventory_bounds_offset_and_limit() -> None:
     )
 
 
-def test_get_topology_changes_takes_no_arguments() -> None:
+def test_get_topology_changes_uses_first_page_by_default() -> None:
     tools, repository = _tools()
     result = _invoke(tools["get_topology_changes"])
     assert result["ok"] is True
-    repository.diff_previous_compact.assert_awaited_once_with()
+    repository.diff_previous_compact.assert_awaited_once_with(offset=0, limit=100)

@@ -743,6 +743,7 @@ def test_initialize_rejects_guarded_catalog_without_validator(
             rules_version="v1",
             supported_languages={"ru"},
             matcher_mode="grammar_v5",
+            identity_index_startup_policy="fail",
         ),
         compiled_rules_file=compiled,
         asset_reference_resolver=AsyncMock(return_value={"status": "matched"}),

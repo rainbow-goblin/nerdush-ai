@@ -94,7 +94,8 @@ def test_shared_virtual_bridge_mac_does_not_merge_distinct_machines():
         },
     )
     names = sorted(host["name"] for host in _hosts(graph))
-    assert names == ["192.168.75.99", "intkvm1", "intkvm3"]
+    assert names == ["intkvm1", "intkvm3"]
+    assert graph["normalization"]["unresolved_observations"]["nmap"] == 1
 
 
 def test_secondary_addresses_reach_the_host_identity():
