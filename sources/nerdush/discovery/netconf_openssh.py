@@ -12,8 +12,6 @@ from typing import Any
 
 NETCONF_DELIMITER = "]]>]]>"
 NETCONF_BASE_NAMESPACE = "urn:ietf:params:xml:ns:netconf:base:1.0"
-MAX_DISCOVERY_INTERFACES = 1024
-MAX_DISCOVERY_NEIGHBORS = 1024
 
 CLIENT_HELLO = (
     f'<hello xmlns="{NETCONF_BASE_NAMESPACE}">'
@@ -383,12 +381,8 @@ def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
     names: list[str] = []
     facts: dict[str, Any] = {}
     for physical in _elements(reply, "physical-interface"):
-        if len(names) >= MAX_DISCOVERY_INTERFACES:
-            break
         _add_interface_fact(names, facts, physical)
         for logical in _direct_children(physical, "logical-interface"):
-            if len(names) >= MAX_DISCOVERY_INTERFACES:
-                break
             _add_interface_fact(names, facts, logical, parent=physical)
     if names:
         facts["ansible_interfaces"] = names
@@ -434,7 +428,7 @@ def _add_interface_fact(
         if entry not in addresses:
             addresses.append(entry)
     if addresses:
-        data["addresses"] = addresses[:64]
+        data["addresses"] = addresses
         for family in ("ipv4", "ipv6"):
             first = next(
                 (entry for entry in addresses if entry["family"] == family),
@@ -471,8 +465,6 @@ def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
         }
         if selected:
             result.append(selected)
-            if len(result) >= MAX_DISCOVERY_NEIGHBORS:
-                break
     return result
 
 
