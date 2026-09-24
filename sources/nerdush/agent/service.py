@@ -77,6 +77,7 @@ from nerdush.tool_runtime import (
     tool_request_scope,
 )
 
+from .answer_verification import verify_numeric_answer
 from .context import ConversationContext
 from .context_broker import (
     CollectorRegistry,
@@ -2935,6 +2936,20 @@ class AgentService:
                 answer = sanitize_model_output(answer)
                 if not answer:
                     raise RuntimeError("model returned no final assistant text")
+
+                runtime_evidence = current_tool_state()
+                answer, numeric_mismatch = verify_numeric_answer(
+                    state["user_text"],
+                    answer,
+                    runtime_evidence.entries.values() if runtime_evidence is not None else (),
+                )
+                if numeric_mismatch:
+                    logger.warning(
+                        "NUMERIC_ANSWER_MISMATCH request_id=%s: replaced model answer "
+                        "with source-derived inventory",
+                        state["request_id"],
+                    )
+                    turn_tail = _canonical_final_tail(turn_tail, answer)
 
                 prompt_for_log = self._build_prompt_messages(
                     candidate,
