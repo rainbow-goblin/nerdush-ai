@@ -65,4 +65,6 @@ def test_oversized_result_is_read_in_parts_without_losing_later_rows() -> None:
             parts.extend(item["result"] for item in page["loaded"])
             next_part = page["next_part"]
         assert parts == split_evidence_payload(entry.payload, 128, 3.0)
+        assert "".join(parts) == entry.payload
+        assert json.loads("".join(parts)) == source
         assert len(state.loaded_evidence_part_refs) == delivered["part_count"]
