@@ -287,9 +287,13 @@ def xml_reply_data(reply: ET.Element) -> Any:
         return {}
     if len(children) == 1:
         return {_root_name(children[0]): _element_data(children[0], depth=0)}
-    return {
-        _root_name(child): _element_data(child, depth=0) for child in children[:256]
-    }
+    grouped: dict[str, list[Any]] = {}
+    for child in children[:256]:
+        grouped.setdefault(_root_name(child), []).append(_element_data(child, depth=0))
+    result = {key: items[0] if len(items) == 1 else items for key, items in grouped.items()}
+    if len(children) > 256:
+        result["_truncated_children"] = len(children) - 256
+    return result
 
 
 def _ssh_command(
@@ -494,11 +498,13 @@ def _netconf_messages(output: str) -> list[ET.Element]:
 
 def _element_data(element: ET.Element, *, depth: int) -> Any:
     if depth >= 12:
-        return "<max-depth>"
+        return {"_truncated": "max_depth", "_remaining_elements": len(element)}
     children = list(element)[:2048]
     text = (element.text or "").strip()
     if not children:
-        return text[:4096]
+        if len(text) > 4096:
+            return {"_text": text[:4096], "_truncated": "max_text_chars", "_text_chars": len(text)}
+        return text
     grouped: dict[str, list[Any]] = {}
     for child in children:
         grouped.setdefault(_root_name(child), []).append(
@@ -510,6 +516,11 @@ def _element_data(element: ET.Element, *, depth: int) -> Any:
     }
     if text:
         result["_text"] = text[:4096]
+        if len(text) > 4096:
+            result["_truncated"] = "max_text_chars"
+            result["_text_chars"] = len(text)
+    if len(element) > len(children):
+        result["_truncated_children"] = len(element) - len(children)
     return result
 
 
