@@ -182,6 +182,8 @@ def _summarize(result: Any) -> dict[str, Any]:
     if payload.get("error") or result.get("error"):
         return {"status": "failed", "error": payload.get("error") or result.get("error")}
     coverage = payload.get("coverage") or {}
+    if isinstance(coverage, dict) and coverage.get("supported") is False:
+        return {"status": "unsupported", "source": payload.get("source"), "coverage": coverage}
     source_data = payload.get("data")
     data_truncated = (
         isinstance(source_data, dict) and source_data.get("truncated") is True
@@ -240,7 +242,7 @@ async def live(
                         describe_tool(container.agent, name)
                         outcome = await invoke_tool(container.agent, name, arguments)
                         summary = _summarize(outcome)
-                        if all_pages and name == "get_snmp_subtree" and summary["status"] != "failed":
+                        if all_pages and name == "get_snmp_subtree" and summary["status"] in {"partial", "returned"}:
                             seen: set[str] = set()
                             pages = 1
                             row_count = summary.get("row_count") or 0
