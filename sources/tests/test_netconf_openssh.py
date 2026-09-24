@@ -7,10 +7,47 @@ import pytest
 from nerdush.discovery.netconf_openssh import (
     NetconfRpcError,
     NetconfTarget,
+    _parse_chassis_inventory,
     collect_juniper_facts,
     inventory_netconf_targets,
     xml_reply_data,
 )
+
+
+def test_chassis_inventory_keeps_deep_components_with_unambiguous_paths():
+    reply = ET.fromstring(
+        "<rpc-reply><chassis-inventory><chassis><name>Chassis</name>"
+        "<chassis-module><name>FPC 0</name><chassis-sub-module>"
+        "<name>PIC 0</name><chassis-sub-sub-module><name>Port 0</name>"
+        "<serial-number>ABC123</serial-number></chassis-sub-sub-module>"
+        "</chassis-sub-module></chassis-module><chassis-module><name>FPC 1</name>"
+        "<chassis-sub-module><name>PIC 0</name><chassis-sub-sub-module>"
+        "<name>Port 0</name><serial-number>XYZ456</serial-number>"
+        "</chassis-sub-sub-module></chassis-sub-module></chassis-module>"
+        "</chassis></chassis-inventory></rpc-reply>"
+    )
+    components, limited = _parse_chassis_inventory(reply)
+    assert len(components) == 7
+    assert limited is False
+    assert {item["path"] for item in components if item["name"] == "Port 0"} == {
+        "Chassis / FPC 0 / PIC 0 / Port 0",
+        "Chassis / FPC 1 / PIC 0 / Port 0",
+    }
+
+
+def test_chassis_inventory_reports_component_limit(monkeypatch):
+    import nerdush.discovery.netconf_openssh as netconf
+
+    monkeypatch.setattr(netconf, "MAX_DISCOVERY_COMPONENTS", 2)
+    reply = ET.fromstring(
+        "<rpc-reply><chassis-inventory><chassis><name>Chassis</name>"
+        "<chassis-module><name>FPC 0</name><chassis-sub-module>"
+        "<name>PIC 0</name></chassis-sub-module></chassis-module>"
+        "</chassis></chassis-inventory></rpc-reply>"
+    )
+    components, limited = _parse_chassis_inventory(reply)
+    assert len(components) == 2
+    assert limited is True
 
 
 def _reply(message_id: str, body: str) -> str:
@@ -143,4 +180,3 @@ def test_xml_reply_data_preserves_rpc_error_diagnostics():
         "message": "syntax error",
         "info": {"bad-element": "get-system-storage"},
     }
-
