@@ -85,9 +85,12 @@ def serialize_tool_result(
         payload = baseline_payload
         encoding = "json"
     else:
-        compacted = _compact_structure(value)
+        # Use the same JSON-normalized values that the baseline would deliver.
+        # This preserves default=str scalars and non-string mapping keys.
+        normalized = json.loads(baseline_payload)
+        compacted = _compact_structure(normalized)
         candidate = _json(compacted, compact=False)
-        if compacted == value or len(candidate) >= len(baseline_payload):
+        if compacted == normalized or len(candidate) >= len(baseline_payload):
             payload = baseline_payload
             encoding = "json"
         else:
