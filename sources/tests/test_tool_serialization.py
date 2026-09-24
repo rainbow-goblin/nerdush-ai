@@ -49,6 +49,15 @@ def test_serialization_handles_nested_tables_and_every_leaf() -> None:
     assert_lossless_json_transform(json.dumps(source), result.payload)
 
 
+def test_non_json_values_are_normalized_before_reversible_compaction() -> None:
+    from datetime import UTC, datetime
+
+    source = [{1: datetime(2026, 9, 24, tzinfo=UTC), "count": 43},
+              {1: datetime(2026, 9, 25, tzinfo=UTC), "count": 0}]
+    result = serialize_tool_result(source)
+    assert_lossless_json_transform(json.dumps(source, default=str), result.payload)
+
+
 def _expand(value):
     if isinstance(value, dict):
         if value.get("format") == TABLE_FORMAT and set(value) == {
