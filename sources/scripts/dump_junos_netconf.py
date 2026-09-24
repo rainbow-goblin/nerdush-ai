@@ -1,95 +1,150 @@
 #!/usr/bin/env python3
-"""Export read-only Junos NETCONF replies for offline collector development.
+"""Dump read-only Junos NETCONF replies using the bot's inventory and SSH code.
 
-Install: python3 -m venv .venv && .venv/bin/pip install ncclient
-Run: .venv/bin/python sources/scripts/dump_junos_netconf.py junos-314 USER
+From sources/scripts inside the bot container:
+    python3 dump_junos_netconf.py junos-314
 
-Uses SSH agent/default keys and known_hosts. Each RPC has its own output file;
-unsupported RPCs are recorded separately. No configuration is requested unless
---include-config is given. Inspect the output for sensitive network details
-before sharing it.
+Each RPC runs sequentially in its own SSH session so an unsupported operation
+does not hide replies from other operations. Inspect output before sharing:
+operational data can contain internal addresses and configuration can contain
+secrets. Committed configuration requires --include-config.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+# Permit execution directly from sources/scripts without installing the bot.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-READ_ONLY_RPCS = {
-    "system": "<get-system-information/>",
-    "chassis": "<get-chassis-inventory><detail/></get-chassis-inventory>",
-    "alarms": "<get-alarm-information/>",
-    "environment": "<get-environment-information/>",
-    "routing_engine": "<get-route-engine-information/>",
-    "storage": "<get-system-storage/>",
-    "interfaces": "<get-interface-information><terse/></get-interface-information>",
+if TYPE_CHECKING:
+    from nerdush.config import TopologySettings
+    from nerdush.discovery.netconf_openssh import NetconfRequest
+
+
+OPERATIONS = (
+    "system",
+    "chassis",
+    "alarms",
+    "environment",
+    "routing_engine",
+    "storage",
+    "interfaces",
+    "lldp",
+    "lacp",
+    "bgp_summary",
+    "ospf_neighbors",
+    "isis_adjacencies",
+    "route_summary",
+    "vlans",
+)
+EXTRA_RPCS = {
     "interfaces_detail": "<get-interface-information><detail/></get-interface-information>",
-    "lldp": "<get-lldp-neighbors-information/>",
-    "lacp": "<get-lacp-interface-information/>",
-    "bgp_summary": "<get-bgp-summary-information/>",
-    "ospf_neighbors": "<get-ospf-neighbor-information/>",
-    "isis_adjacencies": "<get-isis-adjacency-information/>",
-    "route_summary": "<get-route-summary-information/>",
-    "vlans": "<get-vlan-information/>",
     "uptime": "<get-system-uptime-information/>",
 }
 
 
+def _requests(include_config: bool) -> dict[str, NetconfRequest]:
+    from nerdush.discovery.netconf_openssh import NetconfRequest
+    from nerdush.discovery.netconf_tools import build_diagnostic_request
+
+    requests = {name: build_diagnostic_request(name) for name in OPERATIONS}
+    requests.update(
+        (name, NetconfRequest(f"nerdush-dump-{name}", body))
+        for name, body in EXTRA_RPCS.items()
+    )
+    if include_config:
+        requests["committed_config"] = NetconfRequest(
+            "nerdush-dump-committed-config",
+            '<get-configuration database="committed"/>',
+        )
+    return requests
+
+
+def _topology(config_path: Path) -> TopologySettings:
+    import yaml
+
+    from nerdush.config import TopologySettings
+
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    return TopologySettings.model_validate(data.get("topology", {}))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host", help="Junos hostname or IP reachable on NETCONF")
-    parser.add_argument("user", help="SSH user with read-only NETCONF access")
-    parser.add_argument("--port", type=int, default=830)
-    parser.add_argument("--output", type=Path, help="output directory")
+    parser.add_argument("host", help="exact hostname or address in juniper_netconf inventory")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path(
+            os.environ.get(
+                "NERDUSH_CONFIG", Path(__file__).resolve().parents[1] / "config.yml"
+            )
+        ),
+        help="bot config.yml (default: NERDUSH_CONFIG or sources/config.yml)",
+    )
+    parser.add_argument("--output", type=Path, help="directory for the XML replies")
     parser.add_argument(
         "--include-config", action="store_true",
-        help="also export committed configuration; review secrets before sharing",
+        help="also dump committed configuration; may contain secrets",
     )
     args = parser.parse_args(argv)
-    try:
-        from ncclient import manager
-        from ncclient.xml_ import to_ele
-    except ImportError:
-        parser.error("ncclient is required: python3 -m pip install ncclient")
 
-    output = args.output or Path(f"netconf-{args.host}")
-    output.mkdir(parents=True, exist_ok=True)
-    requests = dict(READ_ONLY_RPCS)
-    if args.include_config:
-        requests["committed_config"] = '<get-configuration database="committed"/>'
+    from nerdush.discovery.netconf_openssh import (
+        execute_netconf_requests,
+        target_from_inventory,
+    )
 
-    with manager.connect(
-        host=args.host,
-        port=args.port,
-        username=args.user,
-        device_params={"name": "junos"},
-        hostkey_verify=True,
-        allow_agent=True,
-        look_for_keys=True,
-        timeout=30,
-    ) as connection:
-        (output / "capabilities.txt").write_text(
-            "\n".join(str(cap) for cap in connection.server_capabilities) + "\n",
-            encoding="utf-8",
+    settings = _topology(args.config)
+    target = target_from_inventory(settings.runtime_inventory_path, args.host)
+    if target is None:
+        parser.error(
+            f"{args.host!r} is not a unique juniper_netconf inventory host "
+            f"in {settings.runtime_inventory_path}"
         )
-        for name, request in requests.items():
-            try:
-                reply = connection.dispatch(to_ele(request))
-                # Parse before saving: a transport-level success is not proof
-                # that the reply contains well-formed XML.
-                ET.fromstring(reply.xml)
-                (output / f"{name}.xml").write_text(reply.xml, encoding="utf-8")
-                print(f"{name}: OK")
-            except Exception as exc:  # noqa: BLE001 - continue with other RPCs
-                (output / f"{name}.error.txt").write_text(
-                    f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
-                )
-                print(f"{name}: {type(exc).__name__}", file=sys.stderr)
-    print(f"Saved to {output}")
-    return 0
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", target.name)
+    output = args.output or Path(f"netconf-{safe_name}")
+    output.mkdir(parents=True, exist_ok=True)
+
+    successes = 0
+    for name, request in _requests(args.include_config).items():
+        for suffix in (".xml", ".error.xml", ".error.txt"):
+            (output / f"{name}{suffix}").unlink(missing_ok=True)
+        try:
+            replies = execute_netconf_requests(
+                target,
+                (request,),
+                ssh_binary=settings.juniper_netconf_ssh_binary,
+                ssh_common_args=settings.juniper_netconf_ssh_common_args,
+                timeout_seconds=settings.juniper_netconf_timeout_seconds,
+            )
+            reply = replies.get(request.message_id)
+            if reply is None:
+                raise RuntimeError("NETCONF RPC reply was not received")
+            response = ET.tostring(reply, encoding="unicode")
+            if any(
+                element.tag.rsplit("}", 1)[-1] == "rpc-error"
+                for element in reply.iter()
+            ):
+                (output / f"{name}.error.xml").write_text(response, encoding="utf-8")
+                print(f"{name}: rpc-error", file=sys.stderr)
+                continue
+            (output / f"{name}.xml").write_text(response, encoding="utf-8")
+            successes += 1
+            print(f"{name}: OK")
+        except (OSError, RuntimeError, ET.ParseError) as exc:
+            (output / f"{name}.error.txt").write_text(
+                f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
+            )
+            print(f"{name}: {type(exc).__name__}", file=sys.stderr)
+    print(f"Saved {successes} replies to {output}")
+    return 0 if successes else 1
 
 
 if __name__ == "__main__":
