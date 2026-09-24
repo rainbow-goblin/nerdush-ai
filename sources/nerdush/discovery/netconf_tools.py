@@ -232,10 +232,6 @@ class JuniperNetconfService:
                     "detail": str(exc)[:300],
                     "retryable": True,
                 }
-            data = _bound_data(
-                data,
-                max_chars=self.settings.juniper_netconf_tool_max_result_chars,
-            )
             collected_epoch = time.time()
             result = {
                 "host": target.name,
@@ -483,13 +479,3 @@ def _redact(value: Any, *, key: str = "") -> Any:
         return "\n".join(lines)
     return value
 
-
-def _bound_data(value: Any, *, max_chars: int) -> Any:
-    encoded = json.dumps(value, ensure_ascii=False, default=str)
-    if len(encoded) <= max_chars:
-        return value
-    return {
-        "truncated": True,
-        "original_chars": len(encoded),
-        "preview": encoded[:max_chars],
-    }

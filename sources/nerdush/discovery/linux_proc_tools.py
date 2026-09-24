@@ -529,10 +529,6 @@ class LinuxProcService:
                 zfs_max_snapshot_records=self.settings.zfs_tool_max_snapshot_records,
                 zfs_max_property_datasets=self.settings.zfs_tool_max_property_datasets,
             )
-            data = _bound_data(
-                data,
-                max_chars=self.settings.linux_proc_tool_max_result_chars,
-            )
             collected_epoch = time.time()
             result = {
                 "host": target.name,
@@ -1725,13 +1721,3 @@ def _parse_pressure(value: str) -> dict[str, dict[str, float]]:
         result[parts[0]] = metrics
     return result
 
-
-def _bound_data(value: Any, *, max_chars: int) -> Any:
-    encoded = json.dumps(value, ensure_ascii=False, default=str)
-    if len(encoded) <= max_chars:
-        return value
-    return {
-        "truncated": True,
-        "original_chars": len(encoded),
-        "preview": encoded[:max_chars],
-    }

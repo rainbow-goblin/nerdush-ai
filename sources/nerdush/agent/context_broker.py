@@ -793,6 +793,19 @@ class CollectorRegistry:
                     for key in ("source", "probe", "port", "path"):
                         if key in request.parameters:
                             arguments[key] = request.parameters[key]
+                elif candidate["tool"] in {
+                    "get_junos_diagnostics", "get_junos_interfaces",
+                    "get_linux_zfs", "get_pfsense_config",
+                }:
+                    supported = {
+                        "get_junos_diagnostics": ("selector", "table"),
+                        "get_junos_interfaces": ("interface", "detail"),
+                        "get_linux_zfs": ("pool", "offset", "limit"),
+                        "get_pfsense_config": ("selector",),
+                    }[candidate["tool"]]
+                    for key in supported:
+                        if key in request.parameters:
+                            arguments[key] = request.parameters[key]
                 if target and not any(
                     key in arguments for key in ("host", "asset", "target", "device")
                 ):

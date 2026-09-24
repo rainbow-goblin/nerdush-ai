@@ -21,7 +21,9 @@ from nerdush.topology.card import build_host_passport, passport_fetch_contracts
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "nerdush" / "agent"
-SELECTOR_REQUIRED = {"interface_optics", "lacp", "bgp_neighbor", "route", "arp", "mac_table"}
+SELECTOR_REQUIRED = {
+    "interface_optics", "interface_detail", "lacp", "bgp_neighbor", "route", "arp", "mac_table",
+}
 
 
 def registered_tool_names() -> set[str]:
@@ -124,16 +126,26 @@ def _summarize(result: Any) -> dict[str, Any]:
     if payload.get("error") or result.get("error"):
         return {"status": "failed", "error": payload.get("error") or result.get("error")}
     coverage = payload.get("coverage") or {}
+    source_data = payload.get("data")
+    data_truncated = (
+        isinstance(source_data, dict) and source_data.get("truncated") is True
+    )
     return {
-        "status": "partial" if isinstance(coverage, dict) and coverage.get("complete") is False else "returned",
+        "status": "partial" if data_truncated or (
+            isinstance(coverage, dict) and coverage.get("complete") is False
+        ) else "returned",
         "source": payload.get("source"),
         "component_count": payload.get("component_count"),
         "interface_count": payload.get("interface_count"),
+        "row_count": payload.get("row_count"),
+        "truncated": data_truncated,
         "coverage": coverage if isinstance(coverage, dict) else {},
     }
 
 
-async def live(hosts: list[str], config: Path) -> dict[str, Any]:
+async def live(
+    hosts: list[str], config: Path, selectors: dict[str, str]
+) -> dict[str, Any]:
     from nerdush.bootstrap import build_container
     from nerdush.config import load_settings
     from nerdush.tool_cli import describe_tool, invoke_tool
@@ -155,9 +167,18 @@ async def live(hosts: list[str], config: Path) -> dict[str, Any]:
                 for candidate in contract.get("candidates") or []:
                     name = candidate.get("tool")
                     arguments = dict(candidate.get("arguments") or {})
-                    if arguments.get("diagnostic") in SELECTOR_REQUIRED:
+                    selected_operation = arguments.get("diagnostic") or path.rsplit(".", 1)[-1]
+                    if selected_operation in SELECTOR_REQUIRED and path not in selectors:
                         checks.append({"host": canonical, "path": path, "status": "selector_required"})
                         continue
+                    if path in selectors:
+                        if selected_operation not in SELECTOR_REQUIRED:
+                            checks.append({"host": canonical, "path": path, "status": "selector_not_applicable"})
+                            continue
+                        arguments[
+                            "interface" if selected_operation == "interface_detail"
+                            else "selector"
+                        ] = selectors[path]
                     try:
                         describe_tool(container.agent, name)
                         outcome = await invoke_tool(container.agent, name, arguments)
@@ -174,15 +195,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Contact configured devices (read only)")
     parser.add_argument("--host", action="append", default=[], help="Exact host; repeat for multiple")
+    parser.add_argument(
+        "--selector", action="append", default=[], metavar="PATH=VALUE",
+        help="Exact selector for one guarded path, e.g. junos.diagnostics.interface_optics=xe-0/0/1",
+    )
     parser.add_argument("--config", type=Path, default=ROOT / "config.yml")
     args = parser.parse_args()
     if args.live and not args.host:
         parser.error("--live requires at least one explicit --host")
     if args.host and not args.live:
         parser.error("--host requires --live")
+    if args.selector and not args.live:
+        parser.error("--selector requires --live")
+    selectors: dict[str, str] = {}
+    for item in args.selector:
+        path, separator, value = item.partition("=")
+        if not separator or not path or not value:
+            parser.error("--selector requires PATH=VALUE")
+        selectors[path] = value
     result = offline()
     if args.live and result["ok"]:
-        result.update(asyncio.run(live(args.host, args.config)))
+        result.update(asyncio.run(live(args.host, args.config, selectors)))
     print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
     return 0 if result["ok"] and not any(
         item.get("status") == "failed" for item in result.get("checks", [])

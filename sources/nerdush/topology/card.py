@@ -991,6 +991,12 @@ def _platform_live_branches(
             "junos_diagnostic_interfaces", "junos.diagnostics.interfaces",
             "junos_netconf", "get_junos_interfaces", {"host": host},
         )
+        add(
+            "junos_diagnostic_interface_detail",
+            "junos.diagnostics.interface_detail",
+            "junos_netconf", "get_junos_interfaces",
+            {"host": host, "detail": True},
+        )
         for diagnostic in _JUNOS_DIAGNOSTICS:
             add(
                 f"junos_diagnostic_{diagnostic}",

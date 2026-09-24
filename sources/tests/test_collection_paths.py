@@ -5,6 +5,7 @@ from nerdush.agent.context_broker import (
     InformationRequest,
     RequestUnderstanding,
 )
+from nerdush.agent.infrastructure_inspection_tool import _diagnostic_choice
 from nerdush.topology.card import (
     build_host_passport,
     passport_fetch_contracts,
@@ -49,3 +50,26 @@ def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_nei
         assert path in contracts
     assert passport_inspection_data_paths(card, "topology") == ["network.snmp_neighbors"]
     assert passport_inspection_data_paths(card, "interfaces") == ["network.snmp_interfaces"]
+
+
+def test_diagnostic_selector_reaches_exact_netconf_resource() -> None:
+    chosen, parameters = _diagnostic_choice(
+        '{"diagnostic":"interface_optics","selector":"xe-0/0/1"}'
+    )
+    assert chosen == "interface_optics"
+    card = _passport("junos")
+    assert passport_inspection_data_paths(card, "diagnostics", selector=chosen) == [
+        "junos.diagnostics.interface_optics"
+    ]
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query", objective="check optics",
+        seed_entities=["audit-switch"],
+        information_needed=[InformationRequest(
+            target="audit-switch", information_kind="dynamic_data",
+            data_paths=["junos.diagnostics.interface_optics"],
+            parameters=parameters,
+        )],
+    )
+    calls = CollectorRegistry().plan(understanding, host_card=card)
+    assert len(calls) == 1
+    assert calls[0].arguments["selector"] == "xe-0/0/1"

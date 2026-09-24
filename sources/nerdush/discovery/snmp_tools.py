@@ -184,8 +184,13 @@ class SnmpInterfaceService:
                     if isinstance(rows, dict) else bool(rows)
                 ),
                 'complete': (
-                    any(value is not None for value in rows.values())
-                    if isinstance(rows, dict) else bool(rows)
+                    all(value is not None for value in rows.values())
+                    if isinstance(rows, dict) else (
+                        bool(rows) and all(
+                            all(field in row for field in fields)
+                            for row in rows
+                        )
+                    )
                 ) and not limited,
                 'truncated': limited,
                 'max_rows': self.settings.snmp_tool_max_components,
@@ -321,7 +326,8 @@ class SnmpInterfaceService:
             # If the bound is reached, more interfaces may exist. State this
             # explicitly rather than claiming the returned list is complete.
             'coverage': {
-                'complete': len(interfaces) < self.settings.snmp_tool_max_interfaces,
+                'supported': bool(interfaces),
+                'complete': bool(interfaces) and len(interfaces) < self.settings.snmp_tool_max_interfaces,
                 'limit_reached': len(interfaces) >= self.settings.snmp_tool_max_interfaces,
                 'max_interfaces': self.settings.snmp_tool_max_interfaces,
             },

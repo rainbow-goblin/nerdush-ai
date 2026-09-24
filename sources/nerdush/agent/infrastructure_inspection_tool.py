@@ -123,6 +123,26 @@ def _zfs_view_from_selector(selector: str) -> str:
     return "summary"
 
 
+def _diagnostic_choice(selector: str) -> tuple[str, dict[str, Any]]:
+    """Optional structured diagnostic plus exact resource, never a command."""
+    raw = str(selector or "").strip()
+    if not raw.startswith("{"):
+        return raw, {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return raw, {}
+    if not isinstance(value, dict):
+        return raw, {}
+    diagnostic = str(value.get("diagnostic") or "").strip()
+    parameters = {
+        key: item
+        for key in ("selector", "table", "interface", "pool", "offset", "limit")
+        if (item := value.get(key)) is not None
+    }
+    return diagnostic, parameters
+
+
 # Data requirements, not tool hints for the model.  These ensure a high-level
 # inspection cannot answer "not available" from a static card without first
 # attempting the relevant bounded live provider.  The topic vocabulary itself
@@ -323,7 +343,8 @@ def register_infrastructure_inspection_tools(
         currently in OK state will not appear under problems at all regardless of
         selector, so an empty problems match does not mean the metric is
         unavailable, only that it is not currently a problem. For diagnostics it
-        selects the Linux/Junos diagnostic name; for logs it is a free-text log
+        selects the Linux/Junos diagnostic name, or JSON with diagnostic and
+        an exact selector/interface when a NETCONF operation requires one; for logs it is a free-text log
         query; for configuration it is a Junos hierarchy or pfSense config
         section. For zfs it selects summary, datasets, properties, pool_properties,
         snapshots or performance; ordinary words such as datasets, snapshots,
@@ -662,7 +683,7 @@ def register_infrastructure_inspection_tools(
 
                 variable_sections = {
                     "zfs": _zfs_view_from_selector(selector),
-                    "diagnostics": selector,
+                    "diagnostics": _diagnostic_choice(selector)[0],
                     "logs": "all" if log_mode == "all" else "",
                     "configuration": selector,
                 }
@@ -688,6 +709,11 @@ def register_infrastructure_inspection_tools(
                             ),
                             "time_window": time_window,
                         }
+                    elif section == "diagnostics":
+                        _, parameters = _diagnostic_choice(selector)
+                        if any(path.endswith(".interface_detail") for path in paths):
+                            if "interface" not in parameters and "selector" in parameters:
+                                parameters["interface"] = parameters.pop("selector")
                     add_request(
                         section,
                         InformationRequest(
