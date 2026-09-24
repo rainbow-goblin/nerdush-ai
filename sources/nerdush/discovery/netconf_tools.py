@@ -106,7 +106,8 @@ class JuniperNetconfService:
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
         self.settings = settings
-        self.prefix = f"{settings.redis_prefix.rstrip(':')}:netconf-tools:v1"
+        # Invalidate v1 entries produced by the formerly truncated XML parser.
+        self.prefix = f"{settings.redis_prefix.rstrip(':')}:netconf-tools:v2"
         self._semaphore = asyncio.Semaphore(
             settings.juniper_netconf_tool_global_concurrency
         )
@@ -527,4 +528,3 @@ def _redact(value: Any, *, key: str = "") -> Any:
                 lines.append(line)
         return "\n".join(lines)
     return value
-
