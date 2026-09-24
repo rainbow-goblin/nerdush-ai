@@ -1,4 +1,5 @@
 import json
+import hashlib
 from dataclasses import dataclass
 
 import pytest
@@ -35,11 +36,15 @@ class _Entry:
     source: str
     target: str
     payload: str
-    payload_hash: str = "hash"
+    payload_hash: str = ""
     status: str = "ok"
     fetched_at: float = 1.0
     fresh_until: float = 2.0
     visible_to_model: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.payload_hash:
+            self.payload_hash = hashlib.sha256(self.payload.encode()).hexdigest()
 
 
 def test_model_understanding_accepts_plain_or_fenced_json() -> None:
