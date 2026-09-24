@@ -16,6 +16,20 @@ class DataIntegrityError(ValueError):
     """A transformation or cached payload did not preserve its source."""
 
 
+def load_json_without_duplicate_keys(payload: str) -> Any:
+    """Reject JSON objects whose keys would silently overwrite source fields."""
+
+    def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise DataIntegrityError("duplicate JSON field after serialization")
+            result[key] = value
+        return result
+
+    return json.loads(payload, object_pairs_hook=unique_pairs)
+
+
 def assert_payload_hash(payload: str, expected_hash: str) -> None:
     """Check the complete bytes before replaying or paging retained evidence."""
 
@@ -63,8 +77,8 @@ def assert_lossless_json_transform(baseline: str, result: str) -> None:
     """Verify all fields, numbers, strings, duplicates and nested rows survive."""
 
     try:
-        original = json.loads(baseline)
-        delivered = json.loads(result)
+        original = load_json_without_duplicate_keys(baseline)
+        delivered = load_json_without_duplicate_keys(result)
     except (TypeError, ValueError) as exc:
         raise DataIntegrityError("invalid serialized tool result") from exc
     _same(original, delivered, "$")
