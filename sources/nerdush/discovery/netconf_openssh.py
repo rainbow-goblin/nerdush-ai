@@ -278,7 +278,7 @@ def collect_inventory_juniper_facts(
 
 
 def xml_reply_data(reply: ET.Element) -> Any:
-    """Convert the payload of an RPC reply to JSON-compatible bounded data."""
+    """Convert the complete payload of an RPC reply to JSON-compatible data."""
     error = _rpc_error_details(reply)
     if error is not None:
         raise NetconfRpcError(error)
@@ -288,11 +288,9 @@ def xml_reply_data(reply: ET.Element) -> Any:
     if len(children) == 1:
         return {_root_name(children[0]): _element_data(children[0], depth=0)}
     grouped: dict[str, list[Any]] = {}
-    for child in children[:256]:
+    for child in children:
         grouped.setdefault(_root_name(child), []).append(_element_data(child, depth=0))
     result = {key: items[0] if len(items) == 1 else items for key, items in grouped.items()}
-    if len(children) > 256:
-        result["_truncated_children"] = len(children) - 256
     return result
 
 
@@ -497,13 +495,9 @@ def _netconf_messages(output: str) -> list[ET.Element]:
 
 
 def _element_data(element: ET.Element, *, depth: int) -> Any:
-    if depth >= 12:
-        return {"_truncated": "max_depth", "_remaining_elements": len(element)}
-    children = list(element)[:2048]
+    children = list(element)
     text = (element.text or "").strip()
     if not children:
-        if len(text) > 4096:
-            return {"_text": text[:4096], "_truncated": "max_text_chars", "_text_chars": len(text)}
         return text
     grouped: dict[str, list[Any]] = {}
     for child in children:
@@ -515,12 +509,7 @@ def _element_data(element: ET.Element, *, depth: int) -> Any:
         for key, values in grouped.items()
     }
     if text:
-        result["_text"] = text[:4096]
-        if len(text) > 4096:
-            result["_truncated"] = "max_text_chars"
-            result["_text_chars"] = len(text)
-    if len(element) > len(children):
-        result["_truncated_children"] = len(element) - len(children)
+        result["_text"] = text
     return result
 
 
