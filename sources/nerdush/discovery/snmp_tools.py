@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -20,6 +21,39 @@ from pysnmp.hlapi.v3arch.asyncio import (
 )
 
 from nerdush.config import TopologySettings
+
+# Named subtrees keep collection platform-neutral. The vendor profile resolves
+# sysObjectID on the target rather than assuming a particular manufacturer.
+SNMP_PROFILES = {
+    'ip': '1.3.6.1.2.1.4',
+    'icmp': '1.3.6.1.2.1.5',
+    'tcp': '1.3.6.1.2.1.6',
+    'udp': '1.3.6.1.2.1.7',
+    'bridge': '1.3.6.1.2.1.17',
+    'host_system': '1.3.6.1.2.1.25.1',
+    'host_devices': '1.3.6.1.2.1.25.3',
+    'host_software': '1.3.6.1.2.1.25.6',
+    'entity': '1.3.6.1.2.1.47',
+    'sensors': '1.3.6.1.2.1.99',
+    'unix': '1.3.6.1.4.1.2021',
+    'juniper': '1.3.6.1.4.1.2636',
+    'lldp': '1.0.8802.1.1.2',
+}
+_NUMERIC_OID_RE = re.compile(r'^(?:[0-9]+\.)+[0-9]+$')
+_PRIVATE_FIELD_RE = re.compile(r'password|secret|community|private[-_ ]?key|auth(?:entication)?[-_ ]?key', re.I)
+
+
+def _validated_subtree(root: str, cursor: str) -> tuple[str, str]:
+    root = root.lstrip('.')
+    cursor = cursor.lstrip('.')
+    if not _NUMERIC_OID_RE.fullmatch(root) or not (root == '1.0.8802.1.1.2' or root.startswith((
+        '1.3.6.1.2.1.', '1.3.6.1.4.1.', '1.0.8802.1.1.2.',
+    ))):
+        raise ValueError('root must be a numeric standard or enterprise MIB subtree')
+    if cursor:
+        if not _NUMERIC_OID_RE.fullmatch(cursor) or not cursor.startswith(root + '.'):
+            raise ValueError('cursor must be an OID within the requested subtree')
+    return root, cursor
 
 IF_NAME_OID = '1.3.6.1.2.1.31.1.1.1.1'
 IF_DESCRIPTION_OID = '1.3.6.1.2.1.2.2.1.2'
@@ -82,6 +116,72 @@ class SnmpInterfaceService:
     def __init__(self, settings: TopologySettings) -> None:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.snmp_tool_global_concurrency)
+
+    async def query_subtree(
+        self, *, host: str, address: str, profile: str = '',
+        root: str = '', cursor: str = '', limit: int = 128,
+    ) -> dict[str, Any]:
+        """Page a read-only MIB subtree with an exact resume OID."""
+        if profile and (profile not in {*SNMP_PROFILES, 'vendor'} or root):
+            return {'error': 'snmp_invalid_profile', 'host': host}
+        if not profile and not root:
+            return {'error': 'snmp_subtree_required', 'host': host}
+        if not isinstance(limit, int) or not 1 <= limit <= self.settings.snmp_tool_max_table_rows:
+            return {'error': 'snmp_invalid_page_size', 'host': host}
+        try:
+            address = str(ipaddress.ip_address(address))
+            selected_root = SNMP_PROFILES.get(profile, root)
+            if profile != 'vendor':
+                selected_root, cursor = _validated_subtree(selected_root, cursor)
+        except ValueError:
+            return {'error': 'snmp_invalid_subtree', 'host': host}
+        engine = SnmpEngine()
+        try:
+            target_class = Udp6TransportTarget if ':' in address else UdpTransportTarget
+            target = await target_class.create(
+                (address, self.settings.snmp_port),
+                timeout=self.settings.snmp_tool_timeout_seconds,
+                retries=self.settings.snmp_tool_retries,
+            )
+            async with self._semaphore:
+                if profile == 'vendor':
+                    values = await _get(
+                        engine, target, self.settings,
+                        [ObjectType(ObjectIdentity(SYSTEM_OIDS['object_id']))],
+                    )
+                    object_id = _snmp_value(values[0]) if values else None
+                    match = re.match(r'^1\.3\.6\.1\.4\.1\.(\d+)(?:\.|$)', str(object_id or '').lstrip('.'))
+                    if match is None:
+                        return {'error': 'snmp_vendor_oid_unavailable', 'host': host}
+                    selected_root, cursor = _validated_subtree(
+                        f'1.3.6.1.4.1.{match.group(1)}', cursor,
+                    )
+                page = []
+                has_more = False
+                async for oid, raw in _walk_column(
+                    engine, target, self.settings, selected_root, limit + 1,
+                    start_oid=cursor or selected_root,
+                ):
+                    if len(page) >= limit:
+                        has_more = True
+                        break
+                    value = _snmp_value(raw)
+                    page.append({
+                        'oid': oid,
+                        'value': '<redacted>' if value and _PRIVATE_FIELD_RE.search(value) else value,
+                    })
+        except (TimeoutError, OSError, RuntimeError) as exc:
+            return {'error': 'snmp_subtree_failed', 'host': host, 'detail': str(exc)[:300]}
+        finally:
+            engine.close_dispatcher()
+        # The extra OID is a lookahead: the returned cursor never skips a row.
+        return {
+            'host': host, 'address': address, 'source': 'snmp',
+            'operation': 'subtree', 'profile': profile or None, 'root': selected_root,
+            'rows': page, 'row_count': len(page),
+            'next_cursor': page[-1]['oid'] if has_more else None,
+            'coverage': {'supported': bool(page), 'complete': not has_more, 'has_more': has_more},
+        }
 
     async def query_inventory(self, *, host: str, address: str) -> dict[str, Any]:
         try:
@@ -432,15 +532,16 @@ async def _walk_entity_descriptions(
 
 async def _walk_column(
     engine: SnmpEngine, target: Any, settings: TopologySettings,
-    root: str, limit: int | None,
+    root: str, limit: int | None, *, start_oid: str = '',
 ):
     prefix = root + '.'
+    cursor = start_oid or root
     if settings.snmp_version != '1':
         async for indication, status, error_index, bindings in bulk_walk_cmd(
             engine, _community(settings), target, ContextData(),
             0, min(16, limit) if limit is not None else 16,
-            ObjectType(ObjectIdentity(root)),
-            lookupMib=False, lexicographicMode=False,
+            ObjectType(ObjectIdentity(cursor)),
+            lookupMib=False, lexicographicMode=bool(start_oid),
             maxRows=limit if limit is not None else 0,
         ):
             _raise_snmp_error(indication, status, error_index)
@@ -448,8 +549,9 @@ async def _walk_column(
                 identifier = _pretty(oid)
                 if identifier.startswith(prefix):
                     yield identifier, value
+                elif start_oid:
+                    return
         return
-    cursor = root
     rows_seen = 0
     while limit is None or rows_seen < limit:
         indication, status, error_index, bindings = await next_cmd(
