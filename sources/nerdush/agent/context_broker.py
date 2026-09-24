@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 
+from nerdush.data_integrity import assert_lossless_parts
+
 _COMPLETE_EVIDENCE_RE = re.compile(
     r"(?is)(?:read_evidence_parts.{0,500}(?:all|every|each|вс[её]|всех|кажд)"
     r"|(?:не\s+делай\s+вывод|do\s+not\s+(?:draw|make)\s+(?:a\s+)?conclusion)"
@@ -1091,33 +1093,20 @@ def _entry_value(entry: object, name: str, default: Any = "") -> Any:
 def split_evidence_payload(
     payload: str, max_tokens: int, chars_per_token: float
 ) -> list[str]:
-    """Split at structural boundaries; never truncate a JSON document mid-token."""
+    """Page exact source text; joining all pages reconstructs the original."""
 
     if estimate_tokens(payload, chars_per_token=chars_per_token) <= max_tokens:
         return [payload]
-    try:
-        value = json.loads(payload)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        value = None
-
-    units: list[str]
-    if isinstance(value, list):
-        units = [json.dumps([item], ensure_ascii=False, default=str) for item in value]
-    elif isinstance(value, dict):
-        units = [
-            json.dumps({str(key): item}, ensure_ascii=False, default=str)
-            for key, item in value.items()
-        ]
-    else:
-        units = payload.splitlines(keepends=True) or [payload]
+    # Re-encoding JSON keys as separate objects changes the evidence bytes and
+    # makes page boundaries ambiguous. Preserve the original text everywhere.
+    units = payload.splitlines(keepends=True) or [payload]
 
     parts: list[str] = []
     current = ""
     for unit in units:
         if estimate_tokens(unit, chars_per_token=chars_per_token) > max_tokens:
-            # One indivisible value is represented as bounded text slices.  Each
-            # slice is labelled as a part by the outer envelope, so omission is
-            # explicit and the original evidence remains available by reference.
+            # A large line is sliced as text. Individual pages need not parse as
+            # JSON; the evidence manifest gives their order and original hash.
             max_chars = max(1, int(max_tokens * chars_per_token))
             slices = [
                 unit[index : index + max_chars]
@@ -1138,7 +1127,9 @@ def split_evidence_payload(
                 current = candidate
     if current:
         parts.append(current)
-    return parts or [payload]
+    result = parts or [payload]
+    assert_lossless_parts(payload, result)
+    return result
 
 
 class ContextPacker:
