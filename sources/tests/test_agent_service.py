@@ -672,6 +672,45 @@ def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
     assert service._invoke.await_count == 1
 
 
+def test_numeric_verification_replaces_the_model_reply_in_checkpoint() -> None:
+    service = _service("fireworks")
+    service._invoke = AsyncMock(return_value=AIMessage(content="42 installed transceivers."))
+    state = {
+        "request_id": "numeric-check",
+        "thread_id": "thread-1",
+        "user_text": "Show me GBIC's",
+        "messages": [],
+        "context": {},
+        "answer": "",
+    }
+    modules = [
+        {"name": f"Xcvr {number}", "description": "SFP+-10G-SR"}
+        for number in range(43)
+    ]
+    payload = json.dumps({
+        "host": "qfx5110-02",
+        "data": {"chassis-inventory": {"chassis": {"chassis-module": [
+            {"name": "FPC 0", "chassis-sub-module": [
+                {"name": "PIC 0", "chassis-sub-sub-module": modules}
+            ]}
+        ]}}},
+    })
+    with tool_request_scope("numeric-check", user_text=state["user_text"]):
+        remember_entry(
+            name="get_junos_chassis",
+            arguments={"host": "qfx5110-02"},
+            payload=payload,
+            payload_chars=len(payload),
+            baseline_chars=len(payload),
+            encoding="json",
+            visible_to_model=True,
+        )
+        result = asyncio.run(service._respond_node(state))
+
+    assert "43 transceivers" in result["answer"]
+    assert result["messages"][-1].content == result["answer"]
+
+
 def test_canonical_checkpoint_turn_is_append_only_until_rollover() -> None:
     service = _service("openai")
     state = {
