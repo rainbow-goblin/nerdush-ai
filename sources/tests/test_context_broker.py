@@ -507,6 +507,13 @@ def test_paged_json_reconstructs_exact_source_and_preserves_all_numbers() -> Non
     assert json.loads("".join(parts))["hosts"][-1]["count"] == 49
 
 
+def test_context_packer_rejects_corrupted_retained_evidence() -> None:
+    entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", '{"count":43}')
+    entry.payload = '{"count":42}'
+    with pytest.raises(ValueError, match="hash mismatch"):
+        ContextPacker().pack([entry], budget_tokens=1_000)
+
+
 def _dynamic_passport() -> dict:
     return {
         "volatile": {
