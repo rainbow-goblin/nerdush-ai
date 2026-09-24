@@ -97,4 +97,32 @@ def register_snmp_tools(
             force_refresh=force_refresh,
         )
 
-    return [get_snmp_inventory, get_snmp_interfaces, get_snmp_standard]
+    @tool
+    async def get_snmp_subtree(
+        host: str,
+        profile: str = "",
+        root: str = "",
+        cursor: str = "",
+        limit: int = 128,
+        force_refresh: bool = False,
+    ) -> str:
+        """Page a read-only SNMP MIB subtree for a verified host. Use named standard or vendor profiles; next_cursor continues without omitting rows."""
+        async def collect():
+            canonical, address, error = await resolved_address(host)
+            if error:
+                return error
+            return await snmp.query_subtree(
+                host=canonical, address=address, profile=profile,
+                root=root, cursor=cursor, limit=limit,
+            )
+
+        return await execute_tool(
+            "get_snmp_subtree",
+            {"host": host, "profile": profile, "root": root, "cursor": cursor, "limit": limit},
+            collect, tool_logging, tool_result_encoding,
+            cache_enabled=tool_cache.enabled,
+            cache_freshness_seconds=tool_cache.live_freshness_seconds,
+            force_refresh=force_refresh,
+        )
+
+    return [get_snmp_inventory, get_snmp_interfaces, get_snmp_standard, get_snmp_subtree]
