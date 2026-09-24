@@ -85,7 +85,10 @@ def register_junos_tools(
                     fallback = await snmp_interfaces.query_inventory(
                         host=canonical or host, address=str(address)
                     )
-                    if not fallback.get("error"):
+                    if (
+                        not fallback.get("error")
+                        and fallback.get("coverage", {}).get("entity_mib_supported") is True
+                    ):
                         fallback["fallback_from"] = result["error"]
                         return fallback
             return result

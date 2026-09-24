@@ -58,6 +58,38 @@ def test_get_junos_chassis_queries_the_netconf_service() -> None:
     netconf.query.assert_awaited_once_with("qfx01", "chassis", force_refresh=False)
 
 
+def test_chassis_does_not_replace_netconf_failure_with_empty_entity_mib() -> None:
+    repository = SimpleNamespace(resolve_host_identity=AsyncMock(return_value={
+        "status": "verified", "canonical_name": "qfx01",
+        "locators": {"inventory_host": "qfx01", "address": "192.0.2.5"},
+    }))
+    snmp = SimpleNamespace(query_inventory=AsyncMock(return_value={
+        "source": "snmp", "components": [],
+        "coverage": {"entity_mib_supported": False, "complete": False},
+    }))
+    tools, netconf = _tools(snmp_interfaces=snmp, topology_repository=repository)
+    netconf.query.return_value = {"error": "netconf_transport_error"}
+    result = _invoke(tools["get_junos_chassis"], host="qfx01")
+    assert result == {"error": "netconf_transport_error"}
+    snmp.query_inventory.assert_awaited_once()
+
+
+def test_chassis_uses_snmp_components_when_they_exist() -> None:
+    repository = SimpleNamespace(resolve_host_identity=AsyncMock(return_value={
+        "status": "verified", "canonical_name": "switch01",
+        "locators": {"inventory_host": "switch01", "address": "192.0.2.5"},
+    }))
+    snmp = SimpleNamespace(query_inventory=AsyncMock(return_value={
+        "source": "snmp", "components": [{"model": "PSU"}],
+        "coverage": {"entity_mib_supported": True, "complete": True},
+    }))
+    tools, netconf = _tools(snmp_interfaces=snmp, topology_repository=repository)
+    netconf.query.return_value = {"error": "netconf_transport_error"}
+    result = _invoke(tools["get_junos_chassis"], host="switch01")
+    assert result["components"] == [{"model": "PSU"}]
+    assert result["fallback_from"] == "netconf_transport_error"
+
+
 def test_get_junos_committed_config_passes_hierarchy_as_selector() -> None:
     tools, netconf = _tools()
     _invoke(tools["get_junos_committed_config"], host="qfx01", hierarchy="vlans")
