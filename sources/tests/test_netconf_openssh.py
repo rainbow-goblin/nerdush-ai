@@ -8,6 +8,8 @@ from nerdush.discovery.netconf_openssh import (
     NetconfRpcError,
     NetconfTarget,
     _parse_chassis_inventory,
+    _parse_interfaces,
+    _parse_lldp_neighbors,
     collect_juniper_facts,
     inventory_netconf_targets,
     xml_reply_data,
@@ -44,6 +46,26 @@ def test_chassis_inventory_does_not_drop_components_above_legacy_limit():
     components = _parse_chassis_inventory(reply)
     assert len(components) == 601
     assert components[-1]["path"] == "Chassis / FPC 599"
+
+
+def test_discovery_keeps_all_interfaces_addresses_and_neighbors():
+    reply = ET.Element("rpc-reply")
+    interfaces = ET.SubElement(reply, "interface-information")
+    for index in range(1030):
+        port = ET.SubElement(interfaces, "physical-interface")
+        ET.SubElement(port, "name").text = f"ge-0/0/{index}"
+        if index == 1029:
+            for address in range(70):
+                ET.SubElement(port, "ifa-local").text = f"192.0.2.{address}/24"
+    facts = _parse_interfaces(reply)
+    assert len(facts["ansible_interfaces"]) == 1030
+    assert len(facts["ansible_ge_0/0/1029"]["addresses"]) == 70
+
+    neighbors = ET.Element("rpc-reply")
+    for index in range(1030):
+        entry = ET.SubElement(neighbors, "lldp-neighbor-information")
+        ET.SubElement(entry, "lldp-local-interface").text = f"ge-0/0/{index}"
+    assert len(_parse_lldp_neighbors(neighbors)) == 1030
 
 
 def _reply(message_id: str, body: str) -> str:
