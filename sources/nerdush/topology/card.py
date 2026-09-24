@@ -1092,7 +1092,8 @@ def _platform_live_branches(
         for profile in (
             "ip", "icmp", "tcp", "udp", "bridge", "host_system",
             "host_devices", "host_software", "entity", "sensors",
-            "unix", "juniper", "lldp", "vendor",
+            "unix", "juniper", "lldp", "vendor", "interfaces",
+            "interface_extensions", "routing", "ospf", "bgp",
         ):
             add(
                 f"snmp_subtree_{profile}", f"diagnostics.snmp_mib_{profile}", "snmp",
