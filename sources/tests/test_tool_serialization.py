@@ -58,6 +58,11 @@ def test_non_json_values_are_normalized_before_reversible_compaction() -> None:
     assert_lossless_json_transform(json.dumps(source, default=str), result.payload)
 
 
+def test_serialization_rejects_colliding_json_object_keys() -> None:
+    with pytest.raises(DataIntegrityError, match="duplicate JSON field"):
+        serialize_tool_result({1: "first", "1": "second"})
+
+
 def _expand(value):
     if isinstance(value, dict):
         if value.get("format") == TABLE_FORMAT and set(value) == {
