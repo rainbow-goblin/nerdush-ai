@@ -79,8 +79,9 @@ def register_evidence_reading_tools(
             pending_count = 0
             blocked = False
             unknown: list[str] = []
-            available = state.model_input_available_tokens
-            ratio = state.chars_per_token
+            available = getattr(state, "model_input_available_tokens", None)
+            ratio = getattr(state, "chars_per_token", 3.0)
+            part_tokens = getattr(state, "evidence_part_tokens", 4_096)
             for requested_ref in requested:
                 match = re.fullmatch(r"(.+?):part:(\d+)", requested_ref)
                 base_ref = match.group(1) if match else requested_ref
@@ -90,7 +91,7 @@ def register_evidence_reading_tools(
                     unknown.append(requested_ref)
                     continue
                 parts = split_evidence_payload(
-                    entry.payload, state.evidence_part_tokens, ratio
+                    entry.payload, part_tokens, ratio
                 )
                 if requested_part is None and first_part > len(parts):
                     unknown.append(f"{entry.evidence_ref}:part:{first_part}")

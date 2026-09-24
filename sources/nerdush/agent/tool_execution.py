@@ -71,7 +71,7 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     if (
         entry is None
         or state is None
-        or origin not in {"agent", "runtime-evidence"}
+        or origin != "agent"
         or is_internal_tool_call()
         or state.model_input_available_tokens is None
     ):
