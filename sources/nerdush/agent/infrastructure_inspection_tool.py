@@ -578,6 +578,17 @@ def register_infrastructure_inspection_tools(
                         ),
                         live=True,
                     )
+                    neighbor_paths = passport_inspection_data_paths(passport, "topology")
+                    if neighbor_paths:
+                        add_request(
+                            "topology_neighbors",
+                            InformationRequest(
+                                target=canonical,
+                                information_kind="dynamic_data",
+                                data_paths=neighbor_paths,
+                            ),
+                            live=True,
+                        )
 
                 inspection = passport_model_interfaces(passport).get("inspection", {})
                 section_contracts = (
@@ -708,6 +719,7 @@ def register_infrastructure_inspection_tools(
                 )
                 live_failures: list[dict[str, str]] = []
                 section_failures: list[dict[str, str]] = []
+                partial_sections: list[dict[str, str]] = []
                 live_sections = {section for section, _, is_live in calls if is_live}
                 for (section, call, is_live), outcome in zip(calls, outcomes):
                     result = outcome.get("result")
@@ -723,6 +735,26 @@ def register_infrastructure_inspection_tools(
                         section_failures.append(failure)
                         if is_live:
                             live_failures.append(failure)
+                    elif isinstance(result, Mapping):
+                        source_coverage = result.get("coverage")
+                        source_data = result.get("data")
+                        if (
+                            isinstance(source_coverage, Mapping)
+                            and source_coverage.get("complete") is False
+                        ) or (
+                            isinstance(source_data, Mapping)
+                            and source_data.get("truncated") is True
+                        ):
+                            partial_sections.append({
+                                "section": section,
+                                "source_tool": call.name,
+                                "reason": (
+                                    "collector_data_truncated"
+                                    if isinstance(source_data, Mapping)
+                                    and source_data.get("truncated") is True
+                                    else "collector_reported_partial_coverage"
+                                ),
+                            })
                 for section, gap in gaps.items():
                     if section in requested_sections:
                         failure = {
@@ -761,10 +793,11 @@ def register_infrastructure_inspection_tools(
                     "available_sections": requested_sections,
                     "topology_identity": topology,
                     "coverage": {
-                        "complete": not section_failures,
+                        "complete": not section_failures and not partial_sections,
                         "live_sections": sorted(live_sections),
                         "live_unavailable": live_failures,
                         "section_unavailable": section_failures,
+                        "section_partial": partial_sections,
                         "passport_schema": passport.get("schema"),
                     },
                 }

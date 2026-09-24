@@ -36,6 +36,7 @@ from .network_discovery_tools import register_network_discovery_tools
 from .network_probe_tool import register_network_probe_tools
 from .operational_knowledge_tool import register_operational_knowledge_tools
 from .pfsense_tools import register_pfsense_tools
+from .snmp_tools import register_snmp_tools
 from .tool_execution import (
     _content_text,  # noqa: F401 -- re-exported for agent/service.py
 )
@@ -83,6 +84,9 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
         "get_network_inventory",
         "get_junos_system",
         "get_junos_chassis",
+        "get_snmp_inventory",
+        "get_snmp_interfaces",
+        "get_snmp_standard",
         "get_junos_interfaces",
         "get_junos_diagnostics",
         "get_junos_committed_config",
@@ -219,6 +223,14 @@ def build_agent_tools(
     result.extend(network_discovery_tools)
     result.extend(topology_tools)
     result.extend(junos_tools)
+    if snmp_interfaces is not None:
+        result.extend(register_snmp_tools(
+            snmp_interfaces,
+            tool_logging=tool_logging,
+            tool_result_encoding=tool_result_encoding,
+            tool_cache=tool_cache,
+            topology_repository=topology_repository,
+        ))
     result.extend(linux_tools)
     result.extend(pfsense_tools)
     result.extend(network_probe_tools)

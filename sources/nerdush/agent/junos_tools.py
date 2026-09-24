@@ -67,15 +67,33 @@ def register_junos_tools(
             topology_repository, host, backend="inventory"
         )
         arguments = {"host": canonical or host, "operation": "chassis"}
+        async def collect_chassis() -> dict[str, Any]:
+            if identity_error:
+                return identity_error
+            result = await juniper_netconf.query(
+                inventory_host, "chassis", force_refresh=force_refresh
+            )
+            if (
+                result.get("error") in {"netconf_host_busy", "netconf_transport_error"}
+                and snmp_interfaces is not None
+                and topology_repository is not None
+            ):
+                identity = await topology_repository.resolve_host_identity(canonical or host)
+                locators = identity.get("locators") if isinstance(identity, dict) else {}
+                address = locators.get("address") if isinstance(locators, dict) else None
+                if address:
+                    fallback = await snmp_interfaces.query_inventory(
+                        host=canonical or host, address=str(address)
+                    )
+                    if not fallback.get("error"):
+                        fallback["fallback_from"] = result["error"]
+                        return fallback
+            return result
+
         return await execute_tool(
             "get_junos_chassis",
             arguments,
-            lambda: (
-                identity_error
-                or juniper_netconf.query(
-                    inventory_host, "chassis", force_refresh=force_refresh
-                )
-            ),
+            collect_chassis,
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,

@@ -2,7 +2,9 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from nerdush.config import TopologySettings
-from nerdush.discovery.snmp_tools import SnmpInterfaceService
+from nerdush.discovery.snmp_tools import (
+    IF_OUT_ERRORS_OID, SnmpInterfaceService,
+)
 
 
 def test_snmp_interface_fallback_returns_live_counter_shape_without_secret() -> None:
@@ -42,5 +44,79 @@ def test_snmp_interface_fallback_returns_live_counter_shape_without_secret() -> 
         assert result["interfaces"][0]["in_errors"] == 2
         assert "community" not in result
         engine.close_dispatcher.assert_called_once()
+
+    asyncio.run(run())
+
+
+def test_outgoing_errors_use_if_mib_interface_entry() -> None:
+    # Missing the .2 here returns the wrong subtree and silently loses errors.
+    assert IF_OUT_ERRORS_OID == '1.3.6.1.2.1.2.2.1.20'
+
+
+def test_snmp_inventory_preserves_components_and_reports_limit() -> None:
+    async def run() -> None:
+        service = SnmpInterfaceService(TopologySettings(snmp_tool_max_components=1))
+
+        async def walk(*_args):
+            yield '1.3.6.1.2.1.47.1.1.1.1.2.7', 'Chassis'
+            yield '1.3.6.1.2.1.47.1.1.1.1.2.8', 'Power Supply'
+
+        async def get(_engine, _target, _settings, var_binds):
+            if len(var_binds) == 4:
+                return ['Supermicro switch', '1.3.6.1.4.1.10876', '9', 'sm-55-310']
+            # ENTITY-MIB field order: containedIn, class, name, revisions,
+            # serial number, manufacturer, model, isFRU.
+            return ['0', '3', 'Chassis', '', '', '', 'ABC123', 'Supermicro', 'SSE', '1']
+
+        with (
+            patch('nerdush.discovery.snmp_tools._walk_entity_descriptions', new=walk),
+            patch('nerdush.discovery.snmp_tools._get', new=get),
+        ):
+            system, components, limited = await service._collect_inventory(
+                MagicMock(), object()
+            )
+        assert system['name'] == 'sm-55-310'
+        assert components == [{
+            'index': 7, 'description': 'Chassis', 'contained_in': '0',
+            'class': '3', 'name': 'Chassis', 'serial_number': 'ABC123',
+            'manufacturer': 'Supermicro', 'model': 'SSE', 'is_fru': '1',
+        }]
+        assert limited is True
+
+    asyncio.run(run())
+
+
+def test_standard_snmp_tables_preserve_units_and_lldp_port_index() -> None:
+    async def run() -> None:
+        from nerdush.discovery.snmp_tools import LLDP_CHASSIS_OID, STORAGE_DESCRIPTION_OID
+
+        service = SnmpInterfaceService(TopologySettings(snmp_tool_max_components=2))
+
+        async def walk(_engine, _target, _settings, root, _limit):
+            suffix = '44.7.2' if root == LLDP_CHASSIS_OID else '12'
+            yield f'{root}.{suffix}', 'switch-id' if root == LLDP_CHASSIS_OID else 'RAM'
+
+        async def get(_engine, _target, _settings, _var_binds):
+            if len(_var_binds) == 3:
+                return ['xe-0/0/7', 'next-switch', 'uplink']
+            return ['ram', '1024', '4096', '2048']
+
+        with (
+            patch('nerdush.discovery.snmp_tools._walk_column', new=walk),
+            patch('nerdush.discovery.snmp_tools._get', new=get),
+        ):
+            neighbors, limited = await service._collect_table(
+                MagicMock(), object(), LLDP_CHASSIS_OID,
+                {'remote_port': '7', 'remote_system': '9', 'remote_description': '10'},
+            )
+            storage, _ = await service._collect_table(
+                MagicMock(), object(), STORAGE_DESCRIPTION_OID,
+                {'type_oid': '2', 'allocation_units': '4', 'size_units': '5', 'used_units': '6'},
+            )
+        assert neighbors[0]['local_port_number'] == '7'
+        assert neighbors[0]['remote_system'] == 'next-switch'
+        assert storage[0]['allocation_units'] == '1024'
+        assert storage[0]['used_units'] == '2048'
+        assert limited is False
 
     asyncio.run(run())

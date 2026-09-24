@@ -191,7 +191,13 @@ _PFSENSE_CONFIG_SECTIONS = (
 # platform-to-collector table.
 _INSPECTION_SECTION_PREFIXES: tuple[tuple[str, str], ...] = (
     ("system.summary", "os"),
+    ("system.snmp", "os"),
     ("hardware.live", "hardware"),
+    ("hardware.snmp", "hardware"),
+    ("network.snmp_interfaces", "interfaces"),
+    ("network.snmp_neighbors", "topology"),
+    ("storage.snmp", "storage"),
+    ("diagnostics.snmp_sensors", "diagnostics"),
     ("network.interfaces", "interfaces"),
     ("storage.summary", "storage"),
     ("logs.system.", "logs"),
@@ -390,6 +396,18 @@ def passport_inspection_data_paths(
     sections = _mapping(inspection.get("sections"))
     capability = _mapping(sections.get(str(section).strip().lower()))
     paths = [str(item) for item in capability.get("data_paths") or []]
+    if str(section).strip().lower() == "hardware" and "hardware.live" in paths:
+        # Primary live chassis collector already retries through SNMP on Junos.
+        # An explicitly requested hardware.snmp still resolves separately.
+        return ["hardware.live"]
+    if str(section).strip().lower() == "interfaces" and "network.interfaces" in paths:
+        return ["network.interfaces"]
+    if str(section).strip().lower() == "os" and "system.summary" in paths:
+        return ["system.summary"]
+    if str(section).strip().lower() == "storage" and "storage.summary" in paths:
+        return ["storage.summary"]
+    if str(section).strip().lower() == "storage" and "junos.diagnostics.storage" in paths:
+        return ["junos.diagnostics.storage"]
     selected = str(selector or "").strip().casefold()
     variable_sections = {"configuration", "diagnostics", "logs", "zfs"}
     normalized_section = str(section).strip().lower()
@@ -478,7 +496,7 @@ def build_host_passport(
         ),
         "facts": _facts(facts, family, observed_at),
         "services": _services(services, family),
-        "volatile": _volatile(host, services, family),
+        "volatile": _volatile(host, services, family, attributes),
         "capabilities": _capabilities(attributes, family, observed_at),
         "management": _management(attributes, observed_at),
         "collection": _collection(attributes, facts or {}, observed_at),
@@ -698,7 +716,8 @@ def _services(services: Mapping[str, Any] | None, family: str) -> dict[str, Any]
 
 
 def _volatile(
-    host: str, services: Mapping[str, Any] | None, family: str
+    host: str, services: Mapping[str, Any] | None, family: str,
+    attributes: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     present = {
         str(item.get("description"))
@@ -818,11 +837,13 @@ def _volatile(
         ],
         data_path="network.path_probe",
     )
-    branches.update(_platform_live_branches(host, family))
+    branches.update(_platform_live_branches(host, family, attributes))
     return branches
 
 
-def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
+def _platform_live_branches(
+    host: str, family: str, attributes: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Declare every installed platform collector in the host passport."""
 
     branches: dict[str, Any] = {}
@@ -903,7 +924,8 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
                 "get_linux_zfs",
                 {"host": host, "view": view},
             )
-        return branches
+        # SNMP may be available even when the primary Linux collector exists.
+        # Common fallback registration lives below the platform cases.
 
     if family == "freebsd":
         # FreeBSD's OpenZFS shares the same zfs/zpool CLI, column flags, and
@@ -933,7 +955,7 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
                 "get_linux_zfs",
                 {"host": host, "view": view},
             )
-        return branches
+        # Common SNMP fallback is conditional on the observed probe.
 
     if family == "junos":
         add(
@@ -944,6 +966,10 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
             {"host": host},
         )
         add(
+            "junos_diagnostic_system", "junos.diagnostics.system",
+            "junos_netconf", "get_junos_system", {"host": host},
+        )
+        add(
             "hardware_live",
             "hardware.live",
             "junos_netconf",
@@ -951,11 +977,19 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
             {"host": host},
         )
         add(
+            "junos_diagnostic_chassis", "junos.diagnostics.chassis",
+            "junos_netconf", "get_junos_chassis", {"host": host},
+        )
+        add(
             "network_interfaces",
             "network.interfaces",
             "junos_netconf",
             "get_junos_interfaces",
             {"host": host},
+        )
+        add(
+            "junos_diagnostic_interfaces", "junos.diagnostics.interfaces",
+            "junos_netconf", "get_junos_interfaces", {"host": host},
         )
         for diagnostic in _JUNOS_DIAGNOSTICS:
             add(
@@ -973,7 +1007,7 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
                 "get_junos_committed_config",
                 {"host": host, "hierarchy": hierarchy},
             )
-        return branches
+        # Common SNMP fallback is conditional on the observed probe.
 
     if family == "pfsense":
         for section in _PFSENSE_CONFIG_SECTIONS:
@@ -984,6 +1018,33 @@ def _platform_live_branches(host: str, family: str) -> dict[str, Any]:
                 "get_pfsense_config",
                 {"host": host, "section": section},
             )
+    probes = _mapping(_mapping(attributes or {}).get("probes"))
+    snmp = _mapping(probes.get("snmp"))
+    if family == "snmp" or snmp.get("available") is True:
+        add(
+            "system_snmp", "system.snmp", "snmp",
+            "get_snmp_standard", {"host": host, "operation": "system"},
+        )
+        add(
+            "hardware_snmp", "hardware.snmp", "snmp",
+            "get_snmp_inventory", {"host": host},
+        )
+        add(
+            "network_snmp_interfaces", "network.snmp_interfaces", "snmp",
+            "get_snmp_interfaces", {"host": host},
+        )
+        add(
+            "storage_snmp", "storage.snmp", "snmp",
+            "get_snmp_standard", {"host": host, "operation": "storage"},
+        )
+        add(
+            "snmp_sensors", "diagnostics.snmp_sensors", "snmp",
+            "get_snmp_standard", {"host": host, "operation": "sensors"},
+        )
+        add(
+            "snmp_neighbors", "network.snmp_neighbors", "snmp",
+            "get_snmp_standard", {"host": host, "operation": "neighbors"},
+        )
     return branches
 
 
