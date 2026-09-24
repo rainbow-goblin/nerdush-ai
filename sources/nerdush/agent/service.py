@@ -77,6 +77,7 @@ from nerdush.tool_runtime import (
     tool_request_scope,
 )
 
+from nerdush.data_integrity import DataIntegrityError
 from .answer_verification import verify_numeric_answer
 from .context import ConversationContext
 from .context_broker import (
@@ -3502,6 +3503,34 @@ class AgentService:
                     "REQUEST_DEADLINE_EXCEEDED request_id=%s operation=%s",
                     request_id,
                     exc.operation,
+                )
+                return answer
+            except DataIntegrityError:
+                failure_type = "data_integrity_failed"
+                answer = operational_failure_answer(
+                    user_text,
+                    "data_integrity_failed; evidence failed verification",
+                )
+                record_final_response(
+                    model="runtime",
+                    connection="",
+                    response_chars=len(answer),
+                    delegated_final=False,
+                    delegation_level="",
+                    delegation_profile="",
+                    delegation_error=failure_type,
+                )
+                self._publish_progress(
+                    progress_callback,
+                    ProgressEvent.create(
+                        request_id=request_id,
+                        phase="completed",
+                        status="failed",
+                        detail=failure_type,
+                    ),
+                )
+                logger.error(
+                    "DATA_INTEGRITY_FAILED request_id=%s", request_id
                 )
                 return answer
             except GraphRecursionError:
