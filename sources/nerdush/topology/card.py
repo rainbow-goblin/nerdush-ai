@@ -150,6 +150,15 @@ _JUNOS_DIAGNOSTICS = (
     "arp",
     "mac_table",
     "vlans",
+    "uptime",
+    "fpc",
+    "bfd_sessions",
+    "ospf_interfaces",
+    "ospf_overview",
+    "ipv6_neighbors",
+    "ldp_neighbors",
+    "security_zones",
+    "operational_rpc",
 )
 
 _JUNOS_CONFIG_HIERARCHIES = (
@@ -198,6 +207,7 @@ _INSPECTION_SECTION_PREFIXES: tuple[tuple[str, str], ...] = (
     ("network.snmp_neighbors", "topology"),
     ("storage.snmp", "storage"),
     ("diagnostics.snmp_sensors", "diagnostics"),
+    ("diagnostics.snmp_", "diagnostics"),
     ("network.interfaces", "interfaces"),
     ("storage.summary", "storage"),
     ("logs.system.", "logs"),
@@ -1076,6 +1086,21 @@ def _platform_live_branches(
         add(
             "snmp_mac_table", "diagnostics.snmp_mac_table", "snmp",
             "get_snmp_standard", {"host": host, "operation": "mac_table"},
+        )
+        # These paths expose optional standard/vendor MIB data by page. A
+        # device returning no rows reports unsupported rather than an empty fact.
+        for profile in (
+            "ip", "icmp", "tcp", "udp", "bridge", "host_system",
+            "host_devices", "host_software", "entity", "sensors",
+            "unix", "juniper", "lldp", "vendor",
+        ):
+            add(
+                f"snmp_subtree_{profile}", f"diagnostics.snmp_mib_{profile}", "snmp",
+                "get_snmp_subtree", {"host": host, "profile": profile},
+            )
+        add(
+            "snmp_subtree_numeric", "diagnostics.snmp_subtree", "snmp",
+            "get_snmp_subtree", {"host": host},
         )
         if family not in {"linux", "junos"}:
             add(
