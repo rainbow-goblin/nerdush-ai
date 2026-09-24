@@ -13,7 +13,6 @@ from typing import Any
 NETCONF_DELIMITER = "]]>]]>"
 NETCONF_BASE_NAMESPACE = "urn:ietf:params:xml:ns:netconf:base:1.0"
 MAX_DISCOVERY_INTERFACES = 1024
-MAX_DISCOVERY_COMPONENTS = 512
 MAX_DISCOVERY_NEIGHBORS = 1024
 
 CLIENT_HELLO = (
@@ -206,14 +205,9 @@ def collect_juniper_facts(
 
     chassis = _optional_reply(replies, "nerdush-chassis-inventory", errors)
     if chassis is not None:
-        components, components_limited = _parse_chassis_inventory(chassis)
+        components = _parse_chassis_inventory(chassis)
         if components:
             facts["ansible_net_chassis_inventory"] = components
-        if components_limited:
-            errors.append({
-                "rpc": "nerdush-chassis-inventory",
-                "error": "component_limit_reached",
-            })
 
     interfaces_reply = _optional_reply(replies, "nerdush-interface-information", errors)
     if interfaces_reply is not None:
@@ -350,14 +344,10 @@ def _optional_reply(
     return reply
 
 
-def _parse_chassis_inventory(
-    reply: ET.Element,
-) -> tuple[list[dict[str, str]], bool]:
+def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
     result: list[dict[str, str]] = []
-    limited = False
 
     def visit(item: ET.Element, parents: tuple[str, ...]) -> None:
-        nonlocal limited
         tag = _root_name(item)
         component = tag == "chassis" or re.fullmatch(
             r"chassis-(?:sub-)*module", tag
@@ -365,9 +355,6 @@ def _parse_chassis_inventory(
         name = _direct_text(item, "name") if component else None
         path = (*parents, name) if name else parents
         if component:
-            if len(result) >= MAX_DISCOVERY_COMPONENTS:
-                limited = True
-                return
             selected = {
                 key: value
                 for key, value in {
@@ -387,7 +374,7 @@ def _parse_chassis_inventory(
             visit(child, path)
 
     visit(reply, ())
-    return result, limited
+    return result
 
 
 def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
