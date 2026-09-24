@@ -7,7 +7,7 @@ from nerdush.agent.context_broker import split_evidence_payload
 from nerdush.agent.evidence_reading_tool import register_evidence_reading_tools
 from nerdush.agent.tool_execution import execute_tool
 from nerdush.config import ToolLoggingSettings
-from nerdush.tool_runtime import current_tool_state, tool_request_scope
+from nerdush.tool_runtime import tool_request_scope
 
 
 def test_complete_result_is_returned_when_the_model_has_room() -> None:
