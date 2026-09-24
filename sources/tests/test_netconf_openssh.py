@@ -26,28 +26,24 @@ def test_chassis_inventory_keeps_deep_components_with_unambiguous_paths():
         "</chassis-sub-sub-module></chassis-sub-module></chassis-module>"
         "</chassis></chassis-inventory></rpc-reply>"
     )
-    components, limited = _parse_chassis_inventory(reply)
+    components = _parse_chassis_inventory(reply)
     assert len(components) == 7
-    assert limited is False
     assert {item["path"] for item in components if item["name"] == "Port 0"} == {
         "Chassis / FPC 0 / PIC 0 / Port 0",
         "Chassis / FPC 1 / PIC 0 / Port 0",
     }
 
 
-def test_chassis_inventory_reports_component_limit(monkeypatch):
-    import nerdush.discovery.netconf_openssh as netconf
-
-    monkeypatch.setattr(netconf, "MAX_DISCOVERY_COMPONENTS", 2)
-    reply = ET.fromstring(
-        "<rpc-reply><chassis-inventory><chassis><name>Chassis</name>"
-        "<chassis-module><name>FPC 0</name><chassis-sub-module>"
-        "<name>PIC 0</name></chassis-sub-module></chassis-module>"
-        "</chassis></chassis-inventory></rpc-reply>"
-    )
-    components, limited = _parse_chassis_inventory(reply)
-    assert len(components) == 2
-    assert limited is True
+def test_chassis_inventory_does_not_drop_components_above_legacy_limit():
+    reply = ET.Element("rpc-reply")
+    chassis = ET.SubElement(ET.SubElement(reply, "chassis-inventory"), "chassis")
+    ET.SubElement(chassis, "name").text = "Chassis"
+    for index in range(600):
+        module = ET.SubElement(chassis, "chassis-module")
+        ET.SubElement(module, "name").text = f"FPC {index}"
+    components = _parse_chassis_inventory(reply)
+    assert len(components) == 601
+    assert components[-1]["path"] == "Chassis / FPC 599"
 
 
 def _reply(message_id: str, body: str) -> str:
