@@ -10,6 +10,7 @@ from nerdush.config import TopologySettings
 from nerdush.discovery.netconf_openssh import NetconfTarget
 from nerdush.discovery.netconf_tools import (
     JuniperNetconfService,
+    _has_truncation,
     build_diagnostic_request,
 )
 
@@ -100,6 +101,32 @@ def test_diagnostic_requests_are_read_only_and_bounded():
         build_diagnostic_request("route")
     with pytest.raises(ValueError):
         build_diagnostic_request("commit")
+
+
+def test_extended_junos_operations_and_guarded_rpc() -> None:
+    assert build_diagnostic_request("fpc").body == "<get-fpc-information/>"
+    assert build_diagnostic_request("uptime").body == "<get-system-uptime-information/>"
+    assert build_diagnostic_request("operational_rpc", selector="get-chassis-pic-information").body == (
+        "<get-chassis-pic-information/>"
+    )
+    for selector in (
+        "commit", "get-route-information", "get-configuration-information",
+        "get-system-file-information", "get-system-uptime-information/><commit/>",
+    ):
+        with pytest.raises(ValueError):
+            build_diagnostic_request("operational_rpc", selector=selector)
+
+
+def test_large_netconf_response_marks_incomplete_data() -> None:
+    from nerdush.discovery.netconf_openssh import xml_reply_data
+
+    reply = ET.Element('rpc-reply')
+    payload = ET.SubElement(reply, 'interface-information')
+    for index in range(2050):
+        ET.SubElement(payload, 'physical-interface').text = str(index)
+    data = xml_reply_data(reply)
+    assert data['interface-information']['_truncated_children'] == 2
+    assert _has_truncation(data)
 
 
 def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
@@ -242,4 +269,3 @@ def test_singleflight_coalesces_concurrent_identical_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
-
