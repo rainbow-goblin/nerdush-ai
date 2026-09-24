@@ -790,7 +790,7 @@ agent:
     audit_ttl_seconds: 31536000
     max_description_chars: 2000
 logging:
-  level: DEBUG
+  level: INFO
   llm:
     enabled: true
     content: true
