@@ -393,34 +393,7 @@ def _resolve_target_service(host_context_result: str) -> AgentService:
     return service
 
 
-def test_resolve_target_reads_the_compressed_summary_envelope() -> None:
-    # Reproduces the live failure on "Hey, is node3 doing okay?": a real,
-    # fully-identified host with enough services to cross the
-    # tool_result_encoding size budget comes back wrapped as
-    # {"format": ..., "summary": {"found": ..., "host": ...}, ...} rather than
-    # the flat {"found": ..., "host": ...} shape this node checked.
-    service = _resolve_target_service(
-        '{"format":"semantic-summary-v1",'
-        '"coverage":{"complete":false,"reason":"model_result_budget"},'
-        '"summary":{"found":true,"host":{"name":"node3","state_name":"UP"}},'
-        '"guidance":"lossy safety summary"}'
-    )
-
-    async def exercise() -> dict:
-        with tool_request_scope("request-1"):
-            return await service._resolve_target_node(
-                {"user_text": "Hey, is node3 doing okay?"}
-            )
-
-    result = asyncio.run(exercise())
-
-    assert result["resolved_target"]["status"] == "verified"
-    assert result["resolved_target"]["target"] == "node3"
-
-
-def test_resolve_target_still_reads_a_flat_response() -> None:
-    # Backward compatibility: a small enough host_context result that never
-    # crosses the compression budget stays flat -- must keep working too.
+def test_resolve_target_reads_complete_response() -> None:
     service = _resolve_target_service('{"found":true,"host":{"name":"node3"}}')
 
     async def exercise() -> dict:
@@ -435,13 +408,8 @@ def test_resolve_target_still_reads_a_flat_response() -> None:
     assert result["resolved_target"]["target"] == "node3"
 
 
-def test_resolve_target_reports_not_found_when_the_envelope_says_so() -> None:
-    # A genuine miss inside the envelope must still report not_found, not be
-    # swallowed by the fallback-to-flat-payload logic.
-    service = _resolve_target_service(
-        '{"format":"semantic-summary-v1","summary":{"found":false},'
-        '"guidance":"lossy safety summary"}'
-    )
+def test_resolve_target_reports_not_found_from_complete_result() -> None:
+    service = _resolve_target_service('{"found":false}')
 
     async def exercise() -> dict:
         with tool_request_scope("request-1"):

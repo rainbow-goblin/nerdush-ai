@@ -47,7 +47,6 @@ _NODE_PHASES: dict[str, ProgressPhase] = {
     "resolve_target": "resolving_target",
     "collect_evidence": "collecting_evidence",
     "plan_context": "collecting_evidence",
-    "prefetch": "collecting_evidence",
     "delegate": "delegating",
     "report_provenance": "loading_context",
     "plan_response": "generating_response",

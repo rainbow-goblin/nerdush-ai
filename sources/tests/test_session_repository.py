@@ -210,9 +210,9 @@ def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> 
     )
     outbox = PersistenceOutbox(redis, done_ttl_seconds=3600)
     job = OutboxJob(
-        job_id="tool-experience:obs-1",
-        kind="tool_experience_complete",
-        payload={"observation_id": "obs-1", "agent_tools": []},
+        job_id="l2-profile:thread-atomic",
+        kind="l2_profile_update",
+        payload={"thread_id": "thread-atomic"},
     )
 
     asyncio.run(
@@ -237,7 +237,7 @@ def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> 
     assert json.loads(meta["conversation_state"]) == {"topic": "stage-7"}
     assert meta["llm_calls"] == "1"
     assert meta["llm_prompt_tokens"] == "20"
-    assert queued["job_id"] == "tool-experience:obs-1"
+    assert queued["job_id"] == "l2-profile:thread-atomic"
     assert "question" not in queued["payload"]
     assert "answer" not in queued["payload"]
 

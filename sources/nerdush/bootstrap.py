@@ -27,7 +27,6 @@ from nerdush.memory import (
     SegmentSummarizer,
     SessionPassportStore,
     SessionRepository,
-    ToolExperienceMemory,
     build_conversation_checkpointer,
 )
 from nerdush.models import EmbeddingRegistry, ModelRegistry
@@ -45,7 +44,6 @@ class Container:
     sessions: SessionRepository
     incidents: IncidentMemory
     investigation_workspaces: InvestigationWorkspaceRepository
-    tool_experience: ToolExperienceMemory
     understanding_cache: UnderstandingSemanticCache
     persistence_outbox: PersistenceOutbox
     persistence_worker: PersistenceWorker
@@ -106,11 +104,6 @@ def build_container(settings: Settings) -> Container:
         redis.memory,
         ttl_seconds=settings.agent.context_broker.workspace_ttl_seconds,
     )
-    tool_experience = ToolExperienceMemory(
-        redis.vectors,
-        embeddings,
-        settings.agent.tool_prefetch,
-    )
     persistence_outbox = PersistenceOutbox(
         redis.sessions,
         done_ttl_seconds=settings.agent.persistence.done_ttl_seconds,
@@ -139,7 +132,6 @@ def build_container(settings: Settings) -> Container:
         persistence_outbox,
         {
             "segment_archive": segment_manager.process_segment_archive,
-            "tool_experience_complete": tool_experience.process_completion_job,
             "l2_profile_update": l2_profiles.process_update_job,
         },
         batch_size=settings.agent.persistence.batch_size,
@@ -233,7 +225,6 @@ def build_container(settings: Settings) -> Container:
         models=models,
         sessions=sessions,
         tools=tools,
-        tool_experience=tool_experience,
         understanding_cache=understanding_cache,
         request_timings=request_timings,
         segment_manager=segment_manager,
@@ -251,7 +242,6 @@ def build_container(settings: Settings) -> Container:
         sessions=sessions,
         incidents=incidents,
         investigation_workspaces=investigation_workspaces,
-        tool_experience=tool_experience,
         understanding_cache=understanding_cache,
         persistence_outbox=persistence_outbox,
         persistence_worker=persistence_worker,

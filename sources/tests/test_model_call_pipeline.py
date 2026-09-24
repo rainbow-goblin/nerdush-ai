@@ -10,12 +10,19 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
-from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
+from nerdush.agent.budget_middleware import (
+    ModelInputBudgetExceeded,
+    ModelInputBudgetMiddleware,
+)
 from nerdush.agent.model_pipeline import (
     ModelCallCandidate,
     ModelCallPipelineMiddleware,
     selected_model_candidate,
+    _fit_tool_messages,
 )
+from nerdush.tool_runtime import remember_entry, tool_request_scope
+
+
 from nerdush.config import (
     ConversationSegmentSettings,
     RetrySettings,
@@ -311,3 +318,29 @@ def test_hidden_reasoning_is_removed_without_model_fallback() -> None:
 
     assert response.result[-1].text == "Primary final answer"
     assert selected_model_candidate(response.result)[0] == "primary@openai"
+
+
+def test_older_tool_message_moves_to_retrievable_reference_when_window_fills() -> None:
+    budget = ModelInputBudgetMiddleware(_settings(), [])
+    old_result = "x" * 3600
+    messages = [
+        HumanMessage(content="Compare the observations"),
+        AIMessage(content="", tool_calls=[
+            {"name": "large_inventory", "args": {}, "id": "old", "type": "tool_call"},
+            {"name": "small_inventory", "args": {}, "id": "new", "type": "tool_call"},
+        ]),
+        ToolMessage(content=old_result, tool_call_id="old", name="large_inventory"),
+        ToolMessage(content="new evidence", tool_call_id="new", name="small_inventory"),
+    ]
+    with tool_request_scope("window"):
+        entry = remember_entry(
+            name="large_inventory", arguments={}, payload=old_result,
+            payload_chars=len(old_result), baseline_chars=len(old_result),
+            encoding="json", visible_to_model=True,
+        )
+        compacted = _fit_tool_messages(messages, budget)
+        assert entry is not None
+        assert entry.payload == old_result
+        assert entry.evidence_ref in compacted[2].content
+        assert compacted[3].content == "new evidence"
+        assert budget.remaining_tokens(compacted) >= 512

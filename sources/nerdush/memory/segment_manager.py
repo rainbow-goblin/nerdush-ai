@@ -203,7 +203,6 @@ class ConversationSegmentManager:
         *,
         current_messages: list[BaseMessage],
         dynamic_context: str,
-        prefetch_context: str,
         budget: InputBudget,
     ) -> PreparedConversation:
         meta = await self.sessions.metadata(thread_id)
@@ -239,7 +238,7 @@ class ConversationSegmentManager:
         )
         user_message = HumanMessage(content=user_text)
         proposed = [*current_messages, user_message]
-        extras = [dynamic_context, prefetch_context, catalog, retrieval]
+        extras = [dynamic_context, catalog, retrieval]
         rolled = False
         if current_messages and (
             input_budget_utilization(proposed, extras, budget=budget, settings=self.settings)
@@ -262,7 +261,7 @@ class ConversationSegmentManager:
             if not prompt_fits(proposed, extras, budget=budget, settings=self.settings):
                 catalog = ""
                 retrieval = ""
-                extras = [dynamic_context, prefetch_context]
+                extras = [dynamic_context]
             if not prompt_fits(proposed, extras, budget=budget, settings=self.settings):
                 proposed = [user_message]
             if not prompt_fits(proposed, extras, budget=budget, settings=self.settings):

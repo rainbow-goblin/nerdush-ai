@@ -85,13 +85,12 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.delegation.primary_max_output_tokens == 16_384
     assert settings.agent.delegation.levels["E2"].models == [
         "openai_gpt56_luna_high",
-        "fireworks_minimax_m3",
-        "fireworks_qwen3p7_plus",
+        "gemini_37_flash",
+        "fireworks_deepseek-v4p1-flash_thinking",
     ]
     assert settings.agent.delegation.levels["E3"].models == [
         "openai_gpt56_terra",
-        "gemini_37_flash",
-        "fireworks_qwen38_max",
+        "gemini_31_pro",
         "fireworks_deepseek_v4_pro_0813",
     ]
     assert not hasattr(settings.agent, "conversation_memory")
@@ -119,9 +118,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.redis.checkpoint_db == 0
     assert settings.agent.max_model_output_tokens == 4096
     assert settings.agent.max_model_calls == 24
-    assert settings.agent.tool_prefetch.enabled is True
-    assert settings.agent.tool_prefetch.embedding_route == "knowledge"
-    assert settings.agent.tool_prefetch.similarity_threshold == 0.80
+    assert not hasattr(settings.agent, "tool_prefetch")
     semantic_cache = settings.agent.context_broker.semantic_cache
     assert semantic_cache.enabled is True
     assert semantic_cache.embedding_route == "knowledge"
@@ -189,17 +186,10 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     assert "fireworks_nemotron_lightning_3p5_30b_a3b" not in settings.llm.models
     assert settings.llm.models["fireworks_deepseek-v4p1-flash"].capability == "chat"
     assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
-
-
-def test_prefetch_legacy_min_similarity_alias_is_accepted() -> None:
-    from nerdush.config import ToolPrefetchSettings
-
-    settings = ToolPrefetchSettings.model_validate({"min_similarity": 0.65})
-
-    assert settings.similarity_threshold == 0.65
-    assert settings.min_similarity == 0.65
-    assert "similarity_threshold" in settings.model_dump()
-    assert "min_similarity" not in settings.model_dump()
+    assert all(
+        model.capability == "embedding" or name.startswith(("openai_", "gemini_", "fireworks_deepseek"))
+        for name, model in settings.llm.models.items()
+    )
 
 
 def test_active_llm_config_uses_fireworks_key_environment_reference(

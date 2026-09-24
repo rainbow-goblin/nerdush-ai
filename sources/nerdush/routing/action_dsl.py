@@ -6,14 +6,12 @@ import logging
 import re
 import time
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from nerdush.tool_runtime import deterministic_evidence_scope
 
 logger = logging.getLogger(__name__)
 
@@ -1807,28 +1805,16 @@ class ActionExecutor:
         }
         timeout = float(limits.get("timeout_seconds", 60.0))
         trace: list[dict[str, Any]] = []
-        # allow_llm is validated at load time: it is True only when the action
-        # contains an llm step. When it's not, no step in this action will
-        # ever hand a tool result to a model, so the model-prompt character
-        # budget in tool_serialization must not apply -- capping it here
-        # replaces real evidence with a lossy structural placeholder that a
-        # deterministic renderer cannot use (see _render_host_status_v1's
-        # raw-JSON fallback path for what that looks like when it happens).
-        allows_llm_evidence = bool(action.get("result", {}).get("allow_llm"))
-        evidence_scope = (
-            nullcontext() if allows_llm_evidence else deterministic_evidence_scope()
+        await asyncio.wait_for(
+            self._execute_steps(
+                action["steps"],
+                environment=environment,
+                budget=budget,
+                trace=trace,
+                action_id=str(action["action_id"]),
+            ),
+            timeout=timeout,
         )
-        with evidence_scope:
-            await asyncio.wait_for(
-                self._execute_steps(
-                    action["steps"],
-                    environment=environment,
-                    budget=budget,
-                    trace=trace,
-                    action_id=str(action["action_id"]),
-                ),
-                timeout=timeout,
-            )
         answer = resolve_value(action["result"]["source"], environment)
         if not isinstance(answer, str):
             answer = json.dumps(answer, ensure_ascii=False, indent=2, default=str)

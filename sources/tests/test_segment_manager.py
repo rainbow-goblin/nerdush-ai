@@ -226,7 +226,6 @@ def test_rollover_queues_l3_archive_without_waiting_for_summary() -> None:
             "next",
             current_messages=current,
             dynamic_context="",
-            prefetch_context="",
             budget=budget,
         )
     )

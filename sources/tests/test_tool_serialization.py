@@ -1,7 +1,6 @@
 import json
 
 from nerdush.tool_serialization import (
-    SEMANTIC_SUMMARY_FORMAT,
     TABLE_FORMAT,
     serialize_tool_result,
 )
@@ -122,57 +121,19 @@ def test_json_mode_is_exact_v070_representation() -> None:
     assert serialized.chars_saved == 0
 
 
-def test_oversized_result_uses_explicit_semantic_safety_summary() -> None:
+def test_large_result_keeps_every_record_and_scalar_value() -> None:
     source = {
         "hosts": [
             {"host": f"node-{index}", "raw": "x" * 1_000}
             for index in range(40)
-        ]
+        ],
+        "deep": {"field-" + str(index): index for index in range(50)},
     }
 
-    serialized = serialize_tool_result(source, max_model_chars=1_000)
-    decoded = json.loads(serialized.payload)
+    serialized = serialize_tool_result(source)
 
-    assert serialized.encoding == SEMANTIC_SUMMARY_FORMAT
-    assert serialized.payload_chars <= 1_000
-    assert decoded["coverage"]["complete"] is False
-    assert decoded["coverage"]["reason"] == "model_result_budget"
-    assert decoded["summary"]["hosts"]["count"] == 40
-
-
-def test_marginally_oversized_result_keeps_scalar_leaf_values() -> None:
-    """A result that only slightly exceeds the budget must not lose every value.
-
-    Regression for the 0.9.10 conversation-path defect where a 20k-character
-    inspect_infrastructure result collapsed into a ~700-character field-name
-    skeleton, and the model correctly reported that no monitoring details were
-    returned.
-    """
-
-    source = {
-        "targets": {
-            "intkvm1": {
-                "monitoring": {
-                    "host": "intkvm1",
-                    "state": "UP",
-                    "services": {"ok": 48, "warn": 0, "crit": 0},
-                },
-                "inventory": {
-                    "interfaces": [
-                        {"name": f"eth{index}", "notes": "y" * 160}
-                        for index in range(120)
-                    ]
-                },
-            }
-        }
-    }
-
-    serialized = serialize_tool_result(source, max_model_chars=16_000)
-    decoded = json.loads(serialized.payload)
-
-    assert serialized.encoding == SEMANTIC_SUMMARY_FORMAT
-    assert serialized.payload_chars <= 16_000
-    monitoring = decoded["summary"]["targets"]["intkvm1"]["monitoring"]
-    assert monitoring["state"] == "UP"
-    assert monitoring["services"]["ok"] == 48
-    assert decoded["coverage"]["detail_level"]["max_depth"] >= 4
+    assert serialized.payload_chars > 16_000
+    assert serialized.encoding in {"json", TABLE_FORMAT}
+    assert _expand(json.loads(serialized.payload)) == source
+    assert "node-39" in serialized.payload
+    assert "field-49" in serialized.payload

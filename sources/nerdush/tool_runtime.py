@@ -38,6 +38,7 @@ class ToolCacheEntry:
     fresh_until: float
     fetched_monotonic: float
     visible_to_model: bool = False
+    model_result_complete: bool = False
 
 
 @dataclass(slots=True)
@@ -76,6 +77,9 @@ class ToolRequestState:
     detected_language: str = "xx"
     evidence_data_paths: tuple[str, ...] = ()
     evidence_sections: tuple[str, ...] = ()
+    model_input_available_tokens: int | None = None
+    evidence_part_tokens: int = 4096
+    chars_per_token: float = 3.0
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -86,15 +90,6 @@ _current_origin: ContextVar[str] = ContextVar(
 )
 _mandatory_delegation: ContextVar[bool] = ContextVar(
     "nerdush_mandatory_delegation", default=False
-)
-# Separate from _current_origin: "action-dsl" origin covers both actions that
-# feed an LLM (consult_model reads $steps evidence) and fully deterministic
-# ones (allow_llm: false, renderer-only). The model-result character budget
-# in tool_serialization exists to keep an LLM prompt bounded; applying it to
-# an action a model will never see corrupts data a renderer needs to be
-# complete, replacing it with a lossy structural summary it cannot use.
-_evidence_may_reach_model: ContextVar[bool] = ContextVar(
-    "nerdush_evidence_may_reach_model", default=True
 )
 _internal_tool_call: ContextVar[bool] = ContextVar(
     "nerdush_internal_tool_call", default=False
@@ -139,6 +134,8 @@ def tool_request_scope(
     max_model_tool_calls: int = 6,
     max_identical_model_tool_calls: int = 1,
     reserved_evidence_part_tool_calls: int = 0,
+    evidence_part_tokens: int = 4096,
+    chars_per_token: float = 3.0,
 ) -> Iterator[ToolRequestState]:
     state = ToolRequestState(
         request_id=request_id,
@@ -149,6 +146,8 @@ def tool_request_scope(
         reserved_evidence_part_tool_calls=max(
             0, int(reserved_evidence_part_tool_calls)
         ),
+        evidence_part_tokens=max(128, int(evidence_part_tokens)),
+        chars_per_token=max(1.0, float(chars_per_token)),
     )
     token = _current_state.set(state)
     try:
@@ -167,26 +166,6 @@ def tool_call_origin(origin: str) -> Iterator[None]:
 
 
 @contextmanager
-def deterministic_evidence_scope() -> Iterator[None]:
-    """Mark that tool results in this scope will never be shown to a model.
-
-    Used around a fully deterministic action's (allow_llm: false) tool
-    steps, so _execute_tool can serialize results losslessly instead of
-    applying the LLM prompt-size budget meant for consult_model evidence.
-    """
-
-    token = _evidence_may_reach_model.set(False)
-    try:
-        yield
-    finally:
-        _evidence_may_reach_model.reset(token)
-
-
-def evidence_may_reach_model() -> bool:
-    return _evidence_may_reach_model.get()
-
-
-@contextmanager
 def internal_tool_scope() -> Iterator[None]:
     """Mark a collector call made by an aggregating tool, not by a model.
 
@@ -195,11 +174,8 @@ def internal_tool_scope() -> Iterator[None]:
     back into a dict to assemble a larger structure. That intermediate payload
     is never shown to a model: only the aggregate is.
 
-    Applying the model prompt budget to it therefore discards values before the
-    aggregator has had any chance to filter them, and the aggregate is then
-    bounded a second time on the way out. Evidence recording, caching and
-    logging stay unchanged inside this scope -- only the lossy size fuse is
-    lifted.
+    Evidence recording, caching and logging remain active, while nested calls
+    do not consume the model-visible tool-call budget.
     """
 
     token = _internal_tool_call.set(True)

@@ -7,9 +7,7 @@ from typing import Any, Literal
 
 import yaml
 from pydantic import (
-    AliasChoices,
     BaseModel,
-    ConfigDict,
     Field,
     SecretStr,
     model_validator,
@@ -629,53 +627,6 @@ class LLMSettings(BaseModel):
     chat_warmup: ChatWarmupSettings = Field(default_factory=ChatWarmupSettings)
 
 
-class ToolPrefetchSettings(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    enabled: bool = True
-    embedding_route: str = "knowledge"
-    top_k: int = Field(default=8, ge=1, le=50)
-    similarity_threshold: float = Field(
-        default=0.80,
-        ge=-1.0,
-        le=1.0,
-        validation_alias=AliasChoices("similarity_threshold", "min_similarity"),
-    )
-    min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
-    min_support: int = Field(default=1, ge=1, le=50)
-    max_tools: int = Field(default=6, ge=1, le=16)
-    max_estimated_result_chars: int = Field(default=12_000, ge=100)
-    max_actual_result_chars: int = Field(default=16_000, ge=100)
-    max_candidate_result_chars: int = Field(default=10_000, ge=100)
-    default_result_chars: int = Field(default=2_000, ge=1)
-    retention_seconds: int = Field(default=15_552_000, ge=0)
-    safe_tools: tuple[str, ...] = (
-        "get_monitoring_summary",
-        "get_critical_services",
-        "get_problem_hosts",
-        "get_problem_services",
-        "get_recent_state_changes",
-        "get_downtime_problems",
-    )
-
-    @property
-    def min_similarity(self) -> float:
-        """Backward-compatible runtime accessor for pre-v0.7.17 integrations."""
-
-        return self.similarity_threshold
-
-    @model_validator(mode="after")
-    def prefetch_is_valid(self) -> ToolPrefetchSettings:
-        if len(set(self.safe_tools)) != len(self.safe_tools):
-            raise ValueError("agent.tool_prefetch.safe_tools must be unique")
-        if self.max_candidate_result_chars > self.max_actual_result_chars:
-            raise ValueError(
-                "agent.tool_prefetch.max_candidate_result_chars cannot exceed "
-                "max_actual_result_chars"
-            )
-        return self
-
-
 class NlpRoutingSettings(BaseModel):
     """Controlled multilingual NLP routing compiled from user-owned datasets."""
 
@@ -1102,7 +1053,6 @@ class DeadlineSettings(BaseModel):
             "resolve_target": 30.0,
             "collect_evidence": 120.0,
             "plan_context": 30.0,
-            "prefetch": 120.0,
             "plan_response": 30.0,
             "prepare_prompt": 120.0,
             "respond": 600.0,
@@ -1306,7 +1256,6 @@ class AgentSettings(BaseModel):
     conversation_segments: ConversationSegmentSettings = Field(
         default_factory=ConversationSegmentSettings
     )
-    tool_prefetch: ToolPrefetchSettings = Field(default_factory=ToolPrefetchSettings)
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
     resilience: ResilienceSettings = Field(default_factory=ResilienceSettings)
     hitl: HitlSettings = Field(default_factory=HitlSettings)
@@ -1513,14 +1462,6 @@ class Settings(BaseModel):
             if connection.driver != "ollama":
                 raise ValueError(
                     "llm.embedding_warmup currently supports Ollama embedding routes only"
-                )
-
-        if self.agent.tool_prefetch.enabled:
-            route_name = self.agent.tool_prefetch.embedding_route
-            if route_name not in self.llm.embeddings:
-                raise ValueError(
-                    "agent.tool_prefetch.embedding_route references unknown embedding "
-                    f"route: {route_name}"
                 )
 
         semantic_cache = self.agent.context_broker.semantic_cache

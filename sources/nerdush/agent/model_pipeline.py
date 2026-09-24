@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
 from nerdush.config import ConversationSegmentSettings, RetrySettings
@@ -16,6 +16,7 @@ from nerdush.observability import (
     current_request_id,
     record_model_attempt,
 )
+from nerdush.tool_runtime import current_tool_state
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
 from .resilience import classify_failure, retry_async
@@ -72,6 +73,73 @@ def _candidate_messages(
     else:
         rebuilt.insert(0, static_system_message)
     return rebuilt
+
+
+def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> list:
+    """Move older tool payloads out of the active window without deleting evidence."""
+
+    target = max(512, budget.settings.tool_result_reserve_tokens)
+    if budget.remaining_tokens(messages) >= target:
+        return messages
+    state = current_tool_state()
+    if state is None:
+        return messages
+    result = list(messages)
+    for index, message in enumerate(result):
+        if budget.remaining_tokens(result) >= target:
+            break
+        if not isinstance(message, ToolMessage):
+            continue
+        tool_name = message.name or next(
+            (
+                str(call.get("name", ""))
+                for previous in reversed(result[:index])
+                if isinstance(previous, AIMessage)
+                for call in (previous.tool_calls or [])
+                if str(call.get("id", "")) == message.tool_call_id
+            ),
+            "",
+        )
+        if tool_name == "consult_model":
+            continue
+        content = message.content
+        if not isinstance(content, str) or len(content) < 1024:
+            continue
+        refs: list[str] = []
+        try:
+            decoded = json.loads(content)
+        except (TypeError, ValueError):
+            decoded = None
+        if isinstance(decoded, dict):
+            if decoded.get("evidence_ref"):
+                refs.append(str(decoded["evidence_ref"]))
+            loaded = decoded.get("loaded", [])
+            refs.extend(
+                str(item["evidence_ref"])
+                for item in (loaded if isinstance(loaded, list) else [])
+                if isinstance(item, dict) and item.get("evidence_ref")
+            )
+        refs.extend(
+            entry.evidence_ref
+            for entry in state.entries.values()
+            if entry.name == tool_name and entry.payload == content
+        )
+        if not refs:
+            continue
+        replacement = json.dumps(
+            {
+                "format": "evidence-window-reference-v1",
+                "evidence_refs": list(dict.fromkeys(refs)),
+                "message": (
+                    "Earlier tool content moved out of the active input window. "
+                    "The complete result remains in the request evidence registry; "
+                    "use read_evidence_parts for any details needed again."
+                ),
+            },
+            ensure_ascii=False,
+        )
+        result[index] = message.model_copy(update={"content": replacement})
+    return result
 
 
 def _response_ai_message(response: ModelResponse) -> AIMessage | None:
@@ -176,9 +244,17 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                 request.messages,
                 candidate.static_system_message,
             )
+            messages = _fit_tool_messages(
+                messages, self._budgets[candidate.label]
+            )
             # Budget failures are policy failures. They do not trigger a blind
             # switch to a model with an unrelated context window.
             self._budgets[candidate.label].check_messages(messages)
+            tool_state = current_tool_state()
+            if tool_state is not None:
+                tool_state.model_input_available_tokens = max(
+                    0, self._budgets[candidate.label].remaining_tokens(messages) - 256
+                )
             candidate_request = request.override(
                 model=candidate.model,
                 messages=messages,

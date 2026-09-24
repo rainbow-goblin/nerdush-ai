@@ -301,8 +301,6 @@ def test_deadline_wait_is_controlled_and_thread_locks_are_reclaimed() -> None:
     service._locks = {}
     service._lock_users = {}
     service._locks_guard = asyncio.Lock()
-    service._active_tool_observations = {}
-    service.tool_experience = None
 
     async def exercise() -> str:
         entered = asyncio.Event()
