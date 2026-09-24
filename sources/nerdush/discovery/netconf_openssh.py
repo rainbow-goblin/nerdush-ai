@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shlex
 import subprocess
 import xml.etree.ElementTree as ET
@@ -12,7 +13,6 @@ from typing import Any
 NETCONF_DELIMITER = "]]>]]>"
 NETCONF_BASE_NAMESPACE = "urn:ietf:params:xml:ns:netconf:base:1.0"
 MAX_DISCOVERY_INTERFACES = 1024
-MAX_DISCOVERY_COMPONENTS = 512
 MAX_DISCOVERY_NEIGHBORS = 1024
 
 CLIENT_HELLO = (
@@ -346,23 +346,34 @@ def _optional_reply(
 
 def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
     result: list[dict[str, str]] = []
-    for item in _elements(reply, "chassis", "chassis-module", "chassis-sub-module"):
-        selected = {
-            key: value
-            for key, value in {
-                "name": _direct_text(item, "name"),
-                "description": _direct_text(item, "description"),
-                "serial_number": _direct_text(item, "serial-number"),
-                "part_number": _direct_text(item, "part-number"),
-                "model_number": _direct_text(item, "model-number"),
-                "version": _direct_text(item, "version"),
-            }.items()
-            if value
-        }
-        if selected:
-            result.append(selected)
-            if len(result) >= MAX_DISCOVERY_COMPONENTS:
-                break
+
+    def visit(item: ET.Element, parents: tuple[str, ...]) -> None:
+        tag = _root_name(item)
+        component = tag == "chassis" or re.fullmatch(
+            r"chassis-(?:sub-)*module", tag
+        ) is not None
+        name = _direct_text(item, "name") if component else None
+        path = (*parents, name) if name else parents
+        if component:
+            selected = {
+                key: value
+                for key, value in {
+                    "name": name,
+                    "path": " / ".join(path) if path else None,
+                    "description": _direct_text(item, "description"),
+                    "serial_number": _direct_text(item, "serial-number"),
+                    "part_number": _direct_text(item, "part-number"),
+                    "model_number": _direct_text(item, "model-number"),
+                    "version": _direct_text(item, "version"),
+                }.items()
+                if value
+            }
+            if selected:
+                result.append(selected)
+        for child in item:
+            visit(child, path)
+
+    visit(reply, ())
     return result
 
 

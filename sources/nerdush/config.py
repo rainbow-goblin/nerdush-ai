@@ -262,7 +262,6 @@ class TopologySettings(BaseModel):
     snmp_tool_timeout_seconds: float = Field(default=8.0, ge=1.0, le=60.0)
     snmp_tool_global_concurrency: int = Field(default=4, ge=1, le=32)
     snmp_tool_max_interfaces: int = Field(default=256, ge=1, le=2048)
-    snmp_tool_max_components: int = Field(default=128, ge=1, le=1024)
     snmp_tool_max_table_rows: int = Field(default=2048, ge=16, le=50000)
     snmp_tool_batch_size: int = Field(default=16, ge=1, le=64)
     snmp_tool_retries: int = Field(default=0, ge=0, le=5)

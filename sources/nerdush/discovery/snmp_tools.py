@@ -100,7 +100,7 @@ class SnmpInterfaceService:
                 retries=self.settings.snmp_tool_retries,
             )
             async with self._semaphore:
-                identity, components, has_more = await self._collect_inventory(engine, target)
+                identity, components = await self._collect_inventory(engine, target)
         except TimeoutError:
             return {'error': 'snmp_timeout', 'host': host, 'address': target_address}
         except Exception as exc:  # noqa: BLE001 - transport/agent failure
@@ -122,10 +122,9 @@ class SnmpInterfaceService:
             'component_count': len(components),
             'components': components,
             'coverage': {
-                'complete': bool(components) and not has_more,
+                'complete': bool(components),
                 'entity_mib_supported': bool(components),
-                'truncated': has_more,
-                'max_components': self.settings.snmp_tool_max_components,
+                'truncated': False,
             },
         }
 
@@ -267,7 +266,7 @@ class SnmpInterfaceService:
 
     async def _collect_inventory(
         self, engine: SnmpEngine, target: Any
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         identity_values = await _get(
             engine, target, self.settings,
             [ObjectType(ObjectIdentity(oid)) for oid in SYSTEM_OIDS.values()],
@@ -277,18 +276,14 @@ class SnmpInterfaceService:
             for field, value in zip(SYSTEM_OIDS, identity_values, strict=False)
         }
         descriptions: list[tuple[int, str]] = []
-        # Probe one extra entry to distinguish an exact limit from truncation.
         async for oid, value in _walk_entity_descriptions(
             engine, target, self.settings,
-            self.settings.snmp_tool_max_components + 1,
         ):
             try:
                 index = int(oid.rsplit('.', 1)[-1])
             except ValueError:
                 continue
             descriptions.append((index, _pretty(value)))
-        has_more = len(descriptions) > self.settings.snmp_tool_max_components
-        descriptions = descriptions[: self.settings.snmp_tool_max_components]
         components: list[dict[str, Any]] = []
         base = ENTITY_DESCRIPTION_OID.rsplit('.', 1)[0]
         # Keep GET PDUs small: ten ENTITY-MIB columns per physical component.
@@ -310,7 +305,7 @@ class SnmpInterfaceService:
                 if parsed is not None:
                     details[index][field] = parsed
             components.extend(details[index] for index, _ in batch)
-        return identity, components, has_more
+        return identity, components
 
     async def query_interfaces(
         self, *, host: str, address: str, fallback_from: str = ''
@@ -427,25 +422,26 @@ def _community(settings: TopologySettings) -> CommunityData:
 
 
 async def _walk_entity_descriptions(
-    engine: SnmpEngine, target: Any, settings: TopologySettings, limit: int
+    engine: SnmpEngine, target: Any, settings: TopologySettings
 ):
     async for row in _walk_column(
-        engine, target, settings, ENTITY_DESCRIPTION_OID, limit
+        engine, target, settings, ENTITY_DESCRIPTION_OID, None
     ):
         yield row
 
 
 async def _walk_column(
     engine: SnmpEngine, target: Any, settings: TopologySettings,
-    root: str, limit: int,
+    root: str, limit: int | None,
 ):
     prefix = root + '.'
     if settings.snmp_version != '1':
         async for indication, status, error_index, bindings in bulk_walk_cmd(
             engine, _community(settings), target, ContextData(),
-            0, min(16, limit), ObjectType(ObjectIdentity(root)),
+            0, min(16, limit) if limit is not None else 16,
+            ObjectType(ObjectIdentity(root)),
             lookupMib=False, lexicographicMode=False,
-            maxRows=limit,
+            maxRows=limit if limit is not None else 0,
         ):
             _raise_snmp_error(indication, status, error_index)
             for oid, value in bindings:
@@ -454,7 +450,8 @@ async def _walk_column(
                     yield identifier, value
         return
     cursor = root
-    for _ in range(limit):
+    rows_seen = 0
+    while limit is None or rows_seen < limit:
         indication, status, error_index, bindings = await next_cmd(
             engine, _community(settings), target, ContextData(),
             ObjectType(ObjectIdentity(cursor)), lookupMib=False,
@@ -467,7 +464,10 @@ async def _walk_column(
         identifier = _pretty(oid)
         if not identifier.startswith(prefix):
             break
+        if tuple(map(int, identifier.split('.'))) <= tuple(map(int, cursor.split('.'))):
+            raise RuntimeError('SNMP agent returned a non-increasing OID')
         yield identifier, value
+        rows_seen += 1
         cursor = identifier
 
 
