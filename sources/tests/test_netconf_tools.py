@@ -10,7 +10,6 @@ from nerdush.config import TopologySettings
 from nerdush.discovery.netconf_openssh import NetconfTarget
 from nerdush.discovery.netconf_tools import (
     JuniperNetconfService,
-    _has_truncation,
     build_diagnostic_request,
 )
 
@@ -117,16 +116,18 @@ def test_extended_junos_operations_and_guarded_rpc() -> None:
             build_diagnostic_request("operational_rpc", selector=selector)
 
 
-def test_large_netconf_response_marks_incomplete_data() -> None:
+def test_large_netconf_response_preserves_every_component_and_long_text() -> None:
     from nerdush.discovery.netconf_openssh import xml_reply_data
 
     reply = ET.Element('rpc-reply')
     payload = ET.SubElement(reply, 'interface-information')
     for index in range(2050):
         ET.SubElement(payload, 'physical-interface').text = str(index)
+    ET.SubElement(payload, 'description').text = 'x' * 5000
     data = xml_reply_data(reply)
-    assert data['interface-information']['_truncated_children'] == 2
-    assert _has_truncation(data)
+    assert len(data['interface-information']['physical-interface']) == 2050
+    assert data['interface-information']['physical-interface'][-1] == '2049'
+    assert len(data['interface-information']['description']) == 5000
 
 
 def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
