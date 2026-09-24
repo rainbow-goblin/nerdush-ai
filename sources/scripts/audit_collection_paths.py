@@ -16,6 +16,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 from nerdush.topology.card import build_host_passport, passport_fetch_contracts
 
@@ -24,6 +25,41 @@ AGENT = ROOT / "nerdush" / "agent"
 SELECTOR_REQUIRED = {
     "interface_optics", "interface_detail", "lacp", "bgp_neighbor", "route", "arp", "mac_table",
 }
+WALK_ROOTS = {
+    "system": ("SNMPv2-MIB::sysDescr.0", "SNMPv2-SMI::mib-2.1.1.0"),
+    "entity": ("ENTITY-MIB::entPhysicalDescr.", "SNMPv2-SMI::mib-2.47.1.1.1.1.2."),
+    "interfaces": ("IF-MIB::ifName.", "SNMPv2-SMI::mib-2.31.1.1.1.1."),
+    "interface_description_fallback": ("IF-MIB::ifDescr.", "SNMPv2-SMI::mib-2.2.2.1.2."),
+    "sensors": ("ENTITY-SENSOR-MIB::entPhySensorType.", "SNMPv2-SMI::mib-2.99.1.1.1.1."),
+    "storage": ("HOST-RESOURCES-MIB::hrStorageDescr.", "SNMPv2-SMI::mib-2.25.2.3.1.3."),
+    "neighbors": ("LLDP-MIB::lldpRemChassisId.", "SNMPv2-SMI::iso.0.8802.1.1.2.1.4.1.1.5."),
+    "vlan_names": ("Q-BRIDGE-MIB::dot1qVlanStaticName.", "SNMPv2-SMI::mib-2.17.7.1.4.3.1.1."),
+    "bridge_fdb": ("BRIDGE-MIB::dot1dTpFdbAddress.", "SNMPv2-SMI::mib-2.17.4.3.1.1."),
+}
+
+
+def audit_walk_archive(path: Path) -> dict[str, Any]:
+    """Count advertised MIB rows without extracting files or printing values."""
+    report: dict[str, Any] = {}
+    with ZipFile(path) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir():
+                continue
+            if entry.file_size > 64 * 1024 * 1024:
+                raise ValueError(f"walk entry exceeds 64 MiB: {entry.filename}")
+            counts = {key: 0 for key in WALK_ROOTS}
+            with archive.open(entry) as stream:
+                for raw in stream:
+                    # Never expose values, including sysContact, IPs, or vendor
+                    # private MIBs from an operator-provided walk.
+                    lhs = raw.split(b" = ", 1)[0].decode("utf-8", "replace")
+                    if b" = " not in raw:
+                        continue
+                    for key, roots in WALK_ROOTS.items():
+                        if any(lhs.startswith(root) for root in roots):
+                            counts[key] += 1
+            report[Path(entry.filename).name] = counts
+    return report
 
 
 def registered_tool_names() -> set[str]:
@@ -97,12 +133,14 @@ def offline() -> dict[str, Any]:
         errors.append(f"junos operation {missing} has no passport path")
     for extra in sorted(advertised_operations - declared_operations):
         errors.append(f"junos passport operation {extra} has no NETCONF implementation")
-    expected_snmp = {"system", "sensors", "storage", "neighbors"}
+    expected_snmp = {"system", "sensors", "storage", "neighbors", "vlan_names", "mac_table"}
     snmp_paths = {
         "system.summary", "hardware.live", "network.interfaces", "storage.summary",
         "diagnostics.environment",
         "system.snmp", "hardware.snmp", "network.snmp_interfaces",
         "storage.snmp", "diagnostics.snmp_sensors", "network.snmp_neighbors",
+        "diagnostics.snmp_vlan_names", "diagnostics.snmp_mac_table",
+        "diagnostics.vlan_names", "diagnostics.mac_table",
     }
     for missing in sorted(snmp_paths - set(families["snmp"])):
         errors.append(f"SNMP capability {missing} has no passport path")
@@ -202,6 +240,10 @@ def main() -> int:
         help="Exact selector for one guarded path, e.g. junos.diagnostics.interface_optics=xe-0/0/1",
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.yml")
+    parser.add_argument(
+        "--walk-archive", type=Path,
+        help="Analyze exported snmpwalk ZIP locally; print OID counts only",
+    )
     args = parser.parse_args()
     if args.live and not args.host:
         parser.error("--live requires at least one explicit --host")
@@ -216,6 +258,8 @@ def main() -> int:
             parser.error("--selector requires PATH=VALUE")
         selectors[path] = value
     result = offline()
+    if args.walk_archive:
+        result["walk_archive"] = audit_walk_archive(args.walk_archive)
     if args.live and result["ok"]:
         result.update(asyncio.run(live(args.host, args.config, selectors)))
     print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))

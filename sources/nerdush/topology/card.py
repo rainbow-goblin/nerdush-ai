@@ -1069,6 +1069,23 @@ def _platform_live_branches(
             "snmp_neighbors", "network.snmp_neighbors", "snmp",
             "get_snmp_standard", {"host": host, "operation": "neighbors"},
         )
+        add(
+            "snmp_vlan_names", "diagnostics.snmp_vlan_names", "snmp",
+            "get_snmp_standard", {"host": host, "operation": "vlan_names"},
+        )
+        add(
+            "snmp_mac_table", "diagnostics.snmp_mac_table", "snmp",
+            "get_snmp_standard", {"host": host, "operation": "mac_table"},
+        )
+        if family not in {"linux", "junos"}:
+            add(
+                "snmp_vlan_names_generic", "diagnostics.vlan_names", "snmp",
+                "get_snmp_standard", {"host": host, "operation": "vlan_names"},
+            )
+            add(
+                "snmp_mac_table_generic", "diagnostics.mac_table", "snmp",
+                "get_snmp_standard", {"host": host, "operation": "mac_table"},
+            )
     return branches
 
 

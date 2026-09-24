@@ -143,6 +143,7 @@ topology:
   snmp_tool_global_concurrency: 4
   snmp_tool_max_interfaces: 256
   snmp_tool_max_components: 128
+  snmp_tool_max_table_rows: 2048
   snmp_tool_batch_size: 16
   snmp_tool_retries: 0
   linux_proc_tools_enabled: true

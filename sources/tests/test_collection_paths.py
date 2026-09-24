@@ -47,6 +47,8 @@ def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_nei
         "system.summary", "hardware.live", "network.interfaces", "storage.summary",
         "system.snmp", "hardware.snmp", "network.snmp_interfaces",
         "storage.snmp", "diagnostics.snmp_sensors", "network.snmp_neighbors",
+        "diagnostics.vlan_names", "diagnostics.mac_table",
+        "diagnostics.snmp_vlan_names", "diagnostics.snmp_mac_table",
     ):
         assert path in contracts
     assert passport_inspection_data_paths(card, "topology") == ["network.snmp_neighbors"]

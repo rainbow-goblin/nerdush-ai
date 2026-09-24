@@ -75,10 +75,12 @@ def register_snmp_tools(
     @tool
     async def get_snmp_standard(
         host: str,
-        operation: Literal["system", "sensors", "storage", "neighbors"],
+        operation: Literal[
+            "system", "sensors", "storage", "neighbors", "vlan_names", "mac_table"
+        ],
         force_refresh: bool = False,
     ) -> str:
-        """Read SNMP system identity, sensors, host storage or LLDP neighbors when present."""
+        """Read system identity, sensors, storage, LLDP, VLAN names or bridge MAC entries via SNMP."""
         async def collect():
             canonical, address, error = await resolved_address(host)
             if error:

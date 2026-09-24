@@ -93,18 +93,20 @@ def test_standard_snmp_tables_preserve_units_and_lldp_port_index() -> None:
         service = SnmpInterfaceService(TopologySettings(snmp_tool_max_components=2))
 
         async def walk(_engine, _target, _settings, root, _limit):
-            suffix = '44.7.2' if root == LLDP_CHASSIS_OID else '12'
-            yield f'{root}.{suffix}', 'switch-id' if root == LLDP_CHASSIS_OID else 'RAM'
+            if root.startswith(LLDP_CHASSIS_OID.rsplit('.', 1)[0]):
+                value = {
+                    '5': 'switch-id', '7': 'xe-0/0/7',
+                    '9': 'next-switch', '10': 'uplink',
+                }[root.rsplit('.', 1)[-1]]
+                yield f'{root}.44.7.2', value
+            else:
+                value = {
+                    '2': 'ram', '3': 'RAM', '4': '1024',
+                    '5': '4096', '6': '2048',
+                }[root.rsplit('.', 1)[-1]]
+                yield f'{root}.12', value
 
-        async def get(_engine, _target, _settings, _var_binds):
-            if len(_var_binds) == 3:
-                return ['xe-0/0/7', 'next-switch', 'uplink']
-            return ['ram', '1024', '4096', '2048']
-
-        with (
-            patch('nerdush.discovery.snmp_tools._walk_column', new=walk),
-            patch('nerdush.discovery.snmp_tools._get', new=get),
-        ):
+        with patch('nerdush.discovery.snmp_tools._walk_column', new=walk):
             neighbors, limited = await service._collect_table(
                 MagicMock(), object(), LLDP_CHASSIS_OID,
                 {'remote_port': '7', 'remote_system': '9', 'remote_description': '10'},
@@ -117,6 +119,27 @@ def test_standard_snmp_tables_preserve_units_and_lldp_port_index() -> None:
         assert neighbors[0]['remote_system'] == 'next-switch'
         assert storage[0]['allocation_units'] == '1024'
         assert storage[0]['used_units'] == '2048'
+        assert limited is False
+
+    asyncio.run(run())
+
+
+def test_host_resources_storage_handles_observed_pf01_table_size() -> None:
+    async def run() -> None:
+        from nerdush.discovery.snmp_tools import STORAGE_DESCRIPTION_OID, STORAGE_FIELDS
+
+        service = SnmpInterfaceService(TopologySettings())
+
+        async def walk(_engine, _target, _settings, root, limit):
+            for index in range(1, min(751, limit) + 1):
+                yield f'{root}.{index}', str(index)
+
+        with patch('nerdush.discovery.snmp_tools._walk_column', new=walk):
+            rows, limited = await service._collect_table(
+                MagicMock(), object(), STORAGE_DESCRIPTION_OID, STORAGE_FIELDS
+            )
+        assert len(rows) == 751
+        assert rows[750]['used_units'] == '751'
         assert limited is False
 
     asyncio.run(run())

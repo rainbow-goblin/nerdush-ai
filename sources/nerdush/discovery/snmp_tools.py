@@ -59,6 +59,9 @@ STORAGE_FIELDS = {
 }
 LLDP_CHASSIS_OID = '1.0.8802.1.1.2.1.4.1.1.5'
 LLDP_FIELDS = {'remote_port': '7', 'remote_system': '9', 'remote_description': '10'}
+VLAN_NAME_OID = '1.3.6.1.2.1.17.7.1.4.3.1.1'
+FDB_MAC_OID = '1.3.6.1.2.1.17.4.3.1.1'
+FDB_FIELDS = {'bridge_port': '2', 'status': '3'}
 
 _COUNTERS = (
     ('speed_mbps', IF_HIGH_SPEED_OID),
@@ -130,7 +133,9 @@ class SnmpInterfaceService:
         self, *, host: str, address: str, operation: str
     ) -> dict[str, Any]:
         """Collect a bounded standards-defined SNMP table, if supported."""
-        if operation not in {'sensors', 'storage', 'system', 'neighbors'}:
+        if operation not in {
+            'sensors', 'storage', 'system', 'neighbors', 'vlan_names', 'mac_table'
+        }:
             return {'error': 'snmp_operation_not_allowed', 'host': host}
         try:
             target_address = str(ipaddress.ip_address(address))
@@ -163,6 +168,8 @@ class SnmpInterfaceService:
                         'sensors': (SENSOR_TYPE_OID, SENSOR_FIELDS),
                         'storage': (STORAGE_DESCRIPTION_OID, STORAGE_FIELDS),
                         'neighbors': (LLDP_CHASSIS_OID, LLDP_FIELDS),
+                        'vlan_names': (VLAN_NAME_OID, {}),
+                        'mac_table': (FDB_MAC_OID, FDB_FIELDS),
                     }[operation]
                     rows, limited = await self._collect_table(engine, target, root, fields)
         except TimeoutError:
@@ -193,7 +200,7 @@ class SnmpInterfaceService:
                     )
                 ) and not limited,
                 'truncated': limited,
-                'max_rows': self.settings.snmp_tool_max_components,
+                'max_rows': self.settings.snmp_tool_max_table_rows,
             },
         }
 
@@ -201,38 +208,61 @@ class SnmpInterfaceService:
         self, engine: SnmpEngine, target: Any, root: str,
         fields: dict[str, str],
     ) -> tuple[list[dict[str, Any]], bool]:
-        limit = self.settings.snmp_tool_max_components
+        limit = self.settings.snmp_tool_max_table_rows
         primary = [
             (oid[len(root) + 1:], _snmp_value(value))
             async for oid, value in _walk_column(engine, target, self.settings, root, limit + 1)
         ]
         limited = len(primary) > limit
         prefix = root.rsplit('.', 1)[0]
-        rows: list[dict[str, Any]] = []
-        # Limit each GET to a small PDU, even when the configured batch grows.
-        for index, value in primary[:limit]:
-            readings = await _get(
-                engine, target, self.settings,
-                [ObjectType(ObjectIdentity(f'{prefix}.{suffix}.{index}'))
-                 for suffix in fields.values()],
-            )
-            label = {
-                STORAGE_DESCRIPTION_OID: 'description',
-                SENSOR_TYPE_OID: 'type',
-                LLDP_CHASSIS_OID: 'remote_chassis',
-            }[root]
-            row = {'index': index, label: value}
+        label = {
+            STORAGE_DESCRIPTION_OID: 'description',
+            SENSOR_TYPE_OID: 'type',
+            LLDP_CHASSIS_OID: 'remote_chassis',
+            VLAN_NAME_OID: 'vlan_name',
+            FDB_MAC_OID: 'mac_address',
+        }[root]
+        rows: list[dict[str, Any]] = [
+            {'index': index, label: value} for index, value in primary[:limit]
+        ]
+        by_index = {row['index']: row for row in rows}
+        for row in rows:
+            if root == VLAN_NAME_OID:
+                row['vlan_id'] = row['index']
+            if root == FDB_MAC_OID:
+                try:
+                    octets = [int(item) for item in row['index'].split('.')]
+                    if len(octets) == 6 and all(0 <= item <= 255 for item in octets):
+                        row['mac_address'] = ':'.join(f'{item:02x}' for item in octets)
+                except ValueError:
+                    pass
             if root == LLDP_CHASSIS_OID:
                 # LLDP remote index: timeMark.localPortNum.remoteIndex.
-                index_parts = index.split('.')
+                index_parts = row['index'].split('.')
                 if len(index_parts) == 3:
                     row['local_port_number'] = index_parts[1]
-            row.update({
-                field: parsed
-                for field, raw in zip(fields, readings, strict=False)
-                if (parsed := _snmp_value(raw)) is not None
-            })
-            rows.append(row)
+        if self.settings.snmp_version == '1' and fields:
+            # GETBULK is unavailable in v1; keep GETs bounded per row.
+            for row in rows:
+                readings = await _get(
+                    engine, target, self.settings,
+                    [ObjectType(ObjectIdentity(f'{prefix}.{suffix}.{row["index"]}'))
+                     for suffix in fields.values()],
+                )
+                for field, raw in zip(fields, readings, strict=False):
+                    if (value := _snmp_value(raw)) is not None:
+                        row[field] = value
+        else:
+            # Walk each column with GETBULK: a 751-row host-storage table no
+            # longer requires 751 sequential requests or a 128-row cutoff.
+            for field, suffix in fields.items():
+                column = f'{prefix}.{suffix}'
+                async for oid, raw in _walk_column(
+                    engine, target, self.settings, column, limit + 1
+                ):
+                    row = by_index.get(oid[len(column) + 1:])
+                    if row is not None and (value := _snmp_value(raw)) is not None:
+                        row[field] = value
         return rows, limited
 
     async def _collect_inventory(
