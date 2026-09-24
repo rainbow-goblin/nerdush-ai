@@ -5,6 +5,7 @@ built just to exercise it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -38,9 +39,9 @@ def _entry(**overrides):
         "source": "checkmk",
         "target": "node2",
         "fetched_at": 1_700_000_000.0,
-        "payload_hash": "deadbeef",
     }
     base.update(overrides)
+    base.setdefault("payload_hash", hashlib.sha256(base["payload"].encode()).hexdigest())
     return SimpleNamespace(**base)
 
 
