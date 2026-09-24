@@ -3,7 +3,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from nerdush.config import TopologySettings
 from nerdush.discovery.snmp_tools import (
-    IF_OUT_ERRORS_OID, SnmpInterfaceService,
+    ENTITY_DESCRIPTION_OID, IF_OUT_ERRORS_OID, SnmpInterfaceService,
+    _walk_entity_descriptions,
 )
 
 
@@ -86,6 +87,26 @@ def test_snmp_inventory_preserves_more_than_128_components() -> None:
             'manufacturer': 'Supermicro', 'model': 'SSE', 'is_fru': '1',
         }
         assert components[-1]['index'] == 130
+
+    asyncio.run(run())
+
+
+def test_entity_walk_has_no_row_limit() -> None:
+    async def run() -> None:
+        async def bulk(*_args, **kwargs):
+            assert kwargs['maxRows'] == 0
+            yield None, 0, 0, [(f'{ENTITY_DESCRIPTION_OID}.1', 'Chassis')]
+
+        with (
+            patch('nerdush.discovery.snmp_tools.bulk_walk_cmd', new=bulk),
+            patch('nerdush.discovery.snmp_tools._community', return_value=object()),
+        ):
+            rows = [
+                row async for row in _walk_entity_descriptions(
+                    MagicMock(), object(), TopologySettings()
+                )
+            ]
+        assert rows == [(f'{ENTITY_DESCRIPTION_OID}.1', 'Chassis')]
 
     asyncio.run(run())
 
