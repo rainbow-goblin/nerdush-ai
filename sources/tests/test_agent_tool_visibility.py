@@ -99,4 +99,4 @@ def test_tool_count_includes_standard_snmp_collectors() -> None:
     # is worth a human look during the refactor even if the two tests above
     # already passed (e.g. one tool renamed to another tool's old name).
     agent = _agent()
-    assert len(agent._tools_by_name) == 52
+    assert len(agent._tools_by_name) == 53
