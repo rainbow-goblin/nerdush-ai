@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
+from nerdush.data_integrity import assert_payload_hash
 from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
@@ -67,6 +68,8 @@ def _json(value: object) -> str:
 def _model_delivery(payload: str, entry, *, origin: str) -> str:
     """Keep authoritative evidence complete; page only the model-visible copy."""
 
+    if entry is not None:
+        assert_payload_hash(payload, entry.payload_hash)
     state = current_tool_state()
     if (
         entry is None
@@ -296,6 +299,7 @@ async def execute_tool(
             cache_bypass_reason = "stale"
 
     if allowed and cached is not None and cache_bypass_reason is None:
+        assert_payload_hash(cached.payload, cached.payload_hash)
         # If the model has already seen the exact payload in this request, return
         # only a stable reference. Otherwise deliver the cached evidence.
         returned_reference = bool(cached.visible_to_model and cached.model_result_complete)

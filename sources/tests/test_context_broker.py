@@ -1,4 +1,5 @@
 import json
+import hashlib
 from dataclasses import dataclass
 
 import pytest
@@ -35,11 +36,15 @@ class _Entry:
     source: str
     target: str
     payload: str
-    payload_hash: str = "hash"
+    payload_hash: str = ""
     status: str = "ok"
     fetched_at: float = 1.0
     fresh_until: float = 2.0
     visible_to_model: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.payload_hash:
+            self.payload_hash = hashlib.sha256(self.payload.encode()).hexdigest()
 
 
 def test_model_understanding_accepts_plain_or_fenced_json() -> None:
@@ -490,6 +495,23 @@ def test_already_loaded_parts_are_not_repeated() -> None:
     second = packer.pack([entry], budget_tokens=1_000, already_loaded=first.loaded_refs)
     assert second.loaded_refs == first.loaded_refs
     assert "result=\n" not in second.text
+
+
+def test_paged_json_reconstructs_exact_source_and_preserves_all_numbers() -> None:
+    from nerdush.agent.context_broker import split_evidence_payload
+
+    payload = json.dumps({"hosts": [{"host": f"sw{i}", "count": i} for i in range(50)]})
+    parts = split_evidence_payload(payload, 40, 3.0)
+    assert len(parts) > 1
+    assert "".join(parts) == payload
+    assert json.loads("".join(parts))["hosts"][-1]["count"] == 49
+
+
+def test_context_packer_rejects_corrupted_retained_evidence() -> None:
+    entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", '{"count":43}')
+    entry.payload = '{"count":42}'
+    with pytest.raises(ValueError, match="hash mismatch"):
+        ContextPacker().pack([entry], budget_tokens=1_000)
 
 
 def _dynamic_passport() -> dict:

@@ -21,6 +21,7 @@ from langchain_core.tools import tool
 
 from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
+from nerdush.data_integrity import assert_payload_hash
 from nerdush.tool_runtime import current_tool_state, mark_evidence_parts_loaded
 
 from .tool_execution import execute_tool
@@ -90,6 +91,7 @@ def register_evidence_reading_tools(
                 if entry is None:
                     unknown.append(requested_ref)
                     continue
+                assert_payload_hash(entry.payload, entry.payload_hash)
                 parts = split_evidence_payload(
                     entry.payload, part_tokens, ratio
                 )
