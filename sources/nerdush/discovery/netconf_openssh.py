@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shlex
 import subprocess
 import xml.etree.ElementTree as ET
@@ -205,9 +206,14 @@ def collect_juniper_facts(
 
     chassis = _optional_reply(replies, "nerdush-chassis-inventory", errors)
     if chassis is not None:
-        components = _parse_chassis_inventory(chassis)
+        components, components_limited = _parse_chassis_inventory(chassis)
         if components:
             facts["ansible_net_chassis_inventory"] = components
+        if components_limited:
+            errors.append({
+                "rpc": "nerdush-chassis-inventory",
+                "error": "component_limit_reached",
+            })
 
     interfaces_reply = _optional_reply(replies, "nerdush-interface-information", errors)
     if interfaces_reply is not None:
@@ -344,26 +350,44 @@ def _optional_reply(
     return reply
 
 
-def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
+def _parse_chassis_inventory(
+    reply: ET.Element,
+) -> tuple[list[dict[str, str]], bool]:
     result: list[dict[str, str]] = []
-    for item in _elements(reply, "chassis", "chassis-module", "chassis-sub-module"):
-        selected = {
-            key: value
-            for key, value in {
-                "name": _direct_text(item, "name"),
-                "description": _direct_text(item, "description"),
-                "serial_number": _direct_text(item, "serial-number"),
-                "part_number": _direct_text(item, "part-number"),
-                "model_number": _direct_text(item, "model-number"),
-                "version": _direct_text(item, "version"),
-            }.items()
-            if value
-        }
-        if selected:
-            result.append(selected)
+    limited = False
+
+    def visit(item: ET.Element, parents: tuple[str, ...]) -> None:
+        nonlocal limited
+        tag = _root_name(item)
+        component = tag == "chassis" or re.fullmatch(
+            r"chassis-(?:sub-)*module", tag
+        ) is not None
+        name = _direct_text(item, "name") if component else None
+        path = (*parents, name) if name else parents
+        if component:
             if len(result) >= MAX_DISCOVERY_COMPONENTS:
-                break
-    return result
+                limited = True
+                return
+            selected = {
+                key: value
+                for key, value in {
+                    "name": name,
+                    "path": " / ".join(path) if path else None,
+                    "description": _direct_text(item, "description"),
+                    "serial_number": _direct_text(item, "serial-number"),
+                    "part_number": _direct_text(item, "part-number"),
+                    "model_number": _direct_text(item, "model-number"),
+                    "version": _direct_text(item, "version"),
+                }.items()
+                if value
+            }
+            if selected:
+                result.append(selected)
+        for child in item:
+            visit(child, path)
+
+    visit(reply, ())
+    return result, limited
 
 
 def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
