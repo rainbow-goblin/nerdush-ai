@@ -200,7 +200,7 @@ def _summarize(result: Any) -> dict[str, Any]:
 
 
 async def live(
-    hosts: list[str], config: Path, selectors: dict[str, str]
+    hosts: list[str], config: Path, selectors: dict[str, str], *, all_pages: bool = False,
 ) -> dict[str, Any]:
     from nerdush.bootstrap import build_container
     from nerdush.config import load_settings
@@ -240,6 +240,28 @@ async def live(
                         describe_tool(container.agent, name)
                         outcome = await invoke_tool(container.agent, name, arguments)
                         summary = _summarize(outcome)
+                        if all_pages and name == "get_snmp_subtree" and summary["status"] != "failed":
+                            seen: set[str] = set()
+                            pages = 1
+                            row_count = summary.get("row_count") or 0
+                            payload = outcome.get("result", outcome) if isinstance(outcome, dict) else {}
+                            cursor = payload.get("next_cursor") if isinstance(payload, dict) else None
+                            while cursor:
+                                if cursor in seen:
+                                    raise RuntimeError("SNMP subtree cursor did not advance")
+                                seen.add(cursor)
+                                next_page = await invoke_tool(
+                                    container.agent, name, {**arguments, "cursor": cursor}
+                                )
+                                summary = _summarize(next_page)
+                                if summary["status"] == "failed":
+                                    break
+                                pages += 1
+                                row_count += summary.get("row_count") or 0
+                                payload = next_page.get("result", next_page) if isinstance(next_page, dict) else {}
+                                cursor = payload.get("next_cursor") if isinstance(payload, dict) else None
+                            summary["pages"] = pages
+                            summary["row_count_total"] = row_count
                     except Exception as exc:  # noqa: BLE001 - audit all paths
                         summary = {"status": "failed", "error": type(exc).__name__}
                     checks.append({"host": canonical, "path": path, "tool": name, **summary})
@@ -261,6 +283,10 @@ def main() -> int:
         "--walk-archive", type=Path,
         help="Analyze exported snmpwalk ZIP locally; print OID counts only",
     )
+    parser.add_argument(
+        "--all-pages", action="store_true",
+        help="in live mode, follow every SNMP subtree next_cursor until complete",
+    )
     args = parser.parse_args()
     if args.live and not args.host:
         parser.error("--live requires at least one explicit --host")
@@ -268,6 +294,8 @@ def main() -> int:
         parser.error("--host requires --live")
     if args.selector and not args.live:
         parser.error("--selector requires --live")
+    if args.all_pages and not args.live:
+        parser.error("--all-pages requires --live")
     selectors: dict[str, str] = {}
     for item in args.selector:
         path, separator, value = item.partition("=")
@@ -278,7 +306,7 @@ def main() -> int:
     if args.walk_archive:
         result["walk_archive"] = audit_walk_archive(args.walk_archive)
     if args.live and result["ok"]:
-        result.update(asyncio.run(live(args.host, args.config, selectors)))
+        result.update(asyncio.run(live(args.host, args.config, selectors, all_pages=args.all_pages)))
     print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
     return 0 if result["ok"] and not any(
         item.get("status") == "failed" for item in result.get("checks", [])
