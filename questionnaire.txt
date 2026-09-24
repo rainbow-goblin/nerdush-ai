@@ -1,5 +1,3 @@
-Use these English prompts to validate the bot’s core flows:
-
 Who are you?
 What can you do?
 Is the monitoring system available?
@@ -10,11 +8,9 @@ Show the monitoring status for worker4-hpc.
 What services are critical on worker4-hpc?
 Show recent state changes for worker4-hpc.
 Which hosts are currently down?
-Which services are in scheduled downtime?
-Show unacknowledged critical problems.
 What is the status of the NET52 host group?
 Show hosts with critical services.
-Show the hardware inventory for monitoring.
+Show the hardware inventory for physical servers
 What operating system and kernel does node2 run?
 Show ZFS status on node2.
 Show disk-space problems across all hosts.
@@ -30,9 +26,6 @@ Show syslog for worker4-hpc from today.
 What changed recently that may explain the critical alerts?
 Start a new conversation.
 End this conversation.
-
-Also test expected non-tool behaviour:
-
 Explain what ZFS scrub does.
 How do I troubleshoot high disk usage on Debian?
 Tell me a joke.
