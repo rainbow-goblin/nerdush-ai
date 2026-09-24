@@ -269,10 +269,6 @@ class JuniperNetconfService:
                 "collected_epoch": collected_epoch,
                 "cache_hit": False,
                 "data": data,
-                "coverage": {
-                    "complete": not _has_truncation(data),
-                    "truncated": _has_truncation(data),
-                },
             }
             ttl = (
                 self.settings.juniper_netconf_tool_stable_cache_ttl_seconds
@@ -532,9 +528,3 @@ def _redact(value: Any, *, key: str = "") -> Any:
         return "\n".join(lines)
     return value
 
-
-def _has_truncation(value: Any) -> bool:
-    if isinstance(value, dict):
-        return any(key.startswith("_truncated") or _has_truncation(item)
-                   for key, item in value.items())
-    return isinstance(value, list) and any(_has_truncation(item) for item in value)
