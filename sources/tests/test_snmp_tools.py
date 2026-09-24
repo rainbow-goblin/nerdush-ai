@@ -53,35 +53,39 @@ def test_outgoing_errors_use_if_mib_interface_entry() -> None:
     assert IF_OUT_ERRORS_OID == '1.3.6.1.2.1.2.2.1.20'
 
 
-def test_snmp_inventory_preserves_components_and_reports_limit() -> None:
+def test_snmp_inventory_preserves_more_than_128_components() -> None:
     async def run() -> None:
-        service = SnmpInterfaceService(TopologySettings(snmp_tool_max_components=1))
+        service = SnmpInterfaceService(TopologySettings())
 
         async def walk(*_args):
-            yield '1.3.6.1.2.1.47.1.1.1.1.2.7', 'Chassis'
-            yield '1.3.6.1.2.1.47.1.1.1.1.2.8', 'Power Supply'
+            for index in range(1, 131):
+                yield f'1.3.6.1.2.1.47.1.1.1.1.2.{index}', f'Component {index}'
 
         async def get(_engine, _target, _settings, var_binds):
             if len(var_binds) == 4:
                 return ['Supermicro switch', '1.3.6.1.4.1.10876', '9', 'sm-55-310']
             # ENTITY-MIB field order: containedIn, class, name, revisions,
             # serial number, manufacturer, model, isFRU.
-            return ['0', '3', 'Chassis', '', '', '', 'ABC123', 'Supermicro', 'SSE', '1']
+            return (
+                ['0', '3', 'Chassis', '', '', '', 'ABC123', 'Supermicro', 'SSE', '1']
+                * (len(var_binds) // 10)
+            )
 
         with (
             patch('nerdush.discovery.snmp_tools._walk_entity_descriptions', new=walk),
             patch('nerdush.discovery.snmp_tools._get', new=get),
         ):
-            system, components, limited = await service._collect_inventory(
+            system, components = await service._collect_inventory(
                 MagicMock(), object()
             )
         assert system['name'] == 'sm-55-310'
-        assert components == [{
-            'index': 7, 'description': 'Chassis', 'contained_in': '0',
+        assert len(components) == 130
+        assert components[0] == {
+            'index': 1, 'description': 'Component 1', 'contained_in': '0',
             'class': '3', 'name': 'Chassis', 'serial_number': 'ABC123',
             'manufacturer': 'Supermicro', 'model': 'SSE', 'is_fru': '1',
-        }]
-        assert limited is True
+        }
+        assert components[-1]['index'] == 130
 
     asyncio.run(run())
 
@@ -90,7 +94,7 @@ def test_standard_snmp_tables_preserve_units_and_lldp_port_index() -> None:
     async def run() -> None:
         from nerdush.discovery.snmp_tools import LLDP_CHASSIS_OID, STORAGE_DESCRIPTION_OID
 
-        service = SnmpInterfaceService(TopologySettings(snmp_tool_max_components=2))
+        service = SnmpInterfaceService(TopologySettings())
 
         async def walk(_engine, _target, _settings, root, _limit):
             if root.startswith(LLDP_CHASSIS_OID.rsplit('.', 1)[0]):
