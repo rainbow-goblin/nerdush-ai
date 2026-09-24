@@ -221,6 +221,18 @@ def understanding_prompt_prefix(
         "logs.system.*, diagnostics.*, zfs.*, "
         "topology.subgraph, network.path_probe, junos.diagnostics.*, "
         "junos.configuration.*, and pfsense.configuration.*. "
+        "For SNMP-capable Junos, FreeBSD and Linux hosts, extra paged data "
+        "is available at diagnostics.snmp_mib_interfaces, snmp_mib_interface_extensions, "
+        "snmp_mib_ip, snmp_mib_routing, snmp_mib_ospf, snmp_mib_bgp, snmp_mib_tcp, snmp_mib_udp, "
+        "snmp_mib_bridge, snmp_mib_host_system, snmp_mib_host_devices, "
+        "snmp_mib_host_software, snmp_mib_unix, snmp_mib_juniper and "
+        "snmp_mib_vendor. Use diagnostics.snmp_subtree with "
+        "parameters.root only for a precise numeric MIB subtree. "
+        "Continue partial results with parameters.cursor=next_cursor. "
+        "For Junos read-only operational data beyond named diagnostics, use "
+        "junos.diagnostics.operational_rpc with parameters.selector set to the "
+        "exact get-*-information XML RPC tag; the runtime rejects unsafe or "
+        "unbounded requests. Users need not know any protocol or RPC name. "
         "Request only the paths that the current request actually needs, scoped to "
         "the platforms and hosts genuinely involved (for example, do not request "
         "junos.* or pfsense.* paths for Linux hosts); the runtime validates each one "
@@ -795,13 +807,14 @@ class CollectorRegistry:
                             arguments[key] = request.parameters[key]
                 elif candidate["tool"] in {
                     "get_junos_diagnostics", "get_junos_interfaces",
-                    "get_linux_zfs", "get_pfsense_config",
+                    "get_linux_zfs", "get_pfsense_config", "get_snmp_subtree",
                 }:
                     supported = {
                         "get_junos_diagnostics": ("selector", "table"),
                         "get_junos_interfaces": ("interface", "detail"),
                         "get_linux_zfs": ("pool", "offset", "limit"),
                         "get_pfsense_config": ("selector",),
+                        "get_snmp_subtree": ("root", "cursor", "limit"),
                     }[candidate["tool"]]
                     for key in supported:
                         if key in request.parameters:

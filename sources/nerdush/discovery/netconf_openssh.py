@@ -12,8 +12,6 @@ from typing import Any
 
 NETCONF_DELIMITER = "]]>]]>"
 NETCONF_BASE_NAMESPACE = "urn:ietf:params:xml:ns:netconf:base:1.0"
-MAX_DISCOVERY_INTERFACES = 1024
-MAX_DISCOVERY_NEIGHBORS = 1024
 
 CLIENT_HELLO = (
     f'<hello xmlns="{NETCONF_BASE_NAMESPACE}">'
@@ -278,7 +276,7 @@ def collect_inventory_juniper_facts(
 
 
 def xml_reply_data(reply: ET.Element) -> Any:
-    """Convert the payload of an RPC reply to JSON-compatible bounded data."""
+    """Convert the complete payload of an RPC reply to JSON-compatible data."""
     error = _rpc_error_details(reply)
     if error is not None:
         raise NetconfRpcError(error)
@@ -287,9 +285,11 @@ def xml_reply_data(reply: ET.Element) -> Any:
         return {}
     if len(children) == 1:
         return {_root_name(children[0]): _element_data(children[0], depth=0)}
-    return {
-        _root_name(child): _element_data(child, depth=0) for child in children[:256]
-    }
+    grouped: dict[str, list[Any]] = {}
+    for child in children:
+        grouped.setdefault(_root_name(child), []).append(_element_data(child, depth=0))
+    result = {key: items[0] if len(items) == 1 else items for key, items in grouped.items()}
+    return result
 
 
 def _ssh_command(
@@ -381,12 +381,8 @@ def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
     names: list[str] = []
     facts: dict[str, Any] = {}
     for physical in _elements(reply, "physical-interface"):
-        if len(names) >= MAX_DISCOVERY_INTERFACES:
-            break
         _add_interface_fact(names, facts, physical)
         for logical in _direct_children(physical, "logical-interface"):
-            if len(names) >= MAX_DISCOVERY_INTERFACES:
-                break
             _add_interface_fact(names, facts, logical, parent=physical)
     if names:
         facts["ansible_interfaces"] = names
@@ -432,7 +428,7 @@ def _add_interface_fact(
         if entry not in addresses:
             addresses.append(entry)
     if addresses:
-        data["addresses"] = addresses[:64]
+        data["addresses"] = addresses
         for family in ("ipv4", "ipv6"):
             first = next(
                 (entry for entry in addresses if entry["family"] == family),
@@ -469,8 +465,6 @@ def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
         }
         if selected:
             result.append(selected)
-            if len(result) >= MAX_DISCOVERY_NEIGHBORS:
-                break
     return result
 
 
@@ -493,12 +487,10 @@ def _netconf_messages(output: str) -> list[ET.Element]:
 
 
 def _element_data(element: ET.Element, *, depth: int) -> Any:
-    if depth >= 12:
-        return "<max-depth>"
-    children = list(element)[:2048]
+    children = list(element)
     text = (element.text or "").strip()
     if not children:
-        return text[:4096]
+        return text
     grouped: dict[str, list[Any]] = {}
     for child in children:
         grouped.setdefault(_root_name(child), []).append(
@@ -509,7 +501,7 @@ def _element_data(element: ET.Element, *, depth: int) -> Any:
         for key, values in grouped.items()
     }
     if text:
-        result["_text"] = text[:4096]
+        result["_text"] = text
     return result
 
 

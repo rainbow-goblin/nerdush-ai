@@ -137,7 +137,7 @@ def _diagnostic_choice(selector: str) -> tuple[str, dict[str, Any]]:
     diagnostic = str(value.get("diagnostic") or "").strip()
     parameters = {
         key: item
-        for key in ("selector", "table", "interface", "pool", "offset", "limit")
+        for key in ("selector", "table", "interface", "pool", "offset", "limit", "root", "cursor")
         if (item := value.get(key)) is not None
     }
     return diagnostic, parameters

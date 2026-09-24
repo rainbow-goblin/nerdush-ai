@@ -102,6 +102,34 @@ def test_diagnostic_requests_are_read_only_and_bounded():
         build_diagnostic_request("commit")
 
 
+def test_extended_junos_operations_and_guarded_rpc() -> None:
+    assert build_diagnostic_request("fpc").body == "<get-fpc-information/>"
+    assert build_diagnostic_request("uptime").body == "<get-system-uptime-information/>"
+    assert build_diagnostic_request("operational_rpc", selector="get-chassis-pic-information").body == (
+        "<get-chassis-pic-information/>"
+    )
+    for selector in (
+        "commit", "get-route-information", "get-configuration-information",
+        "get-system-file-information", "get-system-uptime-information/><commit/>",
+    ):
+        with pytest.raises(ValueError):
+            build_diagnostic_request("operational_rpc", selector=selector)
+
+
+def test_large_netconf_response_preserves_every_component_and_long_text() -> None:
+    from nerdush.discovery.netconf_openssh import xml_reply_data
+
+    reply = ET.Element('rpc-reply')
+    payload = ET.SubElement(reply, 'interface-information')
+    for index in range(2050):
+        ET.SubElement(payload, 'physical-interface').text = str(index)
+    ET.SubElement(payload, 'description').text = 'x' * 5000
+    data = xml_reply_data(reply)
+    assert len(data['interface-information']['physical-interface']) == 2050
+    assert data['interface-information']['physical-interface'][-1] == '2049'
+    assert len(data['interface-information']['description']) == 5000
+
+
 def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
     async def run():
         settings = TopologySettings(
@@ -242,4 +270,3 @@ def test_singleflight_coalesces_concurrent_identical_queries():
         assert execute_mock.call_count == 1
 
     asyncio.run(run())
-

@@ -43,14 +43,21 @@ OPERATIONS = (
     "isis_adjacencies",
     "route_summary",
     "vlans",
+    "uptime",
+    "fpc",
+    "bfd_sessions",
+    "ospf_interfaces",
+    "ospf_overview",
+    "ipv6_neighbors",
+    "ldp_neighbors",
+    "security_zones",
 )
 EXTRA_RPCS = {
     "interfaces_detail": "<get-interface-information><detail/></get-interface-information>",
-    "uptime": "<get-system-uptime-information/>",
 }
 
 
-def _requests(include_config: bool) -> dict[str, NetconfRequest]:
+def _requests(include_config: bool, extra_information_rpcs: list[str] | None = None) -> dict[str, NetconfRequest]:
     from nerdush.discovery.netconf_openssh import NetconfRequest
     from nerdush.discovery.netconf_tools import build_diagnostic_request
 
@@ -59,6 +66,8 @@ def _requests(include_config: bool) -> dict[str, NetconfRequest]:
         (name, NetconfRequest(f"nerdush-dump-{name}", body))
         for name, body in EXTRA_RPCS.items()
     )
+    for tag in extra_information_rpcs or []:
+        requests[tag] = build_diagnostic_request("operational_rpc", selector=tag)
     if include_config:
         requests["committed_config"] = NetconfRequest(
             "nerdush-dump-committed-config",
@@ -94,6 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         "--include-config", action="store_true",
         help="also dump committed configuration; may contain secrets",
     )
+    parser.add_argument(
+        "--rpc", action="append", default=[], metavar="GET_INFORMATION_TAG",
+        help="additional guarded read-only Junos information RPC tag; may be repeated",
+    )
     args = parser.parse_args(argv)
 
     from nerdush.discovery.netconf_openssh import (
@@ -113,7 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     output.mkdir(parents=True, exist_ok=True)
 
     successes = 0
-    for name, request in _requests(args.include_config).items():
+    try:
+        requests = _requests(args.include_config, args.rpc)
+    except ValueError as exc:
+        parser.error(str(exc))
+    for name, request in requests.items():
         for suffix in (".xml", ".error.xml", ".error.txt"):
             (output / f"{name}{suffix}").unlink(missing_ok=True)
         try:

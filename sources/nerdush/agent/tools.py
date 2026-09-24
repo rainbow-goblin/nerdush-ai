@@ -87,6 +87,7 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
         "get_snmp_inventory",
         "get_snmp_interfaces",
         "get_snmp_standard",
+        "get_snmp_subtree",
         "get_junos_interfaces",
         "get_junos_diagnostics",
         "get_junos_committed_config",

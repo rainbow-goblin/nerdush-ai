@@ -4,8 +4,54 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from nerdush.config import TopologySettings
 from nerdush.discovery.snmp_tools import (
     ENTITY_DESCRIPTION_OID, IF_OUT_ERRORS_OID, SnmpInterfaceService,
-    _walk_entity_descriptions,
+    _walk_entity_descriptions, _validated_subtree,
 )
+
+
+def test_subtree_rejects_invalid_or_outside_cursor() -> None:
+    import pytest
+
+    assert _validated_subtree('1.3.6.1.2.1.4', '1.3.6.1.2.1.4.1.0') == (
+        '1.3.6.1.2.1.4', '1.3.6.1.2.1.4.1.0',
+    )
+    for root, cursor in (
+        ('1.3.6.1.2.1.4', '1.3.6.1.2.1.5.1'),
+        ('1.3.6.1.2.1.4><set', ''),
+        ('1.3.6.1.6.3.18', ''),
+    ):
+        with pytest.raises(ValueError):
+            _validated_subtree(root, cursor)
+
+
+def test_subtree_pages_resume_without_skipping_rows() -> None:
+    async def run() -> None:
+        service = SnmpInterfaceService(TopologySettings())
+        engine = MagicMock()
+        root = '1.3.6.1.2.1.4'
+        entries = [(f'{root}.{i}', str(i)) for i in range(1, 6)]
+
+        async def walk(_engine, _target, _settings, _root, limit, *, start_oid):
+            following = entries if start_oid == root else [
+                item for item in entries if int(item[0].split('.')[-1]) > int(start_oid.split('.')[-1])
+            ]
+            for item in following[:limit]:
+                yield item
+
+        with (
+            patch('nerdush.discovery.snmp_tools.SnmpEngine', return_value=engine),
+            patch('nerdush.discovery.snmp_tools.UdpTransportTarget.create', new=AsyncMock(return_value=object())),
+            patch('nerdush.discovery.snmp_tools._walk_column', new=walk),
+        ):
+            first = await service.query_subtree(host='node1', address='192.0.2.1', profile='ip', limit=2)
+            second = await service.query_subtree(host='node1', address='192.0.2.1', profile='ip', cursor=first['next_cursor'], limit=2)
+            third = await service.query_subtree(host='node1', address='192.0.2.1', profile='ip', cursor=second['next_cursor'], limit=2)
+        assert [row['value'] for page in (first, second, third) for row in page['rows']] == list('12345')
+        assert first['coverage']['complete'] is False
+        assert second['next_cursor'] == f'{root}.4'
+        assert third['next_cursor'] is None
+        assert third['coverage']['complete'] is True
+
+    asyncio.run(run())
 
 
 def test_snmp_interface_fallback_returns_live_counter_shape_without_secret() -> None:

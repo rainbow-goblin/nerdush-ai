@@ -44,6 +44,15 @@ DIAGNOSTIC_OPERATIONS = frozenset(
         "mac_table",
         "vlans",
         "config",
+        "operational_rpc",
+        "uptime",
+        "fpc",
+        "bfd_sessions",
+        "ospf_interfaces",
+        "ospf_overview",
+        "ipv6_neighbors",
+        "ldp_neighbors",
+        "security_zones",
     }
 )
 STABLE_OPERATIONS = frozenset({"system", "chassis", "config"})
@@ -65,6 +74,20 @@ CONFIG_HIERARCHIES = frozenset(
 _INTERFACE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9./:_-]{0,127}$")
 _TABLE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+# Junos maps operational CLI commands to release-specific XML RPC tags. This
+# fallback accepts only information getters with no arguments; bulk tables and
+# configuration/security data continue to use their guarded, exact selectors.
+_OPERATIONAL_RPC_RE = re.compile(r"^get-[a-z][a-z0-9-]{1,90}-information$")
+_OPERATIONAL_RPC_DOMAINS = frozenset({
+    "system", "chassis", "fpc", "interface", "interfaces", "environment",
+    "lldp", "lacp", "bgp", "ospf", "isis", "bfd", "ntp", "snmp", "vlan",
+    "virtual-chassis", "pfe", "ethernet-switching",
+})
+_OPERATIONAL_RPC_RESTRICTED = re.compile(
+    r"(?:route|arp|mac|switching-table|forwarding-table|session|flow|log|trace|"
+    r"file|configuration|account|user|password|secret|certificate|key|"
+    r"community|commit|rollback|rescue|history)", re.IGNORECASE,
+)
 _REDACTED_KEY_RE = re.compile(
     r"password|secret|community|authentication-key|private-key|encrypted",
     re.IGNORECASE,
@@ -83,7 +106,8 @@ class JuniperNetconfService:
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
         self.settings = settings
-        self.prefix = f"{settings.redis_prefix.rstrip(':')}:netconf-tools:v1"
+        # Invalidate v1 entries produced by the formerly truncated XML parser.
+        self.prefix = f"{settings.redis_prefix.rstrip(':')}:netconf-tools:v2"
         self._semaphore = asyncio.Semaphore(
             settings.juniper_netconf_tool_global_concurrency
         )
@@ -405,6 +429,32 @@ def build_diagnostic_request(
         )
     elif operation == "vlans":
         body = "<get-vlan-information/>"
+    elif operation in {
+        "uptime", "fpc", "bfd_sessions", "ospf_interfaces", "ospf_overview",
+        "ipv6_neighbors", "ldp_neighbors", "security_zones",
+    }:
+        if selected:
+            raise ValueError(f"{operation} does not accept a selector")
+        tag = {
+            "uptime": "get-system-uptime-information",
+            "fpc": "get-fpc-information",
+            "bfd_sessions": "get-bfd-session-information",
+            "ospf_interfaces": "get-ospf-interface-information",
+            "ospf_overview": "get-ospf-overview-information",
+            "ipv6_neighbors": "get-ipv6-nd-information",
+            "ldp_neighbors": "get-ldp-neighbor-information",
+            "security_zones": "get-zones-information",
+        }[operation]
+        body = f"<{tag}/>"
+    elif operation == "operational_rpc":
+        rpc = _required_selector(selected, operation)
+        if (
+            not _OPERATIONAL_RPC_RE.fullmatch(rpc)
+            or not any(rpc.startswith(f"get-{domain}-") for domain in _OPERATIONAL_RPC_DOMAINS)
+            or _OPERATIONAL_RPC_RESTRICTED.search(rpc)
+        ):
+            raise ValueError("operational_rpc requires a permitted read-only Junos information RPC tag")
+        body = f"<{rpc}/>"
     else:
         hierarchy = _required_selector(selected, operation)
         if hierarchy not in CONFIG_HIERARCHIES:
@@ -478,4 +528,3 @@ def _redact(value: Any, *, key: str = "") -> Any:
                 lines.append(line)
         return "\n".join(lines)
     return value
-

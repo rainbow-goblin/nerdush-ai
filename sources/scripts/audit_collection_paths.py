@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "nerdush" / "agent"
 SELECTOR_REQUIRED = {
     "interface_optics", "interface_detail", "lacp", "bgp_neighbor", "route", "arp", "mac_table",
+    "operational_rpc", "snmp_subtree",
 }
 WALK_ROOTS = {
     "system": ("SNMPv2-MIB::sysDescr.0", "SNMPv2-SMI::mib-2.1.1.0"),
@@ -87,6 +88,15 @@ def literal_set(path: Path, name: str) -> set[str]:
     raise RuntimeError(f"{name} not found in {path}")
 
 
+def literal_mapping_keys(path: Path, name: str) -> set[str]:
+    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in statement.targets
+        ):
+            return set(ast.literal_eval(statement.value))
+    raise RuntimeError(f"{name} not found in {path}")
+
+
 def implemented_tool_names() -> set[str]:
     names: set[str] = set()
     for source in AGENT.glob("*.py"):
@@ -109,7 +119,7 @@ def offline() -> dict[str, Any]:
             "name": host, "type": "host", "id": f"host:{host}",
             "attributes": {
                 "nerdush": {"platform": family},
-                "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense"}}},
+                "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense", "freebsd", "linux"}}},
             },
         })
         contracts = passport_fetch_contracts(passport)
@@ -133,6 +143,12 @@ def offline() -> dict[str, Any]:
         errors.append(f"junos operation {missing} has no passport path")
     for extra in sorted(advertised_operations - declared_operations):
         errors.append(f"junos passport operation {extra} has no NETCONF implementation")
+    profiles = literal_mapping_keys(ROOT / "nerdush" / "discovery" / "snmp_tools.py", "SNMP_PROFILES")
+    expected_subtrees = {f"diagnostics.snmp_mib_{profile}" for profile in profiles | {"vendor"}}
+    expected_subtrees.add("diagnostics.snmp_subtree")
+    for family in ("junos", "linux", "freebsd", "snmp", "pfsense"):
+        for missing in sorted(expected_subtrees - set(families[family])):
+            errors.append(f"{family} SNMP subtree {missing} has no passport path")
     expected_snmp = {"system", "sensors", "storage", "neighbors", "vlan_names", "mac_table"}
     snmp_paths = {
         "system.summary", "hardware.live", "network.interfaces", "storage.summary",
@@ -166,6 +182,8 @@ def _summarize(result: Any) -> dict[str, Any]:
     if payload.get("error") or result.get("error"):
         return {"status": "failed", "error": payload.get("error") or result.get("error")}
     coverage = payload.get("coverage") or {}
+    if isinstance(coverage, dict) and coverage.get("supported") is False:
+        return {"status": "unsupported", "source": payload.get("source"), "coverage": coverage}
     source_data = payload.get("data")
     data_truncated = (
         isinstance(source_data, dict) and source_data.get("truncated") is True
@@ -184,7 +202,7 @@ def _summarize(result: Any) -> dict[str, Any]:
 
 
 async def live(
-    hosts: list[str], config: Path, selectors: dict[str, str]
+    hosts: list[str], config: Path, selectors: dict[str, str], *, all_pages: bool = False,
 ) -> dict[str, Any]:
     from nerdush.bootstrap import build_container
     from nerdush.config import load_settings
@@ -217,12 +235,35 @@ async def live(
                             continue
                         arguments[
                             "interface" if selected_operation == "interface_detail"
+                            else "root" if selected_operation == "snmp_subtree"
                             else "selector"
                         ] = selectors[path]
                     try:
                         describe_tool(container.agent, name)
                         outcome = await invoke_tool(container.agent, name, arguments)
                         summary = _summarize(outcome)
+                        if all_pages and name == "get_snmp_subtree" and summary["status"] in {"partial", "returned"}:
+                            seen: set[str] = set()
+                            pages = 1
+                            row_count = summary.get("row_count") or 0
+                            payload = outcome.get("result", outcome) if isinstance(outcome, dict) else {}
+                            cursor = payload.get("next_cursor") if isinstance(payload, dict) else None
+                            while cursor:
+                                if cursor in seen:
+                                    raise RuntimeError("SNMP subtree cursor did not advance")
+                                seen.add(cursor)
+                                next_page = await invoke_tool(
+                                    container.agent, name, {**arguments, "cursor": cursor}
+                                )
+                                summary = _summarize(next_page)
+                                if summary["status"] == "failed":
+                                    break
+                                pages += 1
+                                row_count += summary.get("row_count") or 0
+                                payload = next_page.get("result", next_page) if isinstance(next_page, dict) else {}
+                                cursor = payload.get("next_cursor") if isinstance(payload, dict) else None
+                            summary["pages"] = pages
+                            summary["row_count_total"] = row_count
                     except Exception as exc:  # noqa: BLE001 - audit all paths
                         summary = {"status": "failed", "error": type(exc).__name__}
                     checks.append({"host": canonical, "path": path, "tool": name, **summary})
@@ -244,6 +285,10 @@ def main() -> int:
         "--walk-archive", type=Path,
         help="Analyze exported snmpwalk ZIP locally; print OID counts only",
     )
+    parser.add_argument(
+        "--all-pages", action="store_true",
+        help="in live mode, follow every SNMP subtree next_cursor until complete",
+    )
     args = parser.parse_args()
     if args.live and not args.host:
         parser.error("--live requires at least one explicit --host")
@@ -251,6 +296,8 @@ def main() -> int:
         parser.error("--host requires --live")
     if args.selector and not args.live:
         parser.error("--selector requires --live")
+    if args.all_pages and not args.live:
+        parser.error("--all-pages requires --live")
     selectors: dict[str, str] = {}
     for item in args.selector:
         path, separator, value = item.partition("=")
@@ -261,7 +308,7 @@ def main() -> int:
     if args.walk_archive:
         result["walk_archive"] = audit_walk_archive(args.walk_archive)
     if args.live and result["ok"]:
-        result.update(asyncio.run(live(args.host, args.config, selectors)))
+        result.update(asyncio.run(live(args.host, args.config, selectors, all_pages=args.all_pages)))
     print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
     return 0 if result["ok"] and not any(
         item.get("status") == "failed" for item in result.get("checks", [])
