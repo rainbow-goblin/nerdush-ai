@@ -4,7 +4,10 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from nerdush.data_integrity import assert_lossless_json_transform
+from nerdush.data_integrity import (
+    assert_lossless_json_transform,
+    load_json_without_duplicate_keys,
+)
 
 
 TABLE_FORMAT = "table-v1"
@@ -87,7 +90,7 @@ def serialize_tool_result(
     else:
         # Use the same JSON-normalized values that the baseline would deliver.
         # This preserves default=str scalars and non-string mapping keys.
-        normalized = json.loads(baseline_payload)
+        normalized = load_json_without_duplicate_keys(baseline_payload)
         compacted = _compact_structure(normalized)
         candidate = _json(compacted, compact=False)
         if compacted == normalized or len(candidate) >= len(baseline_payload):
