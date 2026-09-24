@@ -73,7 +73,7 @@ def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
     access = summary["data_access"]
     assert access["inspection"]["tool"] == "inspect_infrastructure"
     assert access["inspection"]["sections"]["interfaces"]["data_paths"] == [
-        "network.interfaces"
+        "network.interfaces", "network.snmp_interfaces",
     ]
     assert "get_junos_interfaces" not in json.dumps(access)
     assert len(node["attributes"]["facts"]["interfaces"]) == 48

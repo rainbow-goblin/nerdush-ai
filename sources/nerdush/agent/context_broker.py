@@ -215,8 +215,10 @@ def understanding_prompt_prefix(
         "information that would help, even when it may require several context passes. "
         "The runtime will map information needs to available read-only collectors. "
         "For dynamic evidence, populate data_paths with stable names from these "
-        "families: system.summary, hardware.live, storage.summary, "
-        "network.interfaces, logs.system.*, diagnostics.*, zfs.*, "
+        "families: system.summary, system.snmp, hardware.live, hardware.snmp, "
+        "storage.summary, storage.snmp, network.interfaces, network.snmp_interfaces, "
+        "network.snmp_neighbors, "
+        "logs.system.*, diagnostics.*, zfs.*, "
         "topology.subgraph, network.path_probe, junos.diagnostics.*, "
         "junos.configuration.*, and pfsense.configuration.*. "
         "Request only the paths that the current request actually needs, scoped to "
@@ -789,6 +791,19 @@ class CollectorRegistry:
                         arguments["relations"] = request.parameters["relations"]
                 elif candidate["tool"] == "run_network_probe":
                     for key in ("source", "probe", "port", "path"):
+                        if key in request.parameters:
+                            arguments[key] = request.parameters[key]
+                elif candidate["tool"] in {
+                    "get_junos_diagnostics", "get_junos_interfaces",
+                    "get_linux_zfs", "get_pfsense_config",
+                }:
+                    supported = {
+                        "get_junos_diagnostics": ("selector", "table"),
+                        "get_junos_interfaces": ("interface", "detail"),
+                        "get_linux_zfs": ("pool", "offset", "limit"),
+                        "get_pfsense_config": ("selector",),
+                    }[candidate["tool"]]
+                    for key in supported:
                         if key in request.parameters:
                             arguments[key] = request.parameters[key]
                 if target and not any(

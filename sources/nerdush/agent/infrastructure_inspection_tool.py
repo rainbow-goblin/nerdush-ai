@@ -123,6 +123,26 @@ def _zfs_view_from_selector(selector: str) -> str:
     return "summary"
 
 
+def _diagnostic_choice(selector: str) -> tuple[str, dict[str, Any]]:
+    """Optional structured diagnostic plus exact resource, never a command."""
+    raw = str(selector or "").strip()
+    if not raw.startswith("{"):
+        return raw, {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return raw, {}
+    if not isinstance(value, dict):
+        return raw, {}
+    diagnostic = str(value.get("diagnostic") or "").strip()
+    parameters = {
+        key: item
+        for key in ("selector", "table", "interface", "pool", "offset", "limit")
+        if (item := value.get(key)) is not None
+    }
+    return diagnostic, parameters
+
+
 # Data requirements, not tool hints for the model.  These ensure a high-level
 # inspection cannot answer "not available" from a static card without first
 # attempting the relevant bounded live provider.  The topic vocabulary itself
@@ -323,7 +343,8 @@ def register_infrastructure_inspection_tools(
         currently in OK state will not appear under problems at all regardless of
         selector, so an empty problems match does not mean the metric is
         unavailable, only that it is not currently a problem. For diagnostics it
-        selects the Linux/Junos diagnostic name; for logs it is a free-text log
+        selects the Linux/Junos diagnostic name, or JSON with diagnostic and
+        an exact selector/interface when a NETCONF operation requires one; for logs it is a free-text log
         query; for configuration it is a Junos hierarchy or pfSense config
         section. For zfs it selects summary, datasets, properties, pool_properties,
         snapshots or performance; ordinary words such as datasets, snapshots,
@@ -578,6 +599,17 @@ def register_infrastructure_inspection_tools(
                         ),
                         live=True,
                     )
+                    neighbor_paths = passport_inspection_data_paths(passport, "topology")
+                    if neighbor_paths:
+                        add_request(
+                            "topology_neighbors",
+                            InformationRequest(
+                                target=canonical,
+                                information_kind="dynamic_data",
+                                data_paths=neighbor_paths,
+                            ),
+                            live=True,
+                        )
 
                 inspection = passport_model_interfaces(passport).get("inspection", {})
                 section_contracts = (
@@ -651,7 +683,7 @@ def register_infrastructure_inspection_tools(
 
                 variable_sections = {
                     "zfs": _zfs_view_from_selector(selector),
-                    "diagnostics": selector,
+                    "diagnostics": _diagnostic_choice(selector)[0],
                     "logs": "all" if log_mode == "all" else "",
                     "configuration": selector,
                 }
@@ -677,6 +709,11 @@ def register_infrastructure_inspection_tools(
                             ),
                             "time_window": time_window,
                         }
+                    elif section == "diagnostics":
+                        _, parameters = _diagnostic_choice(selector)
+                        if any(path.endswith(".interface_detail") for path in paths):
+                            if "interface" not in parameters and "selector" in parameters:
+                                parameters["interface"] = parameters.pop("selector")
                     add_request(
                         section,
                         InformationRequest(
@@ -708,6 +745,7 @@ def register_infrastructure_inspection_tools(
                 )
                 live_failures: list[dict[str, str]] = []
                 section_failures: list[dict[str, str]] = []
+                partial_sections: list[dict[str, str]] = []
                 live_sections = {section for section, _, is_live in calls if is_live}
                 for (section, call, is_live), outcome in zip(calls, outcomes):
                     result = outcome.get("result")
@@ -723,6 +761,26 @@ def register_infrastructure_inspection_tools(
                         section_failures.append(failure)
                         if is_live:
                             live_failures.append(failure)
+                    elif isinstance(result, Mapping):
+                        source_coverage = result.get("coverage")
+                        source_data = result.get("data")
+                        if (
+                            isinstance(source_coverage, Mapping)
+                            and source_coverage.get("complete") is False
+                        ) or (
+                            isinstance(source_data, Mapping)
+                            and source_data.get("truncated") is True
+                        ):
+                            partial_sections.append({
+                                "section": section,
+                                "source_tool": call.name,
+                                "reason": (
+                                    "collector_data_truncated"
+                                    if isinstance(source_data, Mapping)
+                                    and source_data.get("truncated") is True
+                                    else "collector_reported_partial_coverage"
+                                ),
+                            })
                 for section, gap in gaps.items():
                     if section in requested_sections:
                         failure = {
@@ -761,10 +819,11 @@ def register_infrastructure_inspection_tools(
                     "available_sections": requested_sections,
                     "topology_identity": topology,
                     "coverage": {
-                        "complete": not section_failures,
+                        "complete": not section_failures and not partial_sections,
                         "live_sections": sorted(live_sections),
                         "live_unavailable": live_failures,
                         "section_unavailable": section_failures,
+                        "section_partial": partial_sections,
                         "passport_schema": passport.get("schema"),
                     },
                 }

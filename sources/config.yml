@@ -136,12 +136,14 @@ topology:
   juniper_netconf_tool_global_concurrency: 4
   juniper_netconf_tool_lock_ttl_seconds: 45
   juniper_netconf_tool_singleflight_wait_seconds: 5
-  juniper_netconf_tool_max_result_chars: 20000
-  # SNMPv2c fallback for live interface counters when NETCONF is occupied.
+  # Bounded SNMP system, physical, interface, sensor, storage and LLDP reads;
+  # also used as a Junos fallback when NETCONF is occupied.
   snmp_tools_enabled: true
   snmp_tool_timeout_seconds: 8
   snmp_tool_global_concurrency: 4
   snmp_tool_max_interfaces: 256
+  snmp_tool_max_components: 128
+  snmp_tool_max_table_rows: 2048
   snmp_tool_batch_size: 16
   snmp_tool_retries: 0
   linux_proc_tools_enabled: true
@@ -154,7 +156,6 @@ topology:
   linux_proc_tool_singleflight_wait_seconds: 5
   linux_proc_tool_host_lock_wait_seconds: 5
   linux_proc_tool_max_file_bytes: 32768
-  linux_proc_tool_max_result_chars: 20000
   # OpenZFS inventory through the fixed read-only SSH collector.
   zfs_tool_dynamic_cache_ttl_seconds: 300
   zfs_tool_stable_cache_ttl_seconds: 21600

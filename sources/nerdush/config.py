@@ -258,13 +258,12 @@ class TopologySettings(BaseModel):
     juniper_netconf_tool_singleflight_wait_seconds: float = Field(
         default=5.0, ge=0.2, le=30.0
     )
-    juniper_netconf_tool_max_result_chars: int = Field(
-        default=20_000, ge=1000, le=200_000
-    )
     snmp_tools_enabled: bool = True
     snmp_tool_timeout_seconds: float = Field(default=8.0, ge=1.0, le=60.0)
     snmp_tool_global_concurrency: int = Field(default=4, ge=1, le=32)
     snmp_tool_max_interfaces: int = Field(default=256, ge=1, le=2048)
+    snmp_tool_max_components: int = Field(default=128, ge=1, le=1024)
+    snmp_tool_max_table_rows: int = Field(default=2048, ge=16, le=50000)
     snmp_tool_batch_size: int = Field(default=16, ge=1, le=64)
     snmp_tool_retries: int = Field(default=0, ge=0, le=5)
     linux_proc_tools_enabled: bool = True
@@ -279,7 +278,6 @@ class TopologySettings(BaseModel):
     )
     linux_proc_tool_host_lock_wait_seconds: float = Field(default=5.0, ge=0.2, le=30.0)
     linux_proc_tool_max_file_bytes: int = Field(default=32_768, ge=1024, le=262_144)
-    linux_proc_tool_max_result_chars: int = Field(default=20_000, ge=1000, le=200_000)
     # OpenZFS is available only through the fixed read-only Linux SSH collector.
     # Dynamic health/capacity and stable dataset policy are cached separately.
     zfs_tool_dynamic_cache_ttl_seconds: int = Field(default=300, ge=15, le=3600)

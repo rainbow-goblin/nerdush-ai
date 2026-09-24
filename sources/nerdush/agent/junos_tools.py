@@ -67,15 +67,36 @@ def register_junos_tools(
             topology_repository, host, backend="inventory"
         )
         arguments = {"host": canonical or host, "operation": "chassis"}
+        async def collect_chassis() -> dict[str, Any]:
+            if identity_error:
+                return identity_error
+            result = await juniper_netconf.query(
+                inventory_host, "chassis", force_refresh=force_refresh
+            )
+            if (
+                result.get("error") in {"netconf_host_busy", "netconf_transport_error"}
+                and snmp_interfaces is not None
+                and topology_repository is not None
+            ):
+                identity = await topology_repository.resolve_host_identity(canonical or host)
+                locators = identity.get("locators") if isinstance(identity, dict) else {}
+                address = locators.get("address") if isinstance(locators, dict) else None
+                if address:
+                    fallback = await snmp_interfaces.query_inventory(
+                        host=canonical or host, address=str(address)
+                    )
+                    if (
+                        not fallback.get("error")
+                        and fallback.get("coverage", {}).get("entity_mib_supported") is True
+                    ):
+                        fallback["fallback_from"] = result["error"]
+                        return fallback
+            return result
+
         return await execute_tool(
             "get_junos_chassis",
             arguments,
-            lambda: (
-                identity_error
-                or juniper_netconf.query(
-                    inventory_host, "chassis", force_refresh=force_refresh
-                )
-            ),
+            collect_chassis,
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
@@ -171,19 +192,51 @@ def register_junos_tools(
             "selector": selector,
             "table": table,
         }
+
+        async def collect_diagnostic() -> dict[str, Any]:
+            if identity_error:
+                return identity_error
+            result = await juniper_netconf.query(
+                inventory_host, diagnostic, selector=selector,
+                table=table, force_refresh=force_refresh,
+            )
+            alternatives = {
+                "environment": "sensors",
+                "storage": "storage",
+                "lldp": "neighbors",
+                "vlans": "vlan_names",
+            }
+            if (
+                result.get("error") in {"netconf_host_busy", "netconf_transport_error"}
+                and diagnostic in alternatives
+                and not selector
+                and snmp_interfaces is not None
+                and topology_repository is not None
+            ):
+                identity = await topology_repository.resolve_host_identity(canonical or host)
+                locators = identity.get("locators") if isinstance(identity, dict) else {}
+                address = locators.get("address") if isinstance(locators, dict) else None
+                if address:
+                    fallback = await snmp_interfaces.query_standard(
+                        host=canonical or host, address=str(address),
+                        operation=alternatives[diagnostic],
+                    )
+                    supported = fallback.get("coverage", {}).get("supported")
+                    if not fallback.get("error") and supported:
+                        fallback["fallback_from"] = result["error"]
+                        fallback["requested_operation"] = diagnostic
+                        fallback["coverage"] = {
+                            **fallback["coverage"],
+                            "complete": False,
+                            "reduced_from_netconf": True,
+                        }
+                        return fallback
+            return result
+
         return await execute_tool(
             "get_junos_diagnostics",
             arguments,
-            lambda: (
-                identity_error
-                or juniper_netconf.query(
-                    inventory_host,
-                    diagnostic,
-                    selector=selector,
-                    table=table,
-                    force_refresh=force_refresh,
-                )
-            ),
+            collect_diagnostic,
             tool_logging,
             tool_result_encoding,
             cache_enabled=tool_cache.enabled,
