@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 
-from nerdush.data_integrity import assert_lossless_parts
+from nerdush.data_integrity import assert_lossless_parts, assert_payload_hash
 
 _COMPLETE_EVIDENCE_RE = re.compile(
     r"(?is)(?:read_evidence_parts.{0,500}(?:all|every|each|вс[её]|всех|кажд)"
@@ -1159,6 +1159,7 @@ class ContextPacker:
             ):
                 continue
             payload = str(_entry_value(entry, "payload"))
+            assert_payload_hash(payload, str(_entry_value(entry, "payload_hash")))
             parts = split_evidence_payload(
                 payload, self.part_tokens, self.chars_per_token
             )
