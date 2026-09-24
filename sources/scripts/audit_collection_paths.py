@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "nerdush" / "agent"
 SELECTOR_REQUIRED = {
     "interface_optics", "interface_detail", "lacp", "bgp_neighbor", "route", "arp", "mac_table",
+    "operational_rpc", "snmp_subtree",
 }
 WALK_ROOTS = {
     "system": ("SNMPv2-MIB::sysDescr.0", "SNMPv2-SMI::mib-2.1.1.0"),
@@ -87,6 +88,15 @@ def literal_set(path: Path, name: str) -> set[str]:
     raise RuntimeError(f"{name} not found in {path}")
 
 
+def literal_mapping_keys(path: Path, name: str) -> set[str]:
+    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in statement.targets
+        ):
+            return set(ast.literal_eval(statement.value))
+    raise RuntimeError(f"{name} not found in {path}")
+
+
 def implemented_tool_names() -> set[str]:
     names: set[str] = set()
     for source in AGENT.glob("*.py"):
@@ -109,7 +119,7 @@ def offline() -> dict[str, Any]:
             "name": host, "type": "host", "id": f"host:{host}",
             "attributes": {
                 "nerdush": {"platform": family},
-                "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense"}}},
+                "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense", "freebsd", "linux"}}},
             },
         })
         contracts = passport_fetch_contracts(passport)
@@ -133,6 +143,12 @@ def offline() -> dict[str, Any]:
         errors.append(f"junos operation {missing} has no passport path")
     for extra in sorted(advertised_operations - declared_operations):
         errors.append(f"junos passport operation {extra} has no NETCONF implementation")
+    profiles = literal_mapping_keys(ROOT / "nerdush" / "discovery" / "snmp_tools.py", "SNMP_PROFILES")
+    expected_subtrees = {f"diagnostics.snmp_mib_{profile}" for profile in profiles | {"vendor"}}
+    expected_subtrees.add("diagnostics.snmp_subtree")
+    for family in ("junos", "linux", "freebsd", "snmp", "pfsense"):
+        for missing in sorted(expected_subtrees - set(families[family])):
+            errors.append(f"{family} SNMP subtree {missing} has no passport path")
     expected_snmp = {"system", "sensors", "storage", "neighbors", "vlan_names", "mac_table"}
     snmp_paths = {
         "system.summary", "hardware.live", "network.interfaces", "storage.summary",
@@ -217,6 +233,7 @@ async def live(
                             continue
                         arguments[
                             "interface" if selected_operation == "interface_detail"
+                            else "root" if selected_operation == "snmp_subtree"
                             else "selector"
                         ] = selectors[path]
                     try:
