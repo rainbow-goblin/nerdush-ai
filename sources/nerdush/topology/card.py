@@ -1027,6 +1027,19 @@ def _platform_live_branches(
     probes = _mapping(_mapping(attributes or {}).get("probes"))
     snmp = _mapping(probes.get("snmp"))
     if family == "snmp" or snmp.get("available") is True:
+        # Preserve stable information paths across platform families. A user
+        # asks for hardware or interfaces, never for a collection protocol.
+        for branch, path, collector, operation in (
+            ("system_summary", "system.summary", "get_snmp_standard", "system"),
+            ("hardware_live", "hardware.live", "get_snmp_inventory", ""),
+            ("network_interfaces", "network.interfaces", "get_snmp_interfaces", ""),
+            ("storage_summary", "storage.summary", "get_snmp_standard", "storage"),
+        ):
+            if branch not in branches:
+                arguments = {"host": host}
+                if operation:
+                    arguments["operation"] = operation
+                add(branch, path, "snmp", collector, arguments)
         add(
             "system_snmp", "system.snmp", "snmp",
             "get_snmp_standard", {"host": host, "operation": "system"},
@@ -1047,6 +1060,11 @@ def _platform_live_branches(
             "snmp_sensors", "diagnostics.snmp_sensors", "snmp",
             "get_snmp_standard", {"host": host, "operation": "sensors"},
         )
+        if family not in {"linux", "junos"}:
+            add(
+                "snmp_environment", "diagnostics.environment", "snmp",
+                "get_snmp_standard", {"host": host, "operation": "sensors"},
+            )
         add(
             "snmp_neighbors", "network.snmp_neighbors", "snmp",
             "get_snmp_standard", {"host": host, "operation": "neighbors"},

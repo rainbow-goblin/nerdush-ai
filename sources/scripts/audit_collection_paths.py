@@ -99,6 +99,8 @@ def offline() -> dict[str, Any]:
         errors.append(f"junos passport operation {extra} has no NETCONF implementation")
     expected_snmp = {"system", "sensors", "storage", "neighbors"}
     snmp_paths = {
+        "system.summary", "hardware.live", "network.interfaces", "storage.summary",
+        "diagnostics.environment",
         "system.snmp", "hardware.snmp", "network.snmp_interfaces",
         "storage.snmp", "diagnostics.snmp_sensors", "network.snmp_neighbors",
     }

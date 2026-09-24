@@ -44,12 +44,14 @@ def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_nei
     card = _passport("snmp")
     contracts = passport_fetch_contracts(card)
     for path in (
+        "system.summary", "hardware.live", "network.interfaces", "storage.summary",
         "system.snmp", "hardware.snmp", "network.snmp_interfaces",
         "storage.snmp", "diagnostics.snmp_sensors", "network.snmp_neighbors",
     ):
         assert path in contracts
     assert passport_inspection_data_paths(card, "topology") == ["network.snmp_neighbors"]
-    assert passport_inspection_data_paths(card, "interfaces") == ["network.snmp_interfaces"]
+    assert passport_inspection_data_paths(card, "interfaces") == ["network.interfaces"]
+    assert contracts["hardware.live"]["candidates"][0]["tool"] == "get_snmp_inventory"
 
 
 def test_diagnostic_selector_reaches_exact_netconf_resource() -> None:
