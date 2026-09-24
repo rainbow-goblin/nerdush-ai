@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from nerdush.data_integrity import assert_lossless_json_transform
+
 
 TABLE_FORMAT = "table-v1"
 
@@ -92,6 +94,7 @@ def serialize_tool_result(
             payload = candidate
             encoding = TABLE_FORMAT
 
+    assert_lossless_json_transform(baseline_payload, payload)
     return SerializedToolResult(
         payload=payload,
         encoding=encoding,
