@@ -1,9 +1,52 @@
 import json
 
+import pytest
+
+from nerdush.data_integrity import (
+    DataIntegrityError,
+    assert_lossless_json_transform,
+    assert_lossless_parts,
+    assert_payload_hash,
+)
+
 from nerdush.tool_serialization import (
     TABLE_FORMAT,
     serialize_tool_result,
 )
+
+
+def test_integrity_rejects_changed_number_removed_row_and_scalar_type() -> None:
+    source = json.dumps({"rows": [{"host": "sw1", "count": 43}, {"host": "sw2", "count": 0}]})
+    for corrupted in (
+        '{"rows":[{"host":"sw1","count":42},{"host":"sw2","count":0}]}',
+        '{"rows":[{"host":"sw1","count":43}]}',
+        '{"rows":[{"host":"sw1","count":43},{"host":"sw2","count":false}]}',
+    ):
+        with pytest.raises(DataIntegrityError):
+            assert_lossless_json_transform(source, corrupted)
+
+
+def test_integrity_rejects_changed_cached_bytes_and_missing_page() -> None:
+    import hashlib
+
+    source = '{"count":43,"rows":["a","b"]}'
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    assert_payload_hash(source, digest)
+    with pytest.raises(DataIntegrityError):
+        assert_payload_hash(source.replace("43", "42"), digest)
+    assert_lossless_parts(source, [source[:8], source[8:]])
+    with pytest.raises(DataIntegrityError):
+        assert_lossless_parts(source, [source[:8]])
+
+
+def test_serialization_handles_nested_tables_and_every_leaf() -> None:
+    source = {
+        "racks": [{"id": "a", "ports": [{"slot": 1, "up": True}, {"slot": 2, "up": False}]},
+                  {"id": "b", "ports": [{"slot": 3, "up": None}, {"slot": 4, "up": 0}]}],
+        "count": 4,
+    }
+    result = serialize_tool_result(source)
+    assert_lossless_json_transform(json.dumps(source), result.payload)
 
 
 def _expand(value):
