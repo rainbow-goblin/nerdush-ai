@@ -39,7 +39,6 @@ class RequestLocalState(TypedDict):
     routing_text: Annotated[str, UntrackedValue(str)]
     request_fingerprint: Annotated[str, UntrackedValue(str)]
     user_received_at: Annotated[float, UntrackedValue(float)]
-    prefetch_context: Annotated[str, UntrackedValue(str)]
     catalog_context: Annotated[str, UntrackedValue(str)]
     retrieval_context: Annotated[str, UntrackedValue(str)]
     detected_language: Annotated[str, UntrackedValue(str)]

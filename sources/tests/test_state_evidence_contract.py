@@ -80,7 +80,7 @@ def test_evidence_manifest_has_provenance_freshness_and_no_raw_content() -> None
 
     with (
         tool_request_scope("request-evidence", evidence_ttl_seconds=30.0),
-        tool_call_origin("prefetch"),
+        tool_call_origin("runtime-evidence"),
     ):
         entry = remember_entry(
             name="get_host_context",
@@ -107,7 +107,7 @@ def test_evidence_manifest_has_provenance_freshness_and_no_raw_content() -> None
         "fresh_until": entry.fetched_at + 30.0,
         "status": "error",
         "payload_hash": hashlib.sha256(payload.encode()).hexdigest(),
-        "origin": "prefetch",
+        "origin": "runtime-evidence",
         "visibility": "runtime",
     }
     assert visible["visibility"] == "model"
@@ -197,8 +197,7 @@ def test_checkpoint_contains_only_canonical_transcript_and_context() -> None:
         "TOP_SECRET",
         "ToolMessage",
         "SystemMessage",
-        "prefetch_context",
-        "dynamic_context",
+                "dynamic_context",
         "request_id",
         "user_text",
         "response_plan",

@@ -14,7 +14,6 @@ from .redis_clients import RedisClients
 from .session_records import SessionMessageRecord
 from .sessions import SessionRepository
 from .segment_manager import ConversationSegmentManager
-from .tool_experience import PrefetchLookup, ToolExperienceMemory
 
 __all__ = [
     "ConversationSegmentManager",
@@ -26,7 +25,6 @@ __all__ = [
     "OutboxJob",
     "PersistenceOutbox",
     "PersistenceWorker",
-    "PrefetchLookup",
     "RedisClients",
     "SessionMessageRecord",
     "SessionPassport",
@@ -34,6 +32,5 @@ __all__ = [
     "SessionRepository",
     "SegmentPassport",
     "SegmentSummarizer",
-    "ToolExperienceMemory",
     "build_conversation_checkpointer",
 ]

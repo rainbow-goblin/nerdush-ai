@@ -210,7 +210,7 @@ def test_infra_route_passes_verified_evidence_to_existing_agent_loop() -> None:
     ]
 
 
-def test_selected_conversation_skips_tool_prefetch() -> None:
+def test_selected_conversation_does_not_collect_evidence() -> None:
     service = _service(
         RouteDecision(
             path_id="conversation",
@@ -228,7 +228,7 @@ def test_selected_conversation_skips_tool_prefetch() -> None:
     )
 
     assert answer == "Короткий ответ."
-    assert "node.prefetch" not in service.request_timings.recent(1)[0].phases
+    assert "node.collect_evidence" not in service.request_timings.recent(1)[0].phases
 
 
 def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:

@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
+from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
     argument_fingerprint,
@@ -34,20 +35,17 @@ from nerdush.tool_runtime import (
     current_tool_state,
     entry_age_seconds,
     entry_is_fresh,
-    evidence_may_reach_model,
-    internal_tool_scope,
     is_internal_tool_call,
+    internal_tool_scope,
     loggable_arguments,
     lookup_entry,
     mark_visible,
+    mark_evidence_parts_loaded,
     record_call,
     remember_entry,
     reserve_model_tool_call,
 )
-from nerdush.tool_serialization import (
-    DEFAULT_MAX_MODEL_RESULT_CHARS,
-    serialize_tool_result,
-)
+from nerdush.tool_serialization import serialize_tool_result
 
 from .progress import ProgressEvent, emit_graph_progress
 from .resilience import classify_failure
@@ -64,6 +62,54 @@ def _origin_exposes_evidence(origin: str) -> bool:
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _model_delivery(payload: str, entry, *, origin: str) -> str:
+    """Keep authoritative evidence complete; page only the model-visible copy."""
+
+    state = current_tool_state()
+    if (
+        entry is None
+        or state is None
+        or origin not in {"agent", "runtime-evidence"}
+        or is_internal_tool_call()
+        or state.model_input_available_tokens is None
+    ):
+        return payload
+    available = state.model_input_available_tokens
+    ratio = state.chars_per_token
+    if estimate_tokens(payload, chars_per_token=ratio) + 32 <= available:
+        entry.model_result_complete = True
+        return payload
+
+    parts = split_evidence_payload(payload, state.evidence_part_tokens, ratio)
+    reference = entry.evidence_ref
+    envelope: dict[str, Any] = {
+        "format": "evidence-parts-v1",
+        "evidence_id": entry.evidence_id,
+        "evidence_ref": reference,
+        "source_chars": len(payload),
+        "part_count": len(parts),
+        "complete": False,
+        "instruction": (
+            "The complete result is retained. Call read_evidence_parts with "
+            "evidence_refs=evidence_ref and start_part matching next_ref; "
+            "continue using the returned next_part until every part is read."
+        ),
+    }
+    # Include the first part whenever the actual remaining input window fits it.
+    first_ref = f"{reference}:part:1"
+    with_first = {**envelope, "loaded": [{"ref": first_ref, "result": parts[0]}]}
+    if estimate_tokens(_json(with_first), chars_per_token=ratio) + 32 <= available:
+        envelope = with_first
+        mark_evidence_parts_loaded(iter((first_ref,)))
+        next_index = 2
+    else:
+        next_index = 1
+    envelope["next_ref"] = (
+        f"{reference}:part:{next_index}" if next_index <= len(parts) else None
+    )
+    return _json(envelope)
 
 
 def _tool_progress_started(name: str, arguments: dict[str, Any]) -> None:
@@ -251,9 +297,8 @@ async def execute_tool(
 
     if allowed and cached is not None and cache_bypass_reason is None:
         # If the model has already seen the exact payload in this request, return
-        # only a stable reference. If a speculative prefetch was not injected due
-        # to the actual payload budget, replay the cached full payload once.
-        returned_reference = bool(cached.visible_to_model)
+        # only a stable reference. Otherwise deliver the cached evidence.
+        returned_reference = bool(cached.visible_to_model and cached.model_result_complete)
         if returned_reference:
             payload = _json(
                 {
@@ -266,7 +311,7 @@ async def execute_tool(
                 }
             )
         else:
-            payload = cached.payload
+            payload = _model_delivery(cached.payload, cached, origin=origin)
             if _origin_exposes_evidence(origin):
                 mark_visible(name, arguments)
 
@@ -277,7 +322,7 @@ async def execute_tool(
             evidence_id=cached.evidence_id,
             cache_hit=True,
             returned_reference=returned_reference,
-            result_chars=cached.payload_chars,
+            result_chars=len(payload),
             baseline_result_chars=cached.baseline_chars,
             duration_ms=duration_ms,
         )
@@ -295,9 +340,11 @@ async def execute_tool(
                         "force_refresh": force_refresh,
                         "evidence_id": cached.evidence_id,
                         "cache_hit": True,
-                        "cache_return": "reference"
-                        if returned_reference
-                        else "full_replay",
+                        "cache_return": (
+                            "reference" if returned_reference
+                            else "full_replay" if payload == cached.payload
+                            else "paged"
+                        ),
                         "cache_age_seconds": round(cached_age_seconds or 0.0, 3),
                         "cache_freshness_seconds": cache_freshness_seconds,
                         "fetched_at": cached.fetched_at,
@@ -356,23 +403,19 @@ async def execute_tool(
     serialized = serialize_tool_result(
         result,
         mode=result_encoding,
-        max_model_chars=(
-            DEFAULT_MAX_MODEL_RESULT_CHARS
-            if evidence_may_reach_model() and not is_internal_tool_call()
-            else None
-        ),
     )
-    payload = serialized.payload
+    stored_payload = serialized.payload
     entry = remember_entry(
         name=name,
         arguments=arguments,
-        payload=payload,
+        payload=stored_payload,
         payload_chars=serialized.payload_chars,
         baseline_chars=serialized.baseline_chars,
         encoding=serialized.encoding,
         visible_to_model=_origin_exposes_evidence(origin),
         replace_existing=(cached is not None),
     )
+    payload = _model_delivery(stored_payload, entry, origin=origin)
     evidence_id = entry.evidence_id if entry is not None else ""
     duration_ms = round((time.monotonic() - start) * 1000)
     record_call(
@@ -381,7 +424,7 @@ async def execute_tool(
         evidence_id=evidence_id,
         cache_hit=False,
         returned_reference=False,
-        result_chars=serialized.payload_chars,
+        result_chars=len(payload),
         baseline_result_chars=serialized.baseline_chars,
         duration_ms=duration_ms,
     )
@@ -404,7 +447,8 @@ async def execute_tool(
             ),
             "cache_freshness_seconds": cache_freshness_seconds,
             "fetched_at": entry.fetched_at if entry is not None else time.time(),
-            "result_chars": serialized.payload_chars,
+            "result_chars": len(payload),
+            "stored_result_chars": serialized.payload_chars,
             "baseline_result_chars": serialized.baseline_chars,
             "chars_saved": serialized.chars_saved,
             "result_encoding": serialized.encoding,

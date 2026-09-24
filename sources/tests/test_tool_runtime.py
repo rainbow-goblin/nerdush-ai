@@ -30,7 +30,7 @@ def test_canonical_arguments_are_order_independent() -> None:
 def test_request_cache_visibility_and_snapshot() -> None:
     args = {"host": "", "limit": 100}
     with tool_request_scope("r1"):
-        with tool_call_origin("prefetch"):
+        with tool_call_origin("runtime-evidence"):
             entry = remember_entry(
                 name="get_problem_services",
                 arguments=args,
@@ -60,7 +60,7 @@ def test_request_cache_visibility_and_snapshot() -> None:
 
         snapshot = request_snapshot()
         assert snapshot["request_id"] == "r1"
-        assert snapshot["calls"][0]["origin"] == "prefetch"
+        assert snapshot["calls"][0]["origin"] == "runtime-evidence"
         assert snapshot["entries"][0]["evidence_id"] == "E1"
 
 

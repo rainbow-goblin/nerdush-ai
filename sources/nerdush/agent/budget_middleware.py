@@ -30,14 +30,13 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
             tools, chars_per_token=settings.chars_per_token
         )
 
-    def check_messages(self, messages: list) -> None:
+    def remaining_tokens(self, messages: list) -> int:
         # The state already contains all system/dynamic/catalog messages. Tool
         # schemas are provider metadata and therefore reserved separately.
         input_limit = (
             self.context_length
             - self.schema_tokens
             - self.max_output_tokens
-            - self.settings.tool_result_reserve_tokens
             - self.settings.safety_margin_tokens
         )
         used = messages_tokens(
@@ -45,7 +44,10 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
             chars_per_token=self.settings.chars_per_token,
             per_message_overhead_tokens=self.settings.per_message_overhead_tokens,
         )
-        if used > input_limit:
+        return input_limit - used
+
+    def check_messages(self, messages: list) -> None:
+        if self.remaining_tokens(messages) < 0:
             raise ModelInputBudgetExceeded(
                 "tool exchange exceeded the reserved model input budget; "
                 "the exchange was not split or partially persisted"

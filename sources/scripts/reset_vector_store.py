@@ -82,7 +82,6 @@ async def _run(config_path: str, *, confirm: bool, reindex_incidents: bool) -> i
             "session_db": settings.redis.session_db,
             "memory_db": settings.redis.memory_db,
             "canonical_incidents_preserved": True,
-            "tool_experience_reset": True,
             **reset,
         }
 

@@ -330,66 +330,6 @@ llm:
           summary: auto
         verbosity: low
 
-    fireworks_qwen3p7_plus:
-      capability: chat
-      model: accounts/fireworks/models/qwen3p7-plus
-      connections:
-      - fireworks_primary
-      priority: 50
-      mode: plain_chat
-      context_length: 1000000
-      max_output_tokens: 16384
-      options:
-        timeout: 240
-        max_retries: 0
-        extra_body:
-          reasoning_effort: medium
-
-    fireworks_kimi_k3:
-      capability: chat
-      model: accounts/fireworks/models/kimi-k3
-      connections:
-      - fireworks_primary
-      priority: 30
-      mode: plain_chat
-      context_length: 1000000
-      max_output_tokens: 16384
-      options:
-        timeout: 300
-        max_retries: 0
-        extra_body:
-          reasoning_effort: high
-
-    fireworks_minimax_m3:
-      capability: chat
-      model: accounts/fireworks/models/minimax-m3
-      connections:
-      - fireworks_primary
-      priority: 40
-      mode: plain_chat
-      context_length: 500000
-      max_output_tokens: 16384
-      options:
-        timeout: 300
-        max_retries: 0
-        extra_body:
-          reasoning_effort: medium
-
-    fireworks_qwen38_max:
-      capability: chat
-      model: accounts/fireworks/models/qwen3p8-2p4t-a95b
-      connections:
-      - fireworks_primary
-      priority: 55
-      mode: plain_chat
-      context_length: 1000000
-      max_output_tokens: 16384
-      options:
-        timeout: 420
-        max_retries: 0
-        extra_body:
-          reasoning_effort: high
-
     fireworks_deepseek_v4_pro_0813:
       capability: chat
       model: accounts/fireworks/models/deepseek-v4-pro-0813
@@ -675,8 +615,8 @@ agent:
       E2:
         models:
         - openai_gpt56_luna_high
-        - fireworks_minimax_m3
-        - fireworks_qwen3p7_plus
+        - gemini_37_flash
+        - fireworks_deepseek-v4p1-flash_thinking
         max_output_tokens: 3000
         max_task_chars: 6000
         max_evidence_chars: 24000
@@ -685,8 +625,7 @@ agent:
       E3:
         models:
         - openai_gpt56_terra
-        - gemini_37_flash
-        - fireworks_qwen38_max
+        - gemini_31_pro
         - fireworks_deepseek_v4_pro_0813
         max_output_tokens: 6000
         max_task_chars: 8000
@@ -696,7 +635,8 @@ agent:
       E4:
         models:
         - openai_gpt56_sol
-        - fireworks_qwen38_max
+        - gemini_31_pro
+        - fireworks_deepseek_v4_pro_0813
         max_output_tokens: 8000
         max_task_chars: 12000
         max_evidence_chars: 48000
@@ -783,26 +723,6 @@ agent:
         entities_max_items: 30
         exact_literals_max_items: 30
         open_questions_max_items: 12
-  tool_prefetch:
-    enabled: true
-    embedding_route: knowledge
-    top_k: 8
-    similarity_threshold: 0.8
-    min_confidence: 0.55
-    min_support: 1
-    max_tools: 6
-    max_estimated_result_chars: 12000
-    max_actual_result_chars: 16000
-    max_candidate_result_chars: 10000
-    default_result_chars: 2000
-    retention_seconds: 15552000
-    safe_tools:
-    - get_monitoring_summary
-    - get_critical_services
-    - get_problem_hosts
-    - get_problem_services
-    - get_recent_state_changes
-    - get_downtime_problems
   tool_cache:
     enabled: true
     live_freshness_seconds: 120.0
@@ -820,7 +740,6 @@ agent:
         resolve_target: 30.0
         collect_evidence: 120.0
         plan_context: 30.0
-        prefetch: 120.0
         plan_response: 30.0
         prepare_prompt: 120.0
         respond: 600.0

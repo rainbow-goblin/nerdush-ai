@@ -24,7 +24,6 @@ from nerdush.agent.service import (
 )
 from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
-from nerdush.tool_prefetch import PrefetchLookup
 from nerdush.tool_runtime import remember_entry, tool_request_scope
 
 
@@ -129,7 +128,6 @@ def test_openai_understanding_cache_boundary_precedes_only_dynamic_suffix() -> N
         catalog_context="",
         retrieval_context="",
         dynamic_context="",
-        prefetch_context="",
     )
 
     assert [type(message).__name__ for message in prompt] == [
@@ -167,7 +165,6 @@ def test_fireworks_request_receives_session_affinity_header() -> None:
         "user_text": "hello",
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "answer": "",
     }
 
@@ -202,7 +199,6 @@ def test_prompt_places_frozen_catalog_before_transcript_and_tail_after_user() ->
         catalog_context="CATALOG_FROZEN",
         retrieval_context="RETRIEVAL_CURRENT",
         dynamic_context="STATE_CURRENT",
-        prefetch_context="PREFETCH_CURRENT",
     )
 
     assert [type(item).__name__ for item in prompt] == [
@@ -217,7 +213,7 @@ def test_prompt_places_frozen_catalog_before_transcript_and_tail_after_user() ->
     assert prompt[2].content == "first"
     assert prompt[4].content == "second"
     assert prompt[5].content == (
-        "RETRIEVAL_CURRENT\n\nSTATE_CURRENT\n\nPREFETCH_CURRENT"
+        "RETRIEVAL_CURRENT\n\nSTATE_CURRENT"
     )
 
 
@@ -329,7 +325,6 @@ def test_respond_node_persists_only_delegated_final_answer(caplog) -> None:
         "user_text": "diagnose",
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "answer": "",
@@ -400,7 +395,6 @@ def test_failed_delegation_never_reuses_previous_turn_answer() -> None:
             AIMessage(content="OLD ANSWER"),
         ],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "answer": "",
@@ -447,7 +441,6 @@ def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> N
         "user_text": "Проведи углублённый RCA уровня E3.",
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "requested_delegation_level": "E3",
@@ -569,7 +562,6 @@ def test_explicit_live_e4_collects_runtime_baseline_before_consultation() -> Non
         "user_text": user_text,
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "requested_delegation_level": "E4",
@@ -611,7 +603,6 @@ def test_explicit_live_e4_does_not_consult_when_baseline_is_incomplete() -> None
         "user_text": user_text,
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "requested_delegation_level": "E4",
@@ -641,7 +632,6 @@ def test_normal_request_keeps_compact_primary_output_limit() -> None:
         "user_text": "Explain the architecture.",
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "answer": "",
@@ -671,7 +661,6 @@ def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
         "user_text": "Diagnose the issue.",
         "messages": [],
         "context": {},
-        "prefetch_context": "",
         "catalog_context": "",
         "retrieval_context": "",
         "answer": "",
@@ -681,81 +670,6 @@ def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
 
     assert result["answer"] == "Safe final answer."
     assert service._invoke.await_count == 1
-
-
-def test_prefetch_node_respects_persistent_user_no_live_policy() -> None:
-    experience = SimpleNamespace(begin=AsyncMock())
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("openai"),
-        sessions=SimpleNamespace(),
-        tools=[],
-        tool_experience=experience,
-    )
-    state = {
-        "request_id": "request-1",
-        "thread_id": "thread-1",
-        "user_text": "Продолжим с правилами reconciliation.",
-        "messages": [
-            HumanMessage(content="Только проектирование: не запускай инструменты."),
-            AIMessage(content="Принял."),
-            HumanMessage(content="Продолжим с правилами reconciliation."),
-        ],
-        "context": {},
-        "prefetch_context": "",
-        "answer": "",
-    }
-
-    result = asyncio.run(service._prefetch_node(state))
-
-    assert result == {"prefetch_context": ""}
-    experience.begin.assert_not_awaited()
-
-
-def test_prefetch_plan_uses_unambiguous_similarity_names(caplog) -> None:
-    experience = SimpleNamespace(
-        begin=AsyncMock(
-            return_value=PrefetchLookup(
-                observation_id="observation-1",
-                suggestions=[],
-                neighbor_count=2,
-                max_similarity=0.61,
-                neighbor_similarities=[0.61, 0.42],
-            )
-        )
-    )
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("openai"),
-        sessions=SimpleNamespace(),
-        tools=[],
-        tool_experience=experience,
-    )
-    state = {
-        "request_id": "request-1",
-        "thread_id": "thread-1",
-        "user_text": "Спроектируй интеграцию Check_MK.",
-        "messages": [HumanMessage(content="Спроектируй интеграцию Check_MK.")],
-        "context": {},
-        "prefetch_context": "",
-        "answer": "",
-    }
-
-    with caplog.at_level(logging.INFO, logger="nerdush.agent.service"):
-        result = asyncio.run(service._prefetch_node(state))
-
-    record = next(
-        item.message
-        for item in caplog.records
-        if item.message.startswith("PREFETCH_PLAN ")
-    )
-    payload = json.loads(record.removeprefix("PREFETCH_PLAN "))
-    assert result == {"prefetch_context": ""}
-    assert payload["retrieved_similarities"] == [0.61, 0.42]
-    assert payload["best_match_similarity"] == 0.61
-    assert payload["similarity_threshold"] == 0.8
-    assert "min_similarity" not in payload
-    assert "max_similarity" not in payload
 
 
 def test_canonical_checkpoint_turn_is_append_only_until_rollover() -> None:
@@ -812,60 +726,6 @@ def test_load_context_does_not_rewrite_canonical_checkpoint() -> None:
     )
 
     assert "messages" not in update
-
-
-def test_persist_registers_tool_experience_in_durable_outbox() -> None:
-    sessions = SimpleNamespace(persist_turn=AsyncMock())
-    experience = SimpleNamespace(
-        prepare_completion=lambda snapshot: {
-            "agent_tools": [{"name": "get_problem_services"}],
-            "prefetched_tools": [],
-        }
-    )
-    outbox = SimpleNamespace()
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("openai"),
-        sessions=sessions,
-        tools=[],
-        tool_experience=experience,
-        persistence_outbox=outbox,
-    )
-    service._active_tool_observations["request-persist"] = "obs-7"
-    state = {
-        "request_id": "request-persist",
-        "thread_id": "thread-persist",
-        "user_text": "question",
-        "user_received_at": 10.0,
-        "answer": "answer",
-        "context": {},
-        "messages": [HumanMessage(content="question"), AIMessage(content="answer")],
-        "route_decision": {},
-    }
-
-    with tool_request_scope("request-persist", user_text="question"):
-        asyncio.run(service._persist(state))
-
-    kwargs = sessions.persist_turn.await_args.kwargs
-    assert kwargs["outbox"] is outbox
-    assert len(kwargs["outbox_jobs"]) == 2
-    l2_job = next(
-        item for item in kwargs["outbox_jobs"] if item.kind == "l2_profile_update"
-    )
-    assert l2_job.payload == {"thread_id": "thread-persist"}
-    job = next(
-        item
-        for item in kwargs["outbox_jobs"]
-        if item.kind == "tool_experience_complete"
-    )
-    assert job.job_id == "tool-experience:obs-7"
-    assert job.kind == "tool_experience_complete"
-    assert job.payload == {
-        "observation_id": "obs-7",
-        "agent_tools": [{"name": "get_problem_services"}],
-        "prefetched_tools": [],
-    }
-    assert "request-persist" not in service._active_tool_observations
 
 
 def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:

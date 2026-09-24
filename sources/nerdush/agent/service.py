@@ -42,7 +42,6 @@ from nerdush.memory import (
     OutboxJob,
     PersistenceOutbox,
     SessionRepository,
-    ToolExperienceMemory,
 )
 from nerdush.memory.segment_manager import session_identity
 from nerdush.models import ModelRegistry, ResolvedChatCandidate
@@ -64,7 +63,6 @@ from nerdush.observability import (
     record_understanding_usage,
 )
 from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
-from nerdush.tool_prefetch import prefetch_block_reason
 from nerdush.tool_runtime import (
     current_tool_state,
     entry_is_fresh,
@@ -300,7 +298,6 @@ class AgentService:
         models: ModelRegistry,
         sessions: SessionRepository,
         tools: list,
-        tool_experience: ToolExperienceMemory | None = None,
         understanding_cache: UnderstandingSemanticCache | None = None,
         request_timings: RequestTimingRegistry | None = None,
         segment_manager: ConversationSegmentManager | None = None,
@@ -319,7 +316,6 @@ class AgentService:
         self.tools = [
             tool for tool in tools if tool.name not in INTERNAL_RUNTIME_TOOL_NAMES
         ]
-        self.tool_experience = tool_experience
         self.understanding_cache = understanding_cache
         self.segment_manager = segment_manager
         self.persistence_outbox = persistence_outbox
@@ -342,13 +338,18 @@ class AgentService:
                 )
             )
         )
+        # A part must fit alongside its metadata inside the space reserved for
+        # a tool exchange. The same chunk size is used for packing and reading.
+        self.evidence_part_tokens = min(
+            self.context_broker.evidence_part_tokens,
+            max(128, self.conversation_segments.tool_result_reserve_tokens // 2),
+        )
         self.context_packer = ContextPacker(
             chars_per_token=self.conversation_segments.chars_per_token,
-            part_tokens=self.context_broker.evidence_part_tokens,
+            part_tokens=self.evidence_part_tokens,
         )
         self.action_executor: ActionExecutor | None = None
         self.checkpointer = checkpointer
-        self._active_tool_observations: dict[str, str] = {}
         self.request_timings = request_timings or RequestTimingRegistry()
         self.system_prompt = models.defaults.system_prompt
         self._agents: dict[str, object] = {}
@@ -403,9 +404,6 @@ class AgentService:
             self._observed_node("report_provenance", self._report_provenance_node),
         )
         builder.add_node(
-            "prefetch", self._observed_node("prefetch", self._prefetch_node)
-        )
-        builder.add_node(
             "plan_response",
             self._observed_node("plan_response", self._plan_response_node),
         )
@@ -427,14 +425,14 @@ class AgentService:
             self._route_after_decision,
             {
                 "conversation": "plan_response",
-                "tools": "prefetch",
+                "tools": "plan_response",
                 "infra": "resolve_target",
                 "delegation": "resolve_target",
                 "provenance": "report_provenance",
                 "clarification": "clarify_request",
                 "action": "execute_action",
                 "understand": "understand_request",
-                "legacy": "prefetch",
+                "legacy": "plan_response",
             },
         )
         builder.add_conditional_edges(
@@ -466,7 +464,6 @@ class AgentService:
             },
         )
         builder.add_edge("plan_context", "plan_response")
-        builder.add_edge("prefetch", "plan_response")
         builder.add_edge("plan_response", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
         builder.add_edge("respond", "sanitize_output")
@@ -1008,7 +1005,6 @@ class AgentService:
                                 HumanMessage(content=prompt_request),
                             ],
                             dynamic_context="",
-                            prefetch_context="",
                             catalog_context="",
                             retrieval_context="",
                             mode="plain_chat",
@@ -1818,26 +1814,14 @@ class AgentService:
                     "reason": "target_resolution_unavailable",
                 }
             }
-        # get_host_context's raw result goes through the generic
-        # tool_result_encoding compressor for any host with enough live data
-        # to exceed the size budget (essentially any real host with more than
-        # a handful of services) -- the payload arrives wrapped as
-        # {"format": "semantic-summary-v1"|"table-v1", "summary": {"found":
-        # ..., "host": ...}, "coverage": {...}, ...} rather than the flat
-        # {"found": ..., "host": ...} shape this node was written against.
-        # Fall back to the payload itself so a genuinely flat/uncompressed
-        # response (a tiny host, or a future encoding change) still works.
-        summary = payload.get("summary")
-        if not isinstance(summary, dict):
-            summary = payload
-        if summary.get("found") is not True:
+        if payload.get("found") is not True:
             return {
                 "resolved_target": {
                     "status": "not_found",
                     "reason": "target_not_identified",
                 }
             }
-        host_data = summary.get("host")
+        host_data = payload.get("host")
         resolved_host = (
             str(host_data.get("name", "")).strip()
             if isinstance(host_data, dict)
@@ -2240,184 +2224,6 @@ class AgentService:
         if not current_messages or canonical_current != current_messages:
             update["messages"] = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history]
         return update
-
-    async def _prefetch_node(self, state: AgentState) -> dict:
-        if self.tool_experience is None or not self.settings.tool_prefetch.enabled:
-            return {"prefetch_context": ""}
-
-        started = time.perf_counter()
-        block_reason = prefetch_block_reason(
-            [
-                _content_text(message.content)
-                for message in state["messages"]
-                if isinstance(message, HumanMessage)
-            ]
-            + [state["user_text"]]
-        )
-        if block_reason:
-            logger.info(
-                "PREFETCH_SKIPPED %s",
-                json.dumps(
-                    {
-                        "request_id": state["request_id"],
-                        "reason": block_reason,
-                    },
-                    ensure_ascii=False,
-                ),
-            )
-            self.request_timings.add(
-                state["request_id"],
-                "tool_prefetch",
-                time.perf_counter() - started,
-            )
-            return {"prefetch_context": ""}
-
-        try:
-            lookup = await self.tool_experience.begin(state["user_text"])
-            suggestions = lookup.suggestions
-            if lookup.observation_id:
-                self._active_tool_observations[state["request_id"]] = (
-                    lookup.observation_id
-                )
-        except Exception:
-            logger.exception(
-                "Semantic tool prefetch lookup failed request_id=%s",
-                state["request_id"],
-            )
-            self.request_timings.add(
-                state["request_id"],
-                "tool_prefetch",
-                time.perf_counter() - started,
-            )
-            return {"prefetch_context": ""}
-
-        runnable = [item for item in suggestions if item.name in self._tools_by_name]
-        prefetch_plan_log = {
-            "request_id": state["request_id"],
-            "observation_id": lookup.observation_id,
-            "neighbor_count": lookup.neighbor_count,
-            "retrieved_similarities": [
-                round(value, 4) for value in lookup.neighbor_similarities
-            ],
-            "best_match_similarity": lookup.max_similarity,
-            "similarity_threshold": (self.settings.tool_prefetch.similarity_threshold),
-            "eligible_count": lookup.eligible_count,
-            "candidate_tools": lookup.candidate_tools,
-            "selected": [item.as_dict() for item in runnable],
-        }
-        logger.info(
-            "PREFETCH_PLAN %s",
-            json.dumps(
-                prefetch_plan_log,
-                ensure_ascii=False,
-                default=str,
-            ),
-        )
-        if not runnable:
-            self.request_timings.add(
-                state["request_id"],
-                "tool_prefetch",
-                time.perf_counter() - started,
-            )
-            return {"prefetch_context": ""}
-
-        async def invoke_one(item):
-            try:
-                await self._invoke_retryable_tool(
-                    item.name,
-                    item.arguments,
-                    cache_arguments=item.arguments,
-                    origin="prefetch",
-                )
-                entry = lookup_entry(item.name, item.arguments)
-                return item, entry, None
-            except Exception as exc:  # noqa: BLE001 - prefetch is fail-open
-                logger.warning(
-                    "Prefetch tool failed request_id=%s tool=%s error=%s",
-                    state["request_id"],
-                    item.name,
-                    type(exc).__name__,
-                )
-                return item, None, exc
-
-        results = await asyncio.gather(*(invoke_one(item) for item in runnable))
-
-        blocks: list[str] = []
-        actual_chars = 0
-        included: list[dict] = []
-        skipped_budget: list[dict] = []
-        for item, entry, error in results:
-            if error is not None or entry is None:
-                continue
-            next_total = actual_chars + entry.payload_chars
-            if next_total > self.settings.tool_prefetch.max_actual_result_chars:
-                skipped_budget.append(
-                    {
-                        "name": item.name,
-                        "evidence_id": entry.evidence_id,
-                        "result_chars": entry.payload_chars,
-                    }
-                )
-                continue
-
-            mark_visible(item.name, item.arguments)
-            actual_chars = next_total
-            blocks.append(
-                "\n".join(
-                    [
-                        f"[{entry.evidence_id}] tool={item.name}",
-                        "arguments="
-                        + json.dumps(
-                            item.arguments,
-                            ensure_ascii=False,
-                            sort_keys=True,
-                            default=str,
-                        ),
-                        "result=",
-                        entry.payload,
-                    ]
-                )
-            )
-            included.append(
-                {
-                    "name": item.name,
-                    "evidence_id": entry.evidence_id,
-                    "result_chars": entry.payload_chars,
-                }
-            )
-
-        logger.info(
-            "PREFETCH_END %s",
-            json.dumps(
-                {
-                    "request_id": state["request_id"],
-                    "included": included,
-                    "skipped_actual_budget": skipped_budget,
-                    "actual_result_chars": actual_chars,
-                },
-                ensure_ascii=False,
-            ),
-        )
-        self.request_timings.add(
-            state["request_id"],
-            "tool_prefetch",
-            time.perf_counter() - started,
-        )
-        if not blocks:
-            return {"prefetch_context": ""}
-
-        return {
-            "prefetch_context": (
-                "PREFETCHED LIVE EVIDENCE\n"
-                "The following read-only live tool results were fetched speculatively "
-                "from semantic experience with similar requests. They are current tool "
-                "evidence, but their presence does not imply relevance. Use only what "
-                "helps the present request. You may call any other tool you need. If an "
-                "exact later tool call returns a cache-hit evidence reference, reuse the "
-                "matching evidence below instead of requesting it again.\n\n"
-                + "\n\n".join(blocks)
-            )
-        }
 
     @staticmethod
     def _delegation_contract_block(level: str, host: str | None) -> str:
@@ -2838,16 +2644,12 @@ class AgentService:
             max_output_tokens=configured_output,
         )
 
-        # Prefetch results are registered evidence. Feeding the rendered prefetch
-        # block as well would duplicate the same payload and consume the window twice.
-        prefetch_context = ""
         if self.segment_manager is not None:
             prepared = await self.segment_manager.prepare(
                 state["thread_id"],
                 state["user_text"],
                 current_messages=messages,
                 dynamic_context=dynamic_context,
-                prefetch_context="",
                 budget=budget,
             )
             prepared_messages = prepared.messages
@@ -2904,8 +2706,9 @@ class AgentService:
             completeness_instruction = (
                 "MANDATORY EVIDENCE COMPLETENESS\n"
                 "The user explicitly requires every pending evidence part. "
-                "Call read_evidence_parts repeatedly with max_parts=16 until all "
-                "pending references are read. Do not produce an RCA or a final "
+                "Call read_evidence_parts with max_parts=16 and advance start_part "
+                "to the returned next_part until all pending references are read. "
+                "Do not produce an RCA or a final "
                 "conclusion while any pending reference remains unread."
             )
             dynamic_context = (
@@ -2939,7 +2742,6 @@ class AgentService:
                 prepared.rolled_over if self.segment_manager is not None else False
             ),
             "dynamic_context": dynamic_context,
-            "prefetch_context": prefetch_context,
             "catalog_context": catalog_context,
             "retrieval_context": retrieval_context,
             "context_manifest": package.manifest.model_dump(mode="json"),
@@ -2995,7 +2797,6 @@ class AgentService:
                     candidate,
                     prepared_messages,
                     dynamic_context=dynamic_context,
-                    prefetch_context=state.get("prefetch_context", ""),
                     catalog_context=catalog_context,
                     retrieval_context=retrieval_context,
                     mode=mode,
@@ -3139,7 +2940,6 @@ class AgentService:
                     candidate,
                     prepared_messages,
                     dynamic_context=dynamic_context,
-                    prefetch_context=state.get("prefetch_context", ""),
                     catalog_context=catalog_context,
                     retrieval_context=retrieval_context,
                 )
@@ -3328,27 +3128,6 @@ class AgentService:
                     payload={"thread_id": state["thread_id"]},
                 )
             )
-        observation_id = self._active_tool_observations.get(state["request_id"])
-        if (
-            observation_id
-            and self.tool_experience is not None
-            and self.persistence_outbox is not None
-            and self.settings.tool_prefetch.enabled
-        ):
-            snapshot = request_snapshot()
-            snapshot["calls"] = [
-                call
-                for call in snapshot["calls"]
-                if call.get("name") != "consult_model"
-            ]
-            prepared = self.tool_experience.prepare_completion(snapshot)
-            outbox_jobs.append(
-                OutboxJob(
-                    job_id=f"tool-experience:{observation_id}",
-                    kind="tool_experience_complete",
-                    payload={"observation_id": observation_id, **prepared},
-                )
-            )
         if hasattr(self.sessions, "persist_turn"):
             await self.sessions.persist_turn(
                 state["thread_id"],
@@ -3370,8 +3149,6 @@ class AgentService:
                 ),
                 self.sessions.save_context(state["thread_id"], persisted_context),
             )
-        if outbox_jobs:
-            self._active_tool_observations.pop(state["request_id"], None)
         self.request_timings.add(
             state["request_id"], "persist", time.perf_counter() - started
         )
@@ -3449,7 +3226,6 @@ class AgentService:
         messages: list,
         *,
         dynamic_context: str,
-        prefetch_context: str,
         catalog_context: str,
         retrieval_context: str,
         mode: str,
@@ -3466,7 +3242,6 @@ class AgentService:
             candidate,
             list(messages),
             dynamic_context=dynamic_context,
-            prefetch_context=prefetch_context,
             catalog_context=catalog_context,
             retrieval_context=retrieval_context,
         )
@@ -3530,7 +3305,6 @@ class AgentService:
         messages: list,
         *,
         dynamic_context: str,
-        prefetch_context: str,
         catalog_context: str,
         retrieval_context: str,
     ) -> list:
@@ -3553,7 +3327,6 @@ class AgentService:
 
         tail_message = self._dynamic_tail_message(
             dynamic_context=dynamic_context,
-            prefetch_context=prefetch_context,
             retrieval_context=retrieval_context,
         )
         if tail_message is not None:
@@ -3565,7 +3338,6 @@ class AgentService:
     def _dynamic_tail_message(
         *,
         dynamic_context: str,
-        prefetch_context: str,
         retrieval_context: str,
     ) -> SystemMessage | None:
         blocks = [
@@ -3573,7 +3345,6 @@ class AgentService:
             for block in (
                 retrieval_context,
                 dynamic_context,
-                prefetch_context,
             )
             if block
         ]
@@ -3692,7 +3463,6 @@ class AgentService:
                 return answer
             except RequestDeadlineExceeded as exc:
                 failure_type = exc.code
-                await self._discard_active_observation(request_id)
                 answer = deadline_failure_answer(user_text)
                 record_final_response(
                     model="runtime",
@@ -3721,7 +3491,6 @@ class AgentService:
                 return answer
             except GraphRecursionError:
                 failure_type = "tool_iteration_limit"
-                await self._discard_active_observation(request_id)
                 answer = operational_failure_answer(
                     user_text,
                     "tool_iteration_limit; partial evidence was retained",
@@ -3760,7 +3529,6 @@ class AgentService:
                         detail=failure_type,
                     ),
                 )
-                await self._discard_active_observation(request_id)
                 logger.exception("Agent request failed request_id=%s", request_id)
                 raise
             finally:
@@ -3799,6 +3567,8 @@ class AgentService:
                 if requires_complete_evidence(user_text)
                 else 0
             ),
+            evidence_part_tokens=self.evidence_part_tokens,
+            chars_per_token=self.conversation_segments.chars_per_token,
         ):
             semaphore_started = time.perf_counter()
             deadlines = self.resilience.deadlines
@@ -3856,52 +3626,7 @@ class AgentService:
                 for entry in snapshot["entries"]
                 if entry.get("name") != "consult_model"
             ]
-            await self._complete_tool_experience(request_id, snapshot)
             return str(result["answer"])
-
-    async def _complete_tool_experience(
-        self,
-        request_id: str,
-        snapshot: dict[str, object],
-    ) -> None:
-        if self.tool_experience is None or not self.settings.tool_prefetch.enabled:
-            return
-        observation_id = self._active_tool_observations.pop(request_id, None)
-        if not observation_id:
-            return
-        memory_started = time.perf_counter()
-        try:
-            await self.tool_experience.complete(observation_id, snapshot)
-        except Exception:
-            logger.exception(
-                "Tool experience persistence failed request_id=%s",
-                request_id,
-            )
-            try:
-                await self.tool_experience.discard(observation_id)
-            except Exception:
-                logger.exception(
-                    "Failed to discard incomplete tool experience request_id=%s",
-                    request_id,
-                )
-        finally:
-            self.request_timings.add(
-                request_id,
-                "tool_experience_store",
-                time.perf_counter() - memory_started,
-            )
-
-    async def _discard_active_observation(self, request_id: str) -> None:
-        observation_id = self._active_tool_observations.pop(request_id, None)
-        if self.tool_experience is None or not observation_id:
-            return
-        try:
-            await self.tool_experience.discard(observation_id)
-        except Exception:
-            logger.exception(
-                "Failed to discard incomplete tool experience request_id=%s",
-                request_id,
-            )
 
     async def clear_thread(self, thread_id: str) -> None:
         await self.sessions.clear(thread_id)
