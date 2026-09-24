@@ -25,15 +25,20 @@ from nerdush.config import TopologySettings
 # Named subtrees keep collection platform-neutral. The vendor profile resolves
 # sysObjectID on the target rather than assuming a particular manufacturer.
 SNMP_PROFILES = {
+    'interfaces': '1.3.6.1.2.1.2',
     'ip': '1.3.6.1.2.1.4',
     'icmp': '1.3.6.1.2.1.5',
     'tcp': '1.3.6.1.2.1.6',
     'udp': '1.3.6.1.2.1.7',
     'bridge': '1.3.6.1.2.1.17',
+    'ospf': '1.3.6.1.2.1.14',
+    'bgp': '1.3.6.1.2.1.15',
+    'routing': '1.3.6.1.2.1.4.24',
     'host_system': '1.3.6.1.2.1.25.1',
     'host_devices': '1.3.6.1.2.1.25.3',
     'host_software': '1.3.6.1.2.1.25.6',
     'entity': '1.3.6.1.2.1.47',
+    'interface_extensions': '1.3.6.1.2.1.31',
     'sensors': '1.3.6.1.2.1.99',
     'unix': '1.3.6.1.4.1.2021',
     'juniper': '1.3.6.1.4.1.2636',
