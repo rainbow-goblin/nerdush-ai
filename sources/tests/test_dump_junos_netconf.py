@@ -29,7 +29,7 @@ def test_dump_uses_inventory_transport_and_keeps_rpc_errors(
     monkeypatch.setattr(dump, "_topology", lambda path: settings)
     monkeypatch.setattr(netconf_openssh, "target_from_inventory", lambda path, host: target)
     monkeypatch.setattr(
-        dump, "_requests", lambda include_config: {
+        dump, "_requests", lambda include_config, extra_information_rpcs=None: {
             "system": netconf_openssh.NetconfRequest("one", "<get-system-information/>"),
             "lldp": netconf_openssh.NetconfRequest("two", "<get-lldp-neighbors-information/>"),
         },
