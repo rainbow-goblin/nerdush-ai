@@ -47,6 +47,7 @@ from nerdush.tool_runtime import (
     reserve_model_tool_call,
 )
 from nerdush.tool_serialization import serialize_tool_result
+from nerdush.agent.static_topology import reference_topology_tool_payload
 
 from .progress import ProgressEvent, emit_graph_progress
 from .resilience import classify_failure
@@ -81,6 +82,29 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         return payload
     available = state.model_input_available_tokens
     ratio = state.chars_per_token
+    snapshot = state.static_topology_snapshot
+    if snapshot is not None and entry.name in {
+        "get_topology_subgraph", "get_topology_blast_radius"
+    }:
+        referenced = reference_topology_tool_payload(payload, snapshot)
+        if (
+            referenced is not None
+            and estimate_tokens(referenced, chars_per_token=ratio) + 32 <= available
+        ):
+            entry.model_result_complete = True
+            logger.info(
+                "STATIC_TOPOLOGY_REFERENCE %s",
+                _json({
+                    "request_id": state.request_id,
+                    "tool": entry.name,
+                    "generation": snapshot.generation,
+                    "sha256": snapshot.sha256,
+                    "original_chars": len(payload),
+                    "delivered_chars": len(referenced),
+                    "evidence_ref": entry.evidence_ref,
+                }),
+            )
+            return referenced
     if estimate_tokens(payload, chars_per_token=ratio) + 32 <= available:
         entry.model_result_complete = True
         return payload

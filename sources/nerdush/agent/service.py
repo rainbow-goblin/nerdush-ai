@@ -2550,35 +2550,44 @@ class AgentService:
         context: ConversationContext,
         candidates: list[ResolvedChatCandidate],
     ) -> str:
-        """Pin one complete graph per conversation, or omit it entirely."""
+        """Use the current complete graph, reusing the prefix if unchanged."""
 
         policy = getattr(self.settings, "static_topology_prefix", None)
+        runtime_state = current_tool_state()
+        if runtime_state is not None:
+            runtime_state.static_topology_snapshot = None
         if policy is None or not policy.enabled or self.topology_repository is None:
             return ""
-        generation = context.static_topology_generation
-        reason = ""
+        previous_generation = context.static_topology_generation
+        previous_sha256 = context.static_topology_sha256
         details: dict[str, Any] = {}
         try:
-            graph = await self.topology_repository.get_graph(
-                generation if generation else "current"
-            )
-            if graph is None and generation:
-                reason = "pinned_generation_expired"
-                graph = await self.topology_repository.get_graph("current")
+            generation = await self.topology_repository.current_generation()
+            if not generation:
+                raise StaticTopologyInvalid("generation_unavailable")
+            # Explicit generation read bypasses the repository's short local
+            # current-graph refresh interval after discovery publishes a graph.
+            graph = await self.topology_repository.get_graph(generation)
             if graph is None:
                 raise StaticTopologyInvalid("graph_unavailable")
             selected = str(graph.get("generation") or "")
-            if not selected:
-                raise StaticTopologyInvalid("generation_missing")
-            if generation and not reason and selected != generation:
-                raise StaticTopologyInvalid("pinned_generation_mismatch")
+            if selected != generation:
+                raise StaticTopologyInvalid("generation_mismatch")
             snapshot = build_static_topology(graph)
             if (
-                context.static_topology_sha256
-                and generation == selected
-                and context.static_topology_sha256 != snapshot.sha256
+                previous_sha256
+                and previous_generation == selected
+                and previous_sha256 != snapshot.sha256
             ):
-                raise StaticTopologyInvalid("pinned_generation_content_changed")
+                raise StaticTopologyInvalid("generation_content_changed")
+            if not previous_sha256:
+                reason = "initial_snapshot"
+            elif previous_sha256 != snapshot.sha256:
+                reason = "static_projection_changed"
+            elif previous_generation != selected:
+                reason = "generation_changed_projection_unchanged"
+            else:
+                reason = "unchanged"
 
             # The conservative estimate protects context headroom. The graph
             # cannot be sliced: either all rows are sent, or none are.
@@ -2615,6 +2624,8 @@ class AgentService:
 
             context.static_topology_generation = selected
             context.static_topology_sha256 = snapshot.sha256
+            if runtime_state is not None:
+                runtime_state.static_topology_snapshot = snapshot
             logger.info(
                 "STATIC_TOPOLOGY_PREFIX %s",
                 json.dumps(
@@ -2622,6 +2633,8 @@ class AgentService:
                         "request_id": state["request_id"],
                         "status": "included",
                         **details,
+                        "previous_generation": previous_generation,
+                        "previous_sha256": previous_sha256,
                         "refresh_reason": reason,
                     },
                     sort_keys=True,
@@ -2635,8 +2648,9 @@ class AgentService:
                     {
                         "request_id": state["request_id"],
                         "status": "omitted",
-                        "generation": generation,
+                        "generation": generation if "generation" in locals() else "",
                         **details,
+                        "previous_generation": previous_generation,
                         "reason": str(exc)
                         if isinstance(exc, StaticTopologyInvalid)
                         else type(exc).__name__,
@@ -2665,6 +2679,14 @@ class AgentService:
         retrieval_context = ""
         prepared_messages = [*messages, HumanMessage(content=state["user_text"])]
         dynamic_blocks = [context.prompt_context()]
+        if static_prefix:
+            dynamic_blocks.append(
+                "STATIC TOPOLOGY REFERENCE\n"
+                f"generation={context.static_topology_generation} "
+                f"sha256={context.static_topology_sha256}. "
+                "Use the complete graph in the system prefix by node and edge "
+                "index; do not resend its rows. Live evidence belongs below."
+            )
         understanding = state.get("request_understanding", {})
         context_plan = state.get("context_plan", {})
         if understanding:

@@ -1235,7 +1235,7 @@ class ContextBrokerSettings(BaseModel):
 
 
 class StaticTopologyPrefixSettings(BaseModel):
-    """All-or-nothing conversation prefix built from a pinned graph generation."""
+    """All-or-nothing prefix refreshed when the current graph changes."""
 
     enabled: bool = False
     max_estimated_tokens: int = Field(default=120_000, ge=1_000, le=1_000_000)

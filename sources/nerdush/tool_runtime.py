@@ -78,6 +78,7 @@ class ToolRequestState:
     evidence_data_paths: tuple[str, ...] = ()
     evidence_sections: tuple[str, ...] = ()
     model_input_available_tokens: int | None = None
+    static_topology_snapshot: Any = None
     evidence_part_tokens: int = 4096
     chars_per_token: float = 3.0
 
