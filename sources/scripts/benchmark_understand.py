@@ -30,10 +30,16 @@ MODEL_NAMES = (
     "bench_gemini_35_flash_lite",
     "fireworks_deepseek-v4p1-flash",
     "bench_glm_5p3_flash",
+    "bench_glm_5p2",
+    "bench_kimi_k2p6",
+    "bench_kimi_k2p7_code",
     "bench_nemotron_lightning_3p5",
 )
 EXTRA_MODELS = {
     "bench_glm_5p3_flash": "accounts/fireworks/models/glm-5p3-flash",
+    "bench_glm_5p2": "accounts/fireworks/models/glm-5p2",
+    "bench_kimi_k2p6": "accounts/fireworks/models/kimi-k2p6",
+    "bench_kimi_k2p7_code": "accounts/fireworks/models/kimi-k2p7-code",
     "bench_nemotron_lightning_3p5": "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
 }
 # Training examples are different logged utterances, never any of the 20 test items.
@@ -213,6 +219,7 @@ async def main(args):
             for index, (case, name, mode) in enumerate(tasks, 1):
                 connection = (
                     "fireworks_primary" if "glm_" in name or "nemotron_" in name
+                    or "kimi_" in name
                     or name.startswith("fireworks_") else
                     "gemini_primary" if "gemini_" in name else "openai_primary"
                 )
