@@ -2591,12 +2591,16 @@ class AgentService:
                 "bytes": snapshot.bytes,
                 "estimated_tokens": estimated,
             }
-            smallest_window = self.conversation_segments.context_length
+            candidate_windows: list[int] = []
             for candidate in candidates:
                 model = self.models.model(candidate.model_name)
                 configured = model.context_length or model.options.get("num_ctx")
                 if isinstance(configured, int) and configured > 0:
-                    smallest_window = min(smallest_window, configured)
+                    candidate_windows.append(configured)
+            smallest_window = min(
+                candidate_windows,
+                default=self.conversation_segments.context_length,
+            )
             guard = calculate_input_budget(
                 self.conversation_segments,
                 system_prompt=self.system_prompt,

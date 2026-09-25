@@ -1238,7 +1238,7 @@ class StaticTopologyPrefixSettings(BaseModel):
     """All-or-nothing conversation prefix built from a pinned graph generation."""
 
     enabled: bool = False
-    max_estimated_tokens: int = Field(default=80_000, ge=1_000, le=1_000_000)
+    max_estimated_tokens: int = Field(default=120_000, ge=1_000, le=1_000_000)
     minimum_remaining_tokens: int = Field(default=20_000, ge=1_000, le=1_000_000)
 
 

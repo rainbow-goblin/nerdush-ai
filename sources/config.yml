@@ -646,7 +646,7 @@ agent:
   tool_result_encoding: compact
   static_topology_prefix:
     enabled: true
-    max_estimated_tokens: 80000
+    max_estimated_tokens: 120000
     minimum_remaining_tokens: 20000
   conversation_segments:
     enabled: true
