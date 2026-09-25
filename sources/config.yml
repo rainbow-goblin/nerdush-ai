@@ -392,9 +392,23 @@ llm:
           summary: auto
         verbosity: low
 
-    gemini_37_flash:
+    gemini_38_flash:
       capability: chat
-      model: gemini-3.7-flash
+      model: gemini-3.8-flash
+      connections:
+      - gemini_primary
+      priority: 75
+      mode: plain_chat
+      context_length: 1000000
+      max_output_tokens: 16384
+      options:
+        timeout: 420
+        max_retries: 0
+        thinking_level: low
+
+    gemini_38_flash_thinking:
+      capability: chat
+      model: gemini-3.8-flash
       connections:
       - gemini_primary
       priority: 75
@@ -435,7 +449,7 @@ llm:
     chat_models:
     - openai_gpt56_luna
     - fireworks_deepseek-v4p1-flash
-    - gemini_37_flash
+    - gemini_38_flash_thinking
     system_prompt_file: prompts/default.yml
     temperature: null
     mode: tool_agent
@@ -472,8 +486,8 @@ agent:
     max_concurrent_collectors: 16
     classifier_enabled: true
     classifier_models:
+    - gemini_38_flash
     - openai_gpt56_luna
-    - gemini_31_pro
     - fireworks_deepseek-v4p1-flash
     classifier_history_messages: 4
     classifier_max_output_tokens: 2048
@@ -616,7 +630,7 @@ agent:
       E2:
         models:
         - openai_gpt56_luna_high
-        - gemini_37_flash
+        - gemini_38_flash_thinking
         - fireworks_deepseek-v4p1-flash_thinking
         max_output_tokens: 3000
         max_task_chars: 6000
@@ -652,7 +666,7 @@ agent:
   conversation_segments:
     enabled: true
     embedding_route: knowledge
-    context_length: 131072
+    context_length: 1000000
     model_call_context_cap_tokens: 196608
     max_model_tool_result_tokens: 16384
     prefetch_model_budget_tokens: 16384
@@ -701,10 +715,10 @@ agent:
         exact_literals_max_items: 20
         open_questions_max_items: 12
     session_passport:
-      enabled: true
+      enabled: false
       models:
       - openai_gpt56_luna_high
-      - gemini_37_flash
+      - gemini_38_flash_thinking
       max_input_tokens: 28000
       temperature: 0.0
       summary_max_tokens: 16384
