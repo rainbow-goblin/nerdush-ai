@@ -458,6 +458,21 @@ def test_context_packer_keeps_multiple_targets_and_names_pending_parts() -> None
     assert "req:E2:part:" in package.text
 
 
+def test_large_graph_does_not_crowd_out_fresh_observation() -> None:
+    entries = [
+        _Entry("E1", "req:E1", "get_topology_subgraph", "topology", "node1", "A" * 60_000),
+        _Entry("E2", "req:E2", "get_host_context", "checkmk", "node1", "live:UP"),
+    ]
+    package = ContextPacker(chars_per_token=3.0, part_tokens=200).pack(
+        entries, budget_tokens=1_200
+    )
+    assert package.loaded_refs[0] == "req:E2:part:1"
+    assert "live:UP" in package.text
+    assert "req:E1:part:" in package.text
+    assert package.pending_refs
+    assert len(package.text) < 3_600
+
+
 def test_context_packer_never_exposes_runtime_only_evidence() -> None:
     hidden = _Entry("E1", "req:E1", "get_pfsense_config", "pfsense", "pf01", "secret")
     hidden.visible_to_model = False

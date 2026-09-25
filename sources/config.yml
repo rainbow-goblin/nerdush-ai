@@ -655,6 +655,7 @@ agent:
     context_length: 131072
     model_call_context_cap_tokens: 196608
     max_model_tool_result_tokens: 16384
+    prefetch_model_budget_tokens: 16384
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096
     safety_margin_tokens: 2048
@@ -761,6 +762,7 @@ agent:
       tool_max_attempts: 2
       initial_delay_seconds: 0.25
       max_delay_seconds: 2.0
+      rate_limit_max_delay_seconds: 20.0
       jitter: true
       retryable_nodes:
       - load_context

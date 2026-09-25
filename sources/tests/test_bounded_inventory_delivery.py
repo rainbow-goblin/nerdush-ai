@@ -74,6 +74,7 @@ def test_large_provider_window_does_not_raise_the_per_call_input_budget() -> Non
         context_length=131_072,
         model_call_context_cap_tokens=196_608,
         max_model_tool_result_tokens=16_384,
+        prefetch_model_budget_tokens=16_384,
     )
     guard = ModelInputBudgetMiddleware(settings, [], context_length=1_000_000)
     plan = calculate_input_budget(
@@ -81,3 +82,4 @@ def test_large_provider_window_does_not_raise_the_per_call_input_budget() -> Non
     )
     assert guard.context_length == plan.model_context_length == 196_608
     assert settings.max_model_tool_result_tokens > settings.tool_result_reserve_tokens
+    assert settings.prefetch_model_budget_tokens == 16_384

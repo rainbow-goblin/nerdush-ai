@@ -175,6 +175,30 @@ async def _bounded_sleep(seconds: float, *, operation: str) -> None:
     await asyncio.sleep(delay)
 
 
+def rate_limit_retry_delay(exc: BaseException) -> float | None:
+    """Use a provider's numeric retry hint instead of retrying immediately."""
+
+    if getattr(exc, "status_code", None) != 429 and "ratelimit" not in type(exc).__name__.casefold():
+        return None
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", {}) or {}
+    for key, divisor in (("retry-after-ms", 1000.0), ("retry-after", 1.0)):
+        try:
+            value = headers.get(key)
+            if value is not None and float(value) >= 0:
+                return float(value) / divisor + 0.05
+        except (AttributeError, TypeError, ValueError):
+            continue
+    match = re.search(
+        r"please try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|seconds?)\b",
+        str(exc),
+        flags=re.IGNORECASE,
+    )
+    if match:
+        return float(match.group(1)) / (1000.0 if match.group(2).lower() == "ms" else 1.0) + 0.05
+    return None
+
+
 async def retry_async(
     operation: Callable[[], Awaitable[T]],
     *,
@@ -186,6 +210,7 @@ async def retry_async(
     timeout_seconds: float | None = None,
     completion_check: Callable[[], bool] | None = None,
     retry_predicate: Callable[[BaseException], bool] | None = None,
+    rate_limit_max_delay_seconds: float | None = None,
     jitter: bool = True,
 ) -> T:
     """Run one explicitly allow-listed idempotent operation with bounded retry."""
@@ -254,6 +279,10 @@ async def retry_async(
             )
             if jitter and delay:
                 delay *= random.uniform(0.75, 1.25)
+            if rate_limit_max_delay_seconds is not None:
+                hint = rate_limit_retry_delay(exc)
+                if hint is not None:
+                    delay = max(delay, min(hint, max(0.0, rate_limit_max_delay_seconds)))
             record_resilience_event(
                 kind="retry",
                 component=component,

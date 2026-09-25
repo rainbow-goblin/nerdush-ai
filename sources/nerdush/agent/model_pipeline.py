@@ -296,6 +296,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                     ),
                     initial_delay_seconds=self.retry_settings.initial_delay_seconds,
                     max_delay_seconds=self.retry_settings.max_delay_seconds,
+                    rate_limit_max_delay_seconds=self.retry_settings.rate_limit_max_delay_seconds,
                     retry_predicate=_retry_same_provider,
                     jitter=self.retry_settings.jitter,
                 )

@@ -973,6 +973,7 @@ class ConversationSegmentSettings(BaseModel):
     # Provider context size is not a suitable per-call budget for ordinary chat.
     model_call_context_cap_tokens: int = Field(default=196_608, ge=8192, le=1_000_000)
     max_model_tool_result_tokens: int = Field(default=16_384, ge=512, le=65_536)
+    prefetch_model_budget_tokens: int = Field(default=16_384, ge=512, le=65_536)
     max_output_tokens: int = Field(default=2400, ge=256, le=65_536)
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
     safety_margin_tokens: int = Field(default=2048, ge=0, le=65_536)
@@ -1093,6 +1094,7 @@ class RetrySettings(BaseModel):
     tool_max_attempts: int = Field(default=2, ge=1, le=4)
     initial_delay_seconds: float = Field(default=0.25, ge=0.0, le=30.0)
     max_delay_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
+    rate_limit_max_delay_seconds: float = Field(default=20.0, ge=0.0, le=120.0)
     jitter: bool = True
     retryable_nodes: tuple[str, ...] = (
         "load_context",

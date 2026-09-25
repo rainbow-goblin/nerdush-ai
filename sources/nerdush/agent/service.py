@@ -2263,7 +2263,7 @@ class AgentService:
         ]
         package = self.context_packer.pack(
             entries,
-            budget_tokens=self.settings.conversation_segments.context_length,
+            budget_tokens=self.conversation_segments.prefetch_model_budget_tokens,
             static_snapshot=state.static_topology_snapshot,
         )
         return package.text if package.manifest.items else ""
@@ -2804,6 +2804,9 @@ class AgentService:
             # Reserve room for an explicit capacity warning. Evidence is never
             # allowed to crowd out the statement that more evidence is pending.
             evidence_budget = max(1, evidence_budget - 256)
+        evidence_budget = min(
+            evidence_budget, settings.prefetch_model_budget_tokens
+        )
         runtime_state = current_tool_state()
         package = self.context_packer.pack(
             runtime_state.entries.values() if runtime_state is not None else [],

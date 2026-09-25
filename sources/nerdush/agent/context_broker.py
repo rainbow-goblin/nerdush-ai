@@ -1098,6 +1098,22 @@ def _entry_value(entry: object, name: str, default: Any = "") -> Any:
     return getattr(entry, name, default)
 
 
+def _pending_part_overview(refs: Iterable[str]) -> str:
+    """Name the next readable part per source without listing every part."""
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for ref in refs:
+        source, marker, suffix = ref.rpartition(":part:")
+        if not marker or not suffix.isdigit():
+            continue
+        item = grouped.setdefault(source, {"evidence_ref": source, "remaining_parts": 0})
+        item["remaining_parts"] += 1
+        if "next_part" not in item or int(suffix) < item["next_part"]:
+            item["next_part"] = int(suffix)
+            item["next_ref"] = ref
+    return json.dumps(list(grouped.values()), ensure_ascii=False, separators=(",", ":"))
+
+
 def split_evidence_payload(
     payload: str, max_tokens: int, chars_per_token: float
 ) -> list[str]:
@@ -1199,6 +1215,10 @@ class ContextPacker:
             )
             prepared.append((item, parts, model_view.text if model_view else None))
 
+        # Smaller records, notably fresh health checks, must be visible before
+        # multi-host graphs consume the pass. Sorting is stable among peers.
+        prepared.sort(key=lambda item: item[0].payload_tokens)
+
         inventory = [
             {
                 "evidence_id": item.evidence_id,
@@ -1227,7 +1247,7 @@ class ContextPacker:
             f"loaded_parts={len(loaded_before)} pending_parts={len(all_refs)} "
             "loaded_payload_tokens=0 "
             f"total_payload_tokens={sum(item.payload_tokens for item, _, _ in prepared)}\n"
-            "Pending references:\n" + json.dumps(all_refs, ensure_ascii=False)
+            "Next pending part per source:\n" + _pending_part_overview(all_refs)
         )
         used = estimate_tokens(
             f"{header}\n\n{initial_status}",
@@ -1251,7 +1271,8 @@ class ContextPacker:
                 f"No evidence payload fits this pass: items={len(prepared)} "
                 f"pending_parts={len(all_refs)} budget_tokens={budget_tokens}. "
                 "The complete manifest remains in the evidence registry; use "
-                "read_evidence_parts in later passes."
+                "read_evidence_parts starting with the named next_ref.\n"
+                + _pending_part_overview(all_refs)
             )
             if (
                 estimate_tokens(compact, chars_per_token=self.chars_per_token)
@@ -1360,7 +1381,8 @@ class ContextPacker:
             f"loaded_payload_tokens={loaded_tokens} "
             f"total_payload_tokens={manifest.total_payload_tokens} "
             f"reference_views={sum(item.model_view_loaded for item, _, _ in prepared)}\n"
-            "Pending references:\n" + json.dumps(pending_refs, ensure_ascii=False)
+            "Next pending part per source:\n"
+            + _pending_part_overview(pending_refs)
         )
         text = "\n\n".join([header, status, *blocks])
         return ContextPackage(
