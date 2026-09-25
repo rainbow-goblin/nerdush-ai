@@ -31,3 +31,13 @@ How do I troubleshoot high disk usage on Debian?
 Tell me a joke.
 Is definitely-not-a-host up?
 Show critical services on unknown-host-999.
+What networks does worker1 belong to? Show the graph relationships that support your answer.
+What is the current monitoring status of worker1? Separate live observations from facts in the infrastructure snapshot and give the observation time.
+Which services and interfaces are associated with worker23? Identify any facts you cannot establish from the available evidence.
+Compare the Checkmk host list with the managed inventory. Exclude fictitious hosts, backup entries, and hosts whose address is 0.0.0.0. List the remaining differences and verify the totals.
+How many hosts, interfaces, services, and relationships are in the current infrastructure snapshot? Do not present these counts as current Checkmk status.
+Show the transceivers reported for ex4550-01. Count the actual source records, give their interfaces and states, and explain if the reported total differs from the records shown.
+For the previous answer, read every available evidence part before concluding. List the evidence references you read and any that remain unread.
+Is any interface connected to worker23 currently down? Use fresh evidence; distinguish a configured connection from an observed link state.
+What has changed in the infrastructure topology since the previous discovery? If you do not have both generations, say what comparison is missing.
+Repeat your answer about worker23’s networks. Have the graph generation or the supporting relationships changed during this conversation?
