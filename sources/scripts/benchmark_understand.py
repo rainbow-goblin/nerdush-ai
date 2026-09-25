@@ -70,7 +70,7 @@ RUBRIC = {
     "aaf9ee30": {"host": "node2", "paths_any": ["network.snmp_neighbors", "topology.subgraph"]},
     "be76da38": {"host": "node1", "paths_any": ["junos.diagnostics.operational_rpc", "junos.configuration.*"], "vlan": True},
     "ce39bbec": {"host": "ex4550-01", "paths_any": ["junos.diagnostics.operational_rpc"], "vlan": True, "selector": "get-vlan-information"},
-    "e8127e76": {"host": "ex4550-01", "paths_any": ["network.snmp_neighbors", "topology.subgraph"]},
+    "e8127e76": {"host": "node1", "paths_any": ["network.snmp_neighbors", "topology.subgraph"]},
     "6fc53307": {"paths_any": ["junos.diagnostics.operational_rpc", "junos.configuration.*"], "vlan": True},
     "24d3606b": {"host": "worker1-hpc", "paths_any": ["topology.subgraph"]},
     "0c83f0e7": {"host": "worker23-hpc", "paths_any": ["topology.subgraph"]},
@@ -78,7 +78,7 @@ RUBRIC = {
     "975609f1": {"paths_any": []},
     "c9d9f3e6": {"paths_any": ["topology.subgraph"]},
     "c199402e": {"paths_any": ["network.interfaces", "network.snmp_interfaces"]},
-    "e0051f71": {"host": "ex4550-01", "paths_any": ["junos.diagnostics.operational_rpc"], "selector": "get-chassis-inventory"},
+    "e0051f71": {"host": "ex4550-01", "paths_any": ["junos.diagnostics.operational_rpc", "hardware.live"]},
     "4c047aaa": {"paths_any": []},
     "891c9b74": {"paths_any": []},
     "a02941da": {"paths_any": []},
@@ -140,6 +140,11 @@ def checks_for(case, plan):
             or need.get("parameters", {}).get("include_vlans") is True
             or need.get("parameters", {}).get("selector") == "get-vlan-information"
             for need in needs)
+    if case["request_id"].startswith("be76da38"):
+        checks["junos_target_is_switch"] = not any(
+            any(str(path).startswith("junos.") for path in need.get("data_paths", []))
+            and str(need.get("target", "")).casefold() == "node1"
+            for need in needs)
     return checks
 
 
@@ -149,6 +154,9 @@ def median(values):
 
 async def main(args):
     settings = load_settings(Path(args.config))
+    selected_models = tuple(x.strip() for x in args.models.split(",") if x.strip()) if args.models else MODEL_NAMES
+    if not selected_models or len(set(selected_models)) != len(selected_models) or any(x not in MODEL_NAMES for x in selected_models):
+        raise ValueError("--models must be unique names from MODEL_NAMES")
     for name, provider_id in EXTRA_MODELS.items():
         settings.llm.models[name] = ModelDefinition.model_validate({
             "capability": "chat", "model": provider_id,
@@ -171,7 +179,13 @@ async def main(args):
     models = ModelRegistry(
         settings.llm.connections, settings.llm.models, settings.llm.defaults
     )
-    for connection in ("openai_primary", "gemini_primary", "fireworks_primary"):
+    required_connections = {
+        "fireworks_primary" if "glm_" in name or "nemotron_" in name or "kimi_" in name
+        or name.startswith("fireworks_") else
+        "gemini_primary" if "gemini_" in name else "openai_primary"
+        for name in selected_models
+    }
+    for connection in required_connections:
         if not models.configured_connection(connection):
             raise RuntimeError(f"Provider connection {connection} lacks an API key")
     cases = json.loads(CASES.read_text())
@@ -201,18 +215,21 @@ async def main(args):
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
         cases = cases[:args.limit] if args.limit else cases
-        tasks = [(c, model, mode) for c in cases for model in MODEL_NAMES
+        tasks = [(c, model, mode) for c in cases for model in selected_models
                  for mode in ("baseline", "examples")]
         random.Random(42).shuffle(tasks)
         header = {"event": "start", "generation": graph.get("generation"),
                   "prefix_sha256": digest, "prefix_bytes": len(prefix.encode()),
                   "system_bytes": len(system.encode()), "host_count": len(hosts),
                   "network_count": len(networks), "cases": len(cases),
-                  "models": MODEL_NAMES, "calls": len(tasks),
+                  "models": selected_models, "calls": len(tasks),
+                  "fireworks_no_think": args.fireworks_no_think,
+                  "gemini37_thinking_low": args.gemini37_thinking_low,
+                  "max_output_tokens": args.max_output_tokens or settings.agent.context_broker.classifier_max_output_tokens,
                   "condition": "production prompt and live host catalog; cache bypassed"}
         print(json.dumps(header, ensure_ascii=False), flush=True)
         results = []
-        errors_by_model = {name: 0 for name in MODEL_NAMES}
+        errors_by_model = {name: 0 for name in selected_models}
         with out.open("w") as log:
             def emit(row):
                 log.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
@@ -248,9 +265,15 @@ async def main(args):
                     continue
                 started = time.perf_counter()
                 try:
-                    model = models.chat(name, connection, options={
-                        "max_tokens": settings.agent.context_broker.classifier_max_output_tokens,
-                        "temperature": settings.agent.context_broker.classifier_temperature},
+                    model_options = {
+                        "max_tokens": args.max_output_tokens or settings.agent.context_broker.classifier_max_output_tokens,
+                        "temperature": settings.agent.context_broker.classifier_temperature,
+                    }
+                    if args.fireworks_no_think and connection == "fireworks_primary":
+                        model_options["extra_body"] = {"reasoning_effort": "none"}
+                    if args.gemini37_thinking_low and name == "gemini_37_flash":
+                        model_options["thinking_level"] = "low"
+                    model = models.chat(name, connection, options=model_options,
                         log_profile=f"understand-benchmark:{name}:{mode}")
                     response = await model.ainvoke(msgs)
                     entry["elapsed_s"] = round(time.perf_counter() - started, 3)
@@ -267,7 +290,7 @@ async def main(args):
                                  valid=False, error=f"{type(exc).__name__}: {exc}")
                 emit(entry)
                 results.append(entry)
-            for name in MODEL_NAMES:
+            for name in selected_models:
                 for mode in ("baseline", "examples"):
                     rows = [r for r in results if r["model"] == name and r["mode"] == mode]
                     times = [r["elapsed_s"] for r in rows if r["valid"]]
@@ -286,4 +309,8 @@ if __name__ == "__main__":
     p.add_argument("--config", default="/opt/nerdush/bot/code/sources/config.yml")
     p.add_argument("--output", default="/opt/nerdush/understand-benchmark.jsonl")
     p.add_argument("--limit", type=int, default=0, help="Short probe: number of cases (0=all 20)")
+    p.add_argument("--models", default="", help="Comma-separated subset of MODEL_NAMES")
+    p.add_argument("--fireworks-no-think", action="store_true", help="Try reasoning_effort=none for selected Fireworks models")
+    p.add_argument("--gemini37-thinking-low", action="store_true", help="Test Gemini 3.7 Flash at low thinking instead of configured high")
+    p.add_argument("--max-output-tokens", type=int, default=0, help="Override configured 2048 only for this benchmark")
     asyncio.run(main(p.parse_args()))
