@@ -130,6 +130,7 @@ from .resilience import (
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
+from .static_topology import StaticTopologyInvalid, build_static_topology
 from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
 from .understanding_cache import UnderstandingSemanticCache
 
@@ -2105,6 +2106,7 @@ class AgentService:
         *,
         base_options: dict,
         thread_id: str,
+        static_prefix: str = "",
     ):
         pipeline: list[ModelCallCandidate] = []
         options_by_candidate: dict[str, dict] = {}
@@ -2147,7 +2149,9 @@ class AgentService:
                         options=options,
                         log_profile=f"combined:{candidate.label}",
                     ),
-                    static_system_message=self._static_system_message(candidate),
+                    static_system_message=self._static_system_message(
+                        candidate, static_prefix=static_prefix
+                    ),
                     context_length=context_length,
                     max_output_tokens=configured_output,
                 )
@@ -2155,7 +2159,11 @@ class AgentService:
 
         options_key = json.dumps(options_by_candidate, sort_keys=True, default=str)
         labels_key = ",".join(candidate.label for candidate in candidates)
-        cache_key = f"pipeline:{labels_key}:{options_key}"
+        static_hash = (
+            hashlib.sha256(static_prefix.encode("utf-8")).hexdigest()
+            if static_prefix else "none"
+        )
+        cache_key = f"pipeline:{labels_key}:{options_key}:{static_hash}"
         if cache_key not in self._agents:
             self._agents[cache_key] = create_agent(
                 model=pipeline[0].model,
@@ -2535,6 +2543,105 @@ class AgentService:
             "verbatim in their original form."
         )
 
+    async def _static_topology_for_request(
+        self,
+        *,
+        state: AgentState,
+        context: ConversationContext,
+        candidates: list[ResolvedChatCandidate],
+    ) -> str:
+        """Pin one complete graph per conversation, or omit it entirely."""
+
+        policy = getattr(self.settings, "static_topology_prefix", None)
+        if policy is None or not policy.enabled or self.topology_repository is None:
+            return ""
+        generation = context.static_topology_generation
+        reason = ""
+        details: dict[str, Any] = {}
+        try:
+            graph = await self.topology_repository.get_graph(
+                generation if generation else "current"
+            )
+            if graph is None and generation:
+                reason = "pinned_generation_expired"
+                graph = await self.topology_repository.get_graph("current")
+            if graph is None:
+                raise StaticTopologyInvalid("graph_unavailable")
+            selected = str(graph.get("generation") or "")
+            if not selected:
+                raise StaticTopologyInvalid("generation_missing")
+            if generation and not reason and selected != generation:
+                raise StaticTopologyInvalid("pinned_generation_mismatch")
+            snapshot = build_static_topology(graph)
+            if (
+                context.static_topology_sha256
+                and generation == selected
+                and context.static_topology_sha256 != snapshot.sha256
+            ):
+                raise StaticTopologyInvalid("pinned_generation_content_changed")
+
+            # The conservative estimate protects context headroom. The graph
+            # cannot be sliced: either all rows are sent, or none are.
+            estimated = estimate_tokens(snapshot.text, chars_per_token=2.0)
+            details = {
+                "generation": selected,
+                "sha256": snapshot.sha256,
+                "nodes": snapshot.node_count,
+                "edges": snapshot.edge_count,
+                "bytes": snapshot.bytes,
+                "estimated_tokens": estimated,
+            }
+            smallest_window = self.conversation_segments.context_length
+            for candidate in candidates:
+                model = self.models.model(candidate.model_name)
+                configured = model.context_length or model.options.get("num_ctx")
+                if isinstance(configured, int) and configured > 0:
+                    smallest_window = min(smallest_window, configured)
+            guard = calculate_input_budget(
+                self.conversation_segments,
+                system_prompt=self.system_prompt,
+                tools=[tool for tool in self.tools if hasattr(tool, "args_schema")],
+                model_context_length=smallest_window,
+                max_output_tokens=self.conversation_segments.max_output_tokens,
+            )
+            if estimated > policy.max_estimated_tokens:
+                raise StaticTopologyInvalid("prefix_exceeds_limit")
+            if guard.effective_input_budget - estimated < policy.minimum_remaining_tokens:
+                raise StaticTopologyInvalid("insufficient_context_headroom")
+
+            context.static_topology_generation = selected
+            context.static_topology_sha256 = snapshot.sha256
+            logger.info(
+                "STATIC_TOPOLOGY_PREFIX %s",
+                json.dumps(
+                    {
+                        "request_id": state["request_id"],
+                        "status": "included",
+                        **details,
+                        "refresh_reason": reason,
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return snapshot.text
+        except Exception as exc:  # noqa: BLE001 - fail open without partial graph
+            logger.warning(
+                "STATIC_TOPOLOGY_PREFIX %s",
+                json.dumps(
+                    {
+                        "request_id": state["request_id"],
+                        "status": "omitted",
+                        "generation": generation,
+                        **details,
+                        "reason": str(exc)
+                        if isinstance(exc, StaticTopologyInvalid)
+                        else type(exc).__name__,
+                    },
+                    sort_keys=True,
+                ),
+            )
+            return ""
+
     async def _prepare_prompt_node(self, state: AgentState) -> dict:
         """Prepare the bounded provider transcript and request-local prompt suffix."""
 
@@ -2542,6 +2649,9 @@ class AgentService:
         candidates = self._resolved_candidates(plan)
         messages = state["messages"]
         context = ConversationContext.from_dict(state["context"])
+        static_prefix = await self._static_topology_for_request(
+            state=state, context=context, candidates=candidates
+        )
         requested_level = str(plan.get("requested_delegation_level", ""))
         evidence_required = bool(plan.get("delegation_evidence_required", False))
         complete_evidence_required = requires_complete_evidence(state["user_text"])
@@ -2640,7 +2750,7 @@ class AgentService:
                 )
         budget = calculate_input_budget(
             self.conversation_segments,
-            system_prompt=self.system_prompt,
+            system_prompt=self.system_prompt + static_prefix,
             tools=[tool for tool in self.tools if hasattr(tool, "args_schema")],
             model_context_length=configured_context,
             max_output_tokens=configured_output,
@@ -2740,6 +2850,8 @@ class AgentService:
 
         return {
             "prepared_messages": prepared_messages,
+            "context": context.as_dict(),
+            "static_topology_prefix": static_prefix,
             "segment_rolled_over": (
                 prepared.rolled_over if self.segment_manager is not None else False
             ),
@@ -2771,6 +2883,7 @@ class AgentService:
         retrieval_context = state.get("retrieval_context", "")
         prepared_messages = state["prepared_messages"]
         dynamic_context = state.get("dynamic_context", "")
+        static_prefix = state.get("static_topology_prefix", "")
 
         for candidate_index, candidate in enumerate(candidates):
             model = self.models.model(candidate.model_name)
@@ -2808,6 +2921,7 @@ class AgentService:
                     pipeline_candidates=(
                         candidates if mode == "tool_agent" else [candidate]
                     ),
+                    static_prefix=static_prefix,
                 )
                 self.request_timings.add(
                     state["request_id"],
@@ -2958,6 +3072,7 @@ class AgentService:
                     dynamic_context=dynamic_context,
                     catalog_context=catalog_context,
                     retrieval_context=retrieval_context,
+                    static_prefix=static_prefix,
                 )
                 prefix_hash = _prefix_hash(prompt_for_log)
                 record_prefix(
@@ -3198,8 +3313,15 @@ class AgentService:
 
         return hashlib.sha256(f"nerdushbridge:{thread_id}".encode()).hexdigest()
 
-    def _static_system_message(self, candidate: ResolvedChatCandidate) -> SystemMessage:
+    def _static_system_message(
+        self, candidate: ResolvedChatCandidate, *, static_prefix: str = ""
+    ) -> SystemMessage:
         connection = self.models.connection(candidate.connection_name)
+        content = (
+            self.system_prompt + "\n\n" + static_prefix
+            if static_prefix
+            else self.system_prompt
+        )
         if connection.driver == "openai":
             # GPT-5.6+ explicit prompt caching: cache exactly the stable combined
             # behavioral prompt. Conversation state and user content follow in
@@ -3208,13 +3330,13 @@ class AgentService:
                 content=[
                     {
                         "type": "text",
-                        "text": self.system_prompt,
+                        "text": content,
                         "prompt_cache_breakpoint": {"mode": "explicit"},
                     }
                 ]
             )
         # Fireworks prompt caching is automatic for exact common prefixes.
-        return SystemMessage(content=self.system_prompt)
+        return SystemMessage(content=content)
 
     def _understanding_prefix_message(
         self,
@@ -3249,6 +3371,7 @@ class AgentService:
         log_profile: str,
         thread_id: str,
         pipeline_candidates: list[ResolvedChatCandidate] | None = None,
+        static_prefix: str = "",
     ):
         # Immutability hierarchy: static prefix -> frozen segment context ->
         # append-only provider transcript -> current turn -> request-local tail.
@@ -3260,7 +3383,24 @@ class AgentService:
             dynamic_context=dynamic_context,
             catalog_context=catalog_context,
             retrieval_context=retrieval_context,
+            static_prefix=static_prefix,
         )
+        if static_prefix:
+            logger.info(
+                "STATIC_TOPOLOGY_PROMPT %s",
+                json.dumps(
+                    {
+                        "request_id": current_request_id(),
+                        "model": candidate.model_name,
+                        "connection": candidate.connection_name,
+                        "sha256": hashlib.sha256(
+                            static_prefix.encode("utf-8")
+                        ).hexdigest(),
+                        "message_count": len(prompt_messages),
+                    },
+                    sort_keys=True,
+                ),
+            )
 
         if mode == "plain_chat":
             model = self.models.chat(
@@ -3288,6 +3428,7 @@ class AgentService:
                 pipeline_candidates or [candidate],
                 base_options=options,
                 thread_id=thread_id,
+                static_prefix=static_prefix,
             )
             metadata = await self.sessions.metadata(thread_id)
             identity = session_identity(thread_id, metadata)
@@ -3323,6 +3464,7 @@ class AgentService:
         dynamic_context: str,
         catalog_context: str,
         retrieval_context: str,
+        static_prefix: str = "",
     ) -> list:
         """Build the provider prompt with all mutable data in the suffix."""
 
@@ -3331,7 +3473,9 @@ class AgentService:
         if transcript and isinstance(transcript[-1], HumanMessage):
             current_turn = [transcript.pop()]
 
-        prompt_messages = [self._static_system_message(candidate)]
+        prompt_messages = [
+            self._static_system_message(candidate, static_prefix=static_prefix)
+        ]
 
         # Catalog is the frozen segment context. It may change only when a
         # segment rolls over, which intentionally starts a new cache chain.

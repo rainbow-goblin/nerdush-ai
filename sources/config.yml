@@ -644,6 +644,10 @@ agent:
         min_evidence_calls: 2
   max_concurrent_requests: 2
   tool_result_encoding: compact
+  static_topology_prefix:
+    enabled: true
+    max_estimated_tokens: 80000
+    minimum_remaining_tokens: 20000
   conversation_segments:
     enabled: true
     embedding_route: knowledge

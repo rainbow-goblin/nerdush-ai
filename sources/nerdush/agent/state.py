@@ -62,6 +62,7 @@ class RequestLocalState(TypedDict):
     prepared_messages: Annotated[list, UntrackedValue(list)]
     segment_rolled_over: Annotated[bool, UntrackedValue(bool)]
     dynamic_context: Annotated[str, UntrackedValue(str)]
+    static_topology_prefix: Annotated[str, UntrackedValue(str)]
     evidence_records: Annotated[list[EvidenceRecord], UntrackedValue(list)]
     answer: Annotated[str, UntrackedValue(str)]
 

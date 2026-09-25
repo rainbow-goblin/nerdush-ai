@@ -1234,6 +1234,14 @@ class ContextBrokerSettings(BaseModel):
         return self
 
 
+class StaticTopologyPrefixSettings(BaseModel):
+    """All-or-nothing conversation prefix built from a pinned graph generation."""
+
+    enabled: bool = False
+    max_estimated_tokens: int = Field(default=80_000, ge=1_000, le=1_000_000)
+    minimum_remaining_tokens: int = Field(default=20_000, ge=1_000, le=1_000_000)
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -1250,6 +1258,9 @@ class AgentSettings(BaseModel):
         default_factory=ResponseLanguageSettings
     )
     context_broker: ContextBrokerSettings = Field(default_factory=ContextBrokerSettings)
+    static_topology_prefix: StaticTopologyPrefixSettings = Field(
+        default_factory=StaticTopologyPrefixSettings
+    )
     conversation_segments: ConversationSegmentSettings = Field(
         default_factory=ConversationSegmentSettings
     )
