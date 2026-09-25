@@ -86,7 +86,9 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     if snapshot is not None and entry.name in {
         "get_topology_subgraph", "get_topology_blast_radius"
     }:
-        referenced = reference_topology_tool_payload(payload, snapshot)
+        referenced = reference_topology_tool_payload(
+            payload, snapshot, evidence_ref=entry.evidence_ref
+        )
         if (
             referenced is not None
             and estimate_tokens(referenced, chars_per_token=ratio) + 32 <= available

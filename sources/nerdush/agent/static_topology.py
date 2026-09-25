@@ -171,7 +171,7 @@ def _expand_tables(value: Any) -> Any:
 
 
 def reference_topology_tool_payload(
-    payload: str, snapshot: StaticTopologySnapshot
+    payload: str, snapshot: StaticTopologySnapshot, *, evidence_ref: str = ""
 ) -> str | None:
     """Replace verified duplicate structure with indexes; preserve all extras.
 
@@ -247,6 +247,7 @@ def reference_topology_tool_payload(
             **{key: value for key, value in graph.items() if key not in {"nodes", "edges"}},
             "format": "static-topology-reference-v1",
             "static_snapshot_sha256": snapshot.sha256,
+            "evidence_ref": evidence_ref,
             "nodes": node_refs,
             "edges": edge_refs,
         }

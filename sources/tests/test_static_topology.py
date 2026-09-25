@@ -72,10 +72,13 @@ def test_topology_tool_refs_preserve_unrepresented_evidence_and_reject_stale_gra
     }
     snapshot = build_static_topology(graph)
     original = json.dumps(graph, ensure_ascii=False, indent=2)
-    transformed = reference_topology_tool_payload(original, snapshot)
+    transformed = reference_topology_tool_payload(
+        original, snapshot, evidence_ref="ev:test"
+    )
     assert transformed is not None
     projected = json.loads(transformed)
     assert projected["static_snapshot_sha256"] == snapshot.sha256
+    assert projected["evidence_ref"] == "ev:test"
     node_ref = projected["nodes"][0]
     assert node_ref["omitted_attribute_keys"] == ["address"]
     assert node_ref["extra"]["attributes"]["probes"] == {"up": True}
