@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -109,6 +110,12 @@ def build_static_topology(graph: Mapping[str, Any]) -> StaticTopologySnapshot:
     edge_rows = [row for _, row in edge_pairs]
     payload = {
         "schema": "infra-static-v1",
+        "counts": {
+            "nodes": len(node_rows),
+            "edges": len(edge_rows),
+            "node_types": dict(sorted(Counter(str(row[0] or "unknown") for row in node_rows).items())),
+            "edge_relations": dict(sorted(Counter(str(row[2] or "unknown") for row in edge_rows).items())),
+        },
         "node_columns": ["type", "name", "aliases", "stable_attributes"],
         "edge_columns": ["from_node", "to_node", "relation", "causal", "directed"],
         "nodes": node_rows,
@@ -118,7 +125,8 @@ def build_static_topology(graph: Mapping[str, Any]) -> StaticTopologySnapshot:
     text = (
         "Current infrastructure structural snapshot for this request. Each node "
         "and edge row follows its columns; edge endpoints are zero-based positions "
-        "in nodes. All structural nodes and edges from this generation are present. "
+        "in nodes. Counts by type and relation are exact for this complete graph. "
+        "All structural nodes and edges from this generation are present. "
         "Stable attributes are a named selection, not a complete inventory. "
         "Treat absent attributes as unknown. The snapshot does not establish "
         "current health, reachability, interface status or faults. Fresh tool "

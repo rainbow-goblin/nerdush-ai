@@ -2575,12 +2575,6 @@ class AgentService:
             if selected != generation:
                 raise StaticTopologyInvalid("generation_mismatch")
             snapshot = build_static_topology(graph)
-            if (
-                previous_sha256
-                and previous_generation == selected
-                and previous_sha256 != snapshot.sha256
-            ):
-                raise StaticTopologyInvalid("generation_content_changed")
             if not previous_sha256:
                 reason = "initial_snapshot"
             elif previous_sha256 != snapshot.sha256:

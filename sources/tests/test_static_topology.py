@@ -39,6 +39,11 @@ def test_static_topology_preserves_complete_graph_and_stable_attributes():
     payload = json.loads(snapshot.text.split("\n", 1)[1])
     assert snapshot.node_count == len(graph["nodes"])
     assert snapshot.edge_count == len(graph["edges"])
+    assert payload["counts"] == {
+        "nodes": 2, "edges": 1,
+        "node_types": {"host": 1, "network": 1},
+        "edge_relations": {"member_of_network": 1},
+    }
     assert payload["edges"] == [[0, 1, "member_of_network", False, True]]
     assert payload["nodes"][0][-1] == {"address": "192.168.20.5"}
     assert payload["nodes"][1][-1] == {"cidr": "192.168.20.0/22"}

@@ -741,9 +741,13 @@ class TopologyRepository:
             )
         )
         supported_fields = {
-            "vendor", "model", "memory_mb", "processor_vcpus",
+            "addresses", "vendor", "model", "memory_mb", "processor_vcpus",
             "storage_devices", "observed_at", "sources",
         }
+        # The canonical name and primary IP are always in the summary.
+        requested_fields = [name for name in requested_fields if name not in {
+            "canonical_host", "name", "primary_ip", "address",
+        }]
         unknown_fields = sorted(set(requested_fields) - supported_fields)
         if unknown_fields or (requested_fields and selected_view != "summary"):
             return {
@@ -864,7 +868,11 @@ class TopologyRepository:
                 ]
 
         bounded_offset = max(0, int(offset))
-        bounded_limit = max(1, min(int(limit), 500))
+        bounded_limit = max(1, min(
+            int(limit),
+            self.settings.inventory_details_page_hosts
+            if selected_view == "details" else 500,
+        ))
         page = host_nodes[bounded_offset : bounded_offset + bounded_limit]
         node_ids = {str(item.get("id")) for item in page}
         nodes = {str(node.get("id")): node for node in all_nodes}
@@ -891,7 +899,18 @@ class TopologyRepository:
                 management = summary.get("management", {})
                 collection = summary.get("collection", {})
                 hardware = summary.get("hardware", {})
+                raw_identity = (
+                    attributes.get("identity", {})
+                    if isinstance(attributes, Mapping) else {}
+                )
                 available = {
+                    "addresses": identity.get("verified_ips") or (
+                        raw_identity.get("verified_ips") if isinstance(raw_identity, Mapping)
+                        else None
+                    ) or (
+                        attributes.get("addresses") if isinstance(attributes, Mapping)
+                        else None
+                    ),
                     "vendor": hardware.get("system_vendor"),
                     "model": hardware.get("product_name") or identity.get("model"),
                     "memory_mb": capacity.get("memory_mb"),

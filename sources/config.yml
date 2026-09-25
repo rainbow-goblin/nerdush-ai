@@ -111,6 +111,7 @@ topology:
   observation_ttl_seconds: 1209600
   retained_generations: 3
   graph_snapshot_refresh_seconds: 5.0
+  inventory_details_page_hosts: 12
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts
   runtime_inventory_path: /opt/nerdush/ansible-hosts
@@ -652,6 +653,8 @@ agent:
     enabled: true
     embedding_route: knowledge
     context_length: 131072
+    model_call_context_cap_tokens: 196608
+    max_model_tool_result_tokens: 16384
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096
     safety_margin_tokens: 2048

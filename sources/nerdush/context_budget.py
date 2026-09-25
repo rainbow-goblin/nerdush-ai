@@ -94,7 +94,10 @@ def calculate_input_budget(
     max_output_tokens: int | None = None,
 ) -> InputBudget:
     return InputBudget(
-        model_context_length=model_context_length or settings.context_length,
+        model_context_length=min(
+            model_context_length or settings.context_length,
+            settings.model_call_context_cap_tokens,
+        ),
         system_prompt_tokens=estimate_tokens(
             system_prompt, chars_per_token=settings.chars_per_token
         ),

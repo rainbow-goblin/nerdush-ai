@@ -221,6 +221,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         if not candidates:
             raise ValueError("model call pipeline requires at least one candidate")
         self.candidates = list(candidates)
+        self.budget_settings = budget_settings
         self.retry_settings = retry_settings or RetrySettings(provider_max_attempts=1)
         self._budgets = {
             candidate.label: ModelInputBudgetMiddleware(
@@ -252,8 +253,9 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             self._budgets[candidate.label].check_messages(messages)
             tool_state = current_tool_state()
             if tool_state is not None:
-                tool_state.model_input_available_tokens = max(
-                    0, self._budgets[candidate.label].remaining_tokens(messages) - 256
+                tool_state.model_input_available_tokens = min(
+                    self.budget_settings.max_model_tool_result_tokens,
+                    max(0, self._budgets[candidate.label].remaining_tokens(messages) - 256),
                 )
             candidate_request = request.override(
                 model=candidate.model,
@@ -268,6 +270,8 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                         "connection": candidate.connection_name,
                         "candidate_index": index,
                         "context_length": candidate.context_length,
+                        "effective_context_length": self._budgets[candidate.label].context_length,
+                        "max_model_tool_result_tokens": self.budget_settings.max_model_tool_result_tokens,
                         "max_output_tokens": candidate.max_output_tokens,
                     },
                     sort_keys=True,

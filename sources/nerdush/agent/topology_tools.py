@@ -248,7 +248,9 @@ def register_topology_tools(
         The default summary covers every selected canonical host using only
         canonical name, primary IP, OS, asset kind, virtualization and
         monitoring fields. It is the correct tool for requests such as
-        "show servers" or "full server list". Use details only for a bounded
+        "show servers", "full server list" or "one host per line with IP".
+        The fields parameter is only for extra fields, e.g. addresses for all
+        verified IPs. Use details only for a bounded
         host set when raw NIC, route, DNS and topology facts are required.
         Details are cursor-paginated; summary pagination is used only when
         more than 500 selected hosts exist. Dependencies are off by default

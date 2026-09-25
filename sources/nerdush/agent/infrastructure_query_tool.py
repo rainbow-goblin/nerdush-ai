@@ -103,8 +103,11 @@ def register_infrastructure_query_tools(
     ) -> str:
         """Query, filter or compare retained infrastructure data across sources.
 
-        Use list for compact asset coverage (fields may request model, vendor,
-        memory_mb, processor_vcpus or storage_devices). Search covers both
+        Use list for compact asset coverage. Its default summary ALREADY includes
+        canonical_host and primary_ip. For every host and IP, call list with
+        view=summary, no fields and no selector; never request details for this.
+        Optional fields may request addresses (all verified IPs), model, vendor,
+        memory_mb, processor_vcpus or storage_devices. Search covers both
         Check_MK hosts/services (including OK checks, output and check command)
         and retained inventory/topology by default. Set source=monitoring to
         search Check_MK only, or source=inventory for identifiers such as
@@ -255,6 +258,16 @@ def register_infrastructure_query_tools(
                         }
                     return projection.as_dict()
             if operation == "list":
+                if view == "details" and not target_text and not selector:
+                    return {
+                        "error": "unbounded_inventory_details_request",
+                        "guidance": (
+                            "For the complete host/IP list use operation=list, "
+                            "view=summary. If raw network facts for every host "
+                            "are specifically needed, call get_network_inventory "
+                            "with view=details and follow next_offset until null."
+                        ),
+                    }
                 return await invoke_internal_tool(
                     internal_tools,
                     "get_network_inventory",

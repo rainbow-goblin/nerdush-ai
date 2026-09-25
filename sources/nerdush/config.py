@@ -219,6 +219,7 @@ class TopologySettings(BaseModel):
     observation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     retained_generations: int = Field(default=3, ge=1, le=20)
     graph_snapshot_refresh_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
+    inventory_details_page_hosts: int = Field(default=12, ge=1, le=500)
     nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
     runtime_inventory_path: str = "/opt/nerdush/ansible-hosts"
@@ -969,6 +970,9 @@ class ConversationSegmentSettings(BaseModel):
     enabled: bool = True
     embedding_route: str = "knowledge"
     context_length: int = Field(default=24_576, ge=2048, le=1_000_000)
+    # Provider context size is not a suitable per-call budget for ordinary chat.
+    model_call_context_cap_tokens: int = Field(default=196_608, ge=8192, le=1_000_000)
+    max_model_tool_result_tokens: int = Field(default=16_384, ge=512, le=65_536)
     max_output_tokens: int = Field(default=2400, ge=256, le=65_536)
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
     safety_margin_tokens: int = Field(default=2048, ge=0, le=65_536)
