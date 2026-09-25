@@ -434,8 +434,8 @@ llm:
   defaults:
     chat_models:
     - openai_gpt56_luna
-    - gemini_37_flash
     - fireworks_deepseek-v4p1-flash
+    - gemini_37_flash
     system_prompt_file: prompts/default.yml
     temperature: null
     mode: tool_agent
