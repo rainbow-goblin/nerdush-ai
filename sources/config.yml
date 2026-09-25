@@ -432,9 +432,9 @@ llm:
 
   defaults:
     chat_models:
-    - fireworks_deepseek-v4p1-flash
     - openai_gpt56_luna
     - gemini_37_flash
+    - fireworks_deepseek-v4p1-flash
     system_prompt_file: prompts/default.yml
     temperature: null
     mode: tool_agent
