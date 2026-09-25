@@ -171,6 +171,9 @@ async def main(args):
     models = ModelRegistry(
         settings.llm.connections, settings.llm.models, settings.llm.defaults
     )
+    for connection in ("openai_primary", "gemini_primary", "fireworks_primary"):
+        if not models.configured_connection(connection):
+            raise RuntimeError(f"Provider connection {connection} lacks an API key")
     cases = json.loads(CASES.read_text())
     assert len(cases) == 20 and len({c["request_id"] for c in cases}) == 20
     for case in cases:
@@ -209,6 +212,7 @@ async def main(args):
                   "condition": "production prompt and live host catalog; cache bypassed"}
         print(json.dumps(header, ensure_ascii=False), flush=True)
         results = []
+        errors_by_model = {name: 0 for name in MODEL_NAMES}
         with out.open("w") as log:
             def emit(row):
                 log.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
@@ -237,6 +241,11 @@ async def main(args):
                          "examples": [e["question"] for e in selected],
                          "prefix_sha256": digest, "suffix_sha256": hashlib.sha256(suffix.encode()).hexdigest(),
                          "suffix_bytes": len(suffix.encode())}
+                if errors_by_model[name] >= 2:
+                    entry.update(valid=False, skipped=True, error="Two prior provider errors for this model")
+                    emit(entry)
+                    results.append(entry)
+                    continue
                 started = time.perf_counter()
                 try:
                     model = models.chat(name, connection, options={
@@ -253,6 +262,7 @@ async def main(args):
                     entry["checks"] = checks_for(case, parsed)
                     entry["valid"] = True
                 except Exception as exc:
+                    errors_by_model[name] += 1
                     entry.update(elapsed_s=round(time.perf_counter() - started, 3),
                                  valid=False, error=f"{type(exc).__name__}: {exc}")
                 emit(entry)
