@@ -10,6 +10,7 @@ manifest so a later model pass can request it instead of silently losing it.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -21,6 +22,10 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, ValidationError
 
 from nerdush.data_integrity import assert_lossless_parts, assert_payload_hash
+from nerdush.agent.static_model_view import project_static_model_view
+from nerdush.agent.static_topology import StaticTopologySnapshot
+
+logger = logging.getLogger(__name__)
 
 _COMPLETE_EVIDENCE_RE = re.compile(
     r"(?is)(?:read_evidence_parts.{0,500}(?:all|every|each|вс[её]|всех|кажд)"
@@ -1065,7 +1070,10 @@ class ContextItem(BaseModel):
     payload_hash: str
     payload_tokens: int
     part_count: int
+    source_chars: int = 0
     loaded_parts: list[int] = Field(default_factory=list)
+    model_view_loaded: bool = False
+    model_view_tokens: int = 0
 
 
 class ContextManifest(BaseModel):
@@ -1147,10 +1155,12 @@ class ContextPacker:
         *,
         budget_tokens: int,
         already_loaded: Iterable[str] = (),
+        static_snapshot: StaticTopologySnapshot | None = None,
+        require_raw: bool = False,
     ) -> ContextPackage:
         budget_tokens = max(1, int(budget_tokens))
         loaded_before = set(already_loaded)
-        prepared: list[tuple[ContextItem, list[str]]] = []
+        prepared: list[tuple[ContextItem, list[str], str | None]] = []
         for entry in entries:
             if (
                 str(_entry_value(entry, "name")) == "consult_model"
@@ -1162,6 +1172,14 @@ class ContextPacker:
             assert_payload_hash(payload, str(_entry_value(entry, "payload_hash")))
             parts = split_evidence_payload(
                 payload, self.part_tokens, self.chars_per_token
+            )
+            model_view = (
+                project_static_model_view(
+                    payload,
+                    static_snapshot,
+                    evidence_ref=str(_entry_value(entry, "evidence_ref")),
+                )
+                if static_snapshot is not None and not require_raw else None
             )
             item = ContextItem(
                 evidence_id=str(_entry_value(entry, "evidence_id")),
@@ -1177,8 +1195,9 @@ class ContextPacker:
                     payload, chars_per_token=self.chars_per_token
                 ),
                 part_count=len(parts),
+                source_chars=len(payload),
             )
-            prepared.append((item, parts))
+            prepared.append((item, parts, model_view.text if model_view else None))
 
         inventory = [
             {
@@ -1189,7 +1208,7 @@ class ContextPacker:
                 "tokens": item.payload_tokens,
                 "parts": item.part_count,
             }
-            for item, _ in prepared
+            for item, _, _ in prepared
         ]
         header = (
             "CONTEXT MANIFEST\n"
@@ -1199,7 +1218,7 @@ class ContextPacker:
         )
         all_refs = [
             f"{item.evidence_ref}:part:{index}"
-            for item, parts in prepared
+            for item, parts, _ in prepared
             for index in range(1, len(parts) + 1)
             if f"{item.evidence_ref}:part:{index}" not in loaded_before
         ]
@@ -1207,7 +1226,7 @@ class ContextPacker:
             "CONTEXT COVERAGE\n"
             f"loaded_parts={len(loaded_before)} pending_parts={len(all_refs)} "
             "loaded_payload_tokens=0 "
-            f"total_payload_tokens={sum(item.payload_tokens for item, _ in prepared)}\n"
+            f"total_payload_tokens={sum(item.payload_tokens for item, _, _ in prepared)}\n"
             "Pending references:\n" + json.dumps(all_refs, ensure_ascii=False)
         )
         used = estimate_tokens(
@@ -1221,8 +1240,8 @@ class ContextPacker:
 
         if used > budget_tokens:
             manifest = ContextManifest(
-                items=[item for item, _ in prepared],
-                total_payload_tokens=sum(item.payload_tokens for item, _ in prepared),
+                items=[item for item, _, _ in prepared],
+                total_payload_tokens=sum(item.payload_tokens for item, _, _ in prepared),
                 loaded_payload_tokens=0,
                 budget_tokens=budget_tokens,
                 overflow=bool(all_refs),
@@ -1246,7 +1265,46 @@ class ContextPacker:
                 pending_refs=tuple(all_refs),
             )
 
-        for item, parts in prepared:
+        for item, parts, model_view in prepared:
+            if model_view is not None:
+                view_ref = f"{item.evidence_ref}:view"
+                if view_ref in loaded_before:
+                    item.model_view_loaded = True
+                    loaded_refs.append(view_ref)
+                    continue
+                view_block = (
+                    f"[{item.evidence_id}] model_view=static-model-view-v1 "
+                    f"source={item.source} tool={item.tool} target={item.target or '-'} "
+                    f"observed_at={item.observed_at:.3f} source_hash={item.payload_hash}\n"
+                    f"result=\n{model_view}"
+                )
+                view_cost = estimate_tokens(
+                    view_block, chars_per_token=self.chars_per_token
+                )
+                if used + view_cost <= budget_tokens:
+                    blocks.append(view_block)
+                    item.model_view_loaded = True
+                    item.model_view_tokens = estimate_tokens(
+                        model_view, chars_per_token=self.chars_per_token
+                    )
+                    loaded_refs.append(view_ref)
+                    used += view_cost
+                    loaded_tokens += item.model_view_tokens
+                    logger.info(
+                        "STATIC_TOPOLOGY_DEDUP %s",
+                        json.dumps({
+                            "status": "referenced_prefetch",
+                            "tool": item.tool,
+                            "evidence_ref": item.evidence_ref,
+                            "original_chars": item.source_chars,
+                            "delivered_chars": len(model_view),
+                            "sha256": static_snapshot.sha256 if static_snapshot else "",
+                            "source_hash": item.payload_hash,
+                        }, sort_keys=True),
+                    )
+                    continue
+            delivered_chars = 0
+            pending_before = len(pending_refs)
             for index, payload_part in enumerate(parts, start=1):
                 part_ref = f"{item.evidence_ref}:part:{index}"
                 if part_ref in loaded_before:
@@ -1265,15 +1323,33 @@ class ContextPacker:
                     item.loaded_parts.append(index)
                     loaded_refs.append(part_ref)
                     used += cost
+                    delivered_chars += len(payload_part)
                     loaded_tokens += estimate_tokens(
                         payload_part, chars_per_token=self.chars_per_token
                     )
                 else:
                     pending_refs.append(part_ref)
+            if static_snapshot is not None:
+                logger.info(
+                    "STATIC_TOPOLOGY_DEDUP %s",
+                    json.dumps({
+                        "status": "partial_prefetch" if len(pending_refs) > pending_before
+                                  else "original_prefetch",
+                        "reason": "raw_required" if require_raw else
+                                  "no_verified_saving" if model_view is None else
+                                  "view_exceeds_budget",
+                        "tool": item.tool,
+                        "evidence_ref": item.evidence_ref,
+                        "original_chars": item.source_chars,
+                        "delivered_chars": delivered_chars,
+                        "sha256": static_snapshot.sha256,
+                        "source_hash": item.payload_hash,
+                    }, sort_keys=True),
+                )
 
         manifest = ContextManifest(
-            items=[item for item, _ in prepared],
-            total_payload_tokens=sum(item.payload_tokens for item, _ in prepared),
+            items=[item for item, _, _ in prepared],
+            total_payload_tokens=sum(item.payload_tokens for item, _, _ in prepared),
             loaded_payload_tokens=loaded_tokens,
             budget_tokens=budget_tokens,
             overflow=bool(pending_refs),
@@ -1282,7 +1358,8 @@ class ContextPacker:
             "CONTEXT COVERAGE\n"
             f"loaded_parts={len(loaded_refs)} pending_parts={len(pending_refs)} "
             f"loaded_payload_tokens={loaded_tokens} "
-            f"total_payload_tokens={manifest.total_payload_tokens}\n"
+            f"total_payload_tokens={manifest.total_payload_tokens} "
+            f"reference_views={sum(item.model_view_loaded for item, _, _ in prepared)}\n"
             "Pending references:\n" + json.dumps(pending_refs, ensure_ascii=False)
         )
         text = "\n\n".join([header, status, *blocks])

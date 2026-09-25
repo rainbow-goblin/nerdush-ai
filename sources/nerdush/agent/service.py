@@ -2264,6 +2264,7 @@ class AgentService:
         package = self.context_packer.pack(
             entries,
             budget_tokens=self.settings.conversation_segments.context_length,
+            static_snapshot=state.static_topology_snapshot,
         )
         return package.text if package.manifest.items else ""
 
@@ -2814,6 +2815,10 @@ class AgentService:
             runtime_state.entries.values() if runtime_state is not None else [],
             budget_tokens=evidence_budget,
             already_loaded=state.get("loaded_context_refs", []),
+            static_snapshot=(
+                runtime_state.static_topology_snapshot if runtime_state is not None else None
+            ),
+            require_raw=complete_evidence_required,
         )
         if package.manifest.items:
             evidence_context = package.text

@@ -47,7 +47,7 @@ from nerdush.tool_runtime import (
     reserve_model_tool_call,
 )
 from nerdush.tool_serialization import serialize_tool_result
-from nerdush.agent.static_topology import reference_topology_tool_payload
+from nerdush.agent.static_model_view import project_static_model_view
 
 from .progress import ProgressEvent, emit_graph_progress
 from .resilience import classify_failure
@@ -83,32 +83,51 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     available = state.model_input_available_tokens
     ratio = state.chars_per_token
     snapshot = state.static_topology_snapshot
-    if snapshot is not None and entry.name in {
-        "get_topology_subgraph", "get_topology_blast_radius"
-    }:
-        referenced = reference_topology_tool_payload(
+    referenced = None
+    if snapshot is not None and entry.name != "read_evidence_parts":
+        referenced = project_static_model_view(
             payload, snapshot, evidence_ref=entry.evidence_ref
         )
         if (
             referenced is not None
-            and estimate_tokens(referenced, chars_per_token=ratio) + 32 <= available
+            and estimate_tokens(referenced.text, chars_per_token=ratio) + 32 <= available
         ):
             entry.model_result_complete = True
             logger.info(
-                "STATIC_TOPOLOGY_REFERENCE %s",
+                "STATIC_TOPOLOGY_DEDUP %s",
                 _json({
                     "request_id": state.request_id,
                     "tool": entry.name,
+                    "status": "referenced",
                     "generation": snapshot.generation,
                     "sha256": snapshot.sha256,
                     "original_chars": len(payload),
-                    "delivered_chars": len(referenced),
+                    "delivered_chars": len(referenced.text),
+                    "node_refs": referenced.node_refs,
+                    "edge_refs": referenced.edge_refs,
+                    "field_refs": referenced.field_refs,
                     "evidence_ref": entry.evidence_ref,
                 }),
             )
-            return referenced
+            return referenced.text
     if estimate_tokens(payload, chars_per_token=ratio) + 32 <= available:
         entry.model_result_complete = True
+        if snapshot is not None:
+            logger.info(
+                "STATIC_TOPOLOGY_DEDUP %s",
+                _json({
+                    "request_id": state.request_id,
+                    "tool": entry.name,
+                    "status": "original",
+                    "reason": "raw_required" if entry.name == "read_evidence_parts" else
+                              "no_verified_saving" if referenced is None else
+                              "view_exceeds_budget",
+                    "original_chars": len(payload),
+                    "delivered_chars": len(payload),
+                    "evidence_ref": entry.evidence_ref,
+                    "sha256": snapshot.sha256,
+                }),
+            )
         return payload
 
     parts = split_evidence_payload(payload, state.evidence_part_tokens, ratio)
@@ -138,7 +157,24 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     envelope["next_ref"] = (
         f"{reference}:part:{next_index}" if next_index <= len(parts) else None
     )
-    return _json(envelope)
+    delivered = _json(envelope)
+    if snapshot is not None:
+        logger.info(
+            "STATIC_TOPOLOGY_DEDUP %s",
+            _json({
+                "request_id": state.request_id,
+                "tool": entry.name,
+                "status": "partial",
+                "reason": "raw_required" if entry.name == "read_evidence_parts" else
+                          "no_verified_saving" if referenced is None else
+                          "view_exceeds_budget",
+                "original_chars": len(payload),
+                "delivered_chars": len(delivered),
+                "evidence_ref": entry.evidence_ref,
+                "sha256": snapshot.sha256,
+            }),
+        )
+    return delivered
 
 
 def _tool_progress_started(name: str, arguments: dict[str, Any]) -> None:
