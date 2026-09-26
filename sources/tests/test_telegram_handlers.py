@@ -267,15 +267,18 @@ def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
     assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
 
 def test_agent_reply_uses_telegram_html() -> None:
-    message = SimpleNamespace(reply_text=AsyncMock())
+    message = SimpleNamespace(
+        reply_text=AsyncMock(return_value=SimpleNamespace(message_id=901))
+    )
     update = SimpleNamespace(effective_message=message)
 
-    asyncio.run(_reply_chunks(update, "- **Important**", 4000))
+    delivered = asyncio.run(_reply_chunks(update, "- **Important**", 4000))
 
     message.reply_text.assert_awaited_once_with(
         "• <b>Important</b>",
         parse_mode=ParseMode.HTML,
     )
+    assert delivered == (901,)
 
 
 def test_agent_reply_falls_back_to_plain_text() -> None:
@@ -589,9 +592,11 @@ def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
         active_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
     )
     agent = SimpleNamespace(respond=AsyncMock(return_value="answer"))
+    turn_receipts = SimpleNamespace(bind_delivery=AsyncMock())
     container = SimpleNamespace(
         sessions=sessions,
         agent=agent,
+        turn_receipts=turn_receipts,
         settings=SimpleNamespace(
             telegram=SimpleNamespace(
                 reply_chunk_size=4000,
@@ -605,7 +610,8 @@ def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
         reply_to_message=None,
         forward_origin=None,
         message_thread_id=None,
-        reply_text=AsyncMock(),
+        message_id=789,
+        reply_text=AsyncMock(return_value=SimpleNamespace(message_id=901)),
     )
     update = _update(message)
     context = _context(container)
@@ -614,7 +620,19 @@ def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
 
     agent.respond.assert_awaited_once()
     assert agent.respond.await_args.args[1] == "Why is node3 down?"
+    assert agent.respond.await_args.kwargs["request_origin"] == {
+        "channel": "telegram",
+        "chat_id": 123,
+        "user_id": 456,
+        "message_id": 789,
+    }
     message.reply_text.assert_awaited_once_with("answer", parse_mode=ParseMode.HTML)
+    turn_receipts.bind_delivery.assert_awaited_once()
+    assert turn_receipts.bind_delivery.await_args.kwargs == {
+        "chat_id": 123,
+        "output_message_ids": [901],
+        "status": "complete",
+    }
 
 
 def test_handle_reply_preserves_replied_message_as_context() -> None:

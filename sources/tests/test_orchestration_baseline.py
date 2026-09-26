@@ -18,6 +18,7 @@ from nerdush.observability import (
     build_orchestration_baseline,
     orchestration_trace_context,
     record_evidence_manifest,
+    record_understanding_provenance,
 )
 from nerdush.tool_runtime import (
     evidence_manifest,
@@ -96,6 +97,31 @@ def _conversation_then(answer: str):
         return AIMessage(content=answer)
 
     return invoke
+
+
+def test_understanding_provenance_is_request_local_and_content_free() -> None:
+    with orchestration_trace_context("receipt-request") as trace:
+        record_understanding_provenance(
+            source="semantic_cache",
+            cache_entry_id="cache-123",
+            cache_similarity=0.987,
+            request_type="infrastructure_query",
+            language="en",
+            prompt_version="understand-v2",
+            catalog_version="tool-catalog-v1",
+            schema_version="v2",
+        )
+
+    assert trace.understanding == {
+        "source": "semantic_cache",
+        "cache_entry_id": "cache-123",
+        "cache_similarity": 0.987,
+        "request_type": "infrastructure_query",
+        "language": "en",
+        "prompt_version": "understand-v2",
+        "catalog_version": "tool-catalog-v1",
+        "schema_version": "v2",
+    }
 
 
 def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
