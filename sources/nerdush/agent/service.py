@@ -90,6 +90,7 @@ from .context_broker import (
     ContextPacker,
     InformationRequest,
     RequestUnderstanding,
+    collector_payload_covers_expected_field,
     context_window_notice,
     normalize_evidence_dependencies,
     normalize_inventory_source_selection,
@@ -1374,13 +1375,25 @@ class AgentService:
                         origin="runtime-evidence",
                     )
                     entry = lookup_compatible_entry(candidate.name, candidate.arguments)
-                    if entry is not None and entry.status == "ok":
+                    if (
+                        entry is not None
+                        and entry.status == "ok"
+                        and collector_payload_covers_expected_field(candidate, entry.payload)
+                    ):
                         mark_visible(candidate.name, entry.arguments)
                         return {**base, "status": "ok", "evidence_id": entry.evidence_id,
                                 "attempted_sources": attempted}
                     attempted.append(candidate.name)
-                    failure = {**base, "status": "error",
-                               "evidence_id": entry.evidence_id if entry is not None else ""}
+                    failure = {
+                        **base,
+                        "status": "error",
+                        "error": (
+                            "field_unavailable"
+                            if entry is not None and entry.status == "ok"
+                            else "collector_error"
+                        ),
+                        "evidence_id": entry.evidence_id if entry is not None else "",
+                    }
                 except Exception as exc:  # noqa: BLE001 - try the next declared source
                     attempted.append(candidate.name)
                     failure = {**base, "status": "error", "error": type(exc).__name__}
