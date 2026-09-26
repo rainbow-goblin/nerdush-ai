@@ -36,6 +36,7 @@ from nerdush.context_budget import (
     estimate_tokens,
     messages_tokens,
 )
+from nerdush.data_integrity import DataIntegrityError
 from nerdush.memory import (
     ConversationSegmentManager,
     InvestigationWorkspaceRepository,
@@ -67,6 +68,7 @@ from nerdush.tool_runtime import (
     current_tool_state,
     entry_is_fresh,
     evidence_manifest,
+    lookup_compatible_entry,
     lookup_entry,
     mandatory_delegation_call,
     mark_visible,
@@ -77,7 +79,6 @@ from nerdush.tool_runtime import (
     tool_request_scope,
 )
 
-from nerdush.data_integrity import DataIntegrityError
 from .answer_verification import verify_numeric_answer
 from .context import ConversationContext
 from .context_broker import (
@@ -86,6 +87,7 @@ from .context_broker import (
     InformationRequest,
     RequestUnderstanding,
     context_window_notice,
+    normalize_evidence_dependencies,
     normalize_service_discovery,
     parse_understanding,
     requires_complete_evidence,
@@ -1125,6 +1127,7 @@ class AgentService:
                         )
 
         understanding = normalize_service_discovery(understanding)
+        understanding = normalize_evidence_dependencies(understanding)
         understanding = await self._normalize_network_understanding(understanding)
         understanding = self._normalize_monitoring_system_scope(
             understanding, state["user_text"]
@@ -1344,8 +1347,9 @@ class AgentService:
                     cache_arguments=item.arguments,
                     origin="runtime-evidence",
                 )
-                mark_visible(item.name, item.arguments)
-                entry = lookup_entry(item.name, item.arguments)
+                entry = lookup_compatible_entry(item.name, item.arguments)
+                if entry is not None:
+                    mark_visible(item.name, entry.arguments)
                 return {
                     **base,
                     "status": (
@@ -1908,10 +1912,18 @@ class AgentService:
         retries = self.resilience.retries
         retryable = retries.enabled and name in set(retries.retryable_tools)
         canonical_arguments = cache_arguments or arguments
+        attempt_number = 0
 
         async def invoke():
+            nonlocal attempt_number
+            invoke_arguments = dict(arguments)
+            if retryable and attempt_number:
+                # The first error is retained as evidence. A retry must bypass
+                # that request-local cache entry so the collector runs again.
+                invoke_arguments["force_refresh"] = True
+            attempt_number += 1
             with tool_call_origin(origin):
-                result = await tool.ainvoke(arguments)
+                result = await tool.ainvoke(invoke_arguments)
             try:
                 envelope = json.loads(_content_text(result))
             except (TypeError, ValueError, json.JSONDecodeError):
@@ -1919,10 +1931,27 @@ class AgentService:
             if (
                 isinstance(envelope, dict)
                 and envelope.get("error")
-                and envelope.get("retryable") is True
+                and (
+                    envelope.get("retryable") is True
+                    or envelope.get("retry_after_seconds") is not None
+                    or str(envelope.get("error", "")).endswith("_rate_limited")
+                )
             ):
+                try:
+                    retry_after = min(
+                        max(0.0, float(envelope.get("retry_after_seconds") or 0.0)),
+                        retries.rate_limit_max_delay_seconds,
+                    )
+                except (TypeError, ValueError):
+                    retry_after = 0.0
+                if retry_after:
+                    await asyncio.sleep(retry_after)
                 raise RetryableToolFailure(
-                    str(envelope.get("error_type", "transient_tool_failure"))[:64]
+                    str(
+                        envelope.get("error_type")
+                        or envelope.get("error")
+                        or "transient_tool_failure"
+                    )[:64]
                 )
             return result
 
@@ -1934,7 +1963,9 @@ class AgentService:
             initial_delay_seconds=retries.initial_delay_seconds,
             max_delay_seconds=retries.max_delay_seconds,
             completion_check=lambda: bool(
-                (entry := lookup_entry(name, canonical_arguments)) is not None
+                (
+                    entry := lookup_compatible_entry(name, canonical_arguments)
+                ) is not None
                 and entry.status == "ok"
             ),
             jitter=retries.jitter,
