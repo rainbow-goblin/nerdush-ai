@@ -1,9 +1,13 @@
 """Focused planner tests that do not require the full LangChain service runtime."""
 
+import json
+
 from nerdush.agent.context_broker import (
+    CollectorCall,
     CollectorRegistry,
     InformationRequest,
     RequestUnderstanding,
+    collector_payload_covers_expected_field,
     normalize_inventory_source_selection,
     understanding_prompt_prefix,
 )
@@ -92,3 +96,76 @@ def test_legacy_model_paths_are_removed_before_route_paths_are_merged() -> None:
     cleaned = normalize_inventory_source_selection(need)
     assert cleaned.information_needed[0].data_paths == []
     assert "Do not choose collectors, protocols, or data_paths" in understanding_prompt_prefix()
+
+
+def test_mixed_live_status_and_retained_resources_are_split() -> None:
+    mixed = RequestUnderstanding(
+        request_type="infrastructure_query",
+        seed_entities=["a-vm"],
+        information_needed=[InformationRequest(
+            information_kind="current_state",
+            requested_fields=["status", "vcpu", "ram", "storage"],
+            parameters={"requires_live_evidence": True},
+        )],
+    )
+
+    normalized = normalize_inventory_source_selection(mixed)
+
+    assert [need.information_kind for need in normalized.information_needed] == [
+        "current_state", "hardware"
+    ]
+    assert normalized.information_needed[0].requested_fields == ["status"]
+    assert normalized.information_needed[0].parameters["requires_live_evidence"] is True
+    assert normalized.information_needed[1].requested_fields == ["vcpu", "ram", "storage"]
+    assert "requires_live_evidence" not in normalized.information_needed[1].parameters
+
+
+def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
+    mixed = RequestUnderstanding(
+        seed_entities=["a-vm"],
+        information_needed=[InformationRequest(
+            information_kind="current_state",
+            requested_fields=["status", "vcpu", "ram", "storage"],
+        )],
+    )
+
+    calls = CollectorRegistry().plan(mixed, host_cards={"a-vm": _card()})
+
+    assert {call.data_path for call in calls if call.expected_field} == {
+        "inventory.resource.vcpu",
+        "inventory.resource.ram",
+        "inventory.resource.storage",
+    }
+    assert any(call.name == "get_host_context" for call in calls)
+
+
+def test_successful_but_incomplete_payload_does_not_satisfy_field() -> None:
+    ram = CollectorCall(
+        name="get_linux_hardware",
+        arguments={"host": "a-vm"},
+        information_kind="hardware",
+        reason="RAM requested",
+        expected_field="ram",
+    )
+    incomplete = json.dumps({
+        "data": {"logical_cpu_count": 8, "cpu_model": "Xeon"}
+    })
+    complete = json.dumps({"results": [{"memory_mb": 24031}]})
+
+    assert not collector_payload_covers_expected_field(ram, incomplete)
+    assert collector_payload_covers_expected_field(ram, complete)
+
+
+def test_storage_field_accepts_flattened_inventory_paths() -> None:
+    storage = CollectorCall(
+        name="query_hardware_inventory",
+        arguments={"hosts": "a-vm"},
+        information_kind="hardware",
+        reason="storage requested",
+        expected_field="storage",
+    )
+    payload = json.dumps({
+        "results": [{"values": {"ansible_mounts.0.size_total": 51_539_607_552}}]
+    })
+
+    assert collector_payload_covers_expected_field(storage, payload)

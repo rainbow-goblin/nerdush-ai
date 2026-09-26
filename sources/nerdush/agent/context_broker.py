@@ -228,6 +228,9 @@ def understanding_prompt_prefix(
         "The runtime will map information needs to available read-only collectors. "
         "Describe needed fields in requested_fields (for example vcpu, ram, storage, ip, status) "
         "and whether the user needs current/live readings in parameters.requires_live_evidence. "
+        "Split live status/health and retained inventory/capacity into separate information_needed "
+        "items: status may require live evidence, while vcpu, ram, storage capacity, and IP must "
+        "not inherit that requirement merely because they appear in the same user request. "
         "Do not choose collectors, protocols, or data_paths for ordinary inventory or status "
         "questions: the planner checks stored Redis evidence first, then Check_MK, then "
         "platform-appropriate SNMP/NETCONF, and SSH last, only for missing fields. "
@@ -471,9 +474,47 @@ def normalize_inventory_source_selection(
         "storage.summary", "storage.snmp", "network.interfaces",
         "network.snmp_interfaces", "system.snmp",
     }
+    split: list[InformationRequest] = []
+    aliases = {
+        "cpu": "vcpu", "cpu_count": "vcpu", "processor_vcpus": "vcpu",
+        "memory": "ram", "memory_mb": "ram", "disk": "storage",
+        "disks": "storage", "storage_capacity": "storage",
+        "address": "ip", "primary_ip": "ip",
+    }
+    resource_names = {"vcpu", "ram", "storage", "ip"}
     for request in normalized.information_needed:
         if request.information_kind in {"hardware", "current_state"}:
             request.data_paths = [path for path in request.data_paths if path not in generic]
+        canonical = [
+            aliases.get(str(field).casefold(), str(field).casefold())
+            for field in request.requested_fields
+        ]
+        resource_fields = list(dict.fromkeys(
+            field for field in canonical if field in resource_names
+        ))
+        other_fields = list(dict.fromkeys(
+            field for field in canonical if field not in resource_names
+        ))
+        if request.information_kind not in {"hardware", "current_state"} or not resource_fields:
+            split.append(request)
+            continue
+
+        # Resource capacity and identity are retained facts. A request that also
+        # asks for current status must not force those fields past Redis and into
+        # expensive live collectors. Keep a separate live need for the remaining
+        # fields and a retained hardware need for the resource fields.
+        if other_fields:
+            split.append(request.model_copy(update={"requested_fields": other_fields}))
+        resource_parameters = dict(request.parameters)
+        resource_parameters.pop("requires_live_evidence", None)
+        if str(resource_parameters.get("freshness") or "").casefold() == "live":
+            resource_parameters.pop("freshness", None)
+        split.append(request.model_copy(update={
+            "information_kind": "hardware",
+            "requested_fields": resource_fields,
+            "parameters": resource_parameters,
+        }))
+    normalized.information_needed = split
     return normalized
 
 
@@ -686,7 +727,53 @@ class CollectorCall:
     data_path: str = ""
     required: bool = True
     source_tier: str = ""
+    expected_field: str = ""
     fallbacks: tuple[CollectorCall, ...] = ()
+
+
+def collector_payload_covers_expected_field(call: CollectorCall, payload: str) -> bool:
+    """Return whether an otherwise successful collector satisfied its field contract."""
+
+    field = str(call.expected_field or "").casefold()
+    if not field:
+        return True
+    try:
+        decoded = json.loads(payload)
+    except (TypeError, ValueError):
+        return False
+
+    aliases = {
+        "vcpu": {"processor_vcpus", "vcpu", "vcpus", "logical_cpu_count", "logical_cpus"},
+        "ram": {"memory_mb", "memtotal_mb", "memtotal", "memory_total", "total_memory"},
+        "storage": {"size_total", "size_bytes", "total_bytes", "capacity_bytes"},
+        "ip": {"primary_ip", "ip_address", "address"},
+    }.get(field, {field})
+
+    def meaningful(value: Any) -> bool:
+        if value is None or value is False:
+            return False
+        if isinstance(value, str):
+            return value.strip().casefold() not in {"", "unknown", "unavailable", "none", "null"}
+        if isinstance(value, (Mapping, Sequence)) and not isinstance(value, (str, bytes)):
+            return bool(value)
+        return True
+
+    def walk(value: Any) -> bool:
+        if isinstance(value, Mapping):
+            for key, child in value.items():
+                normalized_key = re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_")
+                key_matches = normalized_key in aliases or any(
+                    normalized_key.endswith(f"_{alias}") for alias in aliases
+                )
+                if key_matches and meaningful(child):
+                    return True
+                if walk(child):
+                    return True
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return any(walk(child) for child in value)
+        return False
+
+    return walk(decoded)
 
 
 class CollectorRegistry:
@@ -743,7 +830,7 @@ class CollectorRegistry:
         }
         fields = {aliases.get(str(field).lower(), str(field).lower())
                   for field in request.requested_fields}
-        return fields if fields and fields <= {"vcpu", "ram", "storage", "ip"} else set()
+        return fields & {"vcpu", "ram", "storage", "ip"}
 
     @staticmethod
     def _stored_resource_field(card: Mapping[str, Any] | None, field: str) -> bool:
@@ -857,6 +944,7 @@ class CollectorRegistry:
                         reason=request.reason,
                         data_path=data_path,
                         required=True,
+                        expected_field=field,
                         fallbacks=(),
                     )
                     for call in choices
@@ -1011,7 +1099,21 @@ class CollectorRegistry:
                     if key not in seen:
                         seen.add(key)
                         calls.append(call)
-                continue
+                aliases = {
+                    "cpu", "cpu_count", "processor_vcpus", "vcpu",
+                    "memory", "memory_mb", "ram", "disk", "disks",
+                    "storage", "storage_capacity", "address", "primary_ip", "ip",
+                }
+                remaining = [
+                    field for field in request.requested_fields
+                    if str(field).casefold() not in aliases
+                ]
+                if not remaining:
+                    continue
+                # Be tolerant of old semantic-cache entries that still combine
+                # status and capacity in one need. Plan the non-resource portion
+                # as well instead of silently losing it.
+                request = request.model_copy(update={"requested_fields": remaining})
             for target in targets:
                 card = cards.get(target)
                 if card is None and len(targets) == 1:
