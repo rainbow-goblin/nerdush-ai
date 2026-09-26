@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+
 from nerdush.config import ContextBrokerSettings, DeadlineSettings, load_settings
 from nerdush.models import EmbeddingRegistry
 
@@ -142,7 +143,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
-    assert semantic_cache.prompt_version == "understand-v3"
+    assert semantic_cache.prompt_version == "understand-v4"
     assert semantic_cache.catalog_version == "tool-catalog-v1"
     assert semantic_cache.background_validation_enabled is True
     assert semantic_cache.validation_interval_seconds == 60
@@ -182,8 +183,9 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
-    from nerdush.config import RedisSettings
     from pydantic import ValidationError
+
+    from nerdush.config import RedisSettings
 
     for field in ("vector_db", "checkpoint_db"):
         try:
