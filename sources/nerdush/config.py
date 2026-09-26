@@ -92,6 +92,17 @@ class SessionLifecycleSettings(BaseModel):
     retention_cleanup_enabled: bool = False
 
 
+class TurnReceiptSettings(BaseModel):
+    enabled: bool = True
+    redis_db: int = Field(default=2, ge=0)
+    ttl_seconds: int = Field(default=2_592_000, ge=3_600, le=31_536_000)
+    max_evidence_records: int = Field(default=64, ge=1, le=256)
+
+
+class FeedbackSettings(BaseModel):
+    turn_receipt: TurnReceiptSettings = Field(default_factory=TurnReceiptSettings)
+
+
 class CheckmkSettings(BaseModel):
     livestatus_socket: str = "/var/run/live"
     query_timeout_seconds: float = 5.0
@@ -1318,6 +1329,7 @@ class Settings(BaseModel):
     session_lifecycle: SessionLifecycleSettings = Field(
         default_factory=SessionLifecycleSettings
     )
+    feedback: FeedbackSettings = Field(default_factory=FeedbackSettings)
     checkmk: CheckmkSettings
     network_discovery: NetworkDiscoverySettings = Field(
         default_factory=NetworkDiscoverySettings
@@ -1332,6 +1344,11 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def llm_references_are_valid(self) -> Settings:
+        if self.feedback.turn_receipt.redis_db != self.redis.session_db:
+            raise ValueError(
+                "feedback.turn_receipt.redis_db must equal redis.session_db so "
+                "the receipt and transcript can be committed atomically"
+            )
         connection_names = set(self.llm.connections)
         model_names = set(self.llm.models)
 
