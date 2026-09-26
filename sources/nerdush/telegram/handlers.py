@@ -17,6 +17,7 @@ from nerdush import __version__
 from nerdush.bootstrap import Container
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
+from nerdush.memory.turn_receipts import DeliveryStatus
 
 from .activity import TelegramActivity
 from .formatting import (
@@ -380,7 +381,7 @@ async def _reply_document_with_flood_retry(
     suffix: str,
     timeout: float,
     max_retries: int = 3,
-) -> None:
+) -> object:
     attempt = 0
     use_plain_caption = False
     while True:
@@ -404,10 +405,10 @@ async def _reply_document_with_flood_retry(
             }
             if not use_plain_caption:
                 delivery_kwargs["parse_mode"] = ParseMode.HTML
-            await message.reply_document(
+            sent_message = await message.reply_document(
                 **delivery_kwargs,
             )
-            return
+            return sent_message
         except BadRequest as exc:
             if use_plain_caption:
                 raise
@@ -1633,6 +1634,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                         routing_text=routing_text,
                                         request_id=request.request_id,
                                         progress_callback=activity.publish,
+                                        request_origin={
+                                            "channel": "telegram",
+                                            "chat_id": update.effective_chat.id,
+                                            "user_id": update.effective_user.id,
+                                            "message_id": getattr(
+                                                update.effective_message,
+                                                "message_id",
+                                                None,
+                                            ),
+                                        },
                                     )
                         else:
                             async with TelegramActivity(
@@ -1646,6 +1657,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                     routing_text=routing_text,
                                     request_id=request.request_id,
                                     progress_callback=activity.publish,
+                                    request_origin={
+                                        "channel": "telegram",
+                                        "chat_id": update.effective_chat.id,
+                                        "user_id": update.effective_user.id,
+                                        "message_id": getattr(
+                                            update.effective_message,
+                                            "message_id",
+                                            None,
+                                        ),
+                                    },
                                 )
                         break
                     except SessionLifecycleRace:
@@ -1662,26 +1683,71 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 )
                 return
             request.state = "replying"
-            await _reply_chunks(
-                update,
-                answer,
-                container.settings.telegram.reply_chunk_size,
-                file_threshold_chars=getattr(
-                    container.settings.telegram,
-                    "reply_file_threshold_chars",
-                    12_000,
-                ),
-                reply_timeout_seconds=getattr(
-                    container.settings.telegram,
-                    "reply_timeout_seconds",
-                    30.0,
-                ),
-                table_page_rows=getattr(
-                    container.settings.telegram,
-                    "reply_table_page_rows",
-                    10,
-                ),
+            delivered_message_ids: list[int] = []
+            try:
+                await _reply_chunks(
+                    update,
+                    answer,
+                    container.settings.telegram.reply_chunk_size,
+                    file_threshold_chars=getattr(
+                        container.settings.telegram,
+                        "reply_file_threshold_chars",
+                        12_000,
+                    ),
+                    reply_timeout_seconds=getattr(
+                        container.settings.telegram,
+                        "reply_timeout_seconds",
+                        30.0,
+                    ),
+                    table_page_rows=getattr(
+                        container.settings.telegram,
+                        "reply_table_page_rows",
+                        10,
+                    ),
+                    delivered_message_ids=delivered_message_ids,
+                )
+            except Exception:
+                await _bind_turn_delivery(
+                    container,
+                    request_id=request.request_id,
+                    chat_id=update.effective_chat.id,
+                    message_ids=delivered_message_ids,
+                    status="partial" if delivered_message_ids else "failed",
+                )
+                raise
+            await _bind_turn_delivery(
+                container,
+                request_id=request.request_id,
+                chat_id=update.effective_chat.id,
+                message_ids=delivered_message_ids,
+                status="complete",
             )
+
+
+async def _bind_turn_delivery(
+    container,
+    *,
+    request_id: str,
+    chat_id: int,
+    message_ids: list[int],
+    status: DeliveryStatus,
+) -> None:
+    repository = getattr(container, "turn_receipts", None)
+    if repository is None:
+        return
+    try:
+        await repository.bind_delivery(
+            request_id,
+            chat_id=chat_id,
+            output_message_ids=message_ids,
+            status=status,
+        )
+    except Exception:
+        logger.exception(
+            "TURN_RECEIPT_DELIVERY_BIND_FAILED request_id=%s status=%s",
+            request_id,
+            status,
+        )
 
 
 def _retry_after_seconds(exc: RetryAfter) -> float:
@@ -1732,7 +1798,11 @@ async def _reply_chunks(
     file_threshold_chars: int | None = None,
     reply_timeout_seconds: float = 30.0,
     table_page_rows: int = 10,
-) -> None:
+    delivered_message_ids: list[int] | None = None,
+) -> tuple[int, ...]:
+    delivered_message_ids = (
+        delivered_message_ids if delivered_message_ids is not None else []
+    )
     pages = _telegram_table_pages(text, table_page_rows)
     table_was_rendered = pages != [text]
     if (
@@ -1740,13 +1810,16 @@ async def _reply_chunks(
         and len(text) > file_threshold_chars
         and not table_was_rendered
     ):
-        await _reply_document_with_flood_retry(
+        sent_message = await _reply_document_with_flood_retry(
             update.effective_message,
             text=text,
             filename_prefix="nerdush-answer",
             suffix=".md",
             timeout=float(reply_timeout_seconds),
         )
+        message_id = getattr(sent_message, "message_id", None)
+        if isinstance(message_id, int):
+            delivered_message_ids.append(message_id)
         logger.info(
             "TELEGRAM_DELIVERY %s",
             json.dumps(
@@ -1759,7 +1832,7 @@ async def _reply_chunks(
                 sort_keys=True,
             ),
         )
-        return
+        return tuple(delivered_message_ids)
 
     logger.info(
         "TELEGRAM_DELIVERY %s",
@@ -1777,7 +1850,7 @@ async def _reply_chunks(
         for chunk in split_message(page, chunk_size):
             rendered = markdown_to_telegram_html(chunk)
             try:
-                await _reply_text_with_flood_retry(
+                sent_message = await _reply_text_with_flood_retry(
                     update.effective_message,
                     rendered,
                     parse_mode=ParseMode.HTML,
@@ -1787,10 +1860,14 @@ async def _reply_chunks(
                     "Telegram rejected rendered HTML; sending normalized plain text: %s",
                     exc,
                 )
-                await _reply_text_with_flood_retry(
+                sent_message = await _reply_text_with_flood_retry(
                     update.effective_message,
                     markdown_to_plain_text(chunk),
                 )
+            message_id = getattr(sent_message, "message_id", None)
+            if isinstance(message_id, int):
+                delivered_message_ids.append(message_id)
+    return tuple(delivered_message_ids)
 
 
 async def set_commands(application) -> None:
