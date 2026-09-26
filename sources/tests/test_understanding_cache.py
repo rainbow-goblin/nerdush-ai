@@ -1,5 +1,4 @@
 import pytest
-
 from nerdush.agent.context_broker import (
     InformationRequest,
     RequestUnderstanding,
@@ -23,7 +22,7 @@ from nerdush.models.embeddings import EmbeddingDescriptor
 
 
 class _ValidationRedis:
-    def __init__(self, key: str, record: dict[str, str]) -> None:
+    def __init__(self, key: str, record: dict[str, object]) -> None:
         self.key = key
         self.record = record
 
@@ -32,7 +31,7 @@ class _ValidationRedis:
         assert count > 0
         yield self.key
 
-    async def hgetall(self, key: str) -> dict[str, str]:
+    async def hgetall(self, key: str) -> dict[str, object]:
         assert key == self.key
         return dict(self.record)
 
@@ -204,6 +203,9 @@ async def test_background_validator_promotes_candidate_and_adds_tags() -> None:
             "context_digest": "abc123",
             "understanding_json": _understanding("node1").model_dump_json(),
             "last_validated_at": "0",
+            "vector": _vector_to_hash_value(
+                [0.25, -0.5, 1.0], expected_dimensions=3
+            ),
         },
     )
     cache = UnderstandingSemanticCache(redis, _ValidationEmbeddings(), settings)
