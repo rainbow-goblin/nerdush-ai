@@ -95,10 +95,10 @@ def test_legacy_model_paths_are_removed_before_route_paths_are_merged() -> None:
     need.information_needed[0].data_paths = ["hardware.live"]
     cleaned = normalize_inventory_source_selection(need)
     assert cleaned.information_needed[0].data_paths == []
-    assert "Do not choose collectors, protocols, or data_paths" in understanding_prompt_prefix()
+    assert "Leave data_paths empty" in understanding_prompt_prefix()
 
 
-def test_mixed_live_status_and_retained_resources_are_split() -> None:
+def test_understanding_keeps_atomic_fields_and_generic_source_policy() -> None:
     mixed = RequestUnderstanding(
         request_type="infrastructure_query",
         seed_entities=["a-vm"],
@@ -111,13 +111,16 @@ def test_mixed_live_status_and_retained_resources_are_split() -> None:
 
     normalized = normalize_inventory_source_selection(mixed)
 
-    assert [need.information_kind for need in normalized.information_needed] == [
-        "current_state", "hardware"
+    assert len(normalized.information_needed) == 1
+    assert normalized.information_needed[0].requested_fields == [
+        "status", "vcpu", "ram", "storage"
     ]
-    assert normalized.information_needed[0].requested_fields == ["status"]
     assert normalized.information_needed[0].parameters["requires_live_evidence"] is True
-    assert normalized.information_needed[1].requested_fields == ["vcpu", "ram", "storage"]
-    assert "requires_live_evidence" not in normalized.information_needed[1].parameters
+    prompt = understanding_prompt_prefix()
+    assert "Describe only the semantic information contract" in prompt
+    assert "planner owns all source selection and collection mechanics" in prompt
+    for forbidden in ("Redis", "Check_MK", "SNMP", "NETCONF", "SSH"):
+        assert forbidden not in prompt
 
 
 def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
@@ -126,6 +129,7 @@ def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
         information_needed=[InformationRequest(
             information_kind="current_state",
             requested_fields=["status", "vcpu", "ram", "storage"],
+            parameters={"requires_live_evidence": True},
         )],
     )
 
@@ -137,6 +141,10 @@ def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
         "inventory.resource.storage",
     }
     assert any(call.name == "get_host_context" for call in calls)
+    assert all(
+        call.source_tier == "redis"
+        for call in calls if call.expected_field
+    )
 
 
 def test_successful_but_incomplete_payload_does_not_satisfy_field() -> None:
