@@ -14,7 +14,7 @@ import logging
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -123,6 +123,11 @@ class InformationRequest(BaseModel):
         description="Exact host, service, interface, or asset identifier when known.",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
+    requested_fields: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Semantic fields needed, such as vcpu, ram, storage, ip, or status; not collectors or data paths.",
+    )
     data_paths: list[str] = Field(
         default_factory=list,
         max_length=32,
@@ -221,7 +226,13 @@ def understanding_prompt_prefix(
         "infrastructure fact is true. For an investigation, name every category of "
         "information that would help, even when it may require several context passes. "
         "The runtime will map information needs to available read-only collectors. "
-        "For dynamic evidence, populate data_paths with stable names from these "
+        "Describe needed fields in requested_fields (for example vcpu, ram, storage, ip, status) "
+        "and whether the user needs current/live readings in parameters.requires_live_evidence. "
+        "Do not choose collectors, protocols, or data_paths for ordinary inventory or status "
+        "questions: the planner checks stored Redis evidence first, then Check_MK, then "
+        "platform-appropriate SNMP/NETCONF, and SSH last, only for missing fields. "
+        "For specialized diagnostics where the precise operation matters, data_paths may name "
+        "a specific diagnostic from these "
         "families: system.summary, system.snmp, hardware.live, hardware.snmp, "
         "storage.summary, storage.snmp, network.interfaces, network.snmp_interfaces, "
         "network.snmp_neighbors, "
@@ -240,7 +251,7 @@ def understanding_prompt_prefix(
         "junos.diagnostics.operational_rpc with parameters.selector set to the "
         "exact get-*-information XML RPC tag; the runtime rejects unsafe or "
         "unbounded requests. Users need not know any protocol or RPC name. "
-        "Request only the paths that the current request actually needs, scoped to "
+        "Request specialized paths only when the current request actually needs them, scoped to "
         "the platforms and hosts genuinely involved (for example, do not request "
         "junos.* or pfsense.* paths for Linux hosts); the runtime validates each one "
         "against the target passport and executes it mandatorily, so an inflated list "
@@ -443,6 +454,27 @@ def with_route_evidence_requirements(
         )
     )
     return merged
+
+
+def normalize_inventory_source_selection(
+    understanding: RequestUnderstanding,
+) -> RequestUnderstanding:
+    """Discard model/legacy-cache protocol hints for ordinary inventory needs.
+
+    Explicit route obligations are merged later by the runtime, so they are
+    unaffected. Specialized diagnostic paths remain intact.
+    """
+
+    normalized = understanding.model_copy(deep=True)
+    generic = {
+        "system.summary", "hardware.live", "hardware.snmp",
+        "storage.summary", "storage.snmp", "network.interfaces",
+        "network.snmp_interfaces", "system.snmp",
+    }
+    for request in normalized.information_needed:
+        if request.information_kind in {"hardware", "current_state"}:
+            request.data_paths = [path for path in request.data_paths if path not in generic]
+    return normalized
 
 
 def normalize_evidence_dependencies(
@@ -653,6 +685,8 @@ class CollectorCall:
     reason: str
     data_path: str = ""
     required: bool = True
+    source_tier: str = ""
+    fallbacks: tuple[CollectorCall, ...] = ()
 
 
 class CollectorRegistry:
@@ -690,8 +724,185 @@ class CollectorRegistry:
         "hardware": ("facts",),
     }
 
-    def __init__(self, *, timezone_name: str = "Asia/Jerusalem") -> None:
+    def __init__(
+        self,
+        *,
+        timezone_name: str = "Asia/Jerusalem",
+        source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
+    ) -> None:
         self.timezone_name = str(timezone_name or "Asia/Jerusalem")
+        self.source_priority = tuple(source_priority)
+
+    @staticmethod
+    def _resource_fields(request: InformationRequest) -> set[str]:
+        aliases = {
+            "cpu": "vcpu", "cpu_count": "vcpu", "processor_vcpus": "vcpu",
+            "memory": "ram", "memory_mb": "ram", "disk": "storage",
+            "disks": "storage", "storage_capacity": "storage",
+            "address": "ip", "primary_ip": "ip",
+        }
+        fields = {aliases.get(str(field).lower(), str(field).lower())
+                  for field in request.requested_fields}
+        return fields if fields and fields <= {"vcpu", "ram", "storage", "ip"} else set()
+
+    @staticmethod
+    def _stored_resource_field(card: Mapping[str, Any] | None, field: str) -> bool:
+        if card is None:
+            return False
+        facts = card.get("facts") or {}
+        if not isinstance(facts, Mapping):
+            return False
+        key = {"vcpu": "processor_vcpus", "ram": "memtotal_mb", "storage": "devices"}.get(field)
+        if not key:
+            # The inventory projection, not the Ansible facts, owns the canonical IP.
+            return True
+        branch = facts.get(key) or {}
+        if not isinstance(branch, Mapping) or branch.get("state") != "value":
+            return False
+        value = branch.get("value")
+        if field == "storage":
+            return isinstance(value, Mapping) and any(
+                isinstance(device, Mapping) and device.get("size")
+                for device in value.values()
+            )
+        return value is not None and value != ""
+
+    def _resource_fallback(
+        self, request: InformationRequest, card: Mapping[str, Any], target: str,
+        field: str,
+    ) -> tuple[int, CollectorCall] | None:
+        paths = {
+            "vcpu": ("hardware.live", "hardware.snmp"),
+            "ram": ("hardware.live", "hardware.snmp"),
+            "storage": ("storage.summary", "storage.snmp", "junos.diagnostics.storage"),
+            "ip": ("network.interfaces", "network.snmp_interfaces"),
+        }[field]
+        ranked: list[tuple[int, CollectorCall]] = []
+        for node in self._fetch_nodes_for_paths(card, paths):
+            for candidate in node.get("candidates") or ():
+                if not isinstance(candidate, Mapping):
+                    continue
+                source = str(candidate.get("source") or "")
+                tier = (
+                    "checkmk" if source.startswith("checkmk") else
+                    "snmp_netconf" if "snmp" in source or "netconf" in source else
+                    "ssh" if "ssh" in source else ""
+                )
+                if not tier or tier not in self.source_priority:
+                    continue
+                selected = self._card_calls(
+                    InformationRequest(
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        parameters=request.parameters,
+                        data_paths=[str(node.get("data_path") or "")],
+                    ),
+                    {"selected": {**node, "candidates": [candidate]}},
+                    target,
+                )
+                for call in selected:
+                    ranked.append((self.source_priority.index(tier), call))
+        if not ranked:
+            return None
+        ranked.sort(key=lambda item: item[0])
+        unique: list[tuple[int, CollectorCall]] = []
+        seen: set[str] = set()
+        for rank, call in ranked:
+            key = f"{call.name}:{json.dumps(call.arguments, sort_keys=True, default=str)}"
+            if key not in seen:
+                unique.append((rank, call))
+                seen.add(key)
+        primary_rank, primary = unique[0]
+        return primary_rank, replace(primary, fallbacks=tuple(call for _, call in unique[1:]))
+
+    def _resource_calls(
+        self, request: InformationRequest, fields: set[str],
+        targets: Sequence[str], cards: Mapping[str, Mapping[str, Any]],
+    ) -> list[CollectorCall]:
+        redis_hosts: dict[str, set[str]] = {field: set() for field in fields}
+        fallback_calls: list[CollectorCall] = []
+        live = request.parameters.get("requires_live_evidence") or request.parameters.get("freshness") == "live"
+        redis_rank = self.source_priority.index("redis")
+        for target in targets:
+            card = cards.get(target)
+            for field in sorted(fields):
+                # Missing passport: try stored inventory, but never guess a
+                # network protocol or SSH target from an unverified identity.
+                fallback = self._resource_fallback(request, card, target, field) if card and target else None
+                stored = not live and self._stored_resource_field(card, field)
+                if not fallback or (stored and redis_rank <= fallback[0]):
+                    redis_hosts[field].add(target)
+                else:
+                    selected = fallback[1]
+                    if stored:
+                        redis_call = self._one_host_resource_call(request, field, target)
+                        choices = [selected, *selected.fallbacks, redis_call]
+                        choices.sort(key=lambda call: self.source_priority.index(call.source_tier))
+                        selected = replace(choices[0], fallbacks=tuple(choices[1:]))
+                    fallback_calls.append(selected)
+
+        result: list[CollectorCall] = []
+        network_fields = {"vcpu", "ram", "ip"} & {
+            field for field, hosts_for_field in redis_hosts.items() if hosts_for_field
+        }
+        if network_fields:
+            hosts = ",".join(dict.fromkeys(
+                target for target in targets
+                if any(target in redis_hosts[field] for field in network_fields)
+            ))
+            result.append(CollectorCall(
+                name="get_network_inventory",
+                arguments={
+                    "hosts": hosts, "offset": 0, "limit": 500,
+                    "fields": ",".join(name for field, name in (
+                        ("ram", "memory_mb"), ("vcpu", "processor_vcpus")
+                    ) if field in network_fields),
+                },
+                information_kind=request.information_kind,
+                reason=request.reason,
+                data_path="inventory.resources",
+                source_tier="redis",
+            ))
+        if redis_hosts.get("storage"):
+            result.append(CollectorCall(
+                name="query_hardware_inventory",
+                arguments={
+                    "hosts": ",".join(target for target in targets if target in redis_hosts["storage"]),
+                    "paths": "ansible_devices.*.size,ansible_mounts.*.size_total",
+                    "offset": 0, "limit": 500,
+                },
+                information_kind=request.information_kind,
+                reason=request.reason,
+                data_path="inventory.storage",
+                source_tier="redis",
+            ))
+        result.extend(fallback_calls)
+        return result
+
+    @staticmethod
+    def _one_host_resource_call(
+        request: InformationRequest, field: str, target: str,
+    ) -> CollectorCall:
+        if field == "storage":
+            return CollectorCall(
+                name="query_hardware_inventory",
+                arguments={
+                    "hosts": target,
+                    "paths": "ansible_devices.*.size,ansible_mounts.*.size_total",
+                    "offset": 0, "limit": 500,
+                },
+                information_kind=request.information_kind, reason=request.reason,
+                data_path="inventory.storage", source_tier="redis",
+            )
+        return CollectorCall(
+            name="get_network_inventory",
+            arguments={
+                "hosts": target, "offset": 0, "limit": 500,
+                "fields": {"vcpu": "processor_vcpus", "ram": "memory_mb"}.get(field, ""),
+            },
+            information_kind=request.information_kind, reason=request.reason,
+            data_path="inventory.resources", source_tier="redis",
+        )
 
     def plan(
         self,
@@ -799,6 +1010,21 @@ class CollectorRegistry:
                             calls.append(call)
                     continue
             targets = self._targets(request, understanding.seed_entities)
+            resource_fields = (
+                self._resource_fields(request)
+                if request.information_kind in {"hardware", "current_state"}
+                and not request.data_paths else set()
+            )
+            if resource_fields:
+                for call in self._resource_calls(request, resource_fields, targets, cards):
+                    key = (
+                        f"{call.data_path}:{call.name}:"
+                        f"{json.dumps(call.arguments, sort_keys=True, default=str)}"
+                    )
+                    if key not in seen:
+                        seen.add(key)
+                        calls.append(call)
+                continue
             for target in targets:
                 card = cards.get(target)
                 if card is None and len(targets) == 1:
@@ -864,7 +1090,7 @@ class CollectorRegistry:
             if isinstance(node, Mapping) and node.get("state") == "fetch":
                 nodes.append(node)
 
-        result: list[CollectorCall] = []
+        ranked: dict[str, list[tuple[int, CollectorCall]]] = {}
         for node in nodes:
             data_path = str(node.get("data_path") or "")
             for candidate in node.get("candidates") or []:
@@ -911,7 +1137,16 @@ class CollectorRegistry:
                     key in arguments for key in ("host", "asset", "target", "device")
                 ):
                     arguments["host"] = target
-                result.append(
+                source = str(candidate.get("source") or "")
+                tier = (
+                    "redis" if source in {"redis", "graph"} else
+                    "checkmk" if source.startswith("checkmk") else
+                    "snmp_netconf" if "snmp" in source or "netconf" in source else
+                    "ssh" if "ssh" in source else ""
+                )
+                rank = self.source_priority.index(tier) if tier in self.source_priority else len(self.source_priority)
+                ranked.setdefault(data_path, []).append((
+                    rank,
                     CollectorCall(
                         name=str(candidate["tool"]),
                         arguments=arguments,
@@ -921,8 +1156,14 @@ class CollectorRegistry:
                         required=(
                             node.get("collection_policy") == "mandatory_when_requested"
                         ),
-                    )
-                )
+                        source_tier=tier,
+                    ),
+                ))
+        result: list[CollectorCall] = []
+        for choices in ranked.values():
+            choices.sort(key=lambda item: item[0])
+            primary = choices[0][1]
+            result.append(replace(primary, fallbacks=tuple(call for _, call in choices[1:])))
         return result
 
     @classmethod
