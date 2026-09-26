@@ -737,9 +737,15 @@ def test_resource_planning_uses_stored_fields_without_ssh_fanout() -> None:
     )
     cards = {host: _resource_card() for host in understanding.seed_entities}
     calls = CollectorRegistry().plan(understanding, host_cards=cards)
-    assert [call.name for call in calls] == ["get_network_inventory", "query_hardware_inventory"]
-    assert calls[0].arguments["hosts"] == "a-vm,b-vm"
-    assert calls[1].arguments["paths"] == "ansible_devices.*.size,ansible_mounts.*.size_total"
+    assert len(calls) == 8
+    assert all(call.source_tier == "redis" for call in calls)
+    assert {call.arguments["hosts"] for call in calls} == {"a-vm", "b-vm"}
+    assert not any(call.name.startswith("get_linux_") for call in calls)
+    assert any(
+        fallback.name == "get_linux_hardware"
+        for call in calls
+        for fallback in call.fallbacks
+    )
 
 
 def test_resource_source_priority_is_configurable_and_platform_bounded() -> None:

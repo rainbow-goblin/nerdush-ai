@@ -819,64 +819,51 @@ class CollectorRegistry:
         self, request: InformationRequest, fields: set[str],
         targets: Sequence[str], cards: Mapping[str, Mapping[str, Any]],
     ) -> list[CollectorCall]:
-        redis_hosts: dict[str, set[str]] = {field: set() for field in fields}
-        fallback_calls: list[CollectorCall] = []
-        live = request.parameters.get("requires_live_evidence") or request.parameters.get("freshness") == "live"
-        redis_rank = self.source_priority.index("redis")
+        """Build one ordered source chain for every requested host field."""
+
+        result: list[CollectorCall] = []
+        live = bool(
+            request.parameters.get("requires_live_evidence")
+            or request.parameters.get("freshness") == "live"
+        )
         for target in targets:
             card = cards.get(target)
             for field in sorted(fields):
                 # Missing passport: try stored inventory, but never guess a
                 # network protocol or SSH target from an unverified identity.
-                fallback = self._resource_fallback(request, card, target, field) if card and target else None
+                fallback = (
+                    self._resource_fallback(request, card, target, field)
+                    if card and target
+                    else None
+                )
+                choices = (
+                    [fallback[1], *fallback[1].fallbacks]
+                    if fallback is not None
+                    else []
+                )
                 stored = not live and self._stored_resource_field(card, field)
-                if not fallback or (stored and redis_rank <= fallback[0]):
-                    redis_hosts[field].add(target)
-                else:
-                    selected = fallback[1]
-                    if stored:
-                        redis_call = self._one_host_resource_call(request, field, target)
-                        choices = [selected, *selected.fallbacks, redis_call]
-                        choices.sort(key=lambda call: self.source_priority.index(call.source_tier))
-                        selected = replace(choices[0], fallbacks=tuple(choices[1:]))
-                    fallback_calls.append(selected)
-
-        result: list[CollectorCall] = []
-        network_fields = {"vcpu", "ram", "ip"} & {
-            field for field, hosts_for_field in redis_hosts.items() if hosts_for_field
-        }
-        if network_fields:
-            hosts = ",".join(dict.fromkeys(
-                target for target in targets
-                if any(target in redis_hosts[field] for field in network_fields)
-            ))
-            result.append(CollectorCall(
-                name="get_network_inventory",
-                arguments={
-                    "hosts": hosts, "offset": 0, "limit": 500,
-                    "fields": ",".join(name for field, name in (
-                        ("ram", "memory_mb"), ("vcpu", "processor_vcpus")
-                    ) if field in network_fields),
-                },
-                information_kind=request.information_kind,
-                reason=request.reason,
-                data_path="inventory.resources",
-                source_tier="redis",
-            ))
-        if redis_hosts.get("storage"):
-            result.append(CollectorCall(
-                name="query_hardware_inventory",
-                arguments={
-                    "hosts": ",".join(target for target in targets if target in redis_hosts["storage"]),
-                    "paths": "ansible_devices.*.size,ansible_mounts.*.size_total",
-                    "offset": 0, "limit": 500,
-                },
-                information_kind=request.information_kind,
-                reason=request.reason,
-                data_path="inventory.storage",
-                source_tier="redis",
-            ))
-        result.extend(fallback_calls)
+                if stored or not choices:
+                    choices.append(
+                        self._one_host_resource_call(request, field, target)
+                    )
+                choices.sort(
+                    key=lambda call: self.source_priority.index(call.source_tier)
+                )
+                data_path = f"inventory.resource.{field}"
+                normalized = [
+                    replace(
+                        call,
+                        information_kind=request.information_kind,
+                        reason=request.reason,
+                        data_path=data_path,
+                        required=True,
+                        fallbacks=(),
+                    )
+                    for call in choices
+                ]
+                result.append(
+                    replace(normalized[0], fallbacks=tuple(normalized[1:]))
+                )
         return result
 
     @staticmethod
@@ -892,7 +879,7 @@ class CollectorRegistry:
                     "offset": 0, "limit": 500,
                 },
                 information_kind=request.information_kind, reason=request.reason,
-                data_path="inventory.storage", source_tier="redis",
+                data_path=f"inventory.resource.{field}", source_tier="redis",
             )
         return CollectorCall(
             name="get_network_inventory",
@@ -901,7 +888,7 @@ class CollectorRegistry:
                 "fields": {"vcpu": "processor_vcpus", "ram": "memory_mb"}.get(field, ""),
             },
             information_kind=request.information_kind, reason=request.reason,
-            data_path="inventory.resources", source_tier="redis",
+            data_path=f"inventory.resource.{field}", source_tier="redis",
         )
 
     def plan(

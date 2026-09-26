@@ -41,10 +41,15 @@ def test_redis_covers_resource_fields_without_ssh() -> None:
         _need("vcpu", "ram", "storage", "ip"),
         host_cards={"a-vm": _card(), "b-vm": _card()},
     )
-    assert [call.name for call in calls] == [
-        "get_network_inventory", "query_hardware_inventory"
-    ]
-    assert calls[0].arguments["hosts"] == "a-vm,b-vm"
+    assert len(calls) == 8
+    assert all(call.source_tier == "redis" for call in calls)
+    assert {call.arguments["hosts"] for call in calls} == {"a-vm", "b-vm"}
+    assert not any(call.name.startswith("get_linux_") for call in calls)
+    assert any(
+        [fallback.name for fallback in call.fallbacks]
+        == ["get_snmp_inventory", "get_linux_hardware"]
+        for call in calls
+    )
 
 
 def test_config_order_changes_selected_source_and_preserves_fallback() -> None:
@@ -65,6 +70,13 @@ def test_config_order_changes_selected_source_and_preserves_fallback() -> None:
     assert not any(call.name == "get_linux_hardware" for call in CollectorRegistry().plan(
         need, host_cards={"a-vm": _card()}
     ))
+    redis_first = CollectorRegistry().plan(
+        need, host_cards={"a-vm": _card()}
+    )
+    assert redis_first[0].name == "get_network_inventory"
+    assert [call.name for call in redis_first[0].fallbacks] == [
+        "get_snmp_inventory", "get_linux_hardware"
+    ]
     snmp_first = CollectorRegistry(
         source_priority=("snmp_netconf", "redis", "checkmk", "ssh")
     ).plan(need, host_cards={"a-vm": _card()})
