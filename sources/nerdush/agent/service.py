@@ -104,6 +104,7 @@ from .delegation import (
     extract_host_candidate,
     operational_failure_answer,
 )
+from .evidence_correlation import correlate_switch_ports
 from .model_pipeline import (
     ModelCallCandidate,
     ModelCallPipelineMiddleware,
@@ -1470,6 +1471,11 @@ class AgentService:
             record for record in evidence_manifest() if record["tool"] != "consult_model"
         ]
         record_evidence_manifest(records)
+        runtime_state = current_tool_state()
+        correlated_evidence = correlate_switch_ports(
+            runtime_state.entries.values() if runtime_state is not None else (),
+            host=next(iter(understanding.seed_entities), ""),
+        )
         return {
             "context_plan": {
                 "status": status,
@@ -1492,6 +1498,7 @@ class AgentService:
                     or failed_required_calls
                 ),
             },
+            "correlated_evidence": correlated_evidence,
             "evidence_records": records,
         }
 
@@ -2303,6 +2310,7 @@ class AgentService:
             "route_plan": [],
             "request_understanding": {},
             "context_plan": {},
+            "correlated_evidence": {},
             "context_manifest": {},
             "loaded_context_refs": [],
             "pending_context_refs": [],
@@ -2779,6 +2787,17 @@ class AgentService:
             dynamic_blocks.append(
                 "BROKER CONTEXT PLAN\n"
                 + json.dumps(context_plan, ensure_ascii=False, default=str)
+            )
+        correlated_evidence = state.get("correlated_evidence", {})
+        if correlated_evidence:
+            dynamic_blocks.append(
+                "DETERMINISTIC LIVE EVIDENCE CORRELATION\n"
+                "This exact-key join is authoritative for the rows it contains. "
+                "Do not recompute the port/VLAN/host mapping from the raw tables, "
+                "do not add ports, and do not add VLANs to a row.\n"
+                + json.dumps(
+                    correlated_evidence, ensure_ascii=False, default=str
+                )
             )
         resolved_target = state.get("resolved_target", {})
         if resolved_target:
@@ -3405,6 +3424,7 @@ class AgentService:
             "route_plan": [],
             "request_understanding": {},
             "context_plan": {},
+            "correlated_evidence": {},
             "context_manifest": {},
             "loaded_context_refs": [],
             "pending_context_refs": [],
