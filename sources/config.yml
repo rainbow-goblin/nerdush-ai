@@ -45,6 +45,13 @@ session_lifecycle:
   inactivity_timeout_seconds: 3600
   session_lock_seconds: 120
   retention_cleanup_enabled: false
+feedback:
+  turn_receipt:
+    enabled: true
+    # Must equal redis.session_db: receipt and transcript share one transaction.
+    redis_db: 2
+    ttl_seconds: 2592000
+    max_evidence_records: 64
 checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 5

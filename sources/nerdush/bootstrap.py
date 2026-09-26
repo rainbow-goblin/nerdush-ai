@@ -4,16 +4,16 @@ import os
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
-from nerdush.agent.understanding_cache import UnderstandingSemanticCache
 from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.agent.tools import build_agent_tools
+from nerdush.agent.understanding_cache import UnderstandingSemanticCache
 from nerdush.checkmk import LivestatusClient, TopologyService
 from nerdush.config import Settings
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
-from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.discovery.network_probe_tools import NetworkProbeService
 from nerdush.discovery.pfsense_config import PfSenseConfigService
+from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.hitl import ActionGateway, RedisActionStore
 from nerdush.memory import (
     ConversationSegmentManager,
@@ -27,6 +27,7 @@ from nerdush.memory import (
     SegmentSummarizer,
     SessionPassportStore,
     SessionRepository,
+    TurnReceiptRepository,
     build_conversation_checkpointer,
 )
 from nerdush.models import EmbeddingRegistry, ModelRegistry
@@ -42,6 +43,7 @@ class Container:
     settings: Settings
     redis: RedisClients
     sessions: SessionRepository
+    turn_receipts: TurnReceiptRepository | None
     incidents: IncidentMemory
     investigation_workspaces: InvestigationWorkspaceRepository
     understanding_cache: UnderstandingSemanticCache
@@ -94,10 +96,22 @@ def build_container(settings: Settings) -> Container:
         },
         asset_reference_resolver=topology_repository.find_host_references,
     )
+    turn_receipts = (
+        TurnReceiptRepository(
+            redis.sessions,
+            ttl_seconds=settings.feedback.turn_receipt.ttl_seconds,
+            max_evidence_records=(
+                settings.feedback.turn_receipt.max_evidence_records
+            ),
+        )
+        if settings.feedback.turn_receipt.enabled
+        else None
+    )
     sessions = SessionRepository(
         redis.sessions,
         ttl_seconds=settings.redis.session_ttl_seconds,
         lifecycle=settings.session_lifecycle,
+        turn_receipts=turn_receipts,
     )
     incidents = IncidentMemory(redis.memory, redis.vectors, embeddings)
     investigation_workspaces = InvestigationWorkspaceRepository(
@@ -240,6 +254,7 @@ def build_container(settings: Settings) -> Container:
         settings=settings,
         redis=redis,
         sessions=sessions,
+        turn_receipts=turn_receipts,
         incidents=incidents,
         investigation_workspaces=investigation_workspaces,
         understanding_cache=understanding_cache,

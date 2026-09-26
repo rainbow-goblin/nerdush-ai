@@ -23,6 +23,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
     settings = load_settings(_config_path())
+    assert settings.feedback.turn_receipt.enabled is True
+    assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
 
     assert settings.bot_token.get_secret_value() == "test-token"
     assert set(settings.llm.connections) == {
@@ -375,5 +377,20 @@ def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
     with pytest.raises(
         ValueError,
         match="agent.context_broker.semantic_cache.embedding_route",
+    ):
+        Settings.model_validate(payload)
+
+
+def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
+    from nerdush.config import Settings
+
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    payload = load_settings(_config_path()).model_dump()
+    payload["feedback"]["turn_receipt"]["redis_db"] = 1
+
+    with pytest.raises(
+        ValueError,
+        match="feedback.turn_receipt.redis_db must equal redis.session_db",
     ):
         Settings.model_validate(payload)

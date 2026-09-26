@@ -11,6 +11,12 @@ from nerdush.config import SessionLifecycleSettings
 
 from .outbox import OutboxJob, PersistenceOutbox
 from .session_records import SessionMessageRecord
+from .turn_receipts import (
+    TurnReceipt,
+    TurnReceiptDraft,
+    TurnReceiptRepository,
+    build_turn_receipt,
+)
 
 
 class SessionRepository:
@@ -22,10 +28,12 @@ class SessionRepository:
         *,
         ttl_seconds: int,
         lifecycle: SessionLifecycleSettings,
+        turn_receipts: TurnReceiptRepository | None = None,
     ) -> None:
         self.redis = redis
         self.ttl_seconds = ttl_seconds
         self.lifecycle = lifecycle
+        self.turn_receipts = turn_receipts
 
     async def _touch(self, key: str, seconds: int | None = None) -> None:
         if getattr(self.lifecycle, "retention_cleanup_enabled", True):
@@ -91,6 +99,8 @@ class SessionRepository:
                     role=role,
                     content=str(item.get("content", "")),
                     created_at=item.get("created_at"),
+                    turn_id=item.get("turn_id"),
+                    request_id=item.get("request_id"),
                 )
             )
         return records
@@ -106,6 +116,7 @@ class SessionRepository:
         key = self._key(thread_id)
         now = time.time()
         user_at = user_created_at or now
+        turn_id = f"turn-{uuid.uuid4()}"
         payloads = [
             json.dumps(
                 {
@@ -113,6 +124,7 @@ class SessionRepository:
                     "role": "user",
                     "content": user_text,
                     "created_at": user_at,
+                    "turn_id": turn_id,
                 },
                 ensure_ascii=False,
             ),
@@ -122,6 +134,7 @@ class SessionRepository:
                     "role": "assistant",
                     "content": assistant_text,
                     "created_at": now,
+                    "turn_id": turn_id,
                 },
                 ensure_ascii=False,
             ),
@@ -153,35 +166,60 @@ class SessionRepository:
         outbox_jobs: tuple[OutboxJob, ...] = (),
         llm_usage: dict[str, object] | None = None,
         user_created_at: float | None = None,
-    ) -> None:
+        turn_receipt: TurnReceiptDraft | None = None,
+    ) -> TurnReceipt | None:
         """Atomically append the canonical turn, context and derived-work jobs."""
 
         key = self._key(thread_id)
         meta_key = self._meta_key(thread_id)
         now = time.time()
         user_at = user_created_at or now
+        turn_id = f"turn-{uuid.uuid4()}"
+        user_message_record_id = f"msg-{uuid.uuid4()}"
+        assistant_message_record_id = f"msg-{uuid.uuid4()}"
         payloads = [
             json.dumps(
                 {
-                    "id": f"msg-{uuid.uuid4()}",
+                    "id": user_message_record_id,
                     "role": "user",
                     "content": user_text,
                     "created_at": user_at,
+                    "turn_id": turn_id,
+                    "request_id": (
+                        turn_receipt.request_id if turn_receipt is not None else None
+                    ),
                 },
                 ensure_ascii=False,
             ),
             json.dumps(
                 {
-                    "id": f"msg-{uuid.uuid4()}",
+                    "id": assistant_message_record_id,
                     "role": "assistant",
                     "content": assistant_text,
                     "created_at": now,
+                    "turn_id": turn_id,
+                    "request_id": (
+                        turn_receipt.request_id if turn_receipt is not None else None
+                    ),
                 },
                 ensure_ascii=False,
             ),
         ]
         if outbox_jobs and outbox is None:
             raise ValueError("outbox is required when persistence jobs are registered")
+        receipt: TurnReceipt | None = None
+        if turn_receipt is not None:
+            if self.turn_receipts is None:
+                raise ValueError("turn receipt repository is not configured")
+            receipt = build_turn_receipt(
+                turn_receipt,
+                thread_id=thread_id,
+                turn_id=turn_id,
+                user_message_record_id=user_message_record_id,
+                assistant_message_record_id=assistant_message_record_id,
+                ttl_seconds=self.turn_receipts.ttl_seconds,
+                created_at=now,
+            )
         async with self.redis.pipeline(transaction=True) as pipeline:
             pipeline.rpush(key, *payloads)
             self._pipeline_touch(pipeline, key)
@@ -208,7 +246,10 @@ class SessionRepository:
             self._pipeline_touch(pipeline, meta_key)
             for job in outbox_jobs:
                 outbox.enqueue(pipeline, job)
+            if receipt is not None:
+                self.turn_receipts.enqueue_create(pipeline, receipt)
             await pipeline.execute()
+        return receipt
 
     async def queue_segment_archive(
         self,

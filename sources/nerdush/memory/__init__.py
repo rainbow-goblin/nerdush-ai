@@ -11,13 +11,20 @@ from .investigations import InvestigationWorkspace, InvestigationWorkspaceReposi
 from .l2_profile import L2ProfileStore
 from .outbox import OutboxJob, PersistenceOutbox, PersistenceWorker
 from .redis_clients import RedisClients
+from .segment_manager import ConversationSegmentManager
 from .session_records import SessionMessageRecord
 from .sessions import SessionRepository
-from .segment_manager import ConversationSegmentManager
+from .turn_receipts import (
+    EvidenceReceiptRef,
+    TurnReceipt,
+    TurnReceiptDraft,
+    TurnReceiptRepository,
+)
 
 __all__ = [
     "ConversationSegmentManager",
     "ConversationSegmentStore",
+    "EvidenceReceiptRef",
     "IncidentMemory",
     "InvestigationWorkspace",
     "InvestigationWorkspaceRepository",
@@ -26,11 +33,14 @@ __all__ = [
     "PersistenceOutbox",
     "PersistenceWorker",
     "RedisClients",
+    "SegmentPassport",
+    "SegmentSummarizer",
     "SessionMessageRecord",
     "SessionPassport",
     "SessionPassportStore",
     "SessionRepository",
-    "SegmentPassport",
-    "SegmentSummarizer",
+    "TurnReceipt",
+    "TurnReceiptDraft",
+    "TurnReceiptRepository",
     "build_conversation_checkpointer",
 ]

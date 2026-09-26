@@ -4,6 +4,11 @@ from types import SimpleNamespace
 
 from nerdush.memory.outbox import OutboxJob, PersistenceOutbox
 from nerdush.memory.sessions import SessionRepository
+from nerdush.memory.turn_receipts import (
+    EvidenceReceiptRef,
+    TurnReceiptDraft,
+    TurnReceiptRepository,
+)
 
 
 class _Pipeline:
@@ -59,6 +64,7 @@ class _Redis:
 
 class _MessageRedis:
     def __init__(self) -> None:
+        self.values = {}
         self.lists = {}
         self.hashes = {}
         self.streams = {}
@@ -71,6 +77,13 @@ class _MessageRedis:
         if end == -1:
             return values[start:]
         return values[start : end + 1]
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def set(self, key, value, **_kwargs):
+        self.values[key] = value
+        return True
 
     async def rpush(self, key, *values):
         self.lists.setdefault(key, []).extend(values)
@@ -240,6 +253,132 @@ def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> 
     assert queued["job_id"] == "l2-profile:thread-atomic"
     assert "question" not in queued["payload"]
     assert "answer" not in queued["payload"]
+
+
+def test_persist_turn_atomically_creates_content_free_turn_receipt() -> None:
+    redis = _MessageRedis()
+    receipts = TurnReceiptRepository(
+        redis,
+        ttl_seconds=3600,
+        max_evidence_records=4,
+    )
+    repository = SessionRepository(
+        redis,
+        ttl_seconds=3600,
+        lifecycle=SimpleNamespace(),
+        turn_receipts=receipts,
+    )
+    draft = TurnReceiptDraft(
+        request_id="request-123",
+        route={"destination": "infra_evidence"},
+        understanding={
+            "source": "semantic_cache",
+            "cache_entry_id": "cache-456",
+        },
+        final_response={"model": "gpt-test"},
+        evidence=[
+            EvidenceReceiptRef(
+                evidence_id="ev-1",
+                tool="get_junos_interfaces",
+                payload_hash="sha256-value",
+                status="fresh",
+            )
+        ],
+        answer_sha256="answer-hash",
+        channel="telegram",
+        input_chat_id=123,
+        input_user_id=456,
+        input_message_id=789,
+    )
+
+    receipt = asyncio.run(
+        repository.persist_turn(
+            "thread-receipt",
+            "secret question",
+            "secret answer",
+            context_state={},
+            turn_receipt=draft,
+        )
+    )
+
+    assert receipt is not None
+    loaded = asyncio.run(receipts.get_by_request_id("request-123"))
+    assert loaded == receipt
+    assert loaded.understanding["cache_entry_id"] == "cache-456"
+    assert loaded.delivery_status == "pending"
+    assert asyncio.run(receipts.get_by_turn_id(loaded.turn_id)) == loaded
+    assert (
+        asyncio.run(
+            receipts.get_by_message_record_id(loaded.assistant_message_record_id)
+        )
+        == loaded
+    )
+    assert (
+        asyncio.run(receipts.get_by_telegram_message(123, 789)) == loaded
+    )
+    serialized = redis.values[receipts._receipt_key(receipt.receipt_id)]
+    assert "secret question" not in serialized
+    assert "secret answer" not in serialized
+
+    records = asyncio.run(repository.load_records("thread-receipt"))
+    assert records[0].turn_id == records[1].turn_id == receipt.turn_id
+    assert records[0].request_id == records[1].request_id == "request-123"
+
+
+def test_turn_receipt_delivery_binding_is_idempotent_and_addressable() -> None:
+    redis = _MessageRedis()
+    receipts = TurnReceiptRepository(redis, ttl_seconds=3600)
+    repository = SessionRepository(
+        redis,
+        ttl_seconds=3600,
+        lifecycle=SimpleNamespace(),
+        turn_receipts=receipts,
+    )
+    asyncio.run(
+        repository.persist_turn(
+            "thread-delivery",
+            "question",
+            "answer",
+            context_state={},
+            turn_receipt=TurnReceiptDraft(
+                request_id="request-delivery",
+                answer_sha256="hash",
+            ),
+        )
+    )
+
+    asyncio.run(
+        receipts.bind_delivery(
+            "request-delivery",
+            chat_id=123,
+            output_message_ids=[10, 11],
+            status="complete",
+        )
+    )
+    updated = asyncio.run(
+        receipts.bind_delivery(
+            "request-delivery",
+            chat_id=123,
+            output_message_ids=[11],
+            status="complete",
+        )
+    )
+
+    assert updated is not None
+    assert updated.output_message_ids == [10, 11]
+    assert updated.delivery_status == "complete"
+    assert asyncio.run(receipts.get_by_telegram_message(123, 10)) == updated
+
+    not_downgraded = asyncio.run(
+        receipts.bind_delivery(
+            "request-delivery",
+            chat_id=123,
+            output_message_ids=[10],
+            status="partial",
+        )
+    )
+    assert not_downgraded is not None
+    assert not_downgraded.delivery_status == "complete"
 
 
 def test_queue_segment_archive_freezes_exact_range_without_raw_transcript() -> None:

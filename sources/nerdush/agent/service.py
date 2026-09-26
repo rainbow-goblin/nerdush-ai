@@ -39,10 +39,12 @@ from nerdush.context_budget import (
 from nerdush.data_integrity import DataIntegrityError
 from nerdush.memory import (
     ConversationSegmentManager,
+    EvidenceReceiptRef,
     InvestigationWorkspaceRepository,
     OutboxJob,
     PersistenceOutbox,
     SessionRepository,
+    TurnReceiptDraft,
 )
 from nerdush.memory.segment_manager import session_identity
 from nerdush.models import ModelRegistry, ResolvedChatCandidate
@@ -50,6 +52,7 @@ from nerdush.observability import (
     RequestTimingRegistry,
     begin_model_call,
     current_llm_usage,
+    current_orchestration_trace,
     current_request_id,
     emit_orchestration_baseline,
     llm_request_context,
@@ -61,6 +64,7 @@ from nerdush.observability import (
     record_prefix,
     record_resilience_event,
     record_route_decision,
+    record_understanding_provenance,
     record_understanding_usage,
 )
 from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
@@ -965,6 +969,7 @@ class AgentService:
         route_hint = dict(state.get("route_decision", {}))
         understanding: RequestUnderstanding | None = None
         understanding_source = "runtime"
+        understanding_cache_entry_id = ""
         cache_probe = None
         cache_similarity: float | None = None
         context = ConversationContext.from_dict(state["context"])
@@ -1007,6 +1012,7 @@ class AgentService:
                         understanding = cache_probe.hit.understanding
                         cache_similarity = cache_probe.hit.similarity
                         understanding_source = "semantic_cache"
+                        understanding_cache_entry_id = cache_probe.hit.cache_id
                         logger.info(
                             "REQUEST_UNDERSTANDING_CACHE_HIT "
                             "request_id=%s cache_id=%s similarity=%.4f "
@@ -1240,6 +1246,16 @@ class AgentService:
             understanding.model_dump_json(),
         )
         record_understanding_usage(understanding_source)
+        record_understanding_provenance(
+            source=understanding_source,
+            cache_entry_id=understanding_cache_entry_id,
+            cache_similarity=cache_similarity,
+            request_type=understanding.request_type,
+            language=str(state.get("detected_language", "xx")),
+            prompt_version=broker.semantic_cache.prompt_version,
+            catalog_version=broker.semantic_cache.catalog_version,
+            schema_version=broker.semantic_cache.schema_version,
+        )
         record_route_decision(decision)
         return {
             "request_understanding": understanding.model_dump(mode="json"),
@@ -3393,6 +3409,46 @@ class AgentService:
                 )
             )
         if hasattr(self.sessions, "persist_turn"):
+            turn_receipt = None
+            receipt_repository = getattr(self.sessions, "turn_receipts", None)
+            trace = current_orchestration_trace()
+            if receipt_repository is not None and trace is not None:
+                origin = dict(state.get("request_origin", {}))
+                route = {
+                    key: trace.route_decision.get(key)
+                    for key in (
+                        "decision_status",
+                        "path_id",
+                        "destination",
+                        "language",
+                        "language_confidence",
+                        "matched_record_ids",
+                        "evidence_requirements",
+                        "policy",
+                        "delegation_policy",
+                    )
+                    if key in trace.route_decision
+                }
+                turn_receipt = TurnReceiptDraft(
+                    request_id=state["request_id"],
+                    route=route,
+                    understanding=dict(trace.understanding),
+                    model_attempts=[dict(item) for item in trace.model_attempts],
+                    final_response=dict(trace.final_response),
+                    evidence=[
+                        EvidenceReceiptRef.model_validate(item)
+                        for item in trace.evidence_records[
+                            : receipt_repository.max_evidence_records
+                        ]
+                    ],
+                    answer_sha256=hashlib.sha256(
+                        state["answer"].encode("utf-8")
+                    ).hexdigest(),
+                    channel=str(origin.get("channel", "")),
+                    input_chat_id=origin.get("chat_id"),
+                    input_user_id=origin.get("user_id"),
+                    input_message_id=origin.get("message_id"),
+                )
             await self.sessions.persist_turn(
                 state["thread_id"],
                 state["user_text"],
@@ -3402,6 +3458,7 @@ class AgentService:
                 outbox_jobs=tuple(outbox_jobs),
                 llm_usage=current_llm_usage(),
                 user_created_at=state["user_received_at"],
+                turn_receipt=turn_receipt,
             )
         else:
             await asyncio.gather(
@@ -3726,6 +3783,7 @@ class AgentService:
         routing_text: str | None = None,
         request_id: str | None = None,
         progress_callback: ProgressCallback | None = None,
+        request_origin: Mapping[str, object] | None = None,
     ) -> str:
         request_id = request_id or str(uuid.uuid4())
         routing_text = user_text if routing_text is None else routing_text
@@ -3768,6 +3826,7 @@ class AgentService:
                         routing_text=routing_text,
                         request_fingerprint=request_fingerprint,
                         progress_callback=progress_callback,
+                        request_origin=request_origin,
                     )
                 logger.info("Agent request completed request_id=%s", request_id)
                 success = True
@@ -3896,6 +3955,7 @@ class AgentService:
         routing_text: str,
         request_fingerprint: str,
         progress_callback: ProgressCallback | None,
+        request_origin: Mapping[str, object] | None,
     ) -> str:
         with tool_request_scope(
             request_id,
@@ -3942,6 +4002,7 @@ class AgentService:
                         "routing_text": routing_text,
                         "request_fingerprint": request_fingerprint,
                         "user_received_at": time.time(),
+                        "request_origin": dict(request_origin or {}),
                     }
                     graph_config = {"configurable": {"thread_id": thread_id}}
                     if progress_callback is None:

@@ -13,6 +13,7 @@ from .orchestration import (
     OrchestrationTrace,
     begin_model_call,
     build_orchestration_baseline,
+    current_orchestration_trace,
     emit_orchestration_baseline,
     orchestration_trace_context,
     record_evidence_manifest,
@@ -22,6 +23,7 @@ from .orchestration import (
     record_prefix,
     record_resilience_event,
     record_route_decision,
+    record_understanding_provenance,
 )
 from .profiling import ProfileReport, ProfilerService, ProfileStatus
 from .request_timing import RequestTiming, RequestTimingRegistry
@@ -39,6 +41,7 @@ __all__ = [
     "begin_model_call",
     "build_orchestration_baseline",
     "current_llm_usage",
+    "current_orchestration_trace",
     "current_request_id",
     "emit_orchestration_baseline",
     "llm_request_context",
@@ -51,6 +54,7 @@ __all__ = [
     "record_prefix",
     "record_resilience_event",
     "record_route_decision",
+    "record_understanding_provenance",
     "record_understanding_usage",
     "redact_log_content",
 ]
