@@ -292,19 +292,62 @@ def understanding_prompt_request(
     *,
     language: str = "xx",
     route_hint: Mapping[str, Any] | None = None,
-    conversation_tail: Sequence[str] = (),
 ) -> str:
-    """Build the request-local suffix that must remain outside the cached prefix."""
+    """Build the request-local suffix that must remain outside cached prefixes."""
 
     return (
         f"Detected language: {language}\n"
         "Deterministic routing hint (advisory only):\n"
         f"{json.dumps(dict(route_hint or {}), ensure_ascii=False, default=str)}\n\n"
-        "Recent conversation tail (context only -- do not treat it as what the "
-        "current request is about):\n"
-        f"{json.dumps(list(conversation_tail)[-4:], ensure_ascii=False)}\n\n"
         f"Current user request:\n{user_text}"
     )
+
+
+def understanding_prompt_context(
+    entries: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """Build append-only, evidence-free conversation context as canonical JSONL."""
+
+    header = (
+        "Prior request-understanding context (context only -- do not treat it "
+        "as what the current request is about). Use it only to resolve an "
+        "explicit follow-up or reference in the current request. Entries contain "
+        "no collected evidence:\n"
+    )
+    lines = [
+        json.dumps(
+            dict(entry),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        for entry in entries
+        if isinstance(entry, Mapping)
+    ]
+    return header + "\n".join(lines)
+
+
+def understanding_prompt_history(
+    entries: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, str]]:
+    """Render prior understand calls as an exact append-only message transcript."""
+
+    messages: list[dict[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        request_prompt = str(entry.get("request_prompt", ""))
+        understanding_json = str(entry.get("understanding_json", ""))
+        if not request_prompt.strip() or not understanding_json.strip():
+            continue
+        messages.extend(
+            (
+                {"role": "user", "content": request_prompt},
+                {"role": "assistant", "content": understanding_json},
+            )
+        )
+    return messages
 
 
 def understanding_prompt(
@@ -324,11 +367,14 @@ def understanding_prompt(
             known_networks=known_networks,
         )
         + "\n\n"
+        + "Recent conversation tail (context only -- do not treat it as what "
+        "the current request is about):\n"
+        + json.dumps(list(conversation_tail)[-4:], ensure_ascii=False)
+        + "\n\n"
         + understanding_prompt_request(
             user_text,
             language=language,
             route_hint=route_hint,
-            conversation_tail=conversation_tail,
         )
     )
 

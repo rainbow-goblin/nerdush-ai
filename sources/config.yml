@@ -489,7 +489,8 @@ agent:
     - gemini_38_flash
     - openai_gpt56_luna
     - fireworks_deepseek-v4p1-flash
-    classifier_history_messages: 4
+    # Zero keeps the compact, evidence-free understand history append-only.
+    classifier_history_messages: 0
     classifier_max_output_tokens: 2048
     classifier_temperature: 0.0
     semantic_cache:
@@ -501,12 +502,21 @@ agent:
       min_confidence_to_store: 0.80
       retention_seconds: 15552000
       max_query_chars: 4000
+      context_entries: 4
+      prompt_version: understand-v2
+      catalog_version: tool-catalog-v1
+      background_validation_enabled: true
+      validation_interval_seconds: 60
+      validation_first_run_seconds: 5
+      validation_batch_size: 64
+      validation_scan_count: 100
+      validation_ttl_seconds: 86400
       hnsw_m: 16
       hnsw_ef_construction: 200
       hnsw_ef_runtime: 50
       index_namespace: request-understanding-cache
       key_namespace: request-understanding
-      schema_version: v1
+      schema_version: v2
     evidence_part_tokens: 4096
     investigation_model_tool_calls: 24
     deep_model_tool_calls: 40

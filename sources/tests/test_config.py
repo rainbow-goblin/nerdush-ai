@@ -37,8 +37,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
         "openai_gpt56_luna",
-        "gemini_37_flash",
         "fireworks_deepseek-v4p1-flash",
+        "gemini_38_flash_thinking",
     ]
     # Delegation levels are the single source of model policy. The legacy
     # global consultation whitelist is deliberately empty.
@@ -85,7 +85,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.delegation.primary_max_output_tokens == 16_384
     assert settings.agent.delegation.levels["E2"].models == [
         "openai_gpt56_luna_high",
-        "gemini_37_flash",
+        "gemini_38_flash_thinking",
         "fireworks_deepseek-v4p1-flash_thinking",
     ]
     assert settings.agent.delegation.levels["E3"].models == [
@@ -94,7 +94,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "fireworks_deepseek_v4_pro_0813",
     ]
     assert not hasattr(settings.agent, "conversation_memory")
-    assert settings.agent.conversation_segments.context_length == 131072
+    assert settings.agent.conversation_segments.context_length == 1_000_000
     assert settings.agent.conversation_segments.max_output_tokens == 16_384
     assert (
         settings.agent.conversation_segments.segment_summary.summary_max_tokens == 8192
@@ -127,6 +127,17 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_m == 16
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
+    assert semantic_cache.context_entries == 4
+    assert semantic_cache.prompt_version == "understand-v2"
+    assert semantic_cache.catalog_version == "tool-catalog-v1"
+    assert semantic_cache.background_validation_enabled is True
+    assert semantic_cache.validation_interval_seconds == 60
+    assert semantic_cache.validation_first_run_seconds == 5
+    assert semantic_cache.validation_batch_size == 64
+    assert semantic_cache.validation_scan_count == 100
+    assert semantic_cache.validation_ttl_seconds == 86_400
+    assert semantic_cache.schema_version == "v2"
+    assert settings.agent.context_broker.classifier_history_messages == 0
     assert settings.agent.persistence.enabled is True
     assert settings.agent.persistence.worker_interval_seconds == 1.0
     assert settings.agent.persistence.batch_size == 8

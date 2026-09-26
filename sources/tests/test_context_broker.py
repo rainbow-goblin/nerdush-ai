@@ -14,6 +14,8 @@ from nerdush.agent.context_broker import (
     requires_complete_evidence,
     understanding_destination,
     understanding_prompt,
+    understanding_prompt_context,
+    understanding_prompt_history,
     understanding_prompt_prefix,
     understanding_prompt_request,
     with_route_evidence_requirements,
@@ -849,12 +851,38 @@ def test_understanding_prompt_request_contains_only_request_local_context() -> N
         "Show node3",
         language="en",
         route_hint={"destination": "infra_evidence"},
-        conversation_tail=["Previous request"],
     )
 
     assert "Detected language: en" in request
     assert '"destination": "infra_evidence"' in request
-    assert '["Previous request"]' in request
+    assert "Previous request" not in request
     assert "Current user request:\nShow node3" in request
     assert "Known infrastructure hosts" not in request
     assert "JSON schema:" not in request
+
+
+def test_understanding_prompt_context_is_append_only_canonical_jsonl() -> None:
+    first = understanding_prompt_context(
+        [{"request_type": "conversation", "objective": "Hello"}]
+    )
+    second = understanding_prompt_context(
+        [
+            {"request_type": "conversation", "objective": "Hello"},
+            {"request_type": "infrastructure_query", "objective": "Show node3"},
+        ]
+    )
+
+    assert second.startswith(first)
+    assert "evidence_payload" not in second.casefold()
+
+
+def test_understanding_prompt_history_replays_exact_prior_call() -> None:
+    request = understanding_prompt_request("Show node3", language="en")
+    result = '{"request_type":"infrastructure_query"}'
+
+    assert understanding_prompt_history(
+        [{"request_prompt": request, "understanding_json": result}]
+    ) == [
+        {"role": "user", "content": request},
+        {"role": "assistant", "content": result},
+    ]

@@ -86,8 +86,8 @@ def test_explicit_default_candidates_preserve_configured_order(monkeypatch) -> N
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
     assert [candidate.label for candidate in candidates] == [
         "openai_gpt56_luna@openai_primary",
-        "gemini_37_flash@gemini_primary",
         "fireworks_deepseek-v4p1-flash@fireworks_primary",
+        "gemini_38_flash_thinking@gemini_primary",
     ]
 
 

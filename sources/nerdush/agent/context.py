@@ -14,6 +14,9 @@ class ConversationContext:
     active_investigation: dict = field(default_factory=dict)
     static_topology_generation: str = ""
     static_topology_sha256: str = ""
+    # Compact, evidence-free results from completed understand stages. Entries
+    # are append-only so providers can reuse the common prompt prefix.
+    understanding_history: list[dict] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, value: dict) -> "ConversationContext":

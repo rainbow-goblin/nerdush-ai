@@ -94,11 +94,16 @@ def test_list_dispatches_to_get_network_inventory_with_view() -> None:
     inventory.ainvoke = AsyncMock(return_value='{"ok": true}')
     tools, _ = _tools(get_network_inventory=inventory)
 
-    _invoke(tools["query_infrastructure"], operation="list", view="details")
+    _invoke(
+        tools["query_infrastructure"],
+        operation="list",
+        targets="node1",
+        view="details",
+    )
 
     inventory.ainvoke.assert_awaited_once_with(
         {
-            "hosts": "",
+            "hosts": "node1",
             "view": "details",
             "include_dependencies": False,
             "limit": 500,
