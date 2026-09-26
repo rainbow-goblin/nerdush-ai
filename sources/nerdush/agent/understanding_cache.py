@@ -666,7 +666,16 @@ class UnderstandingSemanticCache:
             if stats["examined"] >= self.settings.validation_batch_size:
                 break
             payload = await self.redis.hgetall(redis_key)
-            record = {_as_text(key): _as_text(value) for key, value in payload.items()}
+            record: dict[str, str] = {}
+            for raw_key, raw_value in payload.items():
+                key = _as_text(raw_key)
+                if key == "vector":
+                    # RedisVL stores the embedding as raw float32 bytes in the
+                    # same HASH as the UTF-8 metadata. Validation only needs
+                    # metadata, so decoding the vector would be both wasteful
+                    # and invalid for arbitrary binary values.
+                    continue
+                record[key] = _as_text(raw_value)
             status = record.get("status", "")
             try:
                 last_validated_at = int(record.get("last_validated_at", "0") or 0)
