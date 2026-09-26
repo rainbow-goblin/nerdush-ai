@@ -1,14 +1,56 @@
 import pytest
 
-from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
+from nerdush.agent.context_broker import (
+    InformationRequest,
+    RequestUnderstanding,
+    understanding_prompt_context,
+    understanding_prompt_history,
+    understanding_prompt_request,
+)
 from nerdush.agent.understanding_cache import (
     UnderstandingCacheCandidate,
+    UnderstandingSemanticCache,
     _vector_to_hash_value,
+    conversation_context_digest,
     normalized_embedding_text,
     rebind_understanding,
     select_understanding_cache_hit,
     understanding_is_cacheable,
+    validate_understanding_record,
 )
+from nerdush.config import UnderstandingSemanticCacheSettings
+from nerdush.models.embeddings import EmbeddingDescriptor
+
+
+class _ValidationRedis:
+    def __init__(self, key: str, record: dict[str, str]) -> None:
+        self.key = key
+        self.record = record
+
+    async def scan_iter(self, *, match: str, count: int):
+        assert self.key.startswith(match.removesuffix("*"))
+        assert count > 0
+        yield self.key
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        assert key == self.key
+        return dict(self.record)
+
+    async def hset(self, key: str, *, mapping: dict[str, object]) -> None:
+        assert key == self.key
+        self.record.update({name: str(value) for name, value in mapping.items()})
+
+
+class _ValidationEmbeddings:
+    def descriptor(self, *, route_name: str) -> EmbeddingDescriptor:
+        assert route_name == "knowledge"
+        return EmbeddingDescriptor(
+            profile_name="embedding",
+            provider="test",
+            model="embedding",
+            dimensions=3,
+            index_version=1,
+        )
 
 
 def _understanding(host: str, *, kind: str = "service_health") -> RequestUnderstanding:
@@ -62,6 +104,115 @@ def test_embedding_text_replaces_current_host_with_asset_placeholder() -> None:
     assert "node1" not in first
     assert "node2" not in second
     assert "<asset>" in first
+
+
+def test_embedding_text_includes_compact_understand_context() -> None:
+    value = normalized_embedding_text(
+        "А на нём?",
+        language="ru",
+        conversation_context=[
+            {
+                "request_type": "infrastructure_query",
+                "objective": "Show node3",
+                "seed_entities": ["node3"],
+            }
+        ],
+        context_entries=4,
+    )
+
+    assert "conversation_context:" in value
+    assert "node3" in value
+
+
+def test_context_digest_changes_with_understood_entity() -> None:
+    first = conversation_context_digest(
+        [{"seed_entities": ["node1"]}],
+        max_entries=4,
+    )
+    second = conversation_context_digest(
+        [{"seed_entities": ["node2"]}],
+        max_entries=4,
+    )
+
+    assert first != second
+
+
+def test_context_prompt_is_append_only_and_request_suffix_stays_local() -> None:
+    first = understanding_prompt_context([{"objective": "Show node1"}])
+    second = understanding_prompt_context(
+        [{"objective": "Show node1"}, {"objective": "Show node2"}]
+    )
+    request = understanding_prompt_request("And this one?", language="en")
+
+    assert second.startswith(first)
+    assert "Show node1" not in request
+
+    history = understanding_prompt_history(
+        [
+            {
+                "request_prompt": request,
+                "understanding_json": '{"request_type":"conversation"}',
+            }
+        ]
+    )
+    assert history[0]["content"] == request
+
+
+def test_background_validation_tags_valid_contextual_record() -> None:
+    result = validate_understanding_record(
+        _understanding("node1"),
+        min_confidence=0.80,
+        contextual=True,
+        context_digest="abc123",
+    )
+
+    assert result.status == "validated"
+    assert "context_bound" in result.tags
+    assert "information_present" in result.tags
+
+
+def test_background_validation_rejects_context_without_digest() -> None:
+    result = validate_understanding_record(
+        _understanding("node1"),
+        min_confidence=0.80,
+        contextual=True,
+        context_digest="",
+    )
+
+    assert result.status == "rejected"
+    assert "context_missing" in result.tags
+
+
+@pytest.mark.asyncio
+async def test_background_validator_promotes_candidate_and_adds_tags() -> None:
+    settings = UnderstandingSemanticCacheSettings(
+        prompt_version="understand-v2",
+        catalog_version="tool-catalog-v1",
+    )
+    descriptor = _ValidationEmbeddings().descriptor(route_name="knowledge")
+    key = (
+        f"nerdush:{settings.key_namespace}:{settings.schema_version}:"
+        f"{descriptor.index_suffix}:candidate"
+    )
+    redis = _ValidationRedis(
+        key,
+        {
+            "status": "candidate",
+            "prompt_version": settings.prompt_version,
+            "catalog_version": settings.catalog_version,
+            "contextual": "true",
+            "context_digest": "abc123",
+            "understanding_json": _understanding("node1").model_dump_json(),
+            "last_validated_at": "0",
+        },
+    )
+    cache = UnderstandingSemanticCache(redis, _ValidationEmbeddings(), settings)
+
+    stats = await cache.validate_pending()
+
+    assert stats == {"examined": 1, "validated": 1, "rejected": 0, "stale": 0}
+    assert redis.record["status"] == "validated"
+    assert "background_checked" in redis.record["validation_tags"]
 
 
 def test_cached_intent_is_rebound_to_another_host() -> None:

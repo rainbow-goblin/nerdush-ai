@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,10 +63,19 @@ class UnderstandingCacheProbe:
     embedding_text: str
     language: str
     context_key: str
+    context_digest: str
+    contextual: bool
     entities: tuple[str, ...]
     vector: list[float]
     descriptor: EmbeddingDescriptor
     hit: UnderstandingCacheHit | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UnderstandingValidationResult:
+    status: str
+    tags: tuple[str, ...]
+    reason: str = ""
 
 
 def _as_text(value: Any) -> str:
@@ -136,6 +145,20 @@ def _replace_values(value: Any, replacements: dict[str, str]) -> Any:
     return value
 
 
+def _semantic_context_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop provider transcript fields from semantic-cache context."""
+
+    keys = (
+        "user_request",
+        "language",
+        "request_type",
+        "objective",
+        "seed_entities",
+        "information_needed",
+    )
+    return {key: entry[key] for key in keys if key in entry}
+
+
 def extract_time_window(query_text: str) -> str:
     """Return the explicit temporal phrase carried by the current request."""
 
@@ -161,12 +184,58 @@ def normalized_embedding_text(
     *,
     language: str,
     entity_mentions: Sequence[str] = (),
+    conversation_context: Sequence[Mapping[str, Any]] = (),
+    context_entries: int = 4,
 ) -> str:
-    """Remove request-local asset values while retaining the semantic operation."""
+    """Combine current intent with compact, evidence-free conversation semantics."""
 
     replacements = {value: "<asset>" for value in _unique(entity_mentions)}
     normalized = _normalized_text(_replace_text(query_text, replacements)).casefold()
-    return f"language:{language}\nrequest:{normalized}"
+    selected = list(conversation_context)
+    if context_entries > 0:
+        selected = selected[-context_entries:]
+    context_lines = [
+        json.dumps(
+            _replace_values(_semantic_context_entry(entry), replacements),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).casefold()
+        for entry in selected
+        if isinstance(entry, Mapping)
+    ]
+    parts = [f"language:{language}"]
+    if context_lines:
+        parts.append("conversation_context:\n" + "\n".join(context_lines))
+    parts.append(f"request:{normalized}")
+    return "\n".join(parts)
+
+
+def conversation_context_digest(
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    max_entries: int,
+) -> str:
+    """Hash the exact compact context used to disambiguate a cache entry."""
+
+    selected = list(entries)
+    if max_entries > 0:
+        selected = selected[-max_entries:]
+    canonical = [
+        _semantic_context_entry(entry)
+        for entry in selected
+        if isinstance(entry, Mapping)
+    ]
+    return hashlib.sha256(
+        json.dumps(
+            canonical,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def understanding_is_cacheable(
@@ -179,6 +248,69 @@ def understanding_is_cacheable(
     return (
         understanding.request_type != "unknown"
         and understanding.confidence >= min_confidence
+    )
+
+
+def validate_understanding_record(
+    understanding: RequestUnderstanding,
+    *,
+    min_confidence: float,
+    contextual: bool,
+    context_digest: str,
+) -> UnderstandingValidationResult:
+    """Validate cached semantics without collecting evidence or calling tools."""
+
+    tags = ["schema_ok"]
+    if not understanding_is_cacheable(
+        understanding,
+        min_confidence=min_confidence,
+    ):
+        return UnderstandingValidationResult(
+            status="rejected",
+            tags=(*tags, "confidence_or_intent_rejected"),
+            reason="unknown request type or confidence below storage threshold",
+        )
+    tags.append("confidence_ok")
+    if contextual:
+        if not context_digest:
+            return UnderstandingValidationResult(
+                status="rejected",
+                tags=(*tags, "context_missing"),
+                reason="context-dependent entry has no conversation context digest",
+            )
+        tags.append("context_bound")
+    else:
+        tags.append("standalone")
+
+    if understanding.request_type == "conversation":
+        if understanding.seed_entities or understanding.information_needed:
+            return UnderstandingValidationResult(
+                status="rejected",
+                tags=(*tags, "conversation_scope_rejected"),
+                reason="conversation result carries infrastructure scope",
+            )
+        tags.append("conversation_scope_ok")
+    else:
+        if not understanding.information_needed:
+            return UnderstandingValidationResult(
+                status="rejected",
+                tags=(*tags, "information_missing"),
+                reason="non-conversation result has no information requirements",
+            )
+        if any(
+            not item.information_kind.strip()
+            for item in understanding.information_needed
+        ):
+            return UnderstandingValidationResult(
+                status="rejected",
+                tags=(*tags, "information_kind_missing"),
+                reason="information requirement has no kind",
+            )
+        tags.append("information_present")
+
+    return UnderstandingValidationResult(
+        status="validated",
+        tags=(*tags, "prompt_current", "catalog_current"),
     )
 
 
@@ -409,8 +541,12 @@ class UnderstandingSemanticCache:
         value = re.sub(r"[^a-z0-9_-]", "", str(language).casefold())
         return value or "xx"
 
-    @staticmethod
-    def _context_key(route_hint: dict[str, Any]) -> str:
+    def _context_key(
+        self,
+        route_hint: dict[str, Any],
+        *,
+        context_digest: str,
+    ) -> str:
         requirements = route_hint.get("evidence_requirements", {})
         if not isinstance(requirements, dict):
             requirements = {}
@@ -428,6 +564,9 @@ class UnderstandingSemanticCache:
             ),
             "delegation_level": str(policy.get("delegation_level", "")),
             "delegation_policy": str(route_hint.get("delegation_policy", "")),
+            "conversation_context": context_digest,
+            "prompt_version": self.settings.prompt_version,
+            "catalog_version": self.settings.catalog_version,
         }
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
@@ -449,7 +588,12 @@ class UnderstandingSemanticCache:
                     {"name": "context_key", "type": "tag"},
                     {"name": "request_type", "type": "tag"},
                     {"name": "status", "type": "tag"},
+                    {"name": "prompt_version", "type": "tag"},
+                    {"name": "catalog_version", "type": "tag"},
+                    {"name": "contextual", "type": "tag"},
+                    {"name": "validation_tags", "type": "tag"},
                     {"name": "created_at", "type": "numeric"},
+                    {"name": "last_validated_at", "type": "numeric"},
                     {
                         "name": "vector",
                         "type": "vector",
@@ -505,6 +649,80 @@ class UnderstandingSemanticCache:
         except WatchError:
             return
 
+    async def validate_pending(self) -> dict[str, int]:
+        """Validate cached understand results without tools or evidence collection."""
+
+        stats = {"examined": 0, "validated": 0, "rejected": 0, "stale": 0}
+        if not self.settings.enabled or not self.settings.background_validation_enabled:
+            return stats
+
+        descriptor = self._descriptor()
+        prefix = self._prefix(descriptor)
+        now = int(time.time())
+        async for redis_key in self.redis.scan_iter(
+            match=f"{prefix}*",
+            count=self.settings.validation_scan_count,
+        ):
+            if stats["examined"] >= self.settings.validation_batch_size:
+                break
+            payload = await self.redis.hgetall(redis_key)
+            record = {_as_text(key): _as_text(value) for key, value in payload.items()}
+            status = record.get("status", "")
+            try:
+                last_validated_at = int(record.get("last_validated_at", "0") or 0)
+            except ValueError:
+                last_validated_at = 0
+            if (
+                status in {"validated", "rejected", "stale"}
+                and now - last_validated_at < self.settings.validation_ttl_seconds
+            ):
+                continue
+
+            stats["examined"] += 1
+            if (
+                record.get("prompt_version") != self.settings.prompt_version
+                or record.get("catalog_version") != self.settings.catalog_version
+            ):
+                result = UnderstandingValidationResult(
+                    status="stale",
+                    tags=("version_stale",),
+                    reason="prompt or catalog version changed",
+                )
+            else:
+                try:
+                    understanding = RequestUnderstanding.model_validate_json(
+                        record["understanding_json"]
+                    )
+                    result = validate_understanding_record(
+                        understanding,
+                        min_confidence=self.settings.min_confidence_to_store,
+                        contextual=record.get("contextual") == "true",
+                        context_digest=record.get("context_digest", ""),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    result = UnderstandingValidationResult(
+                        status="rejected",
+                        tags=("schema_rejected",),
+                        reason="cached understanding does not match the current schema",
+                    )
+
+            await self.redis.hset(
+                redis_key,
+                mapping={
+                    "status": result.status,
+                    "validation_tags": ",".join(
+                        (*result.tags, "background_checked")
+                    ),
+                    "validation_reason": result.reason,
+                    "last_validated_at": now,
+                },
+            )
+            stats[result.status] += 1
+
+        if stats["examined"]:
+            logger.info("REQUEST_UNDERSTANDING_CACHE_VALIDATED stats=%s", stats)
+        return stats
+
     async def lookup(
         self,
         query_text: str,
@@ -513,6 +731,8 @@ class UnderstandingSemanticCache:
         route_hint: dict[str, Any],
         entities: Sequence[str] = (),
         entity_mentions: Sequence[str] = (),
+        conversation_context: Sequence[Mapping[str, Any]] = (),
+        context_entities: Sequence[str] = (),
     ) -> UnderstandingCacheProbe | None:
         text = _normalized_text(query_text)
         if (
@@ -523,22 +743,40 @@ class UnderstandingSemanticCache:
             return None
 
         safe_language = self._safe_language(language)
-        current_entities = _unique(entities)
+        direct_entities = _unique(entities)
+        contextual = bool(conversation_context)
+        selected_context = list(conversation_context) if contextual else []
+        current_entities = direct_entities or _unique(context_entities)
+        context_digest = (
+            conversation_context_digest(
+                selected_context,
+                max_entries=self.settings.context_entries,
+            )
+            if contextual
+            else ""
+        )
         embedding_text = normalized_embedding_text(
             text,
             language=safe_language,
             entity_mentions=entity_mentions,
+            conversation_context=selected_context,
+            context_entries=self.settings.context_entries,
         )
         embedding = await self.embeddings.embed_document_result(
             embedding_text,
             route_name=self.settings.embedding_route,
         )
         index = await self._ensure_index(embedding.descriptor)
-        context_key = self._context_key(route_hint)
+        context_key = self._context_key(
+            route_hint,
+            context_digest=context_digest,
+        )
         filter_expression = (
-            (Tag("status") == "ready")
+            (Tag("status") == "validated")
             & (Tag("language") == safe_language)
             & (Tag("context_key") == context_key)
+            & (Tag("prompt_version") == self.settings.prompt_version)
+            & (Tag("catalog_version") == self.settings.catalog_version)
         )
         query = VectorQuery(
             vector=embedding.vector,
@@ -594,6 +832,8 @@ class UnderstandingSemanticCache:
             embedding_text=embedding_text,
             language=safe_language,
             context_key=context_key,
+            context_digest=context_digest,
+            contextual=contextual,
             entities=current_entities,
             vector=embedding.vector,
             descriptor=embedding.descriptor,
@@ -612,6 +852,14 @@ class UnderstandingSemanticCache:
             return False
 
         index = await self._ensure_index(probe.descriptor)
+        validation = validate_understanding_record(
+            understanding,
+            min_confidence=self.settings.min_confidence_to_store,
+            contextual=probe.contextual,
+            context_digest=probe.context_digest,
+        )
+        if validation.status != "validated":
+            return False
         cache_id = hashlib.sha256(
             (
                 probe.language
@@ -622,6 +870,7 @@ class UnderstandingSemanticCache:
             ).encode("utf-8")
         ).hexdigest()
         now = int(time.time())
+        background_validation = self.settings.background_validation_enabled
         await index.load(
             [
                 {
@@ -630,10 +879,21 @@ class UnderstandingSemanticCache:
                     "understanding_json": understanding.model_dump_json(),
                     "language": probe.language,
                     "context_key": probe.context_key,
+                    "context_digest": probe.context_digest,
+                    "contextual": "true" if probe.contextual else "false",
                     "request_type": understanding.request_type,
                     "embedding_identity": probe.descriptor.identity,
-                    "status": "ready",
+                    "prompt_version": self.settings.prompt_version,
+                    "catalog_version": self.settings.catalog_version,
+                    "status": "candidate" if background_validation else "validated",
+                    "validation_tags": (
+                        "pending"
+                        if background_validation
+                        else ",".join(validation.tags)
+                    ),
+                    "validation_reason": "",
                     "created_at": now,
+                    "last_validated_at": 0 if background_validation else now,
                     "last_hit_at": 0,
                     "hit_count": 0,
                     "vector": _vector_to_hash_value(

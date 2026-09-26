@@ -66,6 +66,26 @@ def build_telegram_application(container: Container) -> Application:
                 persistence.worker_interval_seconds,
                 persistence.batch_size,
             )
+        semantic_cache = container.settings.agent.context_broker.semantic_cache
+        if semantic_cache.enabled and semantic_cache.background_validation_enabled:
+            if application.job_queue is None:
+                raise RuntimeError(
+                    "Telegram JobQueue is unavailable; install "
+                    "python-telegram-bot[job-queue]"
+                )
+            application.job_queue.run_repeating(
+                understanding_cache_validation_job,
+                interval=semantic_cache.validation_interval_seconds,
+                first=semantic_cache.validation_first_run_seconds,
+                name="understanding-cache-validation",
+            )
+            logger.info(
+                "Understand cache validation scheduled interval_seconds=%s "
+                "first_run_seconds=%s batch_size=%s",
+                semantic_cache.validation_interval_seconds,
+                semantic_cache.validation_first_run_seconds,
+                semantic_cache.validation_batch_size,
+            )
         chat_warmup = container.settings.llm.chat_warmup
         if chat_warmup.enabled:
             if application.job_queue is None:
@@ -230,6 +250,14 @@ def build_telegram_application(container: Container) -> Application:
                 logger.info("Session janitor skipped: lock is held by another instance")
         except Exception:
             logger.exception("Session janitor failed")
+
+    async def understanding_cache_validation_job(context) -> None:
+        try:
+            stats = await container.understanding_cache.validate_pending()
+            if stats["examined"]:
+                logger.info("Understand cache validation completed stats=%s", stats)
+        except Exception:
+            logger.exception("Understand cache validation failed")
 
     async def persistence_worker_job(context) -> None:
         try:

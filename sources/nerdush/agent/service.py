@@ -7,7 +7,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, ClassVar
 
@@ -90,6 +90,7 @@ from .context_broker import (
     parse_understanding,
     requires_complete_evidence,
     understanding_destination,
+    understanding_prompt_history,
     understanding_prompt_prefix,
     understanding_prompt_request,
     with_route_evidence_requirements,
@@ -910,6 +911,50 @@ class AgentService:
             tuple(dict.fromkeys(mentions)),
         )
 
+    @staticmethod
+    def _understanding_context_entities(
+        history: Sequence[Mapping[str, Any]],
+    ) -> tuple[str, ...]:
+        """Return only the immediately preceding turn's entity bindings."""
+
+        if not history:
+            return ()
+        entities = history[-1].get("seed_entities", ())
+        if not isinstance(entities, Sequence) or isinstance(entities, (str, bytes)):
+            return ()
+        return tuple(
+            dict.fromkeys(str(item).strip() for item in entities if str(item).strip())
+        )
+
+    @staticmethod
+    def _understanding_history_entry(
+        user_text: str,
+        language: str,
+        understanding: RequestUnderstanding,
+        request_prompt: str,
+    ) -> dict[str, Any]:
+        """Serialize an evidence-free, compact understand result for later turns."""
+
+        return {
+            "user_request": " ".join(str(user_text).split()),
+            "language": language,
+            "request_type": understanding.request_type,
+            "objective": understanding.objective,
+            "seed_entities": list(understanding.seed_entities),
+            "information_needed": [
+                {
+                    "kind": item.information_kind,
+                    "target": item.target,
+                    "target_kind": item.target_kind,
+                    "scope": item.scope,
+                    "data_paths": list(item.data_paths),
+                }
+                for item in understanding.information_needed
+            ],
+            "request_prompt": request_prompt,
+            "understanding_json": understanding.model_dump_json(),
+        }
+
     async def _understand_request_node(self, state: AgentState) -> dict:
         """Use RedisVL first, then train it from a successful tool-free LLM call."""
 
@@ -919,6 +964,15 @@ class AgentService:
         understanding_source = "runtime"
         cache_probe = None
         cache_similarity: float | None = None
+        context = ConversationContext.from_dict(state["context"])
+        full_history = list(context.understanding_history)
+        history_limit = broker.classifier_history_messages
+        history = full_history[-history_limit:] if history_limit > 0 else full_history
+        prompt_request = understanding_prompt_request(
+            state["user_text"],
+            language=str(state.get("detected_language", "xx")),
+            route_hint=route_hint,
+        )
 
         if not broker.enabled or not broker.classifier_enabled:
             understanding = RequestUnderstanding(
@@ -935,6 +989,7 @@ class AgentService:
                 entities, entity_mentions = (
                     await self._understanding_entity_bindings(state["user_text"])
                 )
+                context_entities = self._understanding_context_entities(history)
                 try:
                     cache_probe = await self.understanding_cache.lookup(
                         state["user_text"],
@@ -942,6 +997,8 @@ class AgentService:
                         route_hint=route_hint,
                         entities=entities,
                         entity_mentions=entity_mentions,
+                        conversation_context=history,
+                        context_entities=context_entities,
                     )
                     if cache_probe is not None and cache_probe.hit is not None:
                         understanding = cache_probe.hit.understanding
@@ -973,13 +1030,6 @@ class AgentService:
 
             llm_succeeded = False
             if understanding is None:
-                tail = [
-                    _content_text(message.content)
-                    for message in state.get("messages", [])[
-                        -broker.classifier_history_messages :
-                    ]
-                    if isinstance(message, (HumanMessage, AIMessage))
-                ]
                 known_hosts, known_networks = await asyncio.gather(
                     self._understanding_host_catalog(),
                     self._understanding_network_catalog(),
@@ -987,12 +1037,6 @@ class AgentService:
                 prompt_prefix = understanding_prompt_prefix(
                     known_hosts=known_hosts,
                     known_networks=known_networks,
-                )
-                prompt_request = understanding_prompt_request(
-                    state["user_text"],
-                    language=str(state.get("detected_language", "xx")),
-                    route_hint=route_hint,
-                    conversation_tail=tail,
                 )
                 candidates = self._classifier_candidates(broker)
                 model_call_index = begin_model_call()
@@ -1004,6 +1048,10 @@ class AgentService:
                                 self._understanding_prefix_message(
                                     candidate,
                                     prompt_prefix,
+                                ),
+                                *self._understanding_history_messages(
+                                    candidate,
+                                    history,
                                 ),
                                 HumanMessage(content=prompt_request),
                             ],
@@ -1081,6 +1129,14 @@ class AgentService:
         understanding = self._normalize_monitoring_system_scope(
             understanding, state["user_text"]
         )
+        context.understanding_history.append(
+            self._understanding_history_entry(
+                state["user_text"],
+                str(state.get("detected_language", "xx")),
+                understanding,
+                prompt_request,
+            )
+        )
 
         route_requirements = (
             route_hint.get("evidence_requirements", {})
@@ -1144,7 +1200,6 @@ class AgentService:
         if delegation_policy:
             decision["delegation_policy"] = delegation_policy
         workspace_payload: dict[str, Any] = {}
-        context = ConversationContext.from_dict(state["context"])
         if understanding.is_investigation and self.investigation_workspaces is not None:
             workspace = await self.investigation_workspaces.start_or_continue(
                 state["thread_id"],
@@ -3371,7 +3426,7 @@ class AgentService:
         candidate: ResolvedChatCandidate,
         content: str,
     ) -> HumanMessage:
-        """Mark the stable understand instructions and catalogs as cacheable."""
+        """Mark a stable or append-only understand prefix as cacheable."""
 
         connection = self.models.connection(candidate.connection_name)
         if connection.driver == "openai":
@@ -3385,6 +3440,31 @@ class AgentService:
                 ]
             )
         return HumanMessage(content=content)
+
+    def _understanding_history_messages(
+        self,
+        candidate: ResolvedChatCandidate,
+        history: Sequence[Mapping[str, Any]],
+    ) -> list[HumanMessage | AIMessage]:
+        """Replay exact prior understand inputs and structured outputs."""
+
+        connection = self.models.connection(candidate.connection_name)
+        messages: list[HumanMessage | AIMessage] = []
+        for item in understanding_prompt_history(history):
+            content: Any = item["content"]
+            if item["role"] == "assistant":
+                if connection.driver == "openai":
+                    content = [
+                        {
+                            "type": "text",
+                            "text": content,
+                            "prompt_cache_breakpoint": {"mode": "explicit"},
+                        }
+                    ]
+                messages.append(AIMessage(content=content))
+            else:
+                messages.append(HumanMessage(content=content))
+        return messages
 
     async def _invoke(
         self,
