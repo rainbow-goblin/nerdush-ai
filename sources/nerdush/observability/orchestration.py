@@ -34,6 +34,7 @@ class OrchestrationTrace:
     prefix_hash: str = ""
     prefix_message_count: int = 0
     route_decision: dict[str, object] = field(default_factory=dict)
+    understanding: dict[str, object] = field(default_factory=dict)
     final_response: dict[str, object] = field(default_factory=dict)
     resilience_events: list[dict[str, object]] = field(default_factory=list)
 
@@ -178,6 +179,14 @@ def record_route_decision(decision: dict[str, object]) -> None:
     trace = _trace.get()
     if trace is not None:
         trace.route_decision = dict(decision)
+
+
+def record_understanding_provenance(**fields: object) -> None:
+    """Retain content-free classifier/cache provenance for the turn receipt."""
+
+    trace = _trace.get()
+    if trace is not None:
+        trace.understanding = dict(fields)
 
 
 def record_final_response(**fields: object) -> None:
