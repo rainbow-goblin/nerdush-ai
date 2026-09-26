@@ -65,6 +65,21 @@ def test_request_cache_visibility_and_snapshot() -> None:
         assert snapshot["entries"][0]["evidence_id"] == "E1"
 
 
+def test_bulk_inventory_preserves_hosts_as_evidence_target() -> None:
+    with tool_request_scope("bulk-inventory"):
+        entry = remember_entry(
+            name="get_network_inventory",
+            arguments={"hosts": "a-vm,b-vm", "fields": "memory_mb"},
+            payload='{"results":[]}',
+            payload_chars=14,
+            baseline_chars=14,
+            encoding="json",
+            visible_to_model=False,
+        )
+        assert entry is not None
+        assert entry.target == "a-vm,b-vm"
+
+
 def test_loggable_arguments_keep_operational_values_but_redact_freeform_content() -> None:
     args = {
         "host": "gpu-dm3",
@@ -184,4 +199,3 @@ def test_compatible_lookup_reconciles_tool_schema_defaults() -> None:
         )
 
         assert lookup_compatible_entry("get_junos_interfaces", planned) is entry
-
