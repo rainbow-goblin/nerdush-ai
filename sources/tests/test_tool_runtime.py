@@ -2,6 +2,7 @@ from nerdush.tool_runtime import (
     canonical_arguments,
     current_tool_state,
     loggable_arguments,
+    lookup_compatible_entry,
     lookup_entry,
     mark_visible,
     record_call,
@@ -166,3 +167,21 @@ def test_route_evidence_requirements_are_available_to_tools() -> None:
         assert state is not None
         assert state.evidence_data_paths == ("logs.system.lines",)
         assert state.evidence_sections == ("logs",)
+
+def test_compatible_lookup_reconciles_tool_schema_defaults() -> None:
+    planned = {"host": "ex4550-01", "operation": "interfaces"}
+    executed = {**planned, "selector": "", "detail": "terse"}
+
+    with tool_request_scope("reconcile-defaults"):
+        entry = remember_entry(
+            name="get_junos_interfaces",
+            arguments=executed,
+            payload='{"data": {}}',
+            payload_chars=12,
+            baseline_chars=12,
+            encoding="json",
+            visible_to_model=False,
+        )
+
+        assert lookup_compatible_entry("get_junos_interfaces", planned) is entry
+

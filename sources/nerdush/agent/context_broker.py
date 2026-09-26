@@ -21,9 +21,9 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 
-from nerdush.data_integrity import assert_lossless_parts, assert_payload_hash
 from nerdush.agent.static_model_view import project_static_model_view
 from nerdush.agent.static_topology import StaticTopologySnapshot
+from nerdush.data_integrity import assert_lossless_parts, assert_payload_hash
 
 logger = logging.getLogger(__name__)
 
@@ -443,6 +443,41 @@ def with_route_evidence_requirements(
         )
     )
     return merged
+
+
+def normalize_evidence_dependencies(
+    understanding: RequestUnderstanding,
+) -> RequestUnderstanding:
+    """Expand structured evidence paths required for reliable correlation.
+
+    LLDP commonly reports a local SNMP port number rather than an interface
+    name. A neighbor list without the SNMP interface table therefore cannot be
+    joined to operational interfaces or VLAN membership. Junos port/topology
+    requests carry the same dependency even when an older cached understanding
+    omitted the explicit SNMP paths.
+    """
+
+    normalized = understanding.model_copy(deep=True)
+    changed = False
+    for request in normalized.information_needed:
+        paths = list(dict.fromkeys(request.data_paths))
+        path_set = set(paths)
+        junos_port_correlation = (
+            request.information_kind == "interface_health"
+            and "topology.subgraph" in path_set
+            and any(path.startswith("junos.") for path in path_set)
+        )
+        if "network.snmp_neighbors" in path_set or junos_port_correlation:
+            for dependency in (
+                "network.snmp_interfaces",
+                "network.snmp_neighbors",
+            ):
+                if dependency not in path_set:
+                    paths.append(dependency)
+                    path_set.add(dependency)
+                    changed = True
+        request.data_paths = paths
+    return normalized if changed else understanding
 
 
 def understanding_destination(
