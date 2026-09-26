@@ -1,3 +1,3 @@
 """Nerdush AI."""
 
-__version__ = "0.9.100"
+__version__ = "0.9.101"

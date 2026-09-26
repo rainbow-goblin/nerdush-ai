@@ -314,22 +314,28 @@ def lookup_entry(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
 def lookup_compatible_entry(
     name: str, arguments: dict[str, Any]
 ) -> ToolCacheEntry | None:
-    """Find the latest entry when a tool added schema-default arguments."""
+    """Find the latest successful entry when a tool added default arguments."""
 
     exact = lookup_entry(name, arguments)
-    if exact is not None:
+    if exact is not None and exact.status == "ok":
         return exact
     state = current_tool_state()
     if state is None:
-        return None
+        return exact
     expected = _normalize(arguments)
     for entry in reversed(tuple(state.entries.values())):
         if entry.name != name:
             continue
         actual = _normalize(entry.arguments)
-        if all(key in actual and actual[key] == value for key, value in expected.items()):
+        if (
+            entry.status == "ok"
+            and all(
+                key in actual and actual[key] == value
+                for key, value in expected.items()
+            )
+        ):
             return entry
-    return None
+    return exact
 
 
 def entry_age_seconds(
