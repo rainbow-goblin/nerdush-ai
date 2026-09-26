@@ -21,7 +21,11 @@ from redisvl.schema import IndexSchema
 from nerdush.config import UnderstandingSemanticCacheSettings
 from nerdush.models.embeddings import EmbeddingDescriptor, EmbeddingRegistry
 
-from .context_broker import InformationRequest, RequestUnderstanding
+from .context_broker import (
+    InformationRequest,
+    RequestUnderstanding,
+    normalize_evidence_dependencies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -469,7 +473,7 @@ def rebind_understanding(
         understanding.explanation, default_replacements
     )
     rebound.confidence = min(understanding.confidence, max(0.0, similarity))
-    return rebound
+    return normalize_evidence_dependencies(rebound)
 
 
 def select_understanding_cache_hit(
@@ -692,6 +696,8 @@ class UnderstandingSemanticCache:
                 record.get("prompt_version") != self.settings.prompt_version
                 or record.get("catalog_version") != self.settings.catalog_version
             ):
+                normalized_json = ""
+                validation_tags: tuple[str, ...] = ()
                 result = UnderstandingValidationResult(
                     status="stale",
                     tags=("version_stale",),
@@ -702,30 +708,41 @@ class UnderstandingSemanticCache:
                     understanding = RequestUnderstanding.model_validate_json(
                         record["understanding_json"]
                     )
+                    normalized = normalize_evidence_dependencies(understanding)
+                    normalized_json = (
+                        normalized.model_dump_json()
+                        if normalized != understanding
+                        else ""
+                    )
+                    validation_tags = (
+                        ("dependencies_enriched",) if normalized_json else ()
+                    )
                     result = validate_understanding_record(
-                        understanding,
+                        normalized,
                         min_confidence=self.settings.min_confidence_to_store,
                         contextual=record.get("contextual") == "true",
                         context_digest=record.get("context_digest", ""),
                     )
                 except (KeyError, TypeError, ValueError):
+                    normalized_json = ""
+                    validation_tags = ()
                     result = UnderstandingValidationResult(
                         status="rejected",
                         tags=("schema_rejected",),
                         reason="cached understanding does not match the current schema",
                     )
 
-            await self.redis.hset(
-                redis_key,
-                mapping={
-                    "status": result.status,
-                    "validation_tags": ",".join(
-                        (*result.tags, "background_checked")
-                    ),
-                    "validation_reason": result.reason,
-                    "last_validated_at": now,
-                },
-            )
+            update: dict[str, object] = {
+                "status": result.status,
+                "validation_tags": ",".join(
+                    (*result.tags, *validation_tags, "background_checked")
+                ),
+                "validation_reason": result.reason,
+                "last_validated_at": now,
+            }
+            if normalized_json:
+                update["understanding_json"] = normalized_json
+            await self.redis.hset(redis_key, mapping=update)
             stats[result.status] += 1
 
         if stats["examined"]:
@@ -854,6 +871,7 @@ class UnderstandingSemanticCache:
         probe: UnderstandingCacheProbe | None,
         understanding: RequestUnderstanding,
     ) -> bool:
+        understanding = normalize_evidence_dependencies(understanding)
         if probe is None or not understanding_is_cacheable(
             understanding,
             min_confidence=self.settings.min_confidence_to_store,
