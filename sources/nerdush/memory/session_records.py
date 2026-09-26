@@ -17,3 +17,5 @@ class SessionMessageRecord(BaseModel):
     role: MessageRole
     content: str
     created_at: float | None = None
+    turn_id: str | None = None
+    request_id: str | None = None
