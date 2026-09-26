@@ -225,40 +225,11 @@ def understanding_prompt_prefix(
         "Interpret the user's objective; do not answer it and do not claim that any "
         "infrastructure fact is true. For an investigation, name every category of "
         "information that would help, even when it may require several context passes. "
-        "The runtime will map information needs to available read-only collectors. "
-        "Describe needed fields in requested_fields (for example vcpu, ram, storage, ip, status) "
-        "and whether the user needs current/live readings in parameters.requires_live_evidence. "
-        "Split live status/health and retained inventory/capacity into separate information_needed "
-        "items: status may require live evidence, while vcpu, ram, storage capacity, and IP must "
-        "not inherit that requirement merely because they appear in the same user request. "
-        "Do not choose collectors, protocols, or data_paths for ordinary inventory or status "
-        "questions: the planner checks stored Redis evidence first, then Check_MK, then "
-        "platform-appropriate SNMP/NETCONF, and SSH last, only for missing fields. "
-        "For specialized diagnostics where the precise operation matters, data_paths may name "
-        "a specific diagnostic from these "
-        "families: system.summary, system.snmp, hardware.live, hardware.snmp, "
-        "storage.summary, storage.snmp, network.interfaces, network.snmp_interfaces, "
-        "network.snmp_neighbors, "
-        "logs.system.*, diagnostics.*, zfs.*, "
-        "topology.subgraph, network.path_probe, junos.diagnostics.*, "
-        "junos.configuration.*, and pfsense.configuration.*. "
-        "For SNMP-capable Junos, FreeBSD and Linux hosts, extra paged data "
-        "is available at diagnostics.snmp_mib_interfaces, snmp_mib_interface_extensions, "
-        "snmp_mib_ip, snmp_mib_routing, snmp_mib_ospf, snmp_mib_bgp, snmp_mib_tcp, snmp_mib_udp, "
-        "snmp_mib_bridge, snmp_mib_host_system, snmp_mib_host_devices, "
-        "snmp_mib_host_software, snmp_mib_unix, snmp_mib_juniper and "
-        "snmp_mib_vendor. Use diagnostics.snmp_subtree with "
-        "parameters.root only for a precise numeric MIB subtree. "
-        "Continue partial results with parameters.cursor=next_cursor. "
-        "For Junos read-only operational data beyond named diagnostics, use "
-        "junos.diagnostics.operational_rpc with parameters.selector set to the "
-        "exact get-*-information XML RPC tag; the runtime rejects unsafe or "
-        "unbounded requests. Users need not know any protocol or RPC name. "
-        "Request specialized paths only when the current request actually needs them, scoped to "
-        "the platforms and hosts genuinely involved (for example, do not request "
-        "junos.* or pfsense.* paths for Linux hosts); the runtime validates each one "
-        "against the target passport and executes it mandatorily, so an inflated list "
-        "means real collection work against real infrastructure, not a free preview. "
+        "Describe only the semantic information contract: the target and scope, each atomic "
+        "fact needed in requested_fields, the required freshness, and why the fact is needed. "
+        "Do not select or mention evidence sources, storage systems, checks, collectors, tools, "
+        "protocols, commands, RPCs, or execution order. Leave data_paths empty; the runtime "
+        "planner owns all source selection and collection mechanics. "
         "Use request_type unknown only when essential intent, target, operation, "
         "or data scope is too ambiguous to proceed safely; explain what is missing "
         "without inventing it. Such a result triggers clarification before any "
@@ -270,11 +241,10 @@ def understanding_prompt_prefix(
         "When the request explicitly refers to a host by canonical name, alias, "
         "or IP address, use its canonical name in seed_entities and target. "
         "A software or service name such as HAProxy or NFS is not a host identity. "
-        "For 'which hosts run service X' or 'search Check_MK for X', use "
+        "For 'which hosts run service X' or 'search monitored services for X', use "
         "primary_entity_kind=service, information_needed.target_kind=service, "
         "scope=fleet, search_query=X, and leave seed_entities and target empty "
-        "unless the user also names a specific host. Do not use host-only "
-        "passport paths such as system.summary for fleet-wide service searches. "
+        "unless the user also names a specific host. "
         "Configured infrastructure networks are separate topology assets:\n"
         f"{json.dumps(network_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
         "When a request names one of these network IDs, never treat it as a host. "
@@ -474,47 +444,9 @@ def normalize_inventory_source_selection(
         "storage.summary", "storage.snmp", "network.interfaces",
         "network.snmp_interfaces", "system.snmp",
     }
-    split: list[InformationRequest] = []
-    aliases = {
-        "cpu": "vcpu", "cpu_count": "vcpu", "processor_vcpus": "vcpu",
-        "memory": "ram", "memory_mb": "ram", "disk": "storage",
-        "disks": "storage", "storage_capacity": "storage",
-        "address": "ip", "primary_ip": "ip",
-    }
-    resource_names = {"vcpu", "ram", "storage", "ip"}
     for request in normalized.information_needed:
         if request.information_kind in {"hardware", "current_state"}:
             request.data_paths = [path for path in request.data_paths if path not in generic]
-        canonical = [
-            aliases.get(str(field).casefold(), str(field).casefold())
-            for field in request.requested_fields
-        ]
-        resource_fields = list(dict.fromkeys(
-            field for field in canonical if field in resource_names
-        ))
-        other_fields = list(dict.fromkeys(
-            field for field in canonical if field not in resource_names
-        ))
-        if request.information_kind not in {"hardware", "current_state"} or not resource_fields:
-            split.append(request)
-            continue
-
-        # Resource capacity and identity are retained facts. A request that also
-        # asks for current status must not force those fields past Redis and into
-        # expensive live collectors. Keep a separate live need for the remaining
-        # fields and a retained hardware need for the resource fields.
-        if other_fields:
-            split.append(request.model_copy(update={"requested_fields": other_fields}))
-        resource_parameters = dict(request.parameters)
-        resource_parameters.pop("requires_live_evidence", None)
-        if str(resource_parameters.get("freshness") or "").casefold() == "live":
-            resource_parameters.pop("freshness", None)
-        split.append(request.model_copy(update={
-            "information_kind": "hardware",
-            "requested_fields": resource_fields,
-            "parameters": resource_parameters,
-        }))
-    normalized.information_needed = split
     return normalized
 
 
@@ -909,10 +841,6 @@ class CollectorRegistry:
         """Build one ordered source chain for every requested host field."""
 
         result: list[CollectorCall] = []
-        live = bool(
-            request.parameters.get("requires_live_evidence")
-            or request.parameters.get("freshness") == "live"
-        )
         for target in targets:
             card = cards.get(target)
             for field in sorted(fields):
@@ -928,7 +856,10 @@ class CollectorRegistry:
                     if fallback is not None
                     else []
                 )
-                stored = not live and self._stored_resource_field(card, field)
+                # Retained evidence is always the first candidate. Freshness is
+                # a property of the record, not a reason to remove Redis from
+                # the chain before the record has even been inspected.
+                stored = self._stored_resource_field(card, field)
                 if stored or not choices:
                     choices.append(
                         self._one_host_resource_call(request, field, target)
