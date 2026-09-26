@@ -9,6 +9,7 @@ from nerdush.agent.context_broker import (
     InformationRequest,
     RequestUnderstanding,
     context_window_notice,
+    normalize_inventory_source_selection,
     normalize_service_discovery,
     parse_understanding,
     requires_complete_evidence,
@@ -703,8 +704,90 @@ def test_understanding_prompt_no_longer_demands_every_path() -> None:
     prompt = understanding_prompt("How are you doing today?")
 
     assert "request every relevant path" not in prompt.lower()
-    assert "only the paths that the current request actually needs" in prompt
+    assert "Do not choose collectors, protocols, or data_paths for ordinary inventory" in prompt
+    assert "requested_fields" in prompt
     assert "do not request junos.* or pfsense.* paths for linux hosts" in prompt.lower()
+
+
+def _resource_card(*, facts=True, family="linux", snmp=False):
+    branches = (
+        {
+            "processor_vcpus": {"state": "value", "value": 8},
+            "memtotal_mb": {"state": "value", "value": 24031},
+            "devices": {"state": "value", "value": {"sda": {"size": "100 GB"}}},
+        } if facts else {"state": "not_implemented"}
+    )
+    live = {
+        "state": "fetch", "data_path": "hardware.live",
+        "candidates": [{"source": "linux_ssh", "tool": "get_linux_hardware", "arguments": {"host": "a-vm"}}],
+    }
+    if snmp:
+        live["candidates"].append(
+            {"source": "snmp", "tool": "get_snmp_inventory", "arguments": {"host": "a-vm"}}
+        )
+    return {"platform_family": family, "facts": branches, "volatile": {"hardware_live": live}}
+
+
+def test_resource_planning_uses_stored_fields_without_ssh_fanout() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query", seed_entities=["a-vm", "b-vm"],
+        information_needed=[
+            InformationRequest(information_kind="hardware", requested_fields=["vcpu", "ram", "storage", "ip"]),
+        ],
+    )
+    cards = {host: _resource_card() for host in understanding.seed_entities}
+    calls = CollectorRegistry().plan(understanding, host_cards=cards)
+    assert [call.name for call in calls] == ["get_network_inventory", "query_hardware_inventory"]
+    assert calls[0].arguments["hosts"] == "a-vm,b-vm"
+    assert calls[1].arguments["paths"] == "ansible_devices.*.size,ansible_mounts.*.size_total"
+
+
+def test_resource_source_priority_is_configurable_and_platform_bounded() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query", seed_entities=["a-vm"],
+        information_needed=[InformationRequest(information_kind="hardware", requested_fields=["vcpu"])],
+    )
+    card = _resource_card(facts=False, snmp=True)
+    cards = {"a-vm": card}
+    assert [call.name for call in CollectorRegistry().plan(understanding, host_cards=cards)] == ["get_snmp_inventory"]
+    reverse = CollectorRegistry(source_priority=("ssh", "snmp_netconf", "checkmk", "redis"))
+    assert [call.name for call in reverse.plan(understanding, host_cards=cards)] == ["get_linux_hardware"]
+    assert [call.name for call in CollectorRegistry().plan(understanding, host_cards={})] == ["get_network_inventory"]
+
+
+def test_passport_candidates_use_config_order_with_next_source_as_fallback() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query", seed_entities=["a-vm"],
+        information_needed=[InformationRequest(information_kind="current_state", data_paths=["host.volatile.cpu_load"])],
+    )
+    card = {"volatile": {"cpu_load": {
+        "state": "fetch", "data_path": "host.volatile.cpu_load",
+        "candidates": [
+            {"source": "linux_ssh", "tool": "get_linux_diagnostics", "arguments": {"host": "a-vm", "diagnostic": "cpu"}},
+            {"source": "checkmk", "tool": "get_host_context", "arguments": {"host": "a-vm"}},
+        ],
+    }}}
+    calls = CollectorRegistry().plan(understanding, host_card=card)
+    assert [(call.name, [fallback.name for fallback in call.fallbacks]) for call in calls] == [
+        ("get_host_context", ["get_linux_diagnostics"])
+    ]
+    reversed_calls = CollectorRegistry(source_priority=("redis", "ssh", "snmp_netconf", "checkmk")).plan(
+        understanding, host_card=card
+    )
+    assert reversed_calls[0].name == "get_linux_diagnostics"
+
+
+def test_legacy_understand_paths_cannot_force_ssh_for_inventory() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query", seed_entities=["a-vm"],
+        information_needed=[InformationRequest(
+            information_kind="hardware", requested_fields=["ram"],
+            data_paths=["hardware.live", "junos.diagnostics.alarms"],
+        )],
+    )
+    normalized = normalize_inventory_source_selection(understanding)
+    assert normalized.information_needed[0].data_paths == ["junos.diagnostics.alarms"]
+    assert understanding.information_needed[0].data_paths == ["hardware.live", "junos.diagnostics.alarms"]
 
 
 def test_understanding_prompt_includes_stable_host_identity_catalog() -> None:

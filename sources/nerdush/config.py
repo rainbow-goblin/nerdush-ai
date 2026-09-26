@@ -1219,6 +1219,9 @@ class ContextBrokerSettings(BaseModel):
     """LLM-led request understanding and capacity-aware evidence delivery."""
 
     max_concurrent_collectors: int = Field(default=8, ge=1, le=64)
+    evidence_source_priority: list[Literal["redis", "checkmk", "snmp_netconf", "ssh"]] = Field(
+        default_factory=lambda: ["redis", "checkmk", "snmp_netconf", "ssh"]
+    )
     enabled: bool = True
     classifier_enabled: bool = True
     # Own model list for the request-understanding call, isolated from the
@@ -1250,6 +1253,13 @@ class ContextBrokerSettings(BaseModel):
 
     @model_validator(mode="after")
     def context_profiles_are_valid(self) -> ContextBrokerSettings:
+        if len(self.evidence_source_priority) != 4 or set(self.evidence_source_priority) != {
+            "redis", "checkmk", "snmp_netconf", "ssh"
+        }:
+            raise ValueError(
+                "agent.context_broker.evidence_source_priority must contain each of "
+                "redis, checkmk, snmp_netconf, ssh exactly once"
+            )
         if self.deep_min_context_tokens < self.investigation_min_context_tokens:
             raise ValueError(
                 "agent.context_broker.deep_min_context_tokens cannot be smaller "

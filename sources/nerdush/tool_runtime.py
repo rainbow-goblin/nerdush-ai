@@ -367,6 +367,7 @@ _SAFE_EVIDENCE_ARGUMENTS = {
     "group_kind",
     "hard_state_only",
     "host",
+    "hosts",
     "interface",
     "limit",
     "minutes",
@@ -428,7 +429,9 @@ def _evidence_source(name: str) -> str:
 
 
 def _evidence_target(arguments: dict[str, Any]) -> str:
-    for key in ("host", "asset", "device", "address", "network_id", "site"):
+    for key in (
+        "host", "hosts", "asset", "device", "address", "network_id", "site"
+    ):
         value = arguments.get(key)
         if isinstance(value, (str, int, float)) and str(value).strip():
             return str(value).strip()[:256]

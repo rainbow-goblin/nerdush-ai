@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from nerdush.config import DeadlineSettings, load_settings
+from nerdush.config import ContextBrokerSettings, DeadlineSettings, load_settings
 from nerdush.models import EmbeddingRegistry
 
 
@@ -19,10 +19,22 @@ def test_output_sanitizer_has_one_runtime_deadline() -> None:
     assert "repair_final" not in timeouts
 
 
+def test_evidence_source_priority_accepts_reordering_but_not_duplicates() -> None:
+    settings = ContextBrokerSettings(
+        evidence_source_priority=["redis", "snmp_netconf", "checkmk", "ssh"]
+    )
+    assert settings.evidence_source_priority[1] == "snmp_netconf"
+    with pytest.raises(ValueError, match="exactly once"):
+        ContextBrokerSettings(evidence_source_priority=["redis", "redis", "checkmk", "ssh"])
+
+
 def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
     settings = load_settings(_config_path())
+    assert settings.agent.context_broker.evidence_source_priority == [
+        "redis", "checkmk", "snmp_netconf", "ssh"
+    ]
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
 
@@ -130,7 +142,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
-    assert semantic_cache.prompt_version == "understand-v2"
+    assert semantic_cache.prompt_version == "understand-v3"
     assert semantic_cache.catalog_version == "tool-catalog-v1"
     assert semantic_cache.background_validation_enabled is True
     assert semantic_cache.validation_interval_seconds == 60
