@@ -49,6 +49,7 @@ class RequestLocalState(TypedDict):
     route_plan: Annotated[list[dict], UntrackedValue(list)]
     request_understanding: Annotated[dict, UntrackedValue(dict)]
     context_plan: Annotated[dict, UntrackedValue(dict)]
+    correlated_evidence: Annotated[dict, UntrackedValue(dict)]
     context_manifest: Annotated[dict, UntrackedValue(dict)]
     loaded_context_refs: Annotated[list[str], UntrackedValue(list)]
     pending_context_refs: Annotated[list[str], UntrackedValue(list)]
