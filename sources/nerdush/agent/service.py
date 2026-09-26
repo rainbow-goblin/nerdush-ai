@@ -92,6 +92,7 @@ from .context_broker import (
     RequestUnderstanding,
     context_window_notice,
     normalize_evidence_dependencies,
+    normalize_inventory_source_selection,
     normalize_service_discovery,
     parse_understanding,
     requires_complete_evidence,
@@ -341,6 +342,7 @@ class AgentService:
         )
         topology_settings = getattr(topology_repository, "settings", None)
         self.collector_registry = CollectorRegistry(
+            source_priority=self.context_broker.evidence_source_priority,
             timezone_name=str(
                 getattr(
                     topology_settings,
@@ -1009,7 +1011,7 @@ class AgentService:
                         context_entities=context_entities,
                     )
                     if cache_probe is not None and cache_probe.hit is not None:
-                        understanding = cache_probe.hit.understanding
+                        understanding = normalize_inventory_source_selection(cache_probe.hit.understanding)
                         cache_similarity = cache_probe.hit.similarity
                         understanding_source = "semantic_cache"
                         understanding_cache_entry_id = cache_probe.hit.cache_id
@@ -1078,8 +1080,8 @@ class AgentService:
                             thread_id=state["thread_id"],
                             pipeline_candidates=[candidate],
                         )
-                        understanding = parse_understanding(
-                            _content_text(result.content)
+                        understanding = normalize_inventory_source_selection(
+                            parse_understanding(_content_text(result.content))
                         )
                         llm_succeeded = True
                         record_model_attempt(
@@ -1345,43 +1347,44 @@ class AgentService:
             understanding,
             planned,
         )
-        runnable = [item for item in planned if item.name in self._tools_by_name]
-        unavailable = [item for item in planned if item.name not in self._tools_by_name]
+        runnable = [
+            item for item in planned
+            if any(call.name in self._tools_by_name for call in (item, *item.fallbacks))
+        ]
+        unavailable = [item for item in planned if item not in runnable]
 
         async def invoke_one(item):
-            base = {
-                "tool": item.name,
-                "arguments": item.arguments,
-                "information_kind": item.information_kind,
-                "reason": item.reason,
-                "data_path": item.data_path,
-                "required": item.required,
-            }
-            try:
-                await self._invoke_retryable_tool(
-                    item.name,
-                    item.arguments,
-                    cache_arguments=item.arguments,
-                    origin="runtime-evidence",
-                )
-                entry = lookup_compatible_entry(item.name, item.arguments)
-                if entry is not None:
-                    mark_visible(item.name, entry.arguments)
-                return {
-                    **base,
-                    "status": (
-                        "ok"
-                        if entry is not None and entry.status == "ok"
-                        else "error"
-                    ),
-                    "evidence_id": entry.evidence_id if entry is not None else "",
+            attempted: list[str] = []
+            for candidate in (item, *item.fallbacks):
+                if candidate.name not in self._tools_by_name:
+                    continue
+                base = {
+                    "tool": candidate.name,
+                    "arguments": candidate.arguments,
+                    "information_kind": item.information_kind,
+                    "reason": item.reason,
+                    "data_path": item.data_path,
+                    "required": item.required,
                 }
-            except Exception as exc:  # noqa: BLE001 - failure becomes evidence
-                return {
-                    **base,
-                    "status": "error",
-                    "error": type(exc).__name__,
-                }
+                try:
+                    await self._invoke_retryable_tool(
+                        candidate.name,
+                        candidate.arguments,
+                        cache_arguments=candidate.arguments,
+                        origin="runtime-evidence",
+                    )
+                    entry = lookup_compatible_entry(candidate.name, candidate.arguments)
+                    if entry is not None and entry.status == "ok":
+                        mark_visible(candidate.name, entry.arguments)
+                        return {**base, "status": "ok", "evidence_id": entry.evidence_id,
+                                "attempted_sources": attempted}
+                    attempted.append(candidate.name)
+                    failure = {**base, "status": "error",
+                               "evidence_id": entry.evidence_id if entry is not None else ""}
+                except Exception as exc:  # noqa: BLE001 - try the next declared source
+                    attempted.append(candidate.name)
+                    failure = {**base, "status": "error", "error": type(exc).__name__}
+            return {**failure, "attempted_sources": attempted}
 
         lanes: dict[str, list[Any]] = {}
         for item in runnable:
@@ -1445,7 +1448,9 @@ class AgentService:
             return str(next(
                 (
                     arguments.get(key)
-                    for key in ("host", "device", "asset", "target", "query")
+                    for key in (
+                        "host", "hosts", "device", "asset", "target", "query"
+                    )
                     if arguments.get(key)
                 ),
                 "",
