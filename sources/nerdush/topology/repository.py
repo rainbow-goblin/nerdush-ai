@@ -9,6 +9,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any
 
 from nerdush.config import TopologySettings
@@ -712,6 +713,7 @@ class TopologyRepository:
         self,
         *,
         hosts: str = "",
+        host_patterns: str = "",
         include_dependencies: bool = False,
         offset: int = 0,
         limit: int = 500,
@@ -780,6 +782,20 @@ class TopologyRepository:
                         seen_host_ids.add(node_id)
                         selected_nodes.append(node)
             host_nodes = selected_nodes
+        patterns = [
+            item.strip().casefold()
+            for item in str(host_patterns).split(",")
+            if item.strip()
+        ]
+        if patterns:
+            host_nodes = [
+                node
+                for node in host_nodes
+                if any(
+                    fnmatchcase(str(node.get("name") or "").casefold(), pattern)
+                    for pattern in patterns
+                )
+            ]
 
         selector_clauses = [
             clause.strip() for clause in str(selector).split(";") if clause.strip()
@@ -1057,6 +1073,139 @@ class TopologyRepository:
                 ],
             }
         return result
+
+    async def resolve_target_set(
+        self,
+        *,
+        hosts: str = "",
+        name_patterns: str = "",
+        selector: str = "",
+    ) -> dict[str, Any]:
+        """Resolve one host-set selector to canonical topology identities.
+
+        Selection is evaluated against the same current Redis topology used by
+        inventory projection. The result contains identities, not evidence, and
+        is intended to be shared by every downstream collector.
+        """
+
+        graph = await self.get_graph()
+        if not graph:
+            return {
+                "status": "unavailable",
+                "error": "topology_unavailable",
+                "targets": [],
+            }
+
+        rows: list[dict[str, Any]] = []
+        selection_errors: list[dict[str, str]] = []
+        offset = 0
+        page_size = max(1, int(self.settings.inventory_details_page_hosts))
+        while True:
+            page = await self.get_network_inventory(
+                hosts=hosts,
+                host_patterns=name_patterns,
+                selector=selector,
+                offset=offset,
+                limit=page_size,
+                view="summary",
+            )
+            if page.get("error"):
+                return {
+                    "status": "invalid",
+                    "error": str(page.get("error")),
+                    "selector": page.get("selector") or selector,
+                    "details": page,
+                    "targets": [],
+                }
+            rows.extend(
+                item for item in page.get("hosts", []) if isinstance(item, Mapping)
+            )
+            selection_errors.extend(
+                item
+                for item in page.get("selection_errors", [])
+                if isinstance(item, Mapping)
+            )
+            next_offset = page.get("next_offset")
+            if next_offset is None:
+                break
+            offset = int(next_offset)
+
+        nodes_by_name = {
+            str(node.get("name") or "").casefold(): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping) and node.get("type") == "host"
+        }
+        identities = self._host_identity_index(graph)
+        targets: list[dict[str, Any]] = []
+        for row in rows:
+            canonical_name = str(row.get("canonical_host") or "").strip()
+            node = nodes_by_name.get(canonical_name.casefold())
+            if node is None or not self._is_authoritative_host(node):
+                selection_errors.append(
+                    {
+                        "host": canonical_name,
+                        "error": "host_identity_not_authoritative",
+                    }
+                )
+                continue
+            node_id = str(node.get("id") or "")
+            attributes = node.get("attributes")
+            attributes = attributes if isinstance(attributes, Mapping) else {}
+            identity = identities.get(node_id, {})
+            names = {
+                str(value).strip()
+                for value in identity.get("names", set())
+                if str(value).strip()
+            }
+            targets.append(
+                {
+                    "asset_id": node_id,
+                    "canonical_name": canonical_name,
+                    "aliases": sorted(
+                        value for value in names if value.casefold() != canonical_name.casefold()
+                    ),
+                    "locators": {
+                        "checkmk_host": (
+                            canonical_name
+                            if "checkmk_livestatus" in node.get("sources", [])
+                            else ""
+                        ),
+                        "inventory_host": str(
+                            attributes.get("ansible_inventory_name") or ""
+                        ).strip(),
+                        "address": str(
+                            row.get("primary_ip") or attributes.get("address") or ""
+                        ).strip(),
+                    },
+                }
+            )
+
+        targets.sort(key=lambda item: str(item["canonical_name"]).casefold())
+        selection = {
+            "hosts": [item for item in str(hosts).split(",") if item.strip()],
+            "name_patterns": [
+                item for item in str(name_patterns).split(",") if item.strip()
+            ],
+            "selector": selector,
+            "source": "topology_redis",
+        }
+        if not targets:
+            return {
+                "status": "not_found",
+                "error": "target_set_empty",
+                "scope": "set",
+                "targets": [],
+                "selection": selection,
+                "selection_errors": selection_errors,
+            }
+        return {
+            "status": "verified",
+            "scope": "set",
+            "targets": targets,
+            "target_count": len(targets),
+            "selection": selection,
+            "selection_errors": selection_errors,
+        }
 
     async def get_node(
         self, node_id: str, generation: str = "current"

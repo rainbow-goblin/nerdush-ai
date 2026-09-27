@@ -1,6 +1,7 @@
 from nerdush.tool_runtime import (
     canonical_arguments,
     current_tool_state,
+    disable_model_collection,
     loggable_arguments,
     lookup_compatible_entry,
     lookup_entry,
@@ -168,6 +169,24 @@ def test_evidence_part_reservation_preserves_slots_for_reader() -> None:
             )
             assert allowed is True
             assert reason == ""
+
+
+def test_completed_broker_plan_blocks_collection_but_keeps_evidence_reader() -> None:
+    with tool_request_scope("planned", max_model_tool_calls=6):
+        disable_model_collection()
+
+        allowed, reason = reserve_model_tool_call(
+            "inspect_infrastructure", {"targets": "a-vm,b-vm"}
+        )
+        assert allowed is False
+        assert reason == "planned_evidence_complete"
+
+        allowed, reason = reserve_model_tool_call(
+            "read_evidence_parts",
+            {"evidence_refs": "planned:E1:part:2", "max_parts": 16},
+        )
+        assert allowed is True
+        assert reason == ""
 
 
 def test_route_evidence_requirements_are_available_to_tools() -> None:

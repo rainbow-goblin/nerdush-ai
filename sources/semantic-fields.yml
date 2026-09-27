@@ -110,6 +110,22 @@ fields:
         data_paths: [system.summary]
     coverage:
       accepted_keys: [canonical_host, hostname, host_name, fqdn, nodename, name]
+  host.monitoring.status:
+    description: Current monitoring state of a host.
+    aliases: [status, state, host_status, host_state, monitoring_status, availability]
+    value_type: string
+    unit: state
+    information_kinds: [current_state, service_health]
+    bindings:
+      checkmk:
+        collector: query_infrastructure
+        arguments:
+          operation: group
+          query: monitoring.host_state
+        target_argument: ""
+        data_paths: [host.volatile.state]
+    coverage:
+      accepted_keys: [status, state, host_status, host_state]
   host.platform.os_family:
     description: Operating-system family, distribution, and platform identity.
     aliases: [os, operating_system, os_family, distribution, platform]

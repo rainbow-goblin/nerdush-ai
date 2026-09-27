@@ -67,6 +67,8 @@ class ToolRequestState:
     progress_completed_tools: int = 0
     model_tool_calls: int = 0
     model_tool_keys: dict[str, int] = field(default_factory=dict)
+    model_collection_allowed: bool = True
+    model_collection_block_reason: str = ""
     max_model_tool_calls: int = 6
     max_identical_model_tool_calls: int = 1
     reserved_evidence_part_tool_calls: int = 0
@@ -280,6 +282,8 @@ def reserve_model_tool_call(
     state = current_tool_state()
     if state is None or current_origin() != "agent" or is_internal_tool_call():
         return True, ""
+    if name != "read_evidence_parts" and not state.model_collection_allowed:
+        return False, state.model_collection_block_reason or "planned_evidence_complete"
     key = tool_cache_key(name, arguments)
     identical = state.model_tool_keys.get(key, 0)
     call_limit = state.max_model_tool_calls if max_calls is None else max_calls
@@ -302,6 +306,16 @@ def reserve_model_tool_call(
     state.model_tool_calls += 1
     state.model_tool_keys[key] = identical + 1
     return True, ""
+
+
+def disable_model_collection(reason: str = "planned_evidence_complete") -> None:
+    """Keep evidence paging available while blocking redundant model collection."""
+
+    state = current_tool_state()
+    if state is None:
+        return
+    state.model_collection_allowed = False
+    state.model_collection_block_reason = str(reason).strip() or "planned_evidence_complete"
 
 
 def lookup_entry(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
