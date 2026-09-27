@@ -80,6 +80,19 @@ def test_vector_is_encoded_as_float32_bytes_for_redis_hash() -> None:
     assert len(payload) == 3 * 4
 
 
+def test_semantic_catalog_hash_versions_understanding_cache() -> None:
+    settings = UnderstandingSemanticCacheSettings(catalog_version="tool-catalog-v1")
+    first = UnderstandingSemanticCache(
+        object(), _ValidationEmbeddings(), settings, semantic_catalog_hash="a" * 64
+    )
+    second = UnderstandingSemanticCache(
+        object(), _ValidationEmbeddings(), settings, semantic_catalog_hash="b" * 64
+    )
+
+    assert first.catalog_version == "tool-catalog-v1+semantic:" + "a" * 16
+    assert first.catalog_version != second.catalog_version
+
+
 def test_vector_dimension_mismatch_is_rejected_before_redis_write() -> None:
     with pytest.raises(
         ValueError, match=r"expected 3, got 2"

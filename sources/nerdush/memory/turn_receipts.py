@@ -32,6 +32,7 @@ class TurnReceiptDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: str
+    semantic_catalog_hash: str = ""
     route: dict[str, object] = Field(default_factory=dict)
     understanding: dict[str, object] = Field(default_factory=dict)
     model_attempts: list[dict[str, object]] = Field(default_factory=list)
@@ -47,7 +48,7 @@ class TurnReceiptDraft(BaseModel):
 class TurnReceipt(TurnReceiptDraft):
     """Durable, content-free receipt connecting one turn to its provenance."""
 
-    schema_version: int = 1
+    schema_version: int = 2
     receipt_id: str
     thread_id: str
     turn_id: str

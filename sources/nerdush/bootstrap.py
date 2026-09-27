@@ -34,6 +34,7 @@ from nerdush.models import EmbeddingRegistry, ModelRegistry
 from nerdush.network import NetworkDiscoveryService
 from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
+from nerdush.semantic_catalog import SemanticFieldCatalog
 from nerdush.topology import TopologyRepository
 from nerdush.websearch import TavilySearchService
 
@@ -47,6 +48,7 @@ class Container:
     incidents: IncidentMemory
     investigation_workspaces: InvestigationWorkspaceRepository
     understanding_cache: UnderstandingSemanticCache
+    semantic_catalog: SemanticFieldCatalog
     persistence_outbox: PersistenceOutbox
     persistence_worker: PersistenceWorker
     l2_profiles: L2ProfileStore
@@ -72,6 +74,9 @@ class Container:
 
 def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
+    semantic_catalog = SemanticFieldCatalog.load(
+        settings.agent.context_broker.semantic_catalog.file
+    )
     topology_repository = TopologyRepository(redis.runtime, settings.topology)
     models = ModelRegistry(
         settings.llm.connections,
@@ -88,6 +93,7 @@ def build_container(settings: Settings) -> Container:
         redis.vectors,
         embeddings,
         settings.agent.context_broker.semantic_cache,
+        semantic_catalog_hash=semantic_catalog.sha256,
     )
     nlp_router = NlpRouter(
         settings.agent.nlp_routing,
@@ -248,6 +254,7 @@ def build_container(settings: Settings) -> Container:
         nlp_router=nlp_router,
         investigation_workspaces=investigation_workspaces,
         topology_repository=topology_repository,
+        semantic_catalog=semantic_catalog,
         checkpointer=checkpointer,
     )
     return Container(
@@ -258,6 +265,7 @@ def build_container(settings: Settings) -> Container:
         incidents=incidents,
         investigation_workspaces=investigation_workspaces,
         understanding_cache=understanding_cache,
+        semantic_catalog=semantic_catalog,
         persistence_outbox=persistence_outbox,
         persistence_worker=persistence_worker,
         l2_profiles=l2_profiles,

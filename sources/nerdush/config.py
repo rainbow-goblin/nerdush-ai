@@ -8,6 +8,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     SecretStr,
     model_validator,
@@ -107,6 +108,7 @@ class CheckmkSettings(BaseModel):
     livestatus_socket: str = "/var/run/live"
     query_timeout_seconds: float = 5.0
     max_concurrent_queries: int = Field(default=4, ge=1, le=64)
+    semantic_census_limit: int = Field(default=100_000, ge=1, le=1_000_000)
 
 
 def _normalize_ipv4_dns_servers(values: list[str], *, field_name: str) -> list[str]:
@@ -1215,12 +1217,33 @@ class UnderstandingSemanticCacheSettings(BaseModel):
     schema_version: str = Field(default="v1", min_length=1, max_length=32)
 
 
+class SemanticCatalogSettings(BaseModel):
+    """Location and runtime identity of the semantic field contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: str = "semantic-fields.yml"
+    raw_catalog_key: str = Field(
+        default="nerdush:semantic-fields:raw:v1", min_length=1, max_length=256
+    )
+    redis_scan_count: int = Field(default=500, ge=10, le=10_000)
+    # Filled by load_settings after validating the referenced file.  Excluding
+    # it from serialization prevents an environment-specific derived value
+    # from being copied back into config.yml.
+    catalog_hash: str = Field(default="", exclude=True)
+
+
 class ContextBrokerSettings(BaseModel):
     """LLM-led request understanding and capacity-aware evidence delivery."""
+
+    model_config = ConfigDict(extra="forbid")
 
     max_concurrent_collectors: int = Field(default=8, ge=1, le=64)
     evidence_source_priority: list[Literal["redis", "checkmk", "snmp_netconf", "ssh"]] = Field(
         default_factory=lambda: ["redis", "checkmk", "snmp_netconf", "ssh"]
+    )
+    semantic_catalog: SemanticCatalogSettings = Field(
+        default_factory=SemanticCatalogSettings
     )
     enabled: bool = True
     classifier_enabled: bool = True
@@ -1624,5 +1647,25 @@ def load_settings(path: str | Path | None = None) -> Settings:
         raise RuntimeError(
             "llm.defaults.system_prompt or llm.defaults.system_prompt_file is required"
         )
+
+    agent = data.setdefault("agent", {})
+    context_broker = agent.setdefault("context_broker", {})
+    semantic_config = context_broker.setdefault("semantic_catalog", {})
+    semantic_file = Path(
+        str(semantic_config.get("file") or "semantic-fields.yml")
+    ).expanduser()
+    if not semantic_file.is_absolute():
+        semantic_file = config_path.parent / semantic_file
+    semantic_file = semantic_file.resolve()
+    try:
+        from nerdush.semantic_catalog import SemanticFieldCatalog
+
+        semantic_catalog = SemanticFieldCatalog.load(semantic_file)
+    except (OSError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Invalid semantic field catalog {semantic_file}: {exc}"
+        ) from exc
+    semantic_config["file"] = str(semantic_file)
+    semantic_config["catalog_hash"] = semantic_catalog.sha256
 
     return Settings.model_validate(data)

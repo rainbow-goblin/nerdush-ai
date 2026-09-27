@@ -517,10 +517,19 @@ class UnderstandingSemanticCache:
         redis: Redis,
         embeddings: EmbeddingRegistry,
         settings: UnderstandingSemanticCacheSettings,
+        *,
+        semantic_catalog_hash: str = "",
     ) -> None:
         self.redis = redis
         self.embeddings = embeddings
         self.settings = settings
+        digest = str(semantic_catalog_hash).strip().casefold()
+        self.semantic_catalog_hash = digest
+        self.catalog_version = (
+            f"{settings.catalog_version}+semantic:{digest[:16]}"
+            if digest
+            else settings.catalog_version
+        )
         self._indexes: dict[str, AsyncSearchIndex] = {}
         self._ready_indexes: set[str] = set()
         self._index_lock = asyncio.Lock()
@@ -570,7 +579,7 @@ class UnderstandingSemanticCache:
             "delegation_policy": str(route_hint.get("delegation_policy", "")),
             "conversation_context": context_digest,
             "prompt_version": self.settings.prompt_version,
-            "catalog_version": self.settings.catalog_version,
+            "catalog_version": self.catalog_version,
         }
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
@@ -694,7 +703,7 @@ class UnderstandingSemanticCache:
             stats["examined"] += 1
             if (
                 record.get("prompt_version") != self.settings.prompt_version
-                or record.get("catalog_version") != self.settings.catalog_version
+                or record.get("catalog_version") != self.catalog_version
             ):
                 normalized_json = ""
                 validation_tags: tuple[str, ...] = ()
@@ -802,7 +811,7 @@ class UnderstandingSemanticCache:
             & (Tag("language") == safe_language)
             & (Tag("context_key") == context_key)
             & (Tag("prompt_version") == self.settings.prompt_version)
-            & (Tag("catalog_version") == self.settings.catalog_version)
+            & (Tag("catalog_version") == self.catalog_version)
         )
         query = VectorQuery(
             vector=embedding.vector,
@@ -911,7 +920,7 @@ class UnderstandingSemanticCache:
                     "request_type": understanding.request_type,
                     "embedding_identity": probe.descriptor.identity,
                     "prompt_version": self.settings.prompt_version,
-                    "catalog_version": self.settings.catalog_version,
+                    "catalog_version": self.catalog_version,
                     "status": "candidate" if background_validation else "validated",
                     "validation_tags": (
                         "pending"

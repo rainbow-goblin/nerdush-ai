@@ -56,6 +56,7 @@ checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 5
   max_concurrent_queries: 4
+  semantic_census_limit: 100000
 web_search:
   enabled: true
   base_url: https://api.tavily.com
@@ -492,6 +493,12 @@ agent:
     enabled: true
     max_concurrent_collectors: 16
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
+    # Explicit include: field meaning and source bindings live in this separate
+    # contract, while source ordering remains an operator policy here.
+    semantic_catalog:
+      file: semantic-fields.yml
+      raw_catalog_key: nerdush:semantic-fields:raw:v1
+      redis_scan_count: 500
     classifier_enabled: true
     classifier_models:
     - gemini_38_flash

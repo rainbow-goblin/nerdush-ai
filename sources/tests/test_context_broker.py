@@ -1,5 +1,5 @@
-import json
 import hashlib
+import json
 from dataclasses import dataclass
 
 import pytest
@@ -704,9 +704,10 @@ def test_understanding_prompt_no_longer_demands_every_path() -> None:
     prompt = understanding_prompt("How are you doing today?")
 
     assert "request every relevant path" not in prompt.lower()
-    assert "Do not choose collectors, protocols, or data_paths for ordinary inventory" in prompt
+    assert "Do not select or mention evidence sources" in prompt
+    assert "Leave data_paths empty" in prompt
     assert "requested_fields" in prompt
-    assert "do not request junos.* or pfsense.* paths for linux hosts" in prompt.lower()
+    assert "junos.* or pfsense.*" not in prompt.lower()
 
 
 def _resource_card(*, facts=True, family="linux", snmp=False):
@@ -755,7 +756,11 @@ def test_resource_source_priority_is_configurable_and_platform_bounded() -> None
     )
     card = _resource_card(facts=False, snmp=True)
     cards = {"a-vm": card}
-    assert [call.name for call in CollectorRegistry().plan(understanding, host_cards=cards)] == ["get_snmp_inventory"]
+    calls = CollectorRegistry().plan(understanding, host_cards=cards)
+    assert [call.name for call in calls] == ["get_network_inventory"]
+    assert [call.name for call in calls[0].fallbacks] == [
+        "get_snmp_inventory", "get_linux_hardware"
+    ]
     reverse = CollectorRegistry(source_priority=("ssh", "snmp_netconf", "checkmk", "redis"))
     assert [call.name for call in reverse.plan(understanding, host_cards=cards)] == ["get_linux_hardware"]
     assert [call.name for call in CollectorRegistry().plan(understanding, host_cards={})] == ["get_network_inventory"]

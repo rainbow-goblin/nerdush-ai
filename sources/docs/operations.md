@@ -161,6 +161,40 @@ docker exec -it nerdush-ai sh -lc \
   'cd /opt/nerdush/bot/code/sources && python3 scripts/nerdush_tool.py list'
 ```
 
+## Semantic field catalog
+
+`config.yml` explicitly includes `semantic-fields.yml`. Validate it before a
+restart and inspect how a user-facing name resolves without loading the bot:
+
+```bash
+cd /opt/nerdush/bot/code/sources
+python3 -m nerdush.semantic_catalog validate
+python3 -m nerdush.semantic_catalog explain disk_space
+```
+
+Generate a read-only census in the configured priority order. The command reads
+retained Redis facts, live Check_MK metadata, and the SNMP/NETCONF/SSH
+capabilities declared by current host passports; it does not launch a hidden
+fleet-wide SSH collection:
+
+```bash
+python3 -m nerdush.semantic_catalog census
+python3 -m nerdush.semantic_catalog bootstrap
+```
+
+`bootstrap` is a dry run by default. Review `matched_fields` and
+`unmapped_candidates`, then explicitly apply only deterministic path additions:
+
+```bash
+python3 -m nerdush.semantic_catalog bootstrap --write
+```
+
+The writer refuses to modify the catalog if the Redis census failed, validates
+a temporary catalog, atomically replaces the configured file, and preserves the
+previous file as `semantic-fields.yml.bak-<timestamp>`.
+Add `--write-raw-redis` together with `--write` only when the full census should
+also be retained at the configured `raw_catalog_key` in `redis.runtime_db`.
+
 Use `grep` in minimal container images; `rg` is not installed by default:
 
 ```bash

@@ -68,6 +68,7 @@ from nerdush.observability import (
     record_understanding_usage,
 )
 from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
+from nerdush.semantic_catalog import SemanticFieldCatalog
 from nerdush.tool_runtime import (
     current_tool_state,
     entry_is_fresh,
@@ -318,6 +319,7 @@ class AgentService:
         nlp_router: NlpRouter | None = None,
         investigation_workspaces: InvestigationWorkspaceRepository | None = None,
         topology_repository=None,
+        semantic_catalog: SemanticFieldCatalog | None = None,
         shadow_router: NlpRouter | None = None,  # backward-compatible injection alias
         checkpointer=None,
     ) -> None:
@@ -335,6 +337,7 @@ class AgentService:
         self.nlp_router = nlp_router or shadow_router
         self.investigation_workspaces = investigation_workspaces
         self.topology_repository = topology_repository
+        self.semantic_catalog = semantic_catalog or SemanticFieldCatalog.load_default()
         self.context_broker = getattr(
             settings, "context_broker", ContextBrokerSettings()
         )
@@ -344,6 +347,7 @@ class AgentService:
         topology_settings = getattr(topology_repository, "settings", None)
         self.collector_registry = CollectorRegistry(
             source_priority=self.context_broker.evidence_source_priority,
+            semantic_catalog=self.semantic_catalog,
             timezone_name=str(
                 getattr(
                     topology_settings,
@@ -1049,6 +1053,7 @@ class AgentService:
                 prompt_prefix = understanding_prompt_prefix(
                     known_hosts=known_hosts,
                     known_networks=known_networks,
+                    semantic_fields=self.semantic_catalog.prompt_contract(),
                 )
                 candidates = self._classifier_candidates(broker)
                 model_call_index = begin_model_call()
@@ -1256,7 +1261,14 @@ class AgentService:
             request_type=understanding.request_type,
             language=str(state.get("detected_language", "xx")),
             prompt_version=broker.semantic_cache.prompt_version,
-            catalog_version=broker.semantic_cache.catalog_version,
+            catalog_version=(
+                self.understanding_cache.catalog_version
+                if self.understanding_cache is not None
+                else (
+                    f"{broker.semantic_cache.catalog_version}+semantic:"
+                    f"{self.semantic_catalog.sha256[:16]}"
+                )
+            ),
             schema_version=broker.semantic_cache.schema_version,
         )
         record_route_decision(decision)
@@ -1378,7 +1390,11 @@ class AgentService:
                     if (
                         entry is not None
                         and entry.status == "ok"
-                        and collector_payload_covers_expected_field(candidate, entry.payload)
+                        and collector_payload_covers_expected_field(
+                            candidate,
+                            entry.payload,
+                            self.semantic_catalog,
+                        )
                     ):
                         mark_visible(candidate.name, entry.arguments)
                         return {**base, "status": "ok", "evidence_id": entry.evidence_id,
@@ -3449,6 +3465,7 @@ class AgentService:
                 }
                 turn_receipt = TurnReceiptDraft(
                     request_id=state["request_id"],
+                    semantic_catalog_hash=self.semantic_catalog.sha256,
                     route=route,
                     understanding=dict(trace.understanding),
                     model_attempts=[dict(item) for item in trace.model_attempts],

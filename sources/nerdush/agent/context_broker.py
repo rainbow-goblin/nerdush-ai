@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, ValidationError
 from nerdush.agent.static_model_view import project_static_model_view
 from nerdush.agent.static_topology import StaticTopologySnapshot
 from nerdush.data_integrity import assert_lossless_parts, assert_payload_hash
+from nerdush.semantic_catalog import SemanticFieldCatalog, SourceBinding
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,10 @@ class InformationRequest(BaseModel):
     requested_fields: list[str] = Field(
         default_factory=list,
         max_length=32,
-        description="Semantic fields needed, such as vcpu, ram, storage, ip, or status; not collectors or data paths.",
+        description=(
+            "Canonical semantic field IDs from the supplied vocabulary, plus an "
+            "unlisted abstract field only when necessary; never collectors or data paths."
+        ),
     )
     data_paths: list[str] = Field(
         default_factory=list,
@@ -171,6 +175,7 @@ def understanding_prompt_prefix(
     *,
     known_hosts: Sequence[Mapping[str, Any]] = (),
     known_networks: Sequence[Mapping[str, Any]] = (),
+    semantic_fields: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Build the byte-stable, provider-cacheable request-understanding prefix."""
 
@@ -235,6 +240,10 @@ def understanding_prompt_prefix(
         "without inventing it. Such a result triggers clarification before any "
         "evidence collection. "
         "Return one JSON object matching the supplied schema, without markdown.\n\n"
+        "Available source-independent semantic field vocabulary follows. When a "
+        "needed atomic fact is present here, put its canonical field_id in "
+        "requested_fields. Do not infer any collection method from this vocabulary:\n"
+        f"{json.dumps(list(semantic_fields), ensure_ascii=False, separators=(',', ':'))}\n"
         "Known infrastructure hosts with aliases and IPv4 addresses (this catalog "
         "is identity context, not live monitoring evidence):\n"
         f"{json.dumps(host_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
@@ -663,49 +672,19 @@ class CollectorCall:
     fallbacks: tuple[CollectorCall, ...] = ()
 
 
-def collector_payload_covers_expected_field(call: CollectorCall, payload: str) -> bool:
+def collector_payload_covers_expected_field(
+    call: CollectorCall,
+    payload: str,
+    semantic_catalog: SemanticFieldCatalog | None = None,
+) -> bool:
     """Return whether an otherwise successful collector satisfied its field contract."""
 
-    field = str(call.expected_field or "").casefold()
+    field = str(call.expected_field or "").strip()
     if not field:
         return True
-    try:
-        decoded = json.loads(payload)
-    except (TypeError, ValueError):
-        return False
-
-    aliases = {
-        "vcpu": {"processor_vcpus", "vcpu", "vcpus", "logical_cpu_count", "logical_cpus"},
-        "ram": {"memory_mb", "memtotal_mb", "memtotal", "memory_total", "total_memory"},
-        "storage": {"size_total", "size_bytes", "total_bytes", "capacity_bytes"},
-        "ip": {"primary_ip", "ip_address", "address"},
-    }.get(field, {field})
-
-    def meaningful(value: Any) -> bool:
-        if value is None or value is False:
-            return False
-        if isinstance(value, str):
-            return value.strip().casefold() not in {"", "unknown", "unavailable", "none", "null"}
-        if isinstance(value, (Mapping, Sequence)) and not isinstance(value, (str, bytes)):
-            return bool(value)
-        return True
-
-    def walk(value: Any) -> bool:
-        if isinstance(value, Mapping):
-            for key, child in value.items():
-                normalized_key = re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_")
-                key_matches = normalized_key in aliases or any(
-                    normalized_key.endswith(f"_{alias}") for alias in aliases
-                )
-                if key_matches and meaningful(child):
-                    return True
-                if walk(child):
-                    return True
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-            return any(walk(child) for child in value)
-        return False
-
-    return walk(decoded)
+    catalog = semantic_catalog or SemanticFieldCatalog.load_default()
+    resolved = catalog.resolve(field)
+    return catalog.covers_payload(resolved[0], payload) if resolved is not None else False
 
 
 class CollectorRegistry:
@@ -748,66 +727,50 @@ class CollectorRegistry:
         *,
         timezone_name: str = "Asia/Jerusalem",
         source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
+        semantic_catalog: SemanticFieldCatalog | None = None,
     ) -> None:
         self.timezone_name = str(timezone_name or "Asia/Jerusalem")
         self.source_priority = tuple(source_priority)
+        self.semantic_catalog = semantic_catalog or SemanticFieldCatalog.load_default()
 
-    @staticmethod
-    def _resource_fields(request: InformationRequest) -> set[str]:
-        aliases = {
-            "cpu": "vcpu", "cpu_count": "vcpu", "processor_vcpus": "vcpu",
-            "memory": "ram", "memory_mb": "ram", "disk": "storage",
-            "disks": "storage", "storage_capacity": "storage",
-            "address": "ip", "primary_ip": "ip",
+    def _resource_fields(self, request: InformationRequest) -> set[str]:
+        return {
+            field_id
+            for field_id, definition in self.semantic_catalog.resolve_many(
+                request.requested_fields
+            ).items()
+            if request.information_kind in definition.information_kinds
         }
-        fields = {aliases.get(str(field).lower(), str(field).lower())
-                  for field in request.requested_fields}
-        return fields & {"vcpu", "ram", "storage", "ip"}
-
-    @staticmethod
-    def _stored_resource_field(card: Mapping[str, Any] | None, field: str) -> bool:
-        if card is None:
-            return False
-        facts = card.get("facts") or {}
-        if not isinstance(facts, Mapping):
-            return False
-        key = {"vcpu": "processor_vcpus", "ram": "memtotal_mb", "storage": "devices"}.get(field)
-        if not key:
-            # The inventory projection, not the Ansible facts, owns the canonical IP.
-            return True
-        branch = facts.get(key) or {}
-        if not isinstance(branch, Mapping) or branch.get("state") != "value":
-            return False
-        value = branch.get("value")
-        if field == "storage":
-            return isinstance(value, Mapping) and any(
-                isinstance(device, Mapping) and device.get("size")
-                for device in value.values()
-            )
-        return value is not None and value != ""
 
     def _resource_fallback(
         self, request: InformationRequest, card: Mapping[str, Any], target: str,
         field: str,
     ) -> tuple[int, CollectorCall] | None:
-        paths = {
-            "vcpu": ("hardware.live", "hardware.snmp"),
-            "ram": ("hardware.live", "hardware.snmp"),
-            "storage": ("storage.summary", "storage.snmp", "junos.diagnostics.storage"),
-            "ip": ("network.interfaces", "network.snmp_interfaces"),
-        }[field]
+        definition = self.semantic_catalog.document.fields[field]
+        paths = tuple(
+            path
+            for binding in definition.bindings.values()
+            for path in binding.data_paths
+        )
         ranked: list[tuple[int, CollectorCall]] = []
         for node in self._fetch_nodes_for_paths(card, paths):
+            data_path = str(node.get("data_path") or "")
             for candidate in node.get("candidates") or ():
                 if not isinstance(candidate, Mapping):
                     continue
-                source = str(candidate.get("source") or "")
+                source = str(candidate.get("source") or "").casefold()
                 tier = (
                     "checkmk" if source.startswith("checkmk") else
                     "snmp_netconf" if "snmp" in source or "netconf" in source else
                     "ssh" if "ssh" in source else ""
                 )
                 if not tier or tier not in self.source_priority:
+                    continue
+                binding = definition.bindings.get(tier)
+                if binding is None or not any(
+                    self.data_path_matches(path, data_path)
+                    for path in binding.data_paths
+                ):
                     continue
                 selected = self._card_calls(
                     InformationRequest(
@@ -844,8 +807,7 @@ class CollectorRegistry:
         for target in targets:
             card = cards.get(target)
             for field in sorted(fields):
-                # Missing passport: try stored inventory, but never guess a
-                # network protocol or SSH target from an unverified identity.
+                definition = self.semantic_catalog.document.fields[field]
                 fallback = (
                     self._resource_fallback(request, card, target, field)
                     if card and target
@@ -856,18 +818,34 @@ class CollectorRegistry:
                     if fallback is not None
                     else []
                 )
-                # Retained evidence is always the first candidate. Freshness is
-                # a property of the record, not a reason to remove Redis from
-                # the chain before the record has even been inspected.
-                stored = self._stored_resource_field(card, field)
-                if stored or not choices:
-                    choices.append(
-                        self._one_host_resource_call(request, field, target)
-                    )
+                # Direct collectors and passport candidates form one ordered
+                # chain. A missing value advances to the next configured tier;
+                # lower-priority sources are retained rather than discarded.
+                for tier, binding in definition.bindings.items():
+                    if binding.collector:
+                        choices.append(
+                            self._one_host_resource_call(
+                                request, field, target, tier, binding
+                            )
+                        )
+                unique_choices: list[CollectorCall] = []
+                seen: set[str] = set()
+                for call in choices:
+                    key = f"{call.name}:{json.dumps(call.arguments, sort_keys=True, default=str)}"
+                    if key not in seen:
+                        unique_choices.append(call)
+                        seen.add(key)
+                choices = unique_choices
+                if not choices:
+                    continue
                 choices.sort(
-                    key=lambda call: self.source_priority.index(call.source_tier)
+                    key=lambda call: (
+                        self.source_priority.index(call.source_tier)
+                        if call.source_tier in self.source_priority
+                        else len(self.source_priority)
+                    )
                 )
-                data_path = f"inventory.resource.{field}"
+                data_path = f"inventory.semantic.{field}"
                 normalized = [
                     replace(
                         call,
@@ -885,29 +863,24 @@ class CollectorRegistry:
                 )
         return result
 
-    @staticmethod
     def _one_host_resource_call(
-        request: InformationRequest, field: str, target: str,
+        self,
+        request: InformationRequest,
+        field: str,
+        target: str,
+        source_tier: str,
+        binding: SourceBinding,
     ) -> CollectorCall:
-        if field == "storage":
-            return CollectorCall(
-                name="query_hardware_inventory",
-                arguments={
-                    "hosts": target,
-                    "paths": "ansible_devices.*.size,ansible_mounts.*.size_total",
-                    "offset": 0, "limit": 500,
-                },
-                information_kind=request.information_kind, reason=request.reason,
-                data_path=f"inventory.resource.{field}", source_tier="redis",
-            )
+        arguments = dict(binding.arguments)
+        if target and not any(
+            key in arguments for key in ("host", "hosts", "asset", "target", "device")
+        ):
+            arguments["hosts"] = target
         return CollectorCall(
-            name="get_network_inventory",
-            arguments={
-                "hosts": target, "offset": 0, "limit": 500,
-                "fields": {"vcpu": "processor_vcpus", "ram": "memory_mb"}.get(field, ""),
-            },
+            name=binding.collector,
+            arguments=arguments,
             information_kind=request.information_kind, reason=request.reason,
-            data_path=f"inventory.resource.{field}", source_tier="redis",
+            data_path=f"inventory.semantic.{field}", source_tier=source_tier,
         )
 
     def plan(
@@ -1022,7 +995,17 @@ class CollectorRegistry:
                 and not request.data_paths else set()
             )
             if resource_fields:
-                for call in self._resource_calls(request, resource_fields, targets, cards):
+                resource_calls = self._resource_calls(
+                    request, resource_fields, targets, cards
+                )
+                planned_resource_fields = {
+                    field
+                    for field in resource_fields
+                    if sum(
+                        call.expected_field == field for call in resource_calls
+                    ) >= len(targets)
+                }
+                for call in resource_calls:
                     key = (
                         f"{call.data_path}:{call.name}:"
                         f"{json.dumps(call.arguments, sort_keys=True, default=str)}"
@@ -1030,14 +1013,12 @@ class CollectorRegistry:
                     if key not in seen:
                         seen.add(key)
                         calls.append(call)
-                aliases = {
-                    "cpu", "cpu_count", "processor_vcpus", "vcpu",
-                    "memory", "memory_mb", "ram", "disk", "disks",
-                    "storage", "storage_capacity", "address", "primary_ip", "ip",
-                }
                 remaining = [
                     field for field in request.requested_fields
-                    if str(field).casefold() not in aliases
+                    if (
+                        (resolved := self.semantic_catalog.resolve(field)) is None
+                        or resolved[0] not in planned_resource_fields
+                    )
                 ]
                 if not remaining:
                     continue
@@ -1157,7 +1138,7 @@ class CollectorRegistry:
                     key in arguments for key in ("host", "asset", "target", "device")
                 ):
                     arguments["host"] = target
-                source = str(candidate.get("source") or "")
+                source = str(candidate.get("source") or "").casefold()
                 tier = (
                     "redis" if source in {"redis", "graph"} else
                     "checkmk" if source.startswith("checkmk") else

@@ -1,9 +1,9 @@
 from pathlib import Path
 
 import pytest
-
 from nerdush.config import ContextBrokerSettings, DeadlineSettings, load_settings
 from nerdush.models import EmbeddingRegistry
+from nerdush.semantic_catalog import SemanticFieldCatalog
 
 
 def _config_path() -> Path:
@@ -29,6 +29,15 @@ def test_evidence_source_priority_accepts_reordering_but_not_duplicates() -> Non
         ContextBrokerSettings(evidence_source_priority=["redis", "redis", "checkmk", "ssh"])
 
 
+def test_resource_field_aliases_reject_ambiguous_names() -> None:
+    catalog = SemanticFieldCatalog.load_default()
+    document = catalog.document.model_copy(deep=True)
+    document.fields["host.cpu.logical_count"].aliases.append("capacity")
+    document.fields["host.memory.total"].aliases.append("capacity")
+    with pytest.raises(ValueError, match="ambiguous semantic alias"):
+        SemanticFieldCatalog(document)
+
+
 def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
@@ -36,6 +45,14 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.context_broker.evidence_source_priority == [
         "redis", "checkmk", "snmp_netconf", "ssh"
     ]
+    semantic_settings = settings.agent.context_broker.semantic_catalog
+    semantic_catalog = SemanticFieldCatalog.load(semantic_settings.file)
+    assert semantic_settings.catalog_hash == semantic_catalog.sha256
+    assert semantic_settings.redis_scan_count == 500
+    assert settings.checkmk.semantic_census_limit == 100_000
+    assert semantic_catalog.resolve("disk_space")[0] == (
+        "host.filesystem.capacity"
+    )
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
 
@@ -183,9 +200,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
-    from pydantic import ValidationError
-
     from nerdush.config import RedisSettings
+    from pydantic import ValidationError
 
     for field in ("vector_db", "checkpoint_db"):
         try:

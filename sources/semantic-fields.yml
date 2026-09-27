@@ -1,0 +1,311 @@
+schema: nerdush-semantic-fields/v1
+catalog_version: 1
+
+# This file owns field meaning.  CollectorRegistry owns execution order; the
+# understand stage only names requested semantic fields and never sees these
+# source bindings.
+fields:
+  host.cpu.logical_count:
+    description: Number of logical processors visible to the host.
+    aliases:
+      - vcpu
+      - vcpus
+      - cpu
+      - cpu_count
+      - cpu_cores
+      - logical_cpu_count
+      - logical_cpus
+      - processor_vcpus
+      - core_count
+    value_type: integer
+    unit: count
+    scope: host
+    information_kinds: [hardware, current_state]
+    bindings:
+      redis:
+        collector: get_network_inventory
+        arguments:
+          fields: processor_vcpus
+          offset: 0
+          limit: 500
+        result_paths:
+          - processor_vcpus
+          - facts.ansible_processor_vcpus
+      snmp_netconf:
+        data_paths: [hardware.live, hardware.snmp]
+      ssh:
+        data_paths: [hardware.live]
+    coverage:
+      accepted_keys:
+        - processor_vcpus
+        - vcpu
+        - vcpus
+        - logical_cpu_count
+        - logical_cpus
+
+  host.memory.total:
+    description: Total installed or assigned memory capacity.
+    aliases:
+      - ram
+      - memory
+      - memory_size
+      - memory_total
+      - total_memory
+      - memory_mb
+      - memtotal
+      - memtotal_mb
+      - ram_size
+    value_type: integer
+    unit: source_native
+    scope: host
+    information_kinds: [hardware, current_state]
+    bindings:
+      redis:
+        collector: get_network_inventory
+        arguments:
+          fields: memory_mb
+          offset: 0
+          limit: 500
+        result_paths:
+          - memory_mb
+          - facts.ansible_memtotal_mb
+      checkmk:
+        data_paths: [host.volatile.memory_usage]
+      snmp_netconf:
+        data_paths: [hardware.live, hardware.snmp]
+      ssh:
+        data_paths: [hardware.live]
+    coverage:
+      accepted_keys:
+        - memory_mb
+        - memtotal_mb
+        - memtotal
+        - memory_total
+        - total_memory
+
+  host.filesystem.capacity:
+    description: Total capacity of a filesystem or storage device, before utilization.
+    aliases:
+      - storage
+      - storage_capacity
+      - disk
+      - disks
+      - disk_space
+      - disk_size
+      - filesystem_capacity
+      - filesystem_size
+      - storage_size
+      - total_disk_space
+    value_type: number
+    unit: source_native
+    scope: filesystem
+    dimensions: [host, mount, device]
+    information_kinds: [hardware, current_state]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_devices.*.size,ansible_mounts.*.mount,ansible_mounts.*.device,ansible_mounts.*.size_total
+          offset: 0
+          limit: 500
+        result_paths:
+          - facts.ansible_devices.*.size
+          - facts.ansible_mounts.*.mount
+          - facts.ansible_mounts.*.device
+          - facts.ansible_mounts.*.size_total
+      checkmk:
+        data_paths: [host.volatile.filesystem_usage]
+      snmp_netconf:
+        data_paths: [storage.snmp, junos.diagnostics.storage]
+      ssh:
+        data_paths: [storage.summary]
+    coverage:
+      accepted_keys:
+        - size_total
+        - size_bytes
+        - total_bytes
+        - capacity_bytes
+        - disk_space
+
+  host.network.primary_ip:
+    description: Primary or management IP address used to identify the host.
+    aliases:
+      - ip
+      - address
+      - ip_address
+      - primary_ip
+      - management_ip
+      - management_address
+      - host_address
+    value_type: string
+    unit: ipv4_or_ipv6
+    scope: host
+    information_kinds: [hardware, current_state, configuration]
+    bindings:
+      redis:
+        collector: get_network_inventory
+        arguments:
+          fields: primary_ip
+          offset: 0
+          limit: 500
+        result_paths:
+          - primary_ip
+          - address
+          - host.address
+      snmp_netconf:
+        data_paths: [network.snmp_interfaces]
+      ssh:
+        data_paths: [network.interfaces]
+    coverage:
+      accepted_keys: [primary_ip, ip_address, address]
+
+  host.identity.hostname:
+    description: Canonical host name or fully qualified domain name.
+    aliases: [hostname, host_name, canonical_host, fqdn, nodename]
+    value_type: string
+    unit: name
+    scope: host
+    information_kinds: [hardware, configuration]
+    bindings:
+      redis:
+        collector: get_network_inventory
+        arguments: {offset: 0, limit: 500}
+        result_paths: [canonical_host, name, facts.ansible_hostname, facts.ansible_fqdn]
+      ssh:
+        data_paths: [system.summary]
+    coverage:
+      accepted_keys: [canonical_host, hostname, host_name, fqdn, nodename, name]
+
+  host.platform.os_family:
+    description: Operating-system family, distribution, and platform identity.
+    aliases: [os, operating_system, os_family, distribution, platform]
+    value_type: string
+    unit: name
+    scope: host
+    information_kinds: [hardware, configuration]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_os_family,ansible_distribution,ansible_distribution_version,ansible_system
+          offset: 0
+          limit: 500
+        result_paths:
+          - facts.ansible_os_family
+          - facts.ansible_distribution
+          - facts.ansible_distribution_version
+          - facts.ansible_system
+      snmp_netconf:
+        data_paths: [system.snmp]
+      ssh:
+        data_paths: [system.summary]
+    coverage:
+      accepted_keys: [os_family, distribution, operating_system, system]
+
+  host.hardware.model:
+    description: Hardware, appliance, or virtual-machine product model.
+    aliases: [hardware_model, product_model, device_model, model]
+    value_type: string
+    unit: name
+    scope: host
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: get_network_inventory
+        arguments: {fields: model, offset: 0, limit: 500}
+        result_paths: [model, facts.ansible_product_name]
+      snmp_netconf:
+        data_paths: [hardware.live, hardware.snmp]
+      ssh:
+        data_paths: [hardware.live]
+    coverage:
+      accepted_keys: [model, product_name, hardware_model]
+
+  host.hardware.vendor:
+    description: Hardware or system manufacturer.
+    aliases: [hardware_vendor, manufacturer, vendor]
+    value_type: string
+    unit: name
+    scope: host
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: get_network_inventory
+        arguments: {fields: vendor, offset: 0, limit: 500}
+        result_paths: [vendor, facts.ansible_system_vendor]
+      snmp_netconf:
+        data_paths: [hardware.live, hardware.snmp]
+      ssh:
+        data_paths: [hardware.live]
+    coverage:
+      accepted_keys: [vendor, manufacturer, system_vendor]
+
+  host.system.uptime_seconds:
+    description: Time elapsed since the host last booted.
+    aliases: [uptime, uptime_seconds, boot_age]
+    value_type: number
+    unit: seconds
+    scope: host
+    information_kinds: [current_state]
+    bindings:
+      checkmk:
+        data_paths: [host.volatile.uptime]
+      snmp_netconf:
+        data_paths: [junos.diagnostics.uptime]
+      ssh:
+        data_paths: [system.summary]
+    coverage:
+      accepted_keys: [uptime, uptime_seconds]
+
+  host.cpu.load_1m:
+    description: One-minute system load average.
+    aliases: [load, load_1m, load_average, cpu_load]
+    value_type: number
+    unit: ratio
+    scope: host
+    information_kinds: [current_state]
+    bindings:
+      checkmk:
+        data_paths: [host.volatile.cpu_load]
+      snmp_netconf:
+        data_paths: [junos.diagnostics.routing_engine]
+      ssh:
+        data_paths: [diagnostics.cpu]
+    coverage:
+      accepted_keys: [load_1m, load1, load_average, cpu_load]
+
+  host.filesystem.used_percent:
+    description: Used capacity percentage for a filesystem or mount.
+    aliases: [disk_usage, filesystem_usage, used_percent, disk_used_percent]
+    value_type: number
+    unit: percent
+    scope: filesystem
+    dimensions: [host, mount, device]
+    information_kinds: [current_state, service_health]
+    bindings:
+      checkmk:
+        data_paths: [host.volatile.filesystem_usage]
+      snmp_netconf:
+        data_paths: [junos.diagnostics.storage]
+      ssh:
+        data_paths: [storage.summary]
+    coverage:
+      accepted_keys: [used_percent, usage_percent, percent_used, filesystem_usage]
+
+  host.network.interface.oper_status:
+    description: Current operational link state of a network interface.
+    aliases: [interface_status, port_status, link_status, oper_status]
+    value_type: string
+    unit: state
+    scope: interface
+    dimensions: [host, interface]
+    information_kinds: [interface_health, current_state]
+    bindings:
+      checkmk:
+        data_paths: [host.volatile.interface_traffic]
+      snmp_netconf:
+        data_paths: [network.snmp_interfaces, junos.diagnostics.interface_optics]
+      ssh:
+        data_paths: [network.interfaces]
+    coverage:
+      accepted_keys: [oper_status, operational_status, link_status, status]

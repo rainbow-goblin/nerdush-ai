@@ -270,6 +270,7 @@ def test_persist_turn_atomically_creates_content_free_turn_receipt() -> None:
     )
     draft = TurnReceiptDraft(
         request_id="request-123",
+        semantic_catalog_hash="semantic-sha256",
         route={"destination": "infra_evidence"},
         understanding={
             "source": "semantic_cache",
@@ -305,6 +306,8 @@ def test_persist_turn_atomically_creates_content_free_turn_receipt() -> None:
     loaded = asyncio.run(receipts.get_by_request_id("request-123"))
     assert loaded == receipt
     assert loaded.understanding["cache_entry_id"] == "cache-456"
+    assert loaded.semantic_catalog_hash == "semantic-sha256"
+    assert loaded.schema_version == 2
     assert loaded.delivery_status == "pending"
     assert asyncio.run(receipts.get_by_turn_id(loaded.turn_id)) == loaded
     assert (
