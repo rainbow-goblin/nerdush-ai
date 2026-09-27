@@ -205,11 +205,13 @@ def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
         "inventory.semantic.host.cpu.logical_count",
         "inventory.semantic.host.memory.total",
         "inventory.semantic.host.filesystem.capacity",
+        "inventory.semantic.host.monitoring.status",
     }
-    assert any(call.name == "get_host_context" for call in calls)
+    assert any(call.name == "query_infrastructure" for call in calls)
     assert all(
         call.source_tier == "redis"
-        for call in calls if call.expected_field
+        for call in calls
+        if call.expected_field != "host.monitoring.status"
     )
 
 

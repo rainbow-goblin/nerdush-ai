@@ -254,12 +254,19 @@ def understanding_prompt_prefix(
         "primary_entity_kind=service, information_needed.target_kind=service, "
         "scope=fleet, search_query=X, and leave seed_entities and target empty "
         "unless the user also names a specific host. "
+        "For a host set, keep the requested properties in requested_fields and "
+        "encode only the identity criteria in parameters: exact hosts in hosts, "
+        "shell-style name masks in name_patterns, and named group, platform, "
+        "network_id, or exclude criteria in their corresponding keys. Use "
+        "scope=set or fleet. These are selection semantics, not collection methods. "
         "Configured infrastructure networks are separate topology assets:\n"
         f"{json.dumps(network_catalog, ensure_ascii=False, separators=(',', ':'))}\n"
         "When a request names one of these network IDs, never treat it as a host. "
-        "Use request_type network_diagnostics, retain the network ID in "
-        "seed_entities, and put it in information_needed.parameters.network_id; "
-        "leave the host target empty unless the user separately names a host. "
+        "Put it in information_needed.parameters.network_id and leave the host "
+        "target empty unless the user separately names a host. Use request_type "
+        "network_diagnostics when the network itself or a path is being diagnosed. "
+        "When the network only selects a set of hosts whose properties are requested, "
+        "use infrastructure_query with set/fleet scope. "
         "The phrase 'monitoring system' means the overall monitored environment, "
         "not the host whose canonical name happens to be 'monitoring'. Treat it as "
         "that individual host only when the user explicitly says host/server named "
@@ -520,9 +527,11 @@ def understanding_destination(
     if understanding.request_type == "conversation":
         return "tool_agent" if obligated else "conversation"
     if understanding.request_type == "infrastructure_query":
-        if understanding.primary_entity_kind in {
-            "service", "group", "software", "network"
-        }:
+        if understanding.primary_entity_kind in {"service", "software"}:
+            return "tool_agent"
+        if requires_target_set_resolution(understanding):
+            return "infra_evidence"
+        if understanding.primary_entity_kind in {"group", "network"}:
             return "tool_agent"
         if any(_is_set_or_service_request(item) for item in understanding.information_needed):
             return "tool_agent"
@@ -537,6 +546,42 @@ def understanding_destination(
     if understanding.is_investigation:
         return "tool_agent"
     return "clarification"
+
+
+def requires_target_set_resolution(understanding: RequestUnderstanding) -> bool:
+    """Return whether a host-scoped set must be resolved before collection.
+
+    Service/software discovery remains a tool-agent concern because its members
+    are the result of evidence collection. Host sets selected by name, group,
+    platform, network or fleet scope are identity selection and therefore belong
+    to the existing target-resolution stage.
+    """
+
+    for request in understanding.information_needed:
+        scope = str(request.parameters.get("scope") or "").casefold()
+        has_set_selector = any(
+            request.parameters.get(key)
+            for key in (
+                "hosts", "host_names", "include_hosts", "include",
+                "name_patterns", "host_patterns", "patterns",
+                "selector", "network_id", "network", "group", "groups",
+                "platform", "platforms", "exclude", "exclude_hosts",
+            )
+        )
+        is_set = request.scope in {"set", "fleet"} or scope in {
+            "set", "fleet", "fleet-wide", "all", "matching_hosts_only",
+            "monitored_environment", "all monitored hosts",
+        } or has_set_selector
+        if not is_set:
+            continue
+        if request.target_kind in {"service", "software"}:
+            continue
+        if request.information_kind in {"service_health", "service_dependencies"}:
+            continue
+        if request.information_kind == "network_path":
+            continue
+        return True
+    return False
 
 
 def _is_set_or_service_request(request: InformationRequest) -> bool:
@@ -872,10 +917,8 @@ class CollectorRegistry:
         binding: SourceBinding,
     ) -> CollectorCall:
         arguments = dict(binding.arguments)
-        if target and not any(
-            key in arguments for key in ("host", "hosts", "asset", "target", "device")
-        ):
-            arguments["hosts"] = target
+        if target and binding.target_argument:
+            arguments.setdefault(binding.target_argument, target)
         return CollectorCall(
             name=binding.collector,
             arguments=arguments,
@@ -889,6 +932,7 @@ class CollectorRegistry:
         *,
         host_card: Mapping[str, Any] | None = None,
         host_cards: Mapping[str, Mapping[str, Any]] | None = None,
+        resolved_targets: Sequence[str] = (),
     ) -> list[CollectorCall]:
         calls: list[CollectorCall] = []
         seen: set[str] = set()
@@ -901,7 +945,7 @@ class CollectorRegistry:
             if request.parameters.get("deferred_until_targets"):
                 continue
             network_id = str(request.parameters.get("network_id") or "").strip()
-            if network_id:
+            if network_id and not resolved_targets:
                 network_calls = (
                     CollectorCall(
                         name="get_topology_subgraph",
@@ -988,7 +1032,11 @@ class CollectorRegistry:
                             seen.add(key)
                             calls.append(call)
                     continue
-            targets = self._targets(request, understanding.seed_entities)
+            targets = self._targets(
+                request,
+                understanding.seed_entities,
+                resolved_targets=resolved_targets,
+            )
             resource_fields = (
                 self._resource_fields(request)
                 if request.information_kind in {"hardware", "current_state"}
@@ -1052,8 +1100,21 @@ class CollectorRegistry:
 
     @staticmethod
     def _targets(
-        request: InformationRequest, seed_entities: Sequence[str]
+        request: InformationRequest,
+        seed_entities: Sequence[str],
+        *,
+        resolved_targets: Sequence[str] = (),
     ) -> list[str]:
+        canonical_targets = list(
+            dict.fromkeys(str(item).strip() for item in resolved_targets if str(item).strip())
+        )
+        if (
+            canonical_targets
+            and request.target_kind not in {"service", "software"}
+            and request.information_kind
+            not in {"service_health", "service_dependencies", "network_path"}
+        ):
+            return canonical_targets
         if request.scope == "fleet" or str(request.parameters.get("scope") or "").casefold() in {
             "fleet", "fleet-wide", "all"
         }:

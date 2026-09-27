@@ -71,6 +71,7 @@ from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
 from nerdush.semantic_catalog import SemanticFieldCatalog
 from nerdush.tool_runtime import (
     current_tool_state,
+    disable_model_collection,
     entry_is_fresh,
     evidence_manifest,
     lookup_compatible_entry,
@@ -98,6 +99,7 @@ from .context_broker import (
     normalize_service_discovery,
     parse_understanding,
     requires_complete_evidence,
+    requires_target_set_resolution,
     understanding_destination,
     understanding_prompt_history,
     understanding_prompt_prefix,
@@ -471,7 +473,11 @@ class AgentService:
         builder.add_conditional_edges(
             "resolve_target",
             self._route_after_target_resolution,
-            {"evidence": "collect_evidence", "clarification": "clarify_request"},
+            {
+                "evidence": "collect_evidence",
+                "context": "plan_context",
+                "clarification": "clarify_request",
+            },
         )
         builder.add_conditional_edges(
             "collect_evidence",
@@ -841,7 +847,22 @@ class AgentService:
                         request.target = ""
         if not matched:
             return understanding
-        if scoped.request_type == "infrastructure_query":
+        network_is_only_a_host_selector = any(
+            request.parameters.get("network_id")
+            and (
+                request.scope in {"set", "fleet"}
+                or str(request.parameters.get("scope") or "").casefold()
+                in {
+                    "set", "fleet", "fleet-wide", "all",
+                    "matching_hosts_only", "monitored_environment",
+                    "all monitored hosts",
+                }
+            )
+            for request in scoped.information_needed
+        )
+        if network_is_only_a_host_selector:
+            scoped.request_type = "infrastructure_query"
+        elif scoped.request_type == "infrastructure_query":
             scoped.request_type = "network_diagnostics"
         return scoped
 
@@ -1254,6 +1275,10 @@ class AgentService:
             understanding.model_dump_json(),
         )
         record_understanding_usage(understanding_source)
+        fallback_catalog_version = (
+            f"{broker.semantic_cache.catalog_version}+semantic:"
+            f"{self.semantic_catalog.sha256[:16]}"
+        )
         record_understanding_provenance(
             source=understanding_source,
             cache_entry_id=understanding_cache_entry_id,
@@ -1261,13 +1286,13 @@ class AgentService:
             request_type=understanding.request_type,
             language=str(state.get("detected_language", "xx")),
             prompt_version=broker.semantic_cache.prompt_version,
-            catalog_version=(
-                self.understanding_cache.catalog_version
-                if self.understanding_cache is not None
-                else (
-                    f"{broker.semantic_cache.catalog_version}+semantic:"
-                    f"{self.semantic_catalog.sha256[:16]}"
+            catalog_version=str(
+                getattr(
+                    self.understanding_cache,
+                    "catalog_version",
+                    fallback_catalog_version,
                 )
+                or fallback_catalog_version
             ),
             schema_version=broker.semantic_cache.schema_version,
         )
@@ -1331,6 +1356,13 @@ class AgentService:
             ),
         )
 
+        resolved_targets = [
+            str(item.get("canonical_name") or "").strip()
+            for item in state.get("resolved_target", {}).get("targets", [])
+            if isinstance(item, Mapping)
+            and str(item.get("canonical_name") or "").strip()
+        ]
+        card_entities = resolved_targets or list(understanding.seed_entities)
         cards: dict[str, dict[str, Any]] = {}
         collector_limit = self.context_broker.max_concurrent_collectors
         card_semaphore = asyncio.Semaphore(collector_limit)
@@ -1352,10 +1384,14 @@ class AgentService:
                     )
 
             await asyncio.gather(
-                *(load_card(entity) for entity in understanding.seed_entities)
+                *(load_card(entity) for entity in card_entities)
             )
 
-        planned = self.collector_registry.plan(understanding, host_cards=cards)
+        planned = self.collector_registry.plan(
+            understanding,
+            host_cards=cards,
+            resolved_targets=resolved_targets,
+        )
         unresolved_paths = self.collector_registry.unresolved_data_paths(
             understanding,
             planned,
@@ -1516,6 +1552,8 @@ class AgentService:
             status = "completed_with_terminal_failures"
         else:
             status = "completed"
+        if planned and status == "completed":
+            disable_model_collection()
 
         records = [
             record for record in evidence_manifest() if record["tool"] != "consult_model"
@@ -1787,11 +1825,10 @@ class AgentService:
         )
 
     def _route_after_target_resolution(self, state: AgentState) -> str:
-        return (
-            "evidence"
-            if state.get("resolved_target", {}).get("status") == "verified"
-            else "clarification"
-        )
+        resolved = state.get("resolved_target", {})
+        if resolved.get("status") != "verified":
+            return "clarification"
+        return "context" if resolved.get("scope") == "set" else "evidence"
 
     def _route_after_evidence_collection(self, state: AgentState) -> str:
         decision = state.get("route_decision", {})
@@ -1830,20 +1867,76 @@ class AgentService:
         return {"answer": sanitized, "messages": message_update}
 
     async def _resolve_target_node(self, state: AgentState) -> dict:
-        """Resolve one authoritative topology identity before evidence fan-out.
+        """Resolve authoritative topology identities before evidence fan-out.
 
         Check_MK owns monitoring state, not asset identity.  A host declared by
         inventory or verified hardware facts remains a valid target even when it
-        is intentionally absent from Check_MK.
+        is intentionally absent from Check_MK. Host sets are resolved once and
+        shared by every collector in the context plan.
         """
+
+        understanding_payload = state.get("request_understanding", {})
+        try:
+            understanding = RequestUnderstanding.model_validate(understanding_payload)
+        except (TypeError, ValueError):
+            understanding = None
+        if understanding is not None and requires_target_set_resolution(understanding):
+            if self.topology_repository is None:
+                return {
+                    "resolved_target": {
+                        "status": "unavailable",
+                        "reason": "target_set_resolution_unavailable",
+                        "scope": "set",
+                    }
+                }
+            arguments = self._target_set_arguments(understanding)
+            resolved = await self.topology_repository.resolve_target_set(**arguments)
+            selection = resolved.get("selection", {})
+            logger.info(
+                "TARGET_SET_RESOLUTION %s",
+                json.dumps(
+                    {
+                        "request_id": state.get("request_id", ""),
+                        "status": resolved.get("status"),
+                        "target_count": resolved.get("target_count", 0),
+                        "source": (
+                            selection.get("source")
+                            if isinstance(selection, Mapping)
+                            else ""
+                        ),
+                        "selector": arguments.get("selector", ""),
+                        "pattern_count": len(
+                            [
+                                item
+                                for item in arguments.get("name_patterns", "").split(",")
+                                if item
+                            ]
+                        ),
+                        "selection_error_count": len(
+                            resolved.get("selection_errors", [])
+                        ),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+            )
+            if resolved.get("status") != "verified":
+                return {
+                    "resolved_target": {
+                        **resolved,
+                        "reason": str(
+                            resolved.get("error") or "target_set_not_identified"
+                        ),
+                    }
+                }
+            return {"resolved_target": resolved}
 
         identity_resolver = self._tools_by_name.get("resolve_host_identity")
         identity: dict = {}
         if identity_resolver is not None:
-            understanding = state.get("request_understanding", {})
             seed_entities = (
-                understanding.get("seed_entities", [])
-                if isinstance(understanding, Mapping)
+                understanding_payload.get("seed_entities", [])
+                if isinstance(understanding_payload, Mapping)
                 else []
             )
             seeds = [str(item).strip() for item in seed_entities if str(item).strip()]
@@ -1953,6 +2046,87 @@ class AgentService:
                 "source": "checkmk",
                 "identity": identity,
             }
+        }
+
+    @staticmethod
+    def _target_set_arguments(understanding: RequestUnderstanding) -> dict[str, str]:
+        """Compile abstract host-set criteria into the topology selector contract."""
+
+        exact: list[str] = []
+        patterns: list[str] = []
+        selector_clauses: list[str] = []
+
+        def values(raw: object) -> list[str]:
+            if isinstance(raw, str):
+                return [item.strip() for item in raw.split(",") if item.strip()]
+            if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+                return [str(item).strip() for item in raw if str(item).strip()]
+            return []
+
+        def append_hosts(raw: object) -> None:
+            for item in values(raw):
+                (patterns if any(mark in item for mark in "*?[") else exact).append(item)
+
+        if understanding.primary_entity_kind in {"auto", "host"}:
+            append_hosts(understanding.seed_entities)
+        for request in understanding.information_needed:
+            scope = str(request.parameters.get("scope") or "").casefold()
+            has_set_selector = any(
+                request.parameters.get(key)
+                for key in (
+                    "hosts", "host_names", "include_hosts", "include",
+                    "name_patterns", "host_patterns", "patterns", "selector",
+                    "network_id", "network", "group", "groups", "platform",
+                    "platforms", "exclude", "exclude_hosts",
+                )
+            )
+            if not has_set_selector and not (
+                request.scope in {"set", "fleet"}
+                or scope
+                in {
+                    "set", "fleet", "fleet-wide", "all",
+                    "matching_hosts_only", "monitored_environment",
+                    "all monitored hosts",
+                }
+            ):
+                continue
+            if request.target and request.target_kind in {"auto", "host"}:
+                append_hosts(request.target)
+            parameters = request.parameters
+            for key in ("hosts", "host_names", "include_hosts", "include"):
+                append_hosts(parameters.get(key))
+            for key in ("name_patterns", "host_patterns", "patterns"):
+                patterns.extend(values(parameters.get(key)))
+            raw_selector = str(parameters.get("selector") or "").strip()
+            if raw_selector:
+                selector_clauses.extend(
+                    clause.strip()
+                    for clause in raw_selector.split(";")
+                    if clause.strip()
+                )
+            for key, prefix in (
+                ("network_id", "network"),
+                ("network", "network"),
+                ("group", "group"),
+                ("groups", "group"),
+                ("platform", "platform"),
+                ("platforms", "platform"),
+            ):
+                selector_clauses.extend(
+                    f"{prefix}:{item}" for item in values(parameters.get(key))
+                )
+            excluded = [
+                item
+                for key in ("exclude", "exclude_hosts")
+                for item in values(parameters.get(key))
+            ]
+            if excluded:
+                selector_clauses.append(f"exclude:{','.join(excluded)}")
+
+        return {
+            "hosts": ",".join(dict.fromkeys(exact)),
+            "name_patterns": ",".join(dict.fromkeys(patterns)),
+            "selector": ";".join(dict.fromkeys(selector_clauses)),
         }
 
     async def _invoke_retryable_tool(
@@ -2838,6 +3012,14 @@ class AgentService:
                 "BROKER CONTEXT PLAN\n"
                 + json.dumps(context_plan, ensure_ascii=False, default=str)
             )
+            if context_plan.get("mandatory_evidence_available"):
+                dynamic_blocks.append(
+                    "COLLECTION BOUNDARY\n"
+                    "The deterministic broker completed the configured source "
+                    "plan. Answer from the supplied evidence and do not call "
+                    "collection tools again. read_evidence_parts remains available "
+                    "when the context notice reports pending evidence."
+                )
         correlated_evidence = state.get("correlated_evidence", {})
         if correlated_evidence:
             dynamic_blocks.append(

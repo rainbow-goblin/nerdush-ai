@@ -52,6 +52,7 @@ class SourceBinding(BaseModel):
     data_paths: list[str] = Field(default_factory=list)
     result_paths: list[str] = Field(default_factory=list)
     bootstrap_paths: list[str] = Field(default_factory=list)
+    target_argument: str = "hosts"
 
     @model_validator(mode="after")
     def binding_is_usable(self) -> SourceBinding:
@@ -59,6 +60,7 @@ class SourceBinding(BaseModel):
         self.data_paths = list(dict.fromkeys(_nonempty(self.data_paths)))
         self.result_paths = list(dict.fromkeys(_nonempty(self.result_paths)))
         self.bootstrap_paths = list(dict.fromkeys(_nonempty(self.bootstrap_paths)))
+        self.target_argument = self.target_argument.strip()
         if not self.collector and not self.data_paths:
             raise ValueError("a source binding needs collector or data_paths")
         return self

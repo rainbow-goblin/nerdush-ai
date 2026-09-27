@@ -32,6 +32,19 @@ def test_catalog_resolves_alias_to_one_canonical_contract() -> None:
     )
 
 
+def test_catalog_owns_live_status_contract_not_target_selection() -> None:
+    catalog = SemanticFieldCatalog.load_default()
+
+    field_id, status = catalog.resolve("host_status")
+    assert field_id == "host.monitoring.status"
+    assert status.bindings["checkmk"].collector == "query_infrastructure"
+    assert status.bindings["checkmk"].arguments == {
+        "operation": "group",
+        "query": "monitoring.host_state",
+    }
+    assert status.bindings["checkmk"].target_argument == ""
+
+
 def test_catalog_hash_changes_when_semantic_contract_changes() -> None:
     original = SemanticFieldCatalog.load_default()
     document = original.document.model_copy(deep=True)

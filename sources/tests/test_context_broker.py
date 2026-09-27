@@ -265,6 +265,76 @@ def test_fleet_hardware_need_uses_paged_inventory_instead_of_a_host_tool() -> No
     ]
 
 
+def test_host_fleet_is_routed_through_target_resolution() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        primary_entity_kind="host",
+        information_needed=[
+            InformationRequest(
+                information_kind="hardware",
+                target_kind="host",
+                scope="fleet",
+                parameters={"name_patterns": ["*-vm*", "*-dm*"]},
+            )
+        ],
+    )
+
+    assert understanding_destination(understanding) == "infra_evidence"
+
+
+def test_resolved_target_set_replaces_the_fleet_placeholder() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        primary_entity_kind="host",
+        information_needed=[
+            InformationRequest(
+                information_kind="current_state",
+                target_kind="host",
+                scope="fleet",
+                parameters={"name_patterns": ["*-vm*"]},
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(
+        understanding,
+        resolved_targets=["anatma-vm", "duduz-vm"],
+    )
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("get_host_context", {"host": "anatma-vm"}),
+        ("get_host_context", {"host": "duduz-vm"}),
+    ]
+
+
+def test_resolved_network_members_are_collected_as_hosts() -> None:
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        primary_entity_kind="host",
+        information_needed=[
+            InformationRequest(
+                information_kind="hardware",
+                target_kind="host",
+                scope="set",
+                parameters={"network_id": "NET52"},
+                requested_fields=["vcpu"],
+            )
+        ],
+    )
+
+    calls = CollectorRegistry().plan(
+        understanding,
+        resolved_targets=["gpu-dm2", "gpu-dm3"],
+    )
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("get_network_inventory", {"fields": "processor_vcpus", "offset": 0,
+                                   "limit": 500, "hosts": "gpu-dm2"}),
+        ("get_network_inventory", {"fields": "processor_vcpus", "offset": 0,
+                                   "limit": 500, "hosts": "gpu-dm3"}),
+    ]
+
+
 def test_service_without_a_seed_is_discovered_instead_of_filtered_to_problems() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",

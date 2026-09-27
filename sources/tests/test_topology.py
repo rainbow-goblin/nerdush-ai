@@ -1044,6 +1044,89 @@ class _MemoryRedis:
                 yield key
 
 
+def test_repository_resolves_patterns_to_one_authoritative_target_set():
+    from nerdush.config import TopologySettings
+    from nerdush.topology.repository import TopologyRepository
+
+    async def scenario():
+        redis = _MemoryRedis()
+        repository = TopologyRepository(redis, TopologySettings())
+        generation = "target-set-1"
+        redis.values[repository._key("current")] = generation
+        graph = {
+            "nodes": [
+                {
+                    "id": "host:anatma-vm",
+                    "type": "host",
+                    "name": "anatma-vm",
+                    "sources": ["checkmk_livestatus", "ansible_inventory"],
+                    "aliases": ["anatma"],
+                    "attributes": {
+                        "address": "192.0.2.10",
+                        "ansible_inventory_name": "anatma-vm",
+                        "identity": {"status": "verified"},
+                        "facts": {"system": "Linux"},
+                        "checkmk_groups": ["development"],
+                    },
+                },
+                {
+                    "id": "host:gpu-dm2",
+                    "type": "host",
+                    "name": "gpu-dm2",
+                    "sources": ["checkmk_livestatus", "ansible_inventory"],
+                    "attributes": {
+                        "address": "192.0.2.20",
+                        "ansible_inventory_name": "gpu-dm2",
+                        "identity": {"status": "declared"},
+                        "facts": {"system": "Linux"},
+                        "checkmk_groups": ["development"],
+                    },
+                },
+                {
+                    "id": "host:node3",
+                    "type": "host",
+                    "name": "node3",
+                    "sources": ["checkmk_livestatus"],
+                    "attributes": {
+                        "identity": {"status": "verified"},
+                        "facts": {"system": "Linux"},
+                        "checkmk_groups": ["production"],
+                    },
+                },
+                {
+                    "id": "host:ghost-vm",
+                    "type": "host",
+                    "name": "ghost-vm",
+                    "sources": ["nmap"],
+                    "attributes": {"unaccounted": True},
+                },
+            ],
+            "edges": [],
+        }
+        redis.values[repository._key("generation", generation, "graph")] = json.dumps(
+            graph
+        )
+        return await repository.resolve_target_set(
+            name_patterns="*-vm*,*-dm*",
+            selector="group:development;platform:linux",
+        )
+
+    import asyncio
+
+    result = asyncio.run(scenario())
+    assert result["status"] == "verified"
+    assert result["target_count"] == 2
+    assert [item["canonical_name"] for item in result["targets"]] == [
+        "anatma-vm",
+        "gpu-dm2",
+    ]
+    assert result["targets"][0]["locators"] == {
+        "checkmk_host": "anatma-vm",
+        "inventory_host": "anatma-vm",
+        "address": "192.0.2.10",
+    }
+
+
 def test_cleanup_unretained_generations_deletes_complete_orphaned_namespaces():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository

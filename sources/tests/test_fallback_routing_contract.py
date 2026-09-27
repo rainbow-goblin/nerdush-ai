@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from nerdush.agent.context_broker import (
     CollectorRegistry,
@@ -421,3 +422,48 @@ def test_resolve_target_reports_not_found_from_complete_result() -> None:
 
     assert result["resolved_target"]["status"] == "not_found"
     assert result["resolved_target"]["reason"] == "target_not_identified"
+
+
+def test_resolve_target_expands_one_host_set_before_context_planning() -> None:
+    resolved = {
+        "status": "verified",
+        "scope": "set",
+        "target_count": 2,
+        "targets": [
+            {"asset_id": "host:anatma-vm", "canonical_name": "anatma-vm"},
+            {"asset_id": "host:gpu-dm2", "canonical_name": "gpu-dm2"},
+        ],
+    }
+    service = AgentService.__new__(AgentService)
+    service.topology_repository = SimpleNamespace(
+        resolve_target_set=AsyncMock(return_value=resolved)
+    )
+    service._tools_by_name = {}
+    state = {
+        "user_text": "Show development VMs",
+        "request_understanding": RequestUnderstanding(
+            request_type="infrastructure_query",
+            primary_entity_kind="host",
+            information_needed=[
+                InformationRequest(
+                    information_kind="hardware",
+                    target_kind="host",
+                    scope="fleet",
+                    parameters={
+                        "name_patterns": ["*-vm*", "*-dm*"],
+                        "platform": "linux",
+                    },
+                )
+            ],
+        ).model_dump(mode="json"),
+    }
+
+    result = asyncio.run(service._resolve_target_node(state))
+
+    service.topology_repository.resolve_target_set.assert_awaited_once_with(
+        hosts="",
+        name_patterns="*-vm*,*-dm*",
+        selector="platform:linux",
+    )
+    assert result["resolved_target"] == resolved
+    assert service._route_after_target_resolution(result) == "context"
