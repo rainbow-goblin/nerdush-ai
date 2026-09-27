@@ -9,3 +9,5 @@ utils/__pycache__/
 /sources.zip
 *.rej
 *.orig
+# Local backups created by semantic catalog bootstrap writes.
+semantic-fields.yml.bak-*

@@ -195,6 +195,23 @@ previous file as `semantic-fields.yml.bak-<timestamp>`.
 Add `--write-raw-redis` together with `--write` only when the full census should
 also be retained at the configured `raw_catalog_key` in `redis.runtime_db`.
 
+The preferred production workflow does not dirty the server checkout or require
+Git push access on that server. Export a candidate in the container, copy it to
+the operator workstation, review the diff, and commit from the workstation:
+
+```bash
+docker exec nerdush-ai sh -lc '
+  cd /opt/nerdush/bot/code/sources &&
+  python3 -m nerdush.semantic_catalog bootstrap \
+    --write --output /tmp/semantic-fields.yml
+'
+docker cp nerdush-ai:/tmp/semantic-fields.yml \
+  /tmp/semantic-fields.generated.yml
+```
+
+The reviewed `sources/semantic-fields.yml` baseline belongs in Git. Census output,
+temporary exports, and `semantic-fields.yml.bak-*` backups do not.
+
 Use `grep` in minimal container images; `rg` is not installed by default:
 
 ```bash

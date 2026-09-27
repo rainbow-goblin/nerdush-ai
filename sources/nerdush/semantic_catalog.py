@@ -621,6 +621,14 @@ def _parser() -> argparse.ArgumentParser:
     bootstrap = sub.add_parser("bootstrap", help="propose or apply high-confidence Redis paths")
     bootstrap.add_argument("--sources", default="")
     bootstrap.add_argument("--write", action="store_true")
+    bootstrap.add_argument(
+        "--output",
+        default="",
+        help=(
+            "write the generated catalog to this path instead of modifying the "
+            "configured catalog; requires --write"
+        ),
+    )
     bootstrap.add_argument("--write-raw-redis", action="store_true")
     return parser
 
@@ -677,6 +685,8 @@ async def _run(args: argparse.Namespace) -> int:
     }
     if args.write_raw_redis and not args.write:
         raise ValueError("--write-raw-redis requires the explicit --write flag")
+    if args.output and not args.write:
+        raise ValueError("--output requires the explicit --write flag")
     if args.write:
         redis_status = str(
             ((census.get("sources") or {}).get("redis") or {}).get("status") or ""
@@ -687,14 +697,18 @@ async def _run(args: argparse.Namespace) -> int:
             )
         merged_document = _merge_bootstrap_paths(catalog, matches)
         merged_catalog = SemanticFieldCatalog(merged_document)
-        if merged_catalog.sha256 == catalog.sha256:
+        write_path = (
+            Path(args.output).expanduser().resolve() if args.output else path
+        )
+        output["output_catalog"] = str(write_path)
+        if merged_catalog.sha256 == catalog.sha256 and write_path == path:
             output["status"] = "unchanged"
             output["backup"] = None
             output["catalog_sha256"] = catalog.sha256
         else:
-            backup = _atomic_yaml_write(path, merged_document)
+            backup = _atomic_yaml_write(write_path, merged_document)
             output["backup"] = str(backup) if backup else None
-            output["catalog_sha256"] = SemanticFieldCatalog.load(path).sha256
+            output["catalog_sha256"] = SemanticFieldCatalog.load(write_path).sha256
     if args.write_raw_redis:
         import redis.asyncio as redis
 

@@ -1,10 +1,14 @@
 import json
+import shutil
 
+import nerdush.semantic_catalog as semantic_catalog_module
 import pytest
 from nerdush.semantic_catalog import (
     SemanticFieldCatalog,
     _bootstrap_matches,
     _merge_bootstrap_paths,
+    _parser,
+    _run,
     normalize_semantic_name,
 )
 
@@ -73,6 +77,61 @@ def test_bootstrap_only_merges_exact_high_confidence_raw_paths() -> None:
         for binding in definition.bindings.values()
         for path in binding.result_paths
     )
+
+
+def test_bootstrap_accepts_explicit_export_path() -> None:
+    args = _parser().parse_args(
+        ["bootstrap", "--write", "--output", "/tmp/semantic-fields.yml"]
+    )
+
+    assert args.write is True
+    assert args.output == "/tmp/semantic-fields.yml"
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_exports_without_modifying_configured_catalog(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    configured = tmp_path / "semantic-fields.yml"
+    shutil.copy2(SemanticFieldCatalog.default_path(), configured)
+    original = configured.read_bytes()
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "agent:\n"
+        "  context_broker:\n"
+        "    semantic_catalog:\n"
+        "      file: semantic-fields.yml\n",
+        encoding="utf-8",
+    )
+    exported = tmp_path / "export" / "semantic-fields.yml"
+
+    async def census_environment(*args, **kwargs):
+        return {
+            "schema": "nerdush-semantic-census/v1",
+            "sources": {"redis": {"status": "ok", "fields": []}},
+        }
+
+    monkeypatch.setattr(
+        semantic_catalog_module, "census_environment", census_environment
+    )
+    args = _parser().parse_args(
+        [
+            "--config",
+            str(config),
+            "bootstrap",
+            "--write",
+            "--output",
+            str(exported),
+        ]
+    )
+
+    assert await _run(args) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "written"
+    assert report["output_catalog"] == str(exported)
+    assert configured.read_bytes() == original
+    assert SemanticFieldCatalog.load(exported).sha256 == report["catalog_sha256"]
 
 
 @pytest.mark.parametrize(
