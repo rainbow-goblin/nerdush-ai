@@ -28,6 +28,23 @@ ChatMode = Literal["plain_chat", "tool_agent"]
 ToolResultEncoding = Literal["json", "compact"]
 
 
+class RuntimePathsSettings(BaseModel):
+    """Deployment root used to resolve runtime and mounted relative paths."""
+
+    base_dir: str = "/opt/nerdush"
+
+    @model_validator(mode="after")
+    def base_dir_is_safe(self) -> RuntimePathsSettings:
+        path = Path(self.base_dir).expanduser()
+        if not path.is_absolute():
+            raise ValueError("paths.base_dir must be absolute")
+        path = path.resolve()
+        if path == Path(path.anchor):
+            raise ValueError("paths.base_dir cannot be a filesystem root")
+        self.base_dir = str(path)
+        return self
+
+
 class TelegramActivitySettings(BaseModel):
     enabled: bool = True
     native_draft_enabled: bool = True
@@ -368,13 +385,27 @@ class TopologySettings(BaseModel):
     def topology_is_valid(self) -> TopologySettings:
         if not self.redis_prefix.strip():
             raise ValueError("topology.redis_prefix cannot be empty")
-        if self.runtime_inventory_path != "/opt/nerdush/ansible-hosts":
+        runtime_inventory = Path(self.runtime_inventory_path)
+        inventory_lock = Path(self.inventory_lock_path)
+        if not runtime_inventory.is_absolute():
             raise ValueError(
-                "topology.runtime_inventory_path must be /opt/nerdush/ansible-hosts"
+                "topology.runtime_inventory_path must resolve to an absolute path"
             )
-        if self.inventory_lock_path != "/opt/nerdush/.ansible-hosts.lock":
+        if not inventory_lock.is_absolute():
             raise ValueError(
-                "topology.inventory_lock_path must be /opt/nerdush/.ansible-hosts.lock"
+                "topology.inventory_lock_path must resolve to an absolute path"
+            )
+        if runtime_inventory.name != "ansible-hosts":
+            raise ValueError(
+                "topology.runtime_inventory_path must end with ansible-hosts"
+            )
+        if inventory_lock.name != ".ansible-hosts.lock":
+            raise ValueError(
+                "topology.inventory_lock_path must end with .ansible-hosts.lock"
+            )
+        if runtime_inventory.parent != inventory_lock.parent:
+            raise ValueError(
+                "topology runtime inventory and lock must share one directory"
             )
         if bool(self.ansible_vault_vars_path) != bool(self.ansible_vault_password_file):
             raise ValueError(
@@ -1357,6 +1388,7 @@ class ProfilingSettings(BaseModel):
 
 
 class Settings(BaseModel):
+    paths: RuntimePathsSettings = Field(default_factory=RuntimePathsSettings)
     telegram: TelegramSettings
     redis: RedisSettings
     session_lifecycle: SessionLifecycleSettings = Field(
@@ -1590,6 +1622,98 @@ def _read_prompt_file(path_value: str, *, relative_to: Path, description: str) -
         raise RuntimeError(f"Invalid {description.lower()} in {path}: {exc}") from exc
 
 
+_RUNTIME_PATH_DEFAULTS: dict[tuple[str, ...], str] = {
+    ("topology", "ansible_inventory_baseline"): "bot/recipes/hosts",
+    ("topology", "runtime_inventory_path"): "ansible-hosts",
+    ("topology", "inventory_lock_path"): ".ansible-hosts.lock",
+    ("topology", "juniper_netconf_private_key_file"): (
+        "bot/recipes/ssh_keys/id_rsa"
+    ),
+    ("topology", "pfsense_known_hosts_path"): (
+        "bot/recipes/ssh_keys/pfsense_known_hosts"
+    ),
+    ("profiling", "output_dir"): "profiles",
+    ("agent", "nlp_routing", "compiled_rules_file_v5"): (
+        "nlp/compiled/actions.v5.yml"
+    ),
+    ("agent", "nlp_routing", "compilation_report_file_v5"): (
+        "nlp/compiled/compilation-report.v5.json"
+    ),
+    ("agent", "nlp_routing", "compilation_manifest_file_v5"): (
+        "nlp/compiled/compilation-manifest.v5.json"
+    ),
+    ("agent", "nlp_routing", "stanza_model_dir"): "nlp/stanza",
+}
+_OPTIONAL_RUNTIME_PATHS: tuple[tuple[str, ...], ...] = (
+    ("topology", "ansible_config_path"),
+    ("topology", "ansible_vault_vars_path"),
+    ("topology", "ansible_vault_password_file"),
+)
+
+
+def _config_mapping(
+    data: dict[str, Any], path: tuple[str, ...]
+) -> dict[str, Any]:
+    current = data
+    traversed: list[str] = []
+    for key in path:
+        traversed.append(key)
+        value = current.setdefault(key, {})
+        if not isinstance(value, dict):
+            raise TypeError(f"{'.'.join(traversed)} configuration must be a mapping")
+        current = value
+    return current
+
+
+def _resolve_under_runtime_base(value: object, *, base_dir: Path, field: str) -> str:
+    selected = Path(str(value)).expanduser()
+    if selected.is_absolute():
+        return str(selected.resolve())
+    resolved = (base_dir / selected).resolve()
+    try:
+        resolved.relative_to(base_dir)
+    except ValueError as exc:
+        raise ValueError(f"{field} escapes paths.base_dir") from exc
+    return str(resolved)
+
+
+def _resolve_runtime_paths(data: dict[str, Any]) -> None:
+    """Resolve only deployment-runtime paths against one configured root.
+
+    Source-tree paths remain relative to config.yml, while external mounts such
+    as the Check_MK NVDCT file and /proc log sink remain explicit absolutes.
+    """
+
+    path_config = _config_mapping(data, ("paths",))
+    base_value = path_config.get("base_dir") or "/opt/nerdush"
+    base_dir = Path(str(base_value)).expanduser()
+    if not base_dir.is_absolute():
+        raise ValueError("paths.base_dir must be absolute")
+    base_dir = base_dir.resolve()
+    if base_dir == Path(base_dir.anchor):
+        raise ValueError("paths.base_dir cannot be a filesystem root")
+    path_config["base_dir"] = str(base_dir)
+
+    for path, default in _RUNTIME_PATH_DEFAULTS.items():
+        section = _config_mapping(data, path[:-1])
+        value = section.get(path[-1], default)
+        section[path[-1]] = _resolve_under_runtime_base(
+            value,
+            base_dir=base_dir,
+            field=".".join(path),
+        )
+
+    for path in _OPTIONAL_RUNTIME_PATHS:
+        section = _config_mapping(data, path[:-1])
+        value = section.get(path[-1])
+        if value is not None:
+            section[path[-1]] = _resolve_under_runtime_base(
+                value,
+                base_dir=base_dir,
+                field=".".join(path),
+            )
+
+
 def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
     """Load only the deterministic NLP routing section without LLM credentials."""
 
@@ -1598,6 +1722,7 @@ def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
         data = yaml.safe_load(stream) or {}
     if not isinstance(data, dict):
         raise TypeError(f"Configuration must be a mapping: {config_path}")
+    _resolve_runtime_paths(data)
     agent = data.get("agent", {})
     if not isinstance(agent, dict):
         raise TypeError("agent configuration must be a mapping")
@@ -1615,6 +1740,9 @@ def load_settings(path: str | Path | None = None) -> Settings:
     )
     with config_path.open("r", encoding="utf-8") as stream:
         data = yaml.safe_load(stream) or {}
+    if not isinstance(data, dict):
+        raise TypeError(f"Configuration must be a mapping: {config_path}")
+    _resolve_runtime_paths(data)
 
     telegram = data.get("telegram", {})
     token_env = telegram.get("token_env", "NERDUSH_TELEGRAM_BOT_TOKEN")

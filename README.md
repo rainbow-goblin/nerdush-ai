@@ -48,6 +48,12 @@ The operator documentation uses this production layout:
 | Application sources inside the container | `/opt/nerdush/bot/code/sources` |
 | Application container | `nerdush-ai` |
 
+`paths.base_dir` in `sources/config.yml` owns the deployment root. Runtime and
+mounted paths beneath it are written as relative paths and resolved once during
+configuration loading. Absolute overrides remain valid. Source-tree paths remain
+relative to `config.yml`, while external mounts such as Check_MK data and `/proc`
+log sinks remain explicit absolute paths.
+
 Secrets belong in environment variables, mounted secret files, or Ansible Vault.
 Do not commit Telegram tokens, API keys, passwords, production evidence, or raw
 discovery output.
@@ -188,21 +194,18 @@ On the server:
 docker exec -it nerdush-ai sh -lc '
   cd /opt/nerdush/bot/code/sources &&
   python3 -m nerdush.semantic_catalog bootstrap \
-    --write --output /tmp/semantic-fields.yml
+    --write --output /opt/nerdush/semantic-fields.generated.yml
 '
-
-docker cp nerdush-ai:/tmp/semantic-fields.yml \
-  /tmp/semantic-fields.generated.yml
 ```
 
 On the workstation, from the repository root:
 
 ```bash
-scp root@monitoring:/tmp/semantic-fields.generated.yml \
+scp root@monitoring:/opt/nerdush/semantic-fields.generated.yml \
   /tmp/semantic-fields.generated.yml
 
 cp /tmp/semantic-fields.generated.yml sources/semantic-fields.yml
-python3 -m pytest -q sources/tests/test_semantic_catalog.py
+PYTHONPATH=sources python3 -m pytest -q sources/tests/test_semantic_catalog.py
 git diff -- sources/semantic-fields.yml
 git add sources/semantic-fields.yml
 git commit -m "catalog: update discovered semantic field bindings"

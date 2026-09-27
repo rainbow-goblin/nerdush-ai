@@ -203,11 +203,14 @@ the operator workstation, review the diff, and commit from the workstation:
 docker exec nerdush-ai sh -lc '
   cd /opt/nerdush/bot/code/sources &&
   python3 -m nerdush.semantic_catalog bootstrap \
-    --write --output /tmp/semantic-fields.yml
+    --write --output /opt/nerdush/semantic-fields.generated.yml
 '
-docker cp nerdush-ai:/tmp/semantic-fields.yml \
-  /tmp/semantic-fields.generated.yml
 ```
+
+Because `/opt/nerdush` is the persistent host-backed deployment root, the
+workstation can copy `/opt/nerdush/semantic-fields.generated.yml` directly from
+the server. `paths.base_dir` is the single configuration owner of this root;
+runtime paths beneath it are relative in `config.yml` and resolved at load time.
 
 The reviewed `sources/semantic-fields.yml` baseline belongs in Git. Census output,
 temporary exports, and `semantic-fields.yml.bak-*` backups do not.

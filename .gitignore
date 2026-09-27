@@ -11,3 +11,5 @@ utils/__pycache__/
 *.orig
 # Local backups created by semantic catalog bootstrap writes.
 semantic-fields.yml.bak-*
+# Unreviewed semantic catalog export; only sources/semantic-fields.yml is tracked.
+semantic-fields.generated.yml

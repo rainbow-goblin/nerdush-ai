@@ -1,3 +1,7 @@
+paths:
+  # Relative runtime/mounted paths below are resolved against this deployment root.
+  base_dir: /opt/nerdush
+
 telegram:
   bot_token: null
   token_env: NERDUSH_TELEGRAM_BOT_TOKEN
@@ -121,19 +125,19 @@ topology:
   graph_snapshot_refresh_seconds: 5.0
   inventory_details_page_hosts: 12
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
-  ansible_inventory_baseline: /opt/nerdush/bot/recipes/hosts
-  runtime_inventory_path: /opt/nerdush/ansible-hosts
-  inventory_lock_path: /opt/nerdush/.ansible-hosts.lock
+  ansible_inventory_baseline: bot/recipes/hosts
+  runtime_inventory_path: ansible-hosts
+  inventory_lock_path: .ansible-hosts.lock
   ansible_inventory_binary: ansible-inventory
-  ansible_config_path: /opt/nerdush/bot/recipes/ansible.cfg
-  ansible_vault_vars_path: /opt/nerdush/bot/recipes/vars/secrets.yml
-  ansible_vault_password_file: /opt/nerdush/bot/recipes/files/vault_pass.txt
+  ansible_config_path: bot/recipes/ansible.cfg
+  ansible_vault_vars_path: bot/recipes/vars/secrets.yml
+  ansible_vault_password_file: bot/recipes/files/vault_pass.txt
   ansible_ssh_password_mechanism: ssh_askpass
   ansible_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
   juniper_netconf_enabled: true
   juniper_netconf_user: nerdush-netconf
   juniper_netconf_port: 830
-  juniper_netconf_private_key_file: /opt/nerdush/bot/recipes/ssh_keys/id_rsa
+  juniper_netconf_private_key_file: bot/recipes/ssh_keys/id_rsa
   juniper_netconf_ssh_binary: ssh
   juniper_netconf_ssh_common_args: "-o PubkeyAcceptedAlgorithms=+ssh-rsa"
   juniper_netconf_timeout_seconds: 30
@@ -180,7 +184,7 @@ topology:
   # direct read-only OpenSSH from /cf/conf/config.xml. Raw XML is never stored.
   pfsense_config_enabled: true
   pfsense_config_tools_enabled: true
-  pfsense_known_hosts_path: /opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts
+  pfsense_known_hosts_path: bot/recipes/ssh_keys/pfsense_known_hosts
   pfsense_config_timeout_seconds: 30
   pfsense_config_max_bytes: 4194304
   pfsense_config_concurrency: 2
@@ -235,7 +239,7 @@ topology:
         
 profiling:
   enabled: true
-  output_dir: /opt/nerdush/profiles
+  output_dir: profiles
   default_clock: wall
   default_top: 30
 llm:
@@ -553,12 +557,12 @@ agent:
   nlp_routing:
     enabled: true
     rules_version: v2
-    compiled_rules_file_v5: /opt/nerdush/nlp/compiled/actions.v5.yml
+    compiled_rules_file_v5: nlp/compiled/actions.v5.yml
     actions_dir: routing/nlp/actions
     datasets_dir: routing/nlp/datasets
     tool_catalog_file: routing/nlp/tool-catalog.v1.yml
-    compilation_report_file_v5: /opt/nerdush/nlp/compiled/compilation-report.v5.json
-    compilation_manifest_file_v5: /opt/nerdush/nlp/compiled/compilation-manifest.v5.json
+    compilation_report_file_v5: nlp/compiled/compilation-report.v5.json
+    compilation_manifest_file_v5: nlp/compiled/compilation-manifest.v5.json
     compile_on_startup: true
     fail_on_compile_error: true
     emit_compilation_analysis: false
@@ -571,7 +575,7 @@ agent:
       - monitoring.acknowledged
       - monitoring.downtime
     supported_languages: [en, ru, he, pt, es]
-    stanza_model_dir: /opt/nerdush/nlp/stanza
+    stanza_model_dir: nlp/stanza
     stanza_resources_version: 1.14.0
     stanza_model_packages:
       en: default

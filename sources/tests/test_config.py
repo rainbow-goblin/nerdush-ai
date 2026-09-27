@@ -1,7 +1,12 @@
 from pathlib import Path
 
 import pytest
-from nerdush.config import ContextBrokerSettings, DeadlineSettings, load_settings
+from nerdush.config import (
+    ContextBrokerSettings,
+    DeadlineSettings,
+    _resolve_runtime_paths,
+    load_settings,
+)
 from nerdush.models import EmbeddingRegistry
 from nerdush.semantic_catalog import SemanticFieldCatalog
 
@@ -55,6 +60,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     )
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
+    assert settings.paths.base_dir == "/opt/nerdush"
 
     assert settings.bot_token.get_secret_value() == "test-token"
     assert set(settings.llm.connections) == {
@@ -197,6 +203,56 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.topology.pfsense_known_hosts_path == (
         "/opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts"
     )
+    assert settings.profiling.output_dir == "/opt/nerdush/profiles"
+
+
+def test_runtime_base_dir_expands_only_deployment_paths() -> None:
+    data = {
+        "paths": {"base_dir": "/srv/nerdush"},
+        "topology": {
+            "nvdct_path": "/var/check_mk/topology/nvdct.json",
+            "ansible_config_path": "bot/recipes/ansible.cfg",
+            "ansible_vault_vars_path": "/run/secrets/vars.yml",
+        },
+        "agent": {
+            "nlp_routing": {
+                "actions_dir": "routing/nlp/actions",
+            }
+        },
+    }
+
+    _resolve_runtime_paths(data)
+
+    assert data["paths"]["base_dir"] == "/srv/nerdush"
+    assert data["topology"]["runtime_inventory_path"] == (
+        "/srv/nerdush/ansible-hosts"
+    )
+    assert data["topology"]["ansible_config_path"] == (
+        "/srv/nerdush/bot/recipes/ansible.cfg"
+    )
+    assert data["topology"]["ansible_vault_vars_path"] == (
+        "/run/secrets/vars.yml"
+    )
+    assert data["topology"]["nvdct_path"] == (
+        "/var/check_mk/topology/nvdct.json"
+    )
+    assert data["agent"]["nlp_routing"]["actions_dir"] == (
+        "routing/nlp/actions"
+    )
+    assert data["agent"]["nlp_routing"]["stanza_model_dir"] == (
+        "/srv/nerdush/nlp/stanza"
+    )
+    assert data["profiling"]["output_dir"] == "/srv/nerdush/profiles"
+
+
+def test_runtime_relative_path_cannot_escape_base_dir() -> None:
+    data = {
+        "paths": {"base_dir": "/srv/nerdush"},
+        "topology": {"runtime_inventory_path": "../ansible-hosts"},
+    }
+
+    with pytest.raises(ValueError, match="escapes paths.base_dir"):
+        _resolve_runtime_paths(data)
 
 
 def test_redis_search_backed_databases_must_be_zero() -> None:
