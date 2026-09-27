@@ -19,6 +19,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Literal
 
@@ -50,12 +51,14 @@ class SourceBinding(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     data_paths: list[str] = Field(default_factory=list)
     result_paths: list[str] = Field(default_factory=list)
+    bootstrap_paths: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def binding_is_usable(self) -> SourceBinding:
         self.collector = self.collector.strip()
         self.data_paths = list(dict.fromkeys(_nonempty(self.data_paths)))
         self.result_paths = list(dict.fromkeys(_nonempty(self.result_paths)))
+        self.bootstrap_paths = list(dict.fromkeys(_nonempty(self.bootstrap_paths)))
         if not self.collector and not self.data_paths:
             raise ValueError("a source binding needs collector or data_paths")
         return self
@@ -265,6 +268,38 @@ class SemanticFieldCatalog:
         ]
 
 
+_ANSIBLE_NON_INTERFACE_FACTS = {
+    "ansible_default_ipv4",
+    "ansible_default_ipv6",
+}
+_ANSIBLE_INTERFACE_MARKERS = {
+    "active",
+    "device",
+    "features",
+    "ipv4",
+    "ipv4_secondaries",
+    "ipv6",
+    "macaddress",
+    "mtu",
+    "pciid",
+    "promisc",
+    "speed",
+    "type",
+}
+
+
+def _is_ansible_interface_fact(name: str, value: Any, prefix: str) -> bool:
+    """Recognize per-interface Ansible facts without losing their scope."""
+
+    return (
+        prefix == "facts"
+        and name.startswith("ansible_")
+        and name not in _ANSIBLE_NON_INTERFACE_FACTS
+        and isinstance(value, Mapping)
+        and bool(_ANSIBLE_INTERFACE_MARKERS.intersection(value))
+    )
+
+
 def _flatten_paths(value: Any, prefix: str = "") -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
     if isinstance(value, Mapping):
@@ -274,6 +309,11 @@ def _flatten_paths(value: Any, prefix: str = "") -> list[tuple[str, str]]:
             name = str(key)
             if prefix.endswith("ansible_devices"):
                 name = "*"
+            elif _is_ansible_interface_fact(name, child, prefix):
+                # Device names are dimensions, not separate semantic fields.
+                # Keep one structural pattern for physical NICs, bonds, bridges,
+                # VLANs, loopback, veth pairs, and other virtual interfaces.
+                name = "ansible_*"
             path = f"{prefix}.{name}" if prefix else name
             rows.extend(_flatten_paths(child, path))
     elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
@@ -520,19 +560,25 @@ def _observed_paths(census: Mapping[str, Any]) -> list[str]:
 def _bootstrap_matches(
     catalog: SemanticFieldCatalog, census: Mapping[str, Any]
 ) -> dict[str, list[str]]:
+    """Select only catalog-reviewed structural paths observed by the census.
+
+    Matching a final leaf such as ``address``, ``model``, or ``name`` loses the
+    semantic scope carried by its parent path.  Bootstrap therefore never
+    infers ownership from aliases.  Each field explicitly owns its accepted
+    discovery patterns in ``bootstrap_paths``.
+    """
+
+    observed = _observed_paths(census)
     matches: dict[str, list[str]] = {}
     for field_id, definition in catalog.document.fields.items():
-        needles = {
-            *definition.coverage.accepted_keys,
-            *(normalize_semantic_name(alias) for alias in definition.aliases),
-        }
-        selected: list[str] = []
-        for path in _observed_paths(census):
-            leaf = normalize_semantic_name(path.rsplit(".", 1)[-1]).removeprefix(
-                "ansible_"
-            )
-            if leaf in needles:
-                selected.append(path)
+        binding = definition.bindings.get("redis")
+        if binding is None:
+            continue
+        selected = [
+            pattern
+            for pattern in binding.bootstrap_paths
+            if any(fnmatchcase(path, pattern) for path in observed)
+        ]
         if selected:
             matches[field_id] = sorted(set(selected))
     return matches
@@ -545,17 +591,17 @@ def _unmapped_candidates(
 ) -> list[dict[str, Any]]:
     """Describe unknown raw paths without inventing authoritative semantics."""
 
-    mapped = {path for paths in matches.values() for path in paths}
+    mapped_patterns = [path for paths in matches.values() for path in paths]
     redis_result = (census.get("sources") or {}).get("redis") or {}
     candidates: list[dict[str, Any]] = []
     for item in redis_result.get("fields") or []:
         if not isinstance(item, Mapping):
             continue
         path = str(item.get("path") or "")
-        if not path or path in mapped:
+        if not path or any(fnmatchcase(path, pattern) for pattern in mapped_patterns):
             continue
         leaf = normalize_semantic_name(path.rsplit(".", 1)[-1])
-        if not leaf or leaf == "*" or catalog.resolve(leaf) is not None:
+        if not leaf or leaf == "*":
             continue
         candidates.append(
             {
@@ -576,8 +622,14 @@ def _atomic_yaml_write(path: Path, document: SemanticCatalogDocument) -> Path | 
         backup = path.with_name(f"{path.name}.bak-{time.time_ns()}")
         shutil.copy2(path, backup)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    payload = yaml.safe_dump(
-        document.model_dump(mode="json", exclude_none=True, by_alias=True),
+    payload = yaml.dump(
+        document.model_dump(
+            mode="json",
+            exclude_none=True,
+            exclude_defaults=True,
+            by_alias=True,
+        ),
+        Dumper=_CatalogYamlDumper,
         allow_unicode=True,
         sort_keys=False,
         width=120,
@@ -589,6 +641,28 @@ def _atomic_yaml_write(path: Path, document: SemanticCatalogDocument) -> Path | 
     finally:
         temporary.unlink(missing_ok=True)
     return backup
+
+
+class _CatalogYamlDumper(yaml.SafeDumper):
+    """Readable YAML dumper that keeps scalar lists compact."""
+
+
+def _represent_catalog_list(
+    dumper: yaml.SafeDumper, values: list[Any]
+) -> yaml.nodes.SequenceNode:
+    flow_style = all(
+        not isinstance(value, (Mapping, Sequence))
+        or isinstance(value, (str, bytes))
+        for value in values
+    )
+    return dumper.represent_sequence(
+        "tag:yaml.org,2002:seq",
+        values,
+        flow_style=flow_style,
+    )
+
+
+_CatalogYamlDumper.add_representer(list, _represent_catalog_list)
 
 
 def _merge_bootstrap_paths(

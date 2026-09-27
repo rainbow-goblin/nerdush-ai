@@ -31,6 +31,10 @@ fields:
         result_paths:
           - processor_vcpus
           - facts.ansible_processor_vcpus
+        bootstrap_paths:
+          - processor_vcpus
+          - facts.ansible_processor_vcpus
+          - summary.processor_vcpus
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:
@@ -69,6 +73,10 @@ fields:
         result_paths:
           - memory_mb
           - facts.ansible_memtotal_mb
+        bootstrap_paths:
+          - memory_mb
+          - facts.ansible_memtotal_mb
+          - summary.memory_mb
       checkmk:
         data_paths: [host.volatile.memory_usage]
       snmp_netconf:
@@ -113,6 +121,11 @@ fields:
           - facts.ansible_mounts.*.mount
           - facts.ansible_mounts.*.device
           - facts.ansible_mounts.*.size_total
+        bootstrap_paths:
+          - facts.ansible_devices.*.size
+          - facts.ansible_mounts.*.mount
+          - facts.ansible_mounts.*.device
+          - facts.ansible_mounts.*.size_total
       checkmk:
         data_paths: [host.volatile.filesystem_usage]
       snmp_netconf:
@@ -152,6 +165,12 @@ fields:
           - primary_ip
           - address
           - host.address
+        bootstrap_paths:
+          - primary_ip
+          - address
+          - host.address
+          - facts.ansible_default_ipv4.address
+          - facts.ansible_default_ipv6.address
       snmp_netconf:
         data_paths: [network.snmp_interfaces]
       ssh:
@@ -171,6 +190,13 @@ fields:
         collector: get_network_inventory
         arguments: {offset: 0, limit: 500}
         result_paths: [canonical_host, name, facts.ansible_hostname, facts.ansible_fqdn]
+        bootstrap_paths:
+          - canonical_host
+          - name
+          - facts.ansible_hostname
+          - facts.ansible_fqdn
+          - facts.ansible_nodename
+          - host.name
       ssh:
         data_paths: [system.summary]
     coverage:
@@ -195,6 +221,11 @@ fields:
           - facts.ansible_distribution
           - facts.ansible_distribution_version
           - facts.ansible_system
+        bootstrap_paths:
+          - facts.ansible_os_family
+          - facts.ansible_distribution
+          - facts.ansible_distribution_version
+          - facts.ansible_system
       snmp_netconf:
         data_paths: [system.snmp]
       ssh:
@@ -214,6 +245,10 @@ fields:
         collector: get_network_inventory
         arguments: {fields: model, offset: 0, limit: 500}
         result_paths: [model, facts.ansible_product_name]
+        bootstrap_paths:
+          - model
+          - facts.ansible_product_name
+          - summary.product_name
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:
@@ -233,6 +268,10 @@ fields:
         collector: get_network_inventory
         arguments: {fields: vendor, offset: 0, limit: 500}
         result_paths: [vendor, facts.ansible_system_vendor]
+        bootstrap_paths:
+          - vendor
+          - facts.ansible_system_vendor
+          - summary.system_vendor
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:
@@ -291,6 +330,156 @@ fields:
         data_paths: [storage.summary]
     coverage:
       accepted_keys: [used_percent, usage_percent, percent_used, filesystem_usage]
+
+  host.network.interface.address:
+    description: IPv4 or IPv6 address assigned to a physical or virtual network interface.
+    aliases: [interface_ip, interface_address, nic_ip, nic_address]
+    value_type: string
+    unit: ipv4_or_ipv6
+    scope: interface
+    dimensions: [host, interface, address_family]
+    information_kinds: [hardware, current_state, configuration]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_*.ipv4.address,ansible_*.ipv4_secondaries.*.address,ansible_*.ipv6.*.address
+          offset: 0
+          limit: 500
+        result_paths:
+          - facts.ansible_*.ipv4.address
+          - facts.ansible_*.ipv4_secondaries.*.address
+          - facts.ansible_*.ipv6.*.address
+        bootstrap_paths:
+          - facts.ansible_*.ipv4.address
+          - facts.ansible_*.ipv4_secondaries.*.address
+          - facts.ansible_*.ipv6.*.address
+      snmp_netconf:
+        data_paths: [network.snmp_interfaces]
+      ssh:
+        data_paths: [network.interfaces]
+    coverage:
+      accepted_keys: [interface_ip, interface_address, ipv4, ipv6]
+
+  host.network.interface.mac_address:
+    description: Link-layer address assigned to a physical or virtual network interface.
+    aliases: [mac, mac_address, interface_mac, nic_mac]
+    value_type: string
+    unit: mac_address
+    scope: interface
+    dimensions: [host, interface]
+    information_kinds: [hardware, current_state, configuration]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_*.macaddress
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_*.macaddress]
+        bootstrap_paths: [facts.ansible_*.macaddress]
+      snmp_netconf:
+        data_paths: [network.snmp_interfaces]
+      ssh:
+        data_paths: [network.interfaces]
+    coverage:
+      accepted_keys: [macaddress, mac_address, interface_mac]
+
+  host.network.interface.name:
+    description: Name of a physical or virtual network interface.
+    aliases: [interface_name, nic_name]
+    value_type: string
+    unit: name
+    scope: interface
+    dimensions: [host, interface]
+    information_kinds: [hardware, configuration]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_interfaces.*
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_interfaces.*]
+        bootstrap_paths: [facts.ansible_interfaces.*]
+      snmp_netconf:
+        data_paths: [network.snmp_interfaces]
+      ssh:
+        data_paths: [network.interfaces]
+    coverage:
+      accepted_keys: [interfaces, interface_name, nic_name]
+
+  host.storage.device.model:
+    description: Product model of an individual storage device.
+    aliases: [disk_model, drive_model, storage_device_model]
+    value_type: string
+    unit: name
+    scope: device
+    dimensions: [host, device]
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_devices.*.model
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_devices.*.model]
+        bootstrap_paths: [facts.ansible_devices.*.model]
+      snmp_netconf:
+        data_paths: [storage.snmp, junos.diagnostics.storage]
+      ssh:
+        data_paths: [storage.summary]
+    coverage:
+      accepted_keys: [disk_model, drive_model, storage_device_model]
+
+  host.storage.device.vendor:
+    description: Manufacturer of an individual storage device.
+    aliases: [disk_vendor, drive_vendor, storage_device_vendor]
+    value_type: string
+    unit: name
+    scope: device
+    dimensions: [host, device]
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_devices.*.vendor
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_devices.*.vendor]
+        bootstrap_paths: [facts.ansible_devices.*.vendor]
+      snmp_netconf:
+        data_paths: [storage.snmp, junos.diagnostics.storage]
+      ssh:
+        data_paths: [storage.summary]
+    coverage:
+      accepted_keys: [disk_vendor, drive_vendor, storage_device_vendor]
+
+  host.hardware.component.name:
+    description: Name of an individual chassis or hardware inventory component.
+    aliases: [component_name, chassis_component, hardware_component]
+    value_type: string
+    unit: name
+    scope: component
+    dimensions: [host, component]
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        arguments:
+          paths: ansible_net_chassis_inventory.*.name
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_net_chassis_inventory.*.name]
+        bootstrap_paths: [facts.ansible_net_chassis_inventory.*.name]
+      snmp_netconf:
+        data_paths: [hardware.live, hardware.snmp]
+      ssh:
+        data_paths: [hardware.live]
+    coverage:
+      accepted_keys: [component_name, chassis_component, hardware_component]
 
   host.network.interface.oper_status:
     description: Current operational link state of a network interface.
