@@ -1254,6 +1254,10 @@ class AgentService:
             understanding.model_dump_json(),
         )
         record_understanding_usage(understanding_source)
+        fallback_catalog_version = (
+            f"{broker.semantic_cache.catalog_version}+semantic:"
+            f"{self.semantic_catalog.sha256[:16]}"
+        )
         record_understanding_provenance(
             source=understanding_source,
             cache_entry_id=understanding_cache_entry_id,
@@ -1261,13 +1265,13 @@ class AgentService:
             request_type=understanding.request_type,
             language=str(state.get("detected_language", "xx")),
             prompt_version=broker.semantic_cache.prompt_version,
-            catalog_version=(
-                self.understanding_cache.catalog_version
-                if self.understanding_cache is not None
-                else (
-                    f"{broker.semantic_cache.catalog_version}+semantic:"
-                    f"{self.semantic_catalog.sha256[:16]}"
+            catalog_version=str(
+                getattr(
+                    self.understanding_cache,
+                    "catalog_version",
+                    fallback_catalog_version,
                 )
+                or fallback_catalog_version
             ),
             schema_version=broker.semantic_cache.schema_version,
         )
