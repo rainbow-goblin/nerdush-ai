@@ -982,14 +982,15 @@ class TopologyRepository:
             kind, separator, value = clause.partition(":")
             kind, value = kind.casefold().strip(), value.strip()
             if not separator or not value or kind not in {
-                "network", "group", "platform", "virtualization", "exclude"
+                "network", "group", "platform", "virtualization", "asset_kind", "exclude"
             }:
                 return {
                     "error": "unsupported_asset_selector",
                     "selector": clause,
                     "supported": [
                         "network:NET52", "group:group-name", "platform:linux",
-                        "virtualization:host", "virtualization:guest", "exclude:host1,host2",
+                        "virtualization:host", "virtualization:guest",
+                        "asset_kind:compute", "exclude:host1,host2",
                     ],
                 }
             if kind == "network":
@@ -1063,6 +1064,21 @@ class TopologyRepository:
                 host_nodes = [
                     node for node in host_nodes
                     if virtualization_role(node) == value.casefold()
+                ]
+            elif kind == "asset_kind":
+                if value.casefold() != "compute":
+                    return {
+                        "error": "unsupported_asset_kind",
+                        "selector": clause,
+                        "supported": ["asset_kind:compute"],
+                    }
+                # OS/platform evidence identifies compute hosts independently
+                # of their virtual placement. Unknown types and network devices
+                # must not be guessed into a physical-server inventory.
+                host_nodes = [
+                    node for node in host_nodes
+                    if str(compact_node(node).get("platform", {}).get("kind") or "")
+                    in {"unix_host", "windows_host"}
                 ]
             else:
                 excluded = {name.strip().casefold() for name in value.split(",")}

@@ -103,7 +103,8 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
     )
     message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
     update = _update(message)
-    context = _context(SimpleNamespace(sessions=sessions))
+    timings = SimpleNamespace(thread_summary=lambda _: {"observed": 4, "failed": 1})
+    context = _context(SimpleNamespace(sessions=sessions, request_timings=timings))
 
     asyncio.run(status_command(update, context))
 
@@ -113,6 +114,7 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
     assert "Started:" in response
     assert "Last activity:" in response
     assert "Turns: 4" in response
+    assert "Requests on this worker: 4 observed; 1 failed before turn persistence" in response
     assert "Tokens: 1,200 total" in response
     assert "Prompt cache: 800/1,000 (80.0%, good)" in response
     assert "Last model: gpt-5.6-luna" in response
@@ -265,6 +267,18 @@ def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
     assert "```text" in pages[0]
     assert "dpool16/cpbclouds/agplenus/workarea" in pages[0]
     assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
+
+
+def test_telegram_table_pages_render_single_column_host_list() -> None:
+    pages = _telegram_table_pages(
+        "| Host |\n|---|\n| node1 |\n| node2 |\n| node3 |",
+        rows_per_page=2,
+    )
+
+    assert len(pages) == 2
+    assert "> Rows 1–2 of 3" in pages[0]
+    assert "```text\nHost" in pages[0]
+    assert "node3" in pages[1]
 
 def test_agent_reply_uses_telegram_html() -> None:
     message = SimpleNamespace(

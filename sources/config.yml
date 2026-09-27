@@ -525,7 +525,7 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: understand-v7
+      prompt_version: understand-v8
       catalog_version: tool-catalog-v1
       background_validation_enabled: true
       validation_interval_seconds: 60

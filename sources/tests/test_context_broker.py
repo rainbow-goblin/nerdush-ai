@@ -32,12 +32,48 @@ from nerdush.topology.repository import TopologyRepository
 
 
 def test_unspecified_filesystem_capacity_requests_clarification_before_collection() -> None:
-    state = {"route_decision": {"destination": "infra_evidence"},
+    state = {"user_text": "Show disk space", "route_decision": {"destination": "infra_evidence"},
              "request_understanding": {"information_needed": [{
                  "requested_fields": ["host.filesystem.capacity"], "parameters": {},
              }]}}
     assert AgentService._route_after_understanding(state) == "clarification"
     state["request_understanding"]["information_needed"][0]["parameters"] = {"mount": "/"}
+    assert AgentService._route_after_understanding(state) == "clarification"
+    state["user_text"] = "Show disk space for /"
+    assert AgentService._route_after_understanding(state) == "infra"
+
+
+@pytest.mark.parametrize("text", [
+    "Show all development machines with disk space",
+    "Покажи все серверы и их дисковое пространство",
+    "מה מצב של כל מכונות הפיתוח עם שטח דיסק",
+])
+def test_model_cannot_invent_all_filesystems_scope(text: str) -> None:
+    state = {
+        "user_text": text,
+        "route_decision": {"destination": "infra_evidence"},
+        "request_understanding": {"information_needed": [{
+            "requested_fields": ["host.filesystem.capacity"],
+            "parameters": {"all_filesystems": True},
+        }]},
+    }
+    assert AgentService._route_after_understanding(state) == "clarification"
+
+
+@pytest.mark.parametrize("text", [
+    "List all filesystems separately",
+    "Покажи все точки монтирования отдельно",
+    "הצג את כל מערכות הקבצים בנפרד",
+])
+def test_explicit_itemized_filesystem_scope_is_accepted(text: str) -> None:
+    state = {
+        "user_text": text,
+        "route_decision": {"destination": "infra_evidence"},
+        "request_understanding": {"information_needed": [{
+            "requested_fields": ["host.filesystem.capacity"],
+            "parameters": {"all_filesystems": True},
+        }]},
+    }
     assert AgentService._route_after_understanding(state) == "infra"
 
 
@@ -1080,7 +1116,9 @@ def test_physical_and_virtual_host_sets_use_observed_virtualization_role() -> No
         "nodes": [
             {
                 "id": f"host:{name}", "type": "host", "name": name,
-                "attributes": {"facts": {"virtualization_role": role}},
+                "attributes": {"facts": {
+                    "virtualization_role": role, "distribution": "Linux",
+                }},
             }
             for name, role in (("baremetal", "host"), ("vm", "guest"), ("unknown", ""))
         ],
@@ -1095,10 +1133,44 @@ def test_physical_and_virtual_host_sets_use_observed_virtualization_role() -> No
         )],
     )
     selector = AgentService._target_set_arguments(understanding)["selector"]
-    assert selector == "virtualization:host"
+    assert selector == "virtualization:host;asset_kind:compute"
 
     page = asyncio.run(repository.get_network_inventory(selector=selector))
     assert [row["canonical_host"] for row in page["hosts"]] == ["baremetal"]
+
+
+def test_physical_server_selection_compiles_model_platform_and_category_exclusions() -> None:
+    repository = TopologyRepository.__new__(TopologyRepository)
+    repository.settings = TopologySettings()
+    repository.get_graph = AsyncMock(return_value={
+        "nodes": [
+            {"id": "host:node1", "type": "host", "name": "node1",
+             "attributes": {"facts": {"virtualization_role": "host", "distribution": "Linux"}}},
+            {"id": "host:guest", "type": "host", "name": "guest",
+             "attributes": {"facts": {"virtualization_role": "guest", "distribution": "Linux"}}},
+            {"id": "host:switch", "type": "host", "name": "switch",
+             "attributes": {"facts": {"virtualization_role": "host", "system": "Junos"}}},
+            {"id": "host:unknown", "type": "host", "name": "unknown",
+             "attributes": {"facts": {"virtualization_role": "host"}}},
+        ],
+        "edges": [],
+    })
+    for parameters in (
+        {"platform": "physical", "exclude": ["virtual", "switch"]},
+        {"selector": "platform:physical;exclude:switch,virtual"},
+    ):
+        understanding = RequestUnderstanding(
+            request_type="infrastructure_query",
+            information_needed=[InformationRequest(
+                information_kind="hardware", scope="set",
+                requested_fields=["host.identity.hostname", "host.hardware.model"],
+                parameters=parameters,
+            )],
+        )
+        selector = AgentService._target_set_arguments(understanding)["selector"]
+        page = asyncio.run(repository.get_network_inventory(selector=selector))
+        assert page.get("error") is None
+        assert [row["canonical_host"] for row in page["hosts"]] == ["node1"]
 
 
 def test_hardware_fleet_query_reads_one_redis_page() -> None:

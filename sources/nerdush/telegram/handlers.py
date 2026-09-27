@@ -276,7 +276,7 @@ def _markdown_table_cells(line: str) -> list[str] | None:
     if not (line.startswith("|") and line.endswith("|")):
         return None
     cells = [cell.strip() for cell in line[1:-1].split("|")]
-    return cells if len(cells) >= 2 and all(cells) else None
+    return cells if cells and all(cells) else None
 
 
 def _is_markdown_table_separator(line: str) -> bool:

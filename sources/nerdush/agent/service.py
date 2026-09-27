@@ -1345,12 +1345,53 @@ class AgentService:
             parameters = request.get("parameters") or {}
             if not isinstance(parameters, Mapping):
                 parameters = {}
-            if any(parameters.get(key) for key in ("mount", "mountpoint", "device")):
+            user_text = str(state.get("user_text") or "")
+            if AgentService._explicit_storage_target(user_text, parameters):
                 continue
-            if parameters.get("all_filesystems") or parameters.get("list_all_mounts"):
+            if (parameters.get("all_filesystems") or parameters.get("list_all_mounts")) and AgentService._explicit_all_filesystems(
+                user_text
+            ):
                 continue
             return True
         return False
+
+    @staticmethod
+    def _explicit_storage_target(text: str, parameters: Mapping[str, Any]) -> bool:
+        """A model-supplied mount or device must be present in the request."""
+
+        normalized = text.casefold()
+        for key in ("mount", "mountpoint", "device"):
+            value = str(parameters.get(key) or "").strip().casefold()
+            if not value:
+                continue
+            if value == "/":
+                if re.search(r"(?:^|[\s(])/(?:$|[\s),.;])", normalized) or re.search(
+                    r"\b(?:root|корнев\w*|שורש|raíz|raiz)\b", normalized
+                ):
+                    return True
+            elif value in normalized:
+                return True
+        return False
+
+    @staticmethod
+    def _explicit_all_filesystems(text: str) -> bool:
+        """Require the user's own words to authorize an itemized filesystem set.
+
+        Understanding is a model output, so a guessed qualifier is not evidence
+        of user intent. A bare request for ``disk space`` is not an explicit
+        request for every local mount, even if the model sets that parameter.
+        """
+
+        normalized = " ".join(text.casefold().split())
+        quantity = r"(?:all|every|each|все|всех|кажд\w*|כל|todos?|todas?|cada)"
+        filesystem = (
+            r"(?:file\s*systems?|mounts?|mount\s*points?|partitions?|"
+            r"файлов\w*\s+систем\w*|раздел\w*|точк\w*\s+монтирован\w*|"
+            r"מערכות?\s+ה?קבצים|מחיצות|נקודות?\s+עיגון|"
+            r"sistemas?\s+de\s+archivos?|particiones?|montajes?|"
+            r"sistemas?\s+de\s+arquivos?|partições?|montagens?)"
+        )
+        return bool(re.search(rf"\b{quantity}\b(?:\W+\w+){{0,3}}\W+{filesystem}\b", normalized))
 
     async def _plan_context_node(self, state: AgentState) -> dict:
         """Map information needs to installed collectors and run mandatory wave zero."""
@@ -2395,6 +2436,37 @@ class AgentService:
             for item in values(raw):
                 (patterns if any(mark in item for mark in "*?[") else exact).append(item)
 
+        def append_selector(clause: str) -> None:
+            kind, separator, value = clause.partition(":")
+            placement = value.casefold().replace("-", " ").strip()
+            if kind.casefold() == "exclude" and separator:
+                exclusions = [item.strip() for item in value.split(",") if item.strip()]
+                categories = {item.casefold() for item in exclusions}
+                switch_kinds = {"switch", "switches", "network device", "network devices"}
+                guest_kinds = {"virtual", "vm", "vms", "virtual machine", "virtual machines"}
+                if categories & switch_kinds:
+                    selector_clauses.append("asset_kind:compute")
+                if categories & guest_kinds:
+                    selector_clauses.append("virtualization:host")
+                names = [
+                    item for item in exclusions
+                    if item.casefold() not in switch_kinds | guest_kinds
+                ]
+                if names:
+                    selector_clauses.append(f"exclude:{','.join(names)}")
+                return
+            if kind.casefold() == "platform" and separator and placement in {
+                "physical", "bare metal", "baremetal", "virtual", "vm",
+            }:
+                role = "host" if placement in {
+                    "physical", "bare metal", "baremetal"
+                } else "guest"
+                selector_clauses.append(f"virtualization:{role}")
+                if role == "host":
+                    selector_clauses.append("asset_kind:compute")
+            else:
+                selector_clauses.append(clause)
+
         if understanding.primary_entity_kind in {"auto", "host"}:
             append_hosts(understanding.seed_entities)
         for request in understanding.information_needed:
@@ -2427,11 +2499,9 @@ class AgentService:
                 patterns.extend(values(parameters.get(key)))
             raw_selector = str(parameters.get("selector") or "").strip()
             if raw_selector:
-                selector_clauses.extend(
-                    clause.strip()
-                    for clause in raw_selector.split(";")
-                    if clause.strip()
-                )
+                for clause in raw_selector.split(";"):
+                    if clause.strip():
+                        append_selector(clause.strip())
             for key, prefix in (
                 ("network_id", "network"),
                 ("network", "network"),
@@ -2440,21 +2510,25 @@ class AgentService:
                 ("platform", "platform"),
                 ("platforms", "platform"),
             ):
-                selector_clauses.extend(
-                    f"{prefix}:{item}" for item in values(parameters.get(key))
-                )
+                for item in values(parameters.get(key)):
+                    # ``platform`` selects an OS family. Some understand
+                    # models put physical/virtual placement there instead;
+                    # compile those values into the proper typed predicates.
+                    append_selector(f"{prefix}:{item}")
             for key in ("placement", "form_factor"):
                 for item in values(parameters.get(key)):
                     role = {"physical": "host", "virtual": "guest"}.get(item.casefold())
                     if role:
                         selector_clauses.append(f"virtualization:{role}")
+                        if role == "host":
+                            selector_clauses.append("asset_kind:compute")
             excluded = [
                 item
                 for key in ("exclude", "exclude_hosts")
                 for item in values(parameters.get(key))
             ]
             if excluded:
-                selector_clauses.append(f"exclude:{','.join(excluded)}")
+                append_selector(f"exclude:{','.join(excluded)}")
 
         return {
             "hosts": ",".join(dict.fromkeys(exact)),
