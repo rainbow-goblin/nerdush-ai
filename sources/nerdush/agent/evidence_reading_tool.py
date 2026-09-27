@@ -14,15 +14,19 @@ Verbatim move, diffed line for line against the original.
 
 from __future__ import annotations
 
-import re
 import json
+import re
 
 from langchain_core.tools import tool
 
 from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from nerdush.data_integrity import assert_payload_hash
-from nerdush.tool_runtime import current_tool_state, mark_evidence_parts_loaded
+from nerdush.tool_runtime import (
+    current_tool_state,
+    mark_evidence_parts_loaded,
+    model_readable,
+)
 
 from .tool_execution import execute_tool
 
@@ -69,7 +73,7 @@ def register_evidence_reading_tools(
             entries = [
                 entry
                 for entry in state.entries.values()
-                if entry.visible_to_model
+                if model_readable(entry)
                 and entry.status == "ok"
                 and entry.name not in {"consult_model", "read_evidence_parts"}
             ]

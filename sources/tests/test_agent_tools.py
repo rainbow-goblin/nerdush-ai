@@ -650,7 +650,7 @@ def test_agent_exposes_bounded_network_probe_tool() -> None:
     )
 
 
-def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:
+def test_runtime_evidence_origin_keeps_tool_payload_internal() -> None:
     topology = SimpleNamespace(
         host_context=AsyncMock(return_value={"host": "node3", "state": "UP"})
     )
@@ -668,7 +668,8 @@ def test_runtime_evidence_origin_marks_tool_payload_visible() -> None:
 
         entry = next(iter(state.entries.values()))
         assert entry.name == "get_host_context"
-        assert entry.visible_to_model is True
+        assert entry.visible_to_model is False
+        assert entry.evidence_kind == "raw"
 
 
 def test_confirmed_incident_tool_maps_query_to_repository_query_text() -> None:

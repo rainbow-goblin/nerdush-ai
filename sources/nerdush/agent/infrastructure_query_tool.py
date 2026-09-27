@@ -24,6 +24,7 @@ from nerdush.checkmk import TopologyService
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
 
+from .semantic_projection import project_fact_paths
 from .tool_execution import execute_tool, invoke_internal_tool
 
 
@@ -403,7 +404,11 @@ def register_infrastructure_query_tools(
                             "next_offset": inventory.get("next_offset"),
                             "selection_errors": inventory.get("selection_errors", []),
                         },
-                        "facts": facts,
+                        "facts": project_fact_paths(
+                            facts_result if isinstance(facts_result, dict) else {},
+                            paths=fields,
+                            provenance=facts.get("evidence", {}),
+                        ),
                         "coverage": {
                             "complete": bool(inventory.get("coverage", {}).get("complete"))
                             and not bool(inventory.get("selection_errors"))
@@ -416,7 +421,7 @@ def register_infrastructure_query_tools(
                             "selected_hosts": len(names),
                         },
                     }
-                return await invoke_internal_tool(
+                facts = await invoke_internal_tool(
                     internal_tools,
                     "query_hardware_inventory",
                     {
@@ -425,6 +430,12 @@ def register_infrastructure_query_tools(
                         "limit": bounded_limit,
                         "offset": bounded_offset,
                     },
+                )
+                result = facts.get("result")
+                if not isinstance(result, dict) or result.get("error"):
+                    return {"error": "hardware_facts_unavailable", "detail": result.get("error") if isinstance(result, dict) else facts.get("error")}
+                return project_fact_paths(
+                    result, paths=fields, provenance=facts.get("evidence", {}),
                 )
             if operation == "changes":
                 return await invoke_internal_tool(

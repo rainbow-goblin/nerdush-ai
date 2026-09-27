@@ -8,6 +8,7 @@ from nerdush.tool_runtime import (
     mark_visible,
     record_call,
     remember_entry,
+    remember_model_view,
     request_snapshot,
     reserve_model_tool_call,
     set_tool_request_evidence_requirements,
@@ -58,12 +59,17 @@ def test_request_cache_visibility_and_snapshot() -> None:
         assert cached is not None
         assert cached.visible_to_model is False
         mark_visible("get_problem_services", args)
-        assert cached.visible_to_model is True
+        assert cached.visible_to_model is False
+        view = remember_model_view(cached, payload='{"state":"UP"}')
+        assert view is not None and view.visible_to_model is True
+        assert view.source_refs == (cached.evidence_ref,)
 
         snapshot = request_snapshot()
         assert snapshot["request_id"] == "r1"
         assert snapshot["calls"][0]["origin"] == "runtime-evidence"
         assert snapshot["entries"][0]["evidence_id"] == "E1"
+        assert snapshot["entries"][0]["evidence_kind"] == "raw"
+        assert snapshot["entries"][1]["evidence_kind"] == "model_view"
 
 
 def test_bulk_inventory_preserves_hosts_as_evidence_target() -> None:

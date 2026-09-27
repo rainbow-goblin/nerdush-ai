@@ -34,6 +34,7 @@ def _entry(**overrides):
         "evidence_ref": "req1:E1",
         "payload": '{"rows": [1, 2, 3]}',
         "visible_to_model": True,
+        "evidence_kind": "model_view",
         "status": "ok",
         "name": "get_host_context",
         "source": "checkmk",

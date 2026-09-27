@@ -25,9 +25,10 @@ from nerdush.agent.context_broker import (
     with_route_evidence_requirements,
 )
 from nerdush.agent.service import AgentService
-from nerdush.config import ResilienceSettings
+from nerdush.config import ResilienceSettings, TopologySettings
 from nerdush.semantic_catalog import SemanticFieldCatalog
 from nerdush.tool_runtime import remember_entry, tool_request_scope
+from nerdush.topology.repository import TopologyRepository
 
 
 def test_complete_evidence_request_detection_remains_a_planning_signal() -> None:
@@ -50,6 +51,7 @@ class _Entry:
     fetched_at: float = 1.0
     fresh_until: float = 2.0
     visible_to_model: bool = True
+    evidence_kind: str = "model_view"
 
     def __post_init__(self) -> None:
         if not self.payload_hash:
@@ -862,7 +864,12 @@ def test_plan_context_exhausts_retained_evidence_before_expensive_tiers() -> Non
         "query_hardware_inventory",
         lambda _arguments: {
             "results": [
-                {"host": host, "values": {"ansible_mounts.0.size_total": 1024}}
+                {"host": host, "values": {
+                    "ansible_mounts.0.mount": "/",
+                    "ansible_mounts.0.device": "/dev/sda1",
+                    "ansible_mounts.0.fstype": "ext4",
+                    "ansible_mounts.0.size_total": 1024,
+                }}
                 for host in targets
             ]
         },
@@ -964,6 +971,152 @@ def test_plan_context_exhausts_retained_evidence_before_expensive_tiers() -> Non
     monitoring.ainvoke.assert_awaited_once()
     checkmk_fallback.ainvoke.assert_not_awaited()
     ssh.ainvoke.assert_not_awaited()
+    service.topology_repository.host_card.assert_not_awaited()
+
+
+def test_fleet_semantic_collection_does_not_load_passports_before_redis() -> None:
+    hosts = [f"host-{index:03d}" for index in range(87)]
+
+    async def inventory(arguments):
+        payload = json.dumps({"hosts": [{"canonical_host": host} for host in hosts]})
+        remember_entry(
+            name="get_network_inventory",
+            arguments=arguments,
+            payload=payload,
+            payload_chars=len(payload),
+            baseline_chars=len(payload),
+            encoding="json",
+            visible_to_model=False,
+        )
+        return payload
+
+    service = AgentService.__new__(AgentService)
+    service.semantic_catalog = SemanticFieldCatalog.load_default()
+    service.collector_registry = CollectorRegistry(semantic_catalog=service.semantic_catalog)
+    service.context_broker = SimpleNamespace(max_concurrent_collectors=16)
+    service.resilience = ResilienceSettings()
+    service._tools_by_name = {
+        "get_network_inventory": SimpleNamespace(
+            name="get_network_inventory", ainvoke=AsyncMock(side_effect=inventory)
+        )
+    }
+    service.topology_repository = SimpleNamespace(
+        host_card=AsyncMock(side_effect=AssertionError("eager passport fetch")),
+        planning_host_cards=AsyncMock(side_effect=AssertionError("unnecessary fallback")),
+    )
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        information_needed=[InformationRequest(
+            information_kind="hardware", requested_fields=["host.identity.hostname"]
+        )],
+    )
+    state = {
+        "request_id": "fleet-host-list",
+        "request_understanding": understanding.model_dump(mode="json"),
+        "route_decision": {"evidence_requirements": {"data_paths": [], "sections": []}},
+        "resolved_target": {
+            "status": "verified",
+            "targets": [{"canonical_name": host} for host in hosts],
+        },
+    }
+
+    with tool_request_scope("fleet-host-list"):
+        result = asyncio.run(service._plan_context_node(state))
+
+    assert result["context_plan"]["status"] == "completed"
+    assert result["context_plan"]["coverage"]["covered"] == len(hosts)
+    service.topology_repository.host_card.assert_not_awaited()
+    service.topology_repository.planning_host_cards.assert_not_awaited()
+    service._tools_by_name["get_network_inventory"].ainvoke.assert_awaited_once()
+
+
+def test_planning_cards_batch_metadata_without_full_hardware_documents() -> None:
+    repository = TopologyRepository.__new__(TopologyRepository)
+    repository.settings = TopologySettings()
+    repository.prefix = "test:topology"
+    repository.get_graph = AsyncMock(return_value={
+        "nodes": [
+            {
+                "id": f"host:{index}", "type": "host", "name": f"node-{index}",
+                "attributes": {"facts": {"distribution": "Linux"}},
+            }
+            for index in range(87)
+        ]
+    })
+    repository.redis = SimpleNamespace(mget=AsyncMock(return_value=[None] * 87))
+    repository.get_hardware_inventory = AsyncMock(
+        side_effect=AssertionError("full hardware read")
+    )
+    repository.get_host_services = AsyncMock(
+        side_effect=AssertionError("per-host service read")
+    )
+
+    cards = asyncio.run(repository.planning_host_cards(
+        [f"node-{index}" for index in range(87)]
+    ))
+
+    assert len(cards) == 87
+    assert cards["node-0"]["platform_family"] == "linux"
+    repository.redis.mget.assert_awaited_once()
+    repository.get_graph.assert_awaited_once()
+    repository.get_hardware_inventory.assert_not_awaited()
+    repository.get_host_services.assert_not_awaited()
+
+
+def test_physical_and_virtual_host_sets_use_observed_virtualization_role() -> None:
+    repository = TopologyRepository.__new__(TopologyRepository)
+    repository.settings = TopologySettings()
+    repository.get_graph = AsyncMock(return_value={
+        "nodes": [
+            {
+                "id": f"host:{name}", "type": "host", "name": name,
+                "attributes": {"facts": {"virtualization_role": role}},
+            }
+            for name, role in (("baremetal", "host"), ("vm", "guest"), ("unknown", ""))
+        ],
+        "edges": [],
+    })
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        information_needed=[InformationRequest(
+            information_kind="hardware", scope="fleet",
+            requested_fields=["host.identity.hostname"],
+            parameters={"form_factor": "physical"},
+        )],
+    )
+    selector = AgentService._target_set_arguments(understanding)["selector"]
+    assert selector == "virtualization:host"
+
+    page = asyncio.run(repository.get_network_inventory(selector=selector))
+    assert [row["canonical_host"] for row in page["hosts"]] == ["baremetal"]
+
+
+def test_hardware_fleet_query_reads_one_redis_page() -> None:
+    repository = TopologyRepository.__new__(TopologyRepository)
+    repository.prefix = "test:topology"
+    repository._hardware_index = AsyncMock(return_value=[
+        {"id": f"host:{index}", "name": f"node-{index}"}
+        for index in range(87)
+    ])
+    repository.redis = SimpleNamespace(
+        mget=AsyncMock(return_value=[
+            json.dumps({
+                "host": {"name": f"node-{index}"},
+                "facts": {"ansible_devices": {"nvme0n1": {"model": "NVMe"}}},
+            })
+            for index in range(87)
+        ]),
+        get=AsyncMock(side_effect=AssertionError("individual Redis read")),
+    )
+
+    page = asyncio.run(repository.query_hardware_inventory(
+        paths="ansible_devices.*.model", limit=500
+    ))
+
+    assert page["count"] == 87
+    repository.redis.mget.assert_awaited_once()
+    assert len(repository.redis.mget.await_args.args[0]) == 87
+    repository.redis.get.assert_not_awaited()
 
 
 def test_plan_context_escalates_only_uncovered_target_field_pairs() -> None:
@@ -990,13 +1143,21 @@ def test_plan_context_escalates_only_uncovered_target_field_pairs() -> None:
         lambda _arguments: {
             "results": [{
                 "host": "a-vm",
-                "values": {"ansible_mounts.0.size_total": 1024},
+                "values": {
+                    "ansible_mounts.0.mount": "/",
+                    "ansible_mounts.0.device": "/dev/sda1",
+                    "ansible_mounts.0.fstype": "ext4",
+                    "ansible_mounts.0.size_total": 1024,
+                },
             }]
         },
     )
     checkmk = tool(
         "get_host_context",
-        lambda arguments: {"host": arguments["host"], "size_total": 2048},
+        lambda arguments: {"host": arguments["host"], "ansible_mounts": [{
+            "mount": "/", "device": "/dev/sda1", "fstype": "ext4",
+            "size_total": 2048,
+        }]},
     )
     ssh = tool(
         "get_linux_storage",

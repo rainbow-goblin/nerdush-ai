@@ -1,5 +1,5 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 2
+catalog_version: 3
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
@@ -52,13 +52,13 @@ fields:
     coverage:
       accepted_keys: [memory_mb, memtotal_mb, memtotal, memory_total, total_memory]
   host.filesystem.capacity:
-    description: Total capacity of a filesystem or storage device, before utilization.
-    aliases: [storage, storage_capacity, disk, disks, disk_space, disk_size, filesystem_capacity, filesystem_size, storage_size,
+    description: Total capacity of a mounted filesystem, before utilization; physical device size is a different quantity.
+    aliases: [storage, storage_capacity, disk_space, filesystem_capacity, filesystem_size, storage_size,
       total_disk_space]
     value_type: number
     unit: source_native
     scope: filesystem
-    dimensions: [host, mount, device]
+    dimensions: [host, mount, device, fstype]
     information_kinds: [hardware, current_state]
     bindings:
       redis:
@@ -67,11 +67,11 @@ fields:
         batch_size: 500
         merge_arguments: [paths]
         arguments:
-          paths: ansible_devices.*.size,ansible_mounts.*.mount,ansible_mounts.*.device,ansible_mounts.*.size_total
+          paths: ansible_mounts.*.mount,ansible_mounts.*.device,ansible_mounts.*.fstype,ansible_mounts.*.size_total,ansible_mounts.*.size_available
           offset: 0
           limit: 500
-        result_paths: [facts.ansible_devices.*.size, facts.ansible_mounts.*.mount, facts.ansible_mounts.*.device, facts.ansible_mounts.*.size_total]
-        bootstrap_paths: [facts.ansible_devices.*.size, facts.ansible_mounts.*.mount, facts.ansible_mounts.*.device, facts.ansible_mounts.*.size_total]
+        result_paths: [facts.ansible_mounts.*.mount, facts.ansible_mounts.*.device, facts.ansible_mounts.*.fstype, facts.ansible_mounts.*.size_total, facts.ansible_mounts.*.size_available]
+        bootstrap_paths: [facts.ansible_mounts.*.mount, facts.ansible_mounts.*.device, facts.ansible_mounts.*.fstype, facts.ansible_mounts.*.size_total, facts.ansible_mounts.*.size_available]
       checkmk:
         data_paths: [host.volatile.filesystem_usage]
       snmp_netconf:
@@ -391,6 +391,32 @@ fields:
         data_paths: [storage.summary]
     coverage:
       accepted_keys: [disk_vendor, drive_vendor, storage_device_vendor]
+  host.storage.device.capacity:
+    description: Reported size of an individual physical or virtual block device, distinct from mounted filesystem capacity.
+    aliases: [disk_size, drive_capacity, physical_disk_capacity, block_device_capacity, storage_device_capacity, disk_device_size]
+    value_type: string
+    unit: source_native
+    scope: device
+    dimensions: [host, device]
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
+        arguments:
+          paths: ansible_devices.*.size
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_devices.*.size]
+        bootstrap_paths: [facts.ansible_devices.*.size]
+      snmp_netconf:
+        data_paths: [storage.snmp, junos.diagnostics.storage]
+      ssh:
+        data_paths: [storage.summary]
+    coverage:
+      accepted_keys: [device_size, drive_capacity, disk_capacity]
   host.hardware.component.name:
     description: Name of an individual chassis or hardware inventory component.
     aliases: [component_name, chassis_component, hardware_component]

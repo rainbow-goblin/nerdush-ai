@@ -1763,6 +1763,7 @@ class ContextPacker:
             if (
                 str(_entry_value(entry, "name")) == "consult_model"
                 or not bool(_entry_value(entry, "visible_to_model", False))
+                or str(_entry_value(entry, "evidence_kind")) != "model_view"
                 or str(_entry_value(entry, "status")) != "ok"
             ):
                 continue

@@ -25,6 +25,7 @@ from nerdush.tool_runtime import (
     mark_visible,
     record_call,
     remember_entry,
+    remember_model_view,
     tool_request_scope,
 )
 
@@ -269,6 +270,7 @@ def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
         )
         assert entry is not None
         mark_visible("get_host_context", arguments)
+        remember_model_view(entry, payload='{"state":"UP"}')
         record_evidence_manifest(evidence_manifest())
         for cache_hit in (False, True):
             record_call(
@@ -296,7 +298,7 @@ def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
         "reference_returns": 1,
         "repeated_calls": 1,
     }
-    assert payload["evidence"]["visible_ids"] == ["E1"]
+    assert payload["evidence"]["visible_ids"] == ["E2"]
     assert payload["evidence"]["records"][0]["status"] == "ok"
     assert payload["evidence"]["records"][0]["source"] == "checkmk"
     assert "secret-host" not in serialized

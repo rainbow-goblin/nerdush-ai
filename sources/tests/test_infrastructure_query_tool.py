@@ -89,6 +89,29 @@ def test_fields_requires_field_paths() -> None:
     assert result == {"error": "field_paths_required"}
 
 
+def test_fields_facade_returns_selected_facts_without_internal_envelope() -> None:
+    collector = AsyncMock()
+    collector.ainvoke = AsyncMock(return_value=json.dumps({
+        "results": [{"host": {"name": "dev-vm", "aliases": ["private-alias"]},
+                     "observed_at": "2026-09-27T00:00:00Z",
+                     "values": {"ansible_mounts.0.size_total": 48_000,
+                                "other.secret": "unrelated"}}],
+        "available_hosts": 1,
+    }))
+    tools, _ = _tools(query_hardware_inventory=collector)
+    result = _invoke(
+        tools["query_infrastructure"], operation="fields", targets="dev-vm",
+        fields="ansible_mounts.*.size_total",
+    )
+    assert result["schema"] == "nerdush-fact-path-view/v1"
+    assert result["results"] == [{
+        "host": "dev-vm", "observed_at": "2026-09-27T00:00:00Z",
+        "values": {"ansible_mounts.0.size_total": 48_000},
+    }]
+    assert "private-alias" not in json.dumps(result)
+    assert "unrelated" not in json.dumps(result)
+
+
 def test_list_dispatches_to_get_network_inventory_with_view() -> None:
     inventory = AsyncMock()
     inventory.ainvoke = AsyncMock(return_value='{"ok": true}')

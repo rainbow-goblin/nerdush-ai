@@ -153,6 +153,15 @@ canonical field IDs, aliases, types, units, coverage rules, and bindings to sour
 tiers. `CollectorRegistry` uses those bindings to plan collection. The understand
 stage sees the semantic vocabulary but does not choose tools or data sources.
 
+Collector replies remain complete in the request-local evidence registry. The
+model sees separate views containing requested fields and dimensions (or the
+explicit diagnostic section when that section itself was requested);
+context packing, paging, and delegation cannot read raw collector references.
+For a generic filesystem-capacity request, the view excludes remote/pseudo
+mounts and reports a local total only when independent allocation can be
+proved. An exact mount request can include remote mounts without folding them
+into a generic local total.
+
 Collector bindings also declare their target shape:
 
 - `target_mode: batch` sends a bounded host set in one collector call;

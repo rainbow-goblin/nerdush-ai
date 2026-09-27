@@ -26,9 +26,10 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
+from nerdush.agent.static_model_view import project_static_model_view
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from nerdush.data_integrity import assert_payload_hash
-from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
     argument_fingerprint,
@@ -36,18 +37,19 @@ from nerdush.tool_runtime import (
     current_tool_state,
     entry_age_seconds,
     entry_is_fresh,
-    is_internal_tool_call,
     internal_tool_scope,
+    is_internal_tool_call,
     loggable_arguments,
     lookup_entry,
-    mark_visible,
     mark_evidence_parts_loaded,
+    mark_visible,
+    model_readable,
     record_call,
     remember_entry,
+    remember_model_view,
     reserve_model_tool_call,
 )
 from nerdush.tool_serialization import serialize_tool_result
-from nerdush.agent.static_model_view import project_static_model_view
 
 from .progress import ProgressEvent, emit_graph_progress
 from .resilience import classify_failure
@@ -59,7 +61,7 @@ _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
 
 
 def _origin_exposes_evidence(origin: str) -> bool:
-    return origin in {"agent", "runtime-evidence"}
+    return origin == "agent" and not is_internal_tool_call()
 
 
 def _json(value: object) -> str:
@@ -270,7 +272,7 @@ def _deterministic_evidence_bundle(
     entries = [
         entry
         for entry in (state.entries.values() if state is not None else [])
-        if entry.name != "consult_model" and entry.visible_to_model
+        if entry.name != "consult_model" and model_readable(entry)
     ]
     by_id = {entry.evidence_id.upper(): entry for entry in entries}
     requested = _requested_evidence_ids(evidence_ids)
@@ -354,17 +356,29 @@ async def execute_tool(
     cached = lookup_entry(name, arguments) if cache_enabled else None
     cached_age_seconds = entry_age_seconds(cached) if cached is not None else None
     cache_bypass_reason: str | None = None
+    cached_raw_for_model = None
     if cached is not None:
         if force_refresh:
             cache_bypass_reason = "force_refresh"
         elif not entry_is_fresh(cached, cache_freshness_seconds):
             cache_bypass_reason = "stale"
+        elif origin == "agent" and not is_internal_tool_call() and not model_readable(cached):
+            cached_raw_for_model = cached
+            state = current_tool_state()
+            views = [
+                item for item in (state.entries.values() if state is not None else ())
+                if model_readable(item) and cached.evidence_ref in item.source_refs
+            ]
+            if views:
+                cached = views[0]
+            else:
+                cache_bypass_reason = "model_view_required"
 
     if allowed and cached is not None and cache_bypass_reason is None:
         assert_payload_hash(cached.payload, cached.payload_hash)
         # If the model has already seen the exact payload in this request, return
         # only a stable reference. Otherwise deliver the cached evidence.
-        returned_reference = bool(cached.visible_to_model and cached.model_result_complete)
+        returned_reference = bool(model_readable(cached) and cached.model_result_complete)
         if returned_reference:
             payload = _json(
                 {
@@ -471,16 +485,19 @@ async def execute_tool(
         mode=result_encoding,
     )
     stored_payload = serialized.payload
-    entry = remember_entry(
-        name=name,
-        arguments=arguments,
-        payload=stored_payload,
-        payload_chars=serialized.payload_chars,
-        baseline_chars=serialized.baseline_chars,
-        encoding=serialized.encoding,
-        visible_to_model=_origin_exposes_evidence(origin),
-        replace_existing=(cached is not None),
-    )
+    if cached_raw_for_model is not None and cache_bypass_reason == "model_view_required":
+        entry = remember_model_view(cached_raw_for_model, payload=stored_payload)
+    else:
+        entry = remember_entry(
+            name=name,
+            arguments=arguments,
+            payload=stored_payload,
+            payload_chars=serialized.payload_chars,
+            baseline_chars=serialized.baseline_chars,
+            encoding=serialized.encoding,
+            visible_to_model=_origin_exposes_evidence(origin),
+            replace_existing=(cached is not None),
+        )
     payload = _model_delivery(stored_payload, entry, origin=origin)
     evidence_id = entry.evidence_id if entry is not None else ""
     duration_ms = round((time.monotonic() - start) * 1000)

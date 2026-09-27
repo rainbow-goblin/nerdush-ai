@@ -7,7 +7,7 @@ import json
 import socket
 import time
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
@@ -520,6 +520,32 @@ class TopologyRepository:
         raw = await self.redis.get(self._key("hardware", "current", str(node_id)))
         return json.loads(raw) if raw else None
 
+    async def _hardware_documents(
+        self, node_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Read a bounded hardware page in one Redis round trip."""
+        selected = tuple(dict.fromkeys(str(node_id) for node_id in node_ids))
+        if not selected:
+            return {}
+        keys = [self._key("hardware", "current", node_id) for node_id in selected]
+        mget = getattr(self.redis, "mget", None)
+        raw_documents = (
+            await mget(keys)
+            if callable(mget)
+            else await asyncio.gather(*(self.redis.get(key) for key in keys))
+        )
+        documents: dict[str, dict[str, Any]] = {}
+        for node_id, raw in zip(selected, raw_documents, strict=True):
+            if not raw:
+                continue
+            try:
+                document = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(document, dict):
+                documents[node_id] = document
+        return documents
+
     async def _select_hardware_entries(self, hosts: str) -> dict[str, Any]:
         index = await self._hardware_index()
         if not str(hosts).strip():
@@ -569,9 +595,12 @@ class TopologyRepository:
         bounded_offset = max(0, int(offset))
         bounded_limit = max(1, min(int(limit), 500))
         page = entries[bounded_offset : bounded_offset + bounded_limit]
+        documents = await self._hardware_documents(
+            [str(entry.get("id")) for entry in page]
+        )
         rows: list[dict[str, Any]] = []
         for entry in page:
-            document = await self._hardware_document(str(entry.get("id")))
+            document = documents.get(str(entry.get("id")))
             if not document:
                 continue
             facts = document.get("facts", {})
@@ -629,12 +658,15 @@ class TopologyRepository:
                     {"host": host, "error": "host_not_found_or_ambiguous"}
                 )
         if include_hardware:
+            documents = await self._hardware_documents(
+                [str(entry.get("id")) for entry in selected["entries"]]
+            )
             for entry in selected["entries"]:
                 remaining = bounded_limit - len(results)
                 if remaining <= 0:
                     truncated = True
                     break
-                document = await self._hardware_document(str(entry.get("id")))
+                document = documents.get(str(entry.get("id")))
                 if not document:
                     continue
                 matches, cut = search_inventory_value(
@@ -804,14 +836,14 @@ class TopologyRepository:
             kind, separator, value = clause.partition(":")
             kind, value = kind.casefold().strip(), value.strip()
             if not separator or not value or kind not in {
-                "network", "group", "platform", "exclude"
+                "network", "group", "platform", "virtualization", "exclude"
             }:
                 return {
                     "error": "unsupported_asset_selector",
                     "selector": clause,
                     "supported": [
                         "network:NET52", "group:group-name", "platform:linux",
-                        "exclude:host1,host2",
+                        "virtualization:host", "virtualization:guest", "exclude:host1,host2",
                     ],
                 }
             if kind == "network":
@@ -867,6 +899,24 @@ class TopologyRepository:
                     node for node in host_nodes
                     if str(compact_node(node).get("platform", {}).get("family") or "").casefold()
                     == value.casefold()
+                ]
+            elif kind == "virtualization":
+                if value.casefold() not in {"host", "guest"}:
+                    return {
+                        "error": "unsupported_virtualization_role",
+                        "selector": clause,
+                        "supported": ["virtualization:host", "virtualization:guest"],
+                    }
+                def virtualization_role(node: Mapping[str, Any]) -> str:
+                    attributes = node.get("attributes")
+                    facts = attributes.get("facts") if isinstance(attributes, Mapping) else None
+                    return str(
+                        facts.get("virtualization_role") if isinstance(facts, Mapping) else ""
+                    ).casefold()
+
+                host_nodes = [
+                    node for node in host_nodes
+                    if virtualization_role(node) == value.casefold()
                 ]
             else:
                 excluded = {name.strip().casefold() for name in value.split(",")}
@@ -1709,6 +1759,49 @@ class TopologyRepository:
             services=await self.get_host_services(host),
             retired_zones=self.settings.retired_dns_zones,
         )
+
+    async def planning_host_cards(
+        self, hosts: Sequence[str], generation: str = "current"
+    ) -> dict[str, dict[str, Any]]:
+        """Build fetch-capability cards with one graph and one service read.
+
+        Full passports include large hardware documents. Planning semantic
+        fallbacks needs the graph's platform/probes and Check_MK service paths,
+        not copies of the already queried hardware facts for every host.
+        """
+        selected = tuple(dict.fromkeys(str(host).strip() for host in hosts if str(host).strip()))
+        if not selected:
+            return {}
+        graph = await self.get_graph(generation)
+        if not graph:
+            return {}
+        nodes = {
+            str(node.get("name") or ""): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, Mapping) and node.get("type") == "host"
+        }
+        available = [host for host in selected if host in nodes]
+        if not available:
+            return {}
+        raw_services = await self.redis.mget(
+            [self._key("services", "current", host) for host in available]
+        )
+        cards: dict[str, dict[str, Any]] = {}
+        for host, raw in zip(available, raw_services, strict=True):
+            services = None
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict):
+                        services = parsed
+                except (TypeError, ValueError):
+                    pass
+            cards[host] = build_host_card(
+                nodes[host],
+                services=services,
+                retired_zones=self.settings.retired_dns_zones,
+            )
+        return cards
 
     async def fleet_host_passports(
         self, generation: str = "current"

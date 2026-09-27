@@ -32,6 +32,7 @@ from nerdush.tool_runtime import (
     current_origin,
     current_tool_state,
     delegation_is_mandatory,
+    model_readable,
 )
 
 from .delegation import (
@@ -142,7 +143,7 @@ def register_model_consultation_tools(
                 else None
             )
             evidence_call_count = sum(
-                entry.name != "consult_model" and entry.visible_to_model
+                entry.name != "consult_model" and model_readable(entry)
                 for entry in (state.entries.values() if state is not None else [])
             )
             if action_evidence is not None:
@@ -166,9 +167,14 @@ def register_model_consultation_tools(
                     required_host = str(required_arguments.get("host", "")).strip()
                     state = current_tool_state()
                     entries = state.entries.values() if state is not None else ()
+                    visible_refs = {
+                        source_ref
+                        for view in entries if model_readable(view)
+                        for source_ref in view.source_refs
+                    }
                     return any(
                         entry.name == name
-                        and entry.visible_to_model
+                        and (model_readable(entry) or entry.evidence_ref in visible_refs)
                         and (
                             not required_host
                             or str(entry.arguments.get("host", "")).strip()

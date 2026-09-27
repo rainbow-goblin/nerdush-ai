@@ -77,7 +77,8 @@ from nerdush.tool_runtime import (
     lookup_compatible_entry,
     lookup_entry,
     mandatory_delegation_call,
-    mark_visible,
+    model_readable,
+    remember_model_view,
     request_snapshot,
     set_tool_request_evidence_requirements,
     set_tool_request_language,
@@ -141,6 +142,7 @@ from .resilience import (
     retry_async,
 )
 from .runtime_context import AgentRuntimeContext
+from .semantic_projection import project_explicit_path, project_semantic_payload
 from .state import AgentState
 from .static_topology import StaticTopologyInvalid, build_static_topology
 from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
@@ -1365,7 +1367,22 @@ class AgentService:
         cards: dict[str, dict[str, Any]] = {}
         collector_limit = self.context_broker.max_concurrent_collectors
         card_semaphore = asyncio.Semaphore(collector_limit)
-        if self.topology_repository is not None:
+        async def load_cards(entities: Sequence[str], *, planning_only: bool = False) -> None:
+            if self.topology_repository is None:
+                return
+            batch_loader = getattr(self.topology_repository, "planning_host_cards", None)
+            if planning_only and callable(batch_loader):
+                try:
+                    cards.update(await batch_loader(entities))
+                    return
+                except Exception as exc:  # noqa: BLE001 - report uncovered fields
+                    logger.warning(
+                        "CONTEXT_PLANNING_CARDS_UNAVAILABLE request_id=%s "
+                        "error_type=%s",
+                        state["request_id"],
+                        type(exc).__name__,
+                    )
+                    return
 
             async def load_card(entity: str) -> None:
                 try:
@@ -1382,9 +1399,22 @@ class AgentService:
                         type(exc).__name__,
                     )
 
-            await asyncio.gather(
-                *(load_card(entity) for entity in card_entities)
-            )
+            await asyncio.gather(*(load_card(entity) for entity in entities))
+
+        # Semantic catalog bindings can plan retained batch reads without a
+        # passport. A passport fetch itself reads several Redis collections per
+        # host; doing that for an entire fleet before the first batch read can
+        # exhaust the request deadline without ever starting a collector.
+        defer_cards = bool(understanding.information_needed) and all(
+            request.requested_fields
+            and not request.data_paths
+            and len(self.collector_registry._resource_fields(request))
+            == len(request.requested_fields)
+            for request in understanding.information_needed
+            if not request.parameters.get("deferred_until_targets")
+        )
+        if not defer_cards:
+            await load_cards(card_entities)
 
         planned = self.collector_registry.plan(
             understanding,
@@ -1407,6 +1437,17 @@ class AgentService:
         unavailable = [item for item in planned if item not in runnable]
 
         semantic_requirements: set[tuple[str, str]] = set()
+        for request in understanding.information_needed:
+            if request.parameters.get("deferred_until_targets") or request.data_paths:
+                continue
+            targets = self.collector_registry._targets(
+                request, understanding.seed_entities, resolved_targets=resolved_targets
+            )
+            semantic_requirements.update(
+                (target, field)
+                for field in self.collector_registry._resource_fields(request)
+                for target in targets
+            )
         for item in planned:
             item_targets = item.targets or ("",)
             semantic_requirements.update(
@@ -1420,6 +1461,13 @@ class AgentService:
         outcomes: list[dict[str, Any]] = []
         source_waves: list[dict[str, Any]] = []
         invocation_results: dict[str, tuple[dict[str, Any], Any]] = {}
+        semantic_dimensions = {
+            field_id: request.parameters
+            for request in understanding.information_needed
+            for requested in request.requested_fields
+            if (resolved := self.semantic_catalog.resolve(requested)) is not None
+            for field_id in (resolved[0],)
+        }
 
         def candidate_needed(plan_index: int, candidate) -> bool:
             fields = candidate.semantic_fields
@@ -1529,25 +1577,47 @@ class AgentService:
                     invoked += 1
                     covered_now: set[tuple[str, str]] = set()
                     if entry is not None and entry.status == "ok":
+                        provenance = {
+                            "source": entry.source,
+                            "source_tier": tier,
+                            "source_tool": entry.name,
+                            "observed_at": entry.fetched_at,
+                            "source_hash": entry.payload_hash,
+                        }
                         if candidate.semantic_fields:
                             targets = candidate.targets or ("",)
+                            dimensions = next(
+                                (semantic_dimensions[field] for field in candidate.semantic_fields
+                                 if field in semantic_dimensions),
+                                {},
+                            )
+                            projection = project_semantic_payload(
+                                entry.payload,
+                                catalog=self.semantic_catalog,
+                                fields=candidate.semantic_fields,
+                                targets=candidate.targets,
+                                source_tier=tier,
+                                dimensions=dimensions,
+                                provenance=provenance,
+                            )
+                            view = remember_model_view(
+                                entry, payload=projection.payload,
+                                fields=tuple(candidate.semantic_fields),
+                            )
+                            if view is not None:
+                                outcome["model_evidence_id"] = view.evidence_id
                             for field in candidate.semantic_fields:
                                 resolved = self.semantic_catalog.resolve(field)
                                 canonical = resolved[0] if resolved is not None else field
                                 if targets == ("",):
-                                    if self.semantic_catalog.covers_payload(
-                                        canonical, entry.payload
-                                    ):
+                                    if any(observed_field == canonical for _, observed_field in projection.covered):
                                         covered_now.add(("", canonical))
                                 else:
                                     covered_now.update(
                                         (target, canonical)
-                                        for target in self.semantic_catalog.covered_targets(
-                                            canonical, entry.payload, targets
-                                        )
+                                        for target, observed_field in projection.covered
+                                        if observed_field == canonical and target in targets
                                     )
-                            if covered_now:
-                                mark_visible(entry.name, entry.arguments)
                             fully_covered = (
                                 len(covered_now)
                                 == len(candidate.semantic_fields) * len(targets)
@@ -1565,8 +1635,16 @@ class AgentService:
                                 )
                             )
                         else:
-                            completed_plans.add(plan_index)
-                            mark_visible(entry.name, entry.arguments)
+                            explicit = project_explicit_path(
+                                entry.payload,
+                                data_path=candidate.data_path,
+                                provenance=provenance,
+                            )
+                            if explicit is not None:
+                                view = remember_model_view(entry, payload=explicit)
+                                if view is not None:
+                                    completed_plans.add(plan_index)
+                                    outcome["model_evidence_id"] = view.evidence_id
                     covered_requirements.update(covered_now)
                     for requirement in covered_now:
                         coverage_source.setdefault(requirement, tier)
@@ -1594,8 +1672,41 @@ class AgentService:
 
         # A strict barrier separates every configured source tier. Lower-cost
         # retained evidence must finish before the planner can escalate gaps.
+        cards_loaded = not defer_cards
         for tier in self.collector_registry.source_priority:
             await execute_wave(tier)
+            if not cards_loaded and tier != "redis":
+                # A missing semantic field may need a platform-specific
+                # Checkmk, SNMP/NETCONF or SSH path from the host passport.
+                # Resolve passports only for hosts still missing data after
+                # the retained source wave; honor a custom source order too.
+                missing_hosts = sorted({
+                    target for target, _ in semantic_requirements - covered_requirements
+                    if target
+                })
+                if missing_hosts:
+                    await load_cards(missing_hosts, planning_only=True)
+                    planned = self.collector_registry.plan(
+                        understanding,
+                        host_cards=cards,
+                        resolved_targets=resolved_targets,
+                    )
+                    unresolved_paths = self.collector_registry.unresolved_data_paths(
+                        understanding, planned
+                    )
+                    candidates = [
+                        (plan_index, candidate)
+                        for plan_index, item in enumerate(planned)
+                        for candidate in (item, *item.fallbacks)
+                    ]
+                    runnable = [
+                        item for item in planned
+                        if any(call.name in self._tools_by_name for call in (item, *item.fallbacks))
+                    ]
+                    unavailable = [item for item in planned if item not in runnable]
+                cards_loaded = True
+                if missing_hosts:
+                    await execute_wave(tier)
         await execute_wave("unranked")
 
         outcomes.extend(
@@ -2205,7 +2316,7 @@ class AgentService:
                     "hosts", "host_names", "include_hosts", "include",
                     "name_patterns", "host_patterns", "patterns", "selector",
                     "network_id", "network", "group", "groups", "platform",
-                    "platforms", "exclude", "exclude_hosts",
+                    "platforms", "placement", "form_factor", "exclude", "exclude_hosts",
                 )
             )
             if not has_set_selector and not (
@@ -2243,6 +2354,11 @@ class AgentService:
                 selector_clauses.extend(
                     f"{prefix}:{item}" for item in values(parameters.get(key))
                 )
+            for key in ("placement", "form_factor"):
+                for item in values(parameters.get(key)):
+                    role = {"physical": "host", "virtual": "guest"}.get(item.casefold())
+                    if role:
+                        selector_clauses.append(f"virtualization:{role}")
             excluded = [
                 item
                 for key in ("exclude", "exclude_hosts")
@@ -2718,11 +2834,11 @@ class AgentService:
     def _host_from_visible_evidence() -> str | None:
         state = current_tool_state()
         hosts = {
-            str(entry.arguments.get("host", "")).strip()
+            str(entry.arguments.get("host") or entry.target or "").strip()
             for entry in (state.entries.values() if state is not None else [])
-            if entry.visible_to_model
+            if model_readable(entry)
             and entry.name != "consult_model"
-            and str(entry.arguments.get("host", "")).strip()
+            and str(entry.arguments.get("host") or entry.target or "").strip()
         }
         return next(iter(hosts)) if len(hosts) == 1 else None
 
@@ -2750,12 +2866,19 @@ class AgentService:
         baseline = delegation_baseline_arguments(host)
 
         def missing_tools() -> list[str]:
+            runtime_state = current_tool_state()
             return [
                 name
                 for name, arguments in baseline.items()
                 if (
                     (entry := lookup_entry(name, arguments)) is None
-                    or not entry.visible_to_model
+                    or not (
+                        model_readable(entry)
+                        or any(
+                            model_readable(view) and entry.evidence_ref in view.source_refs
+                            for view in (runtime_state.entries.values() if runtime_state is not None else ())
+                        )
+                    )
                     or not entry_is_fresh(
                         entry,
                         self.settings.tool_cache.live_freshness_seconds,
@@ -2836,7 +2959,7 @@ class AgentService:
         evidence_ids = ",".join(
             entry.evidence_id
             for entry in (state.entries.values() if state is not None else [])
-            if entry.name != "consult_model" and entry.visible_to_model
+            if entry.name != "consult_model" and model_readable(entry)
         )
         try:
             with mandatory_delegation_call(), tool_call_origin("runtime-delegation"):
@@ -3607,7 +3730,7 @@ class AgentService:
                                     else []
                                 )
                                 if entry.name != "consult_model"
-                                and entry.visible_to_model
+                                and model_readable(entry)
                             ],
                         },
                         sort_keys=True,

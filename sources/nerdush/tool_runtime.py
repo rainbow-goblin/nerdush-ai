@@ -39,6 +39,14 @@ class ToolCacheEntry:
     fetched_monotonic: float
     visible_to_model: bool = False
     model_result_complete: bool = False
+    evidence_kind: str = "raw"
+    source_refs: tuple[str, ...] = ()
+
+
+def model_readable(entry: ToolCacheEntry) -> bool:
+    """Only a model view may cross the evidence registry boundary."""
+
+    return entry.evidence_kind == "model_view" and entry.visible_to_model
 
 
 @dataclass(slots=True)
@@ -476,6 +484,8 @@ def remember_entry(
     encoding: str,
     visible_to_model: bool,
     replace_existing: bool = False,
+    evidence_kind: str | None = None,
+    source_refs: tuple[str, ...] = (),
 ) -> ToolCacheEntry | None:
     state = current_tool_state()
     if state is None:
@@ -489,6 +499,11 @@ def remember_entry(
     fetched_at = time.time()
     normalized_arguments = _normalized_evidence_arguments(arguments)
 
+    kind = evidence_kind or ("model_view" if visible_to_model else "raw")
+    if kind not in {"raw", "model_view"}:
+        raise ValueError("invalid_evidence_kind")
+    if kind == "raw" and visible_to_model:
+        raise ValueError("raw_evidence_cannot_be_model_visible")
     entry = ToolCacheEntry(
         evidence_id=f"E{state.next_evidence_number}",
         evidence_ref=f"{state.request_id}:E{state.next_evidence_number}",
@@ -509,6 +524,8 @@ def remember_entry(
         fresh_until=fetched_at + state.evidence_ttl_seconds,
         fetched_monotonic=time.monotonic(),
         visible_to_model=visible_to_model,
+        evidence_kind=kind,
+        source_refs=tuple(source_refs),
     )
     state.next_evidence_number += 1
     state.entries[key] = entry
@@ -523,10 +540,35 @@ def remember_entry(
 
 def mark_visible(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
     entry = lookup_entry(name, arguments)
-    if entry is not None:
+    if entry is not None and entry.evidence_kind == "model_view":
         entry.visible_to_model = True
         record_evidence(evidence_id=entry.evidence_id, tool=entry.name, visible=True)
         _record_current_evidence_manifest()
+    return entry
+
+
+def remember_model_view(
+    source: ToolCacheEntry,
+    *,
+    payload: str,
+    fields: tuple[str, ...] = (),
+) -> ToolCacheEntry | None:
+    """Retain a separate, addressable model view linked to immutable raw evidence."""
+
+    entry = remember_entry(
+        name="semantic_evidence_view",
+        arguments={"source_ref": source.evidence_ref, "fields": list(fields)},
+        payload=payload,
+        payload_chars=len(payload),
+        baseline_chars=len(payload),
+        encoding="json",
+        visible_to_model=True,
+        evidence_kind="model_view",
+        source_refs=(source.evidence_ref,),
+    )
+    if entry is not None:
+        entry.source = source.source
+        entry.target = source.target
     return entry
 
 
@@ -641,6 +683,8 @@ def request_snapshot() -> dict[str, Any]:
                 "fresh_until": entry.fresh_until,
                 "age_seconds": round(entry_age_seconds(entry), 3),
                 "visible_to_model": entry.visible_to_model,
+                "evidence_kind": entry.evidence_kind,
+                "source_refs": list(entry.source_refs),
             }
             for entry in state.entries.values()
         ],

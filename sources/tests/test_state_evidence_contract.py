@@ -17,6 +17,7 @@ from nerdush.tool_runtime import (
     evidence_manifest,
     mark_visible,
     remember_entry,
+    remember_model_view,
     tool_call_origin,
     tool_request_scope,
 )
@@ -95,6 +96,9 @@ def test_evidence_manifest_has_provenance_freshness_and_no_raw_content() -> None
         initial = evidence_manifest()[0]
         mark_visible("get_host_context", arguments)
         visible = evidence_manifest()[0]
+        projected = remember_model_view(entry, payload='{"status":"error"}')
+        assert projected is not None
+        projected_manifest = evidence_manifest()[1]
 
     assert initial == {
         "evidence_id": "E1",
@@ -110,7 +114,8 @@ def test_evidence_manifest_has_provenance_freshness_and_no_raw_content() -> None
         "origin": "runtime-evidence",
         "visibility": "runtime",
     }
-    assert visible["visibility"] == "model"
+    assert visible["visibility"] == "runtime"
+    assert projected_manifest["visibility"] == "model"
     serialized = json.dumps(initial, ensure_ascii=False)
     assert "RAW_SECRET" not in serialized
     assert "TOP_SECRET" not in serialized

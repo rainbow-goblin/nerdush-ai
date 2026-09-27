@@ -1,17 +1,16 @@
-import json
 import hashlib
+import json
 
 import pytest
-
-from nerdush.agent.static_topology import (
-    StaticTopologyInvalid,
-    build_static_topology,
-)
+from nerdush.agent.context_broker import ContextPacker
 from nerdush.agent.static_model_view import (
     project_static_model_view,
     restore_static_model_view,
 )
-from nerdush.agent.context_broker import ContextPacker
+from nerdush.agent.static_topology import (
+    StaticTopologyInvalid,
+    build_static_topology,
+)
 from nerdush.tool_serialization import serialize_tool_result
 
 
@@ -130,7 +129,8 @@ def test_any_json_tool_view_and_prefetch_are_reversible_and_raw_can_be_requested
             "fetched_at": 1.0, "fresh_until": 2.0,
             "payload": payload,
             "payload_hash": hashlib.sha256(payload.encode()).hexdigest(),
-            "visible_to_model": True,
+                "visible_to_model": True,
+                "evidence_kind": "model_view",
         }
         packer = ContextPacker(part_tokens=128)
         projected = packer.pack(iter([entry]), budget_tokens=1800, static_snapshot=snapshot)
