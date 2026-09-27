@@ -5,10 +5,13 @@ import nerdush.semantic_catalog as semantic_catalog_module
 import pytest
 from nerdush.semantic_catalog import (
     SemanticFieldCatalog,
+    _atomic_yaml_write,
     _bootstrap_matches,
+    _flatten_paths,
     _merge_bootstrap_paths,
     _parser,
     _run,
+    _unmapped_candidates,
     normalize_semantic_name,
 )
 
@@ -50,7 +53,7 @@ def test_catalog_rejects_alias_owned_by_two_fields() -> None:
         SemanticFieldCatalog(document)
 
 
-def test_bootstrap_only_merges_exact_high_confidence_raw_paths() -> None:
+def test_bootstrap_matches_reviewed_structural_paths_without_scope_leaks() -> None:
     catalog = SemanticFieldCatalog.load_default()
     census = {
         "sources": {
@@ -58,6 +61,15 @@ def test_bootstrap_only_merges_exact_high_confidence_raw_paths() -> None:
                 "fields": [
                     {"path": "facts.ansible_memtotal_mb"},
                     {"path": "facts.ansible_mounts.*.size_total"},
+                    {"path": "facts.ansible_default_ipv4.address"},
+                    {"path": "facts.ansible_*.ipv4.address"},
+                    {"path": "facts.ansible_*.ipv6.*.address"},
+                    {"path": "facts.ansible_devices.*.model"},
+                    {"path": "facts.ansible_devices.*.vendor"},
+                    {"path": "facts.ansible_net_chassis_inventory.*.name"},
+                    {"path": "facts.ansible_nodename"},
+                    {"path": "summary.product_name"},
+                    {"path": "summary.system_vendor"},
                     {"path": "facts.some_vendor_magic"},
                 ]
             }
@@ -71,12 +83,105 @@ def test_bootstrap_only_merges_exact_high_confidence_raw_paths() -> None:
     assert matches["host.filesystem.capacity"] == [
         "facts.ansible_mounts.*.size_total"
     ]
+    assert matches["host.network.primary_ip"] == [
+        "facts.ansible_default_ipv4.address"
+    ]
+    assert matches["host.network.interface.address"] == [
+        "facts.ansible_*.ipv4.address",
+        "facts.ansible_*.ipv6.*.address",
+    ]
+    assert matches["host.hardware.model"] == ["summary.product_name"]
+    assert matches["host.hardware.vendor"] == ["summary.system_vendor"]
+    assert matches["host.identity.hostname"] == ["facts.ansible_nodename"]
+    assert matches["host.storage.device.model"] == [
+        "facts.ansible_devices.*.model"
+    ]
+    assert matches["host.storage.device.vendor"] == [
+        "facts.ansible_devices.*.vendor"
+    ]
+    assert matches["host.hardware.component.name"] == [
+        "facts.ansible_net_chassis_inventory.*.name"
+    ]
     assert not any(
         "some_vendor_magic" in path
         for definition in merged.fields.values()
         for binding in definition.bindings.values()
         for path in binding.result_paths
     )
+
+
+def test_flatten_paths_keeps_physical_and_virtual_interfaces_as_dimensions() -> None:
+    paths = {
+        path
+        for path, _ in _flatten_paths(
+            {
+                "facts": {
+                    "ansible_eno1": {
+                        "device": "eno1",
+                        "ipv4": {"address": "192.0.2.10"},
+                        "macaddress": "00:11:22:33:44:55",
+                    },
+                    "ansible_veth123": {
+                        "device": "veth123",
+                        "ipv6": [{"address": "fe80::1"}],
+                    },
+                    "ansible_default_ipv4": {
+                        "address": "192.0.2.10",
+                        "interface": "eno1",
+                    },
+                    "ansible_devices": {"sda": {"model": "Example Disk"}},
+                }
+            }
+        )
+    }
+
+    assert "facts.ansible_*.ipv4.address" in paths
+    assert "facts.ansible_*.ipv6.*.address" in paths
+    assert "facts.ansible_*.macaddress" in paths
+    assert "facts.ansible_default_ipv4.address" in paths
+    assert "facts.ansible_devices.*.model" in paths
+    assert not any("eno1" in path or "veth123" in path for path in paths)
+
+
+def test_unmapped_ambiguous_leaf_is_reported_for_review() -> None:
+    catalog = SemanticFieldCatalog.load_default()
+    census = {
+        "sources": {
+            "redis": {
+                "fields": [
+                    {
+                        "path": "facts.vendor_component.address",
+                        "host_count": 2,
+                        "types": {"str": 2},
+                    }
+                ]
+            }
+        }
+    }
+
+    candidates = _unmapped_candidates(catalog, census, _bootstrap_matches(catalog, census))
+
+    assert candidates == [
+        {
+            "raw_path": "facts.vendor_component.address",
+            "suggested_field_id": "host.discovered.address",
+            "observed_types": {"str": 2},
+            "host_count": 2,
+            "status": "needs_review",
+        }
+    ]
+
+
+def test_generated_catalog_omits_schema_defaults(tmp_path) -> None:
+    catalog = SemanticFieldCatalog.load_default()
+    output = tmp_path / "semantic-fields.generated.yml"
+
+    _atomic_yaml_write(output, catalog.document)
+
+    text = output.read_text(encoding="utf-8")
+    assert "collector: ''" not in text
+    assert "reject_values:" not in text
+    assert SemanticFieldCatalog.load(output).sha256 == catalog.sha256
 
 
 def test_bootstrap_accepts_explicit_export_path() -> None:

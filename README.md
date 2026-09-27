@@ -213,8 +213,11 @@ git push origin main
 ```
 
 Review `unmapped_candidates` manually. The bootstrap command deliberately does not
-invent semantic definitions for unknown paths. To retain the full census in the
-configured Redis runtime database, add `--write-raw-redis` together with `--write`.
+invent semantic definitions for unknown paths. Matching uses reviewed full-path
+patterns, not ambiguous final keys such as `address`, `model`, or `name`. Physical
+and virtual NIC facts remain interface-scoped; storage-device and chassis-component
+facts do not become host-level attributes. To retain the full census in the configured
+Redis runtime database, add `--write-raw-redis` together with `--write`.
 
 Use `init` only when a configured catalog path does not yet exist:
 
