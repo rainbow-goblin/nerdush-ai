@@ -43,6 +43,53 @@ def test_catalog_owns_live_status_contract_not_target_selection() -> None:
         "query": "monitoring.host_state",
     }
     assert status.bindings["checkmk"].target_argument == ""
+    assert status.bindings["checkmk"].target_mode == "global"
+
+
+def test_catalog_declares_batch_collection_as_data_not_planner_code() -> None:
+    catalog = SemanticFieldCatalog.load_default()
+
+    cpu = catalog.document.fields["host.cpu.logical_count"].bindings["redis"]
+    storage = catalog.document.fields["host.filesystem.capacity"].bindings["redis"]
+
+    assert (cpu.target_mode, cpu.batch_size, cpu.merge_arguments) == (
+        "batch", 500, ["fields"]
+    )
+    assert (storage.target_mode, storage.batch_size, storage.merge_arguments) == (
+        "batch", 500, ["paths"]
+    )
+
+
+def test_coverage_is_target_aware_and_decodes_lossless_tables() -> None:
+    catalog = SemanticFieldCatalog.load_default()
+    payload = {
+        "hosts": {
+            "format": "table-v1",
+            "columns": ["canonical_host", "memory_mb", "field_status"],
+            "rows": [
+                ["a-vm", 24031, {"memory_mb": "present"}],
+                ["b-vm", None, {"memory_mb": "unavailable"}],
+            ],
+        }
+    }
+
+    assert catalog.covered_targets(
+        "host.memory.total", payload, ["a-vm", "b-vm"]
+    ) == {"a-vm"}
+
+
+def test_grouped_monitoring_result_covers_each_returned_host() -> None:
+    catalog = SemanticFieldCatalog.load_default()
+    payload = {
+        "groups": [
+            {"value": "UP", "hosts": ["a-vm", "b-vm"]},
+            {"value": "DOWN", "hosts": ["c-vm"]},
+        ]
+    }
+
+    assert catalog.covered_targets(
+        "host.monitoring.status", payload, ["a-vm", "b-vm", "c-vm", "d-vm"]
+    ) == {"a-vm", "b-vm", "c-vm"}
 
 
 def test_catalog_hash_changes_when_semantic_contract_changes() -> None:

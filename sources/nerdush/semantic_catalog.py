@@ -53,6 +53,9 @@ class SourceBinding(BaseModel):
     result_paths: list[str] = Field(default_factory=list)
     bootstrap_paths: list[str] = Field(default_factory=list)
     target_argument: str = "hosts"
+    target_mode: Literal["single", "batch", "global"] = "single"
+    batch_size: int = Field(default=1, ge=1, le=10_000)
+    merge_arguments: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def binding_is_usable(self) -> SourceBinding:
@@ -61,8 +64,17 @@ class SourceBinding(BaseModel):
         self.result_paths = list(dict.fromkeys(_nonempty(self.result_paths)))
         self.bootstrap_paths = list(dict.fromkeys(_nonempty(self.bootstrap_paths)))
         self.target_argument = self.target_argument.strip()
+        self.merge_arguments = list(dict.fromkeys(_nonempty(self.merge_arguments)))
         if not self.collector and not self.data_paths:
             raise ValueError("a source binding needs collector or data_paths")
+        if self.collector and self.target_mode != "global" and not self.target_argument:
+            raise ValueError(
+                "single and batch collector bindings require target_argument"
+            )
+        if self.target_mode == "batch" and self.batch_size < 2:
+            raise ValueError("batch collector bindings require batch_size >= 2")
+        if self.target_mode != "batch" and self.batch_size != 1:
+            raise ValueError("batch_size is only valid for batch collector bindings")
         return self
 
 
@@ -202,17 +214,53 @@ class SemanticFieldCatalog:
         definition = self.document.fields.get(field_id)
         return definition.bindings.get(source) if definition is not None else None
 
-    def covers_payload(self, field_id: str, payload: str | bytes | Mapping[str, Any]) -> bool:
-        definition = self.document.fields.get(field_id)
-        if definition is None:
-            return False
-        if isinstance(payload, Mapping):
+    @staticmethod
+    def _decode_payload(
+        payload: str | bytes | Mapping[str, Any] | Sequence[Any],
+    ) -> Any:
+        if isinstance(payload, (Mapping, Sequence)) and not isinstance(
+            payload, (str, bytes)
+        ):
             decoded: Any = payload
         else:
             try:
                 decoded = json.loads(payload)
             except (TypeError, ValueError, json.JSONDecodeError):
-                return False
+                return None
+
+        def expand(value: Any) -> Any:
+            if isinstance(value, list):
+                return [expand(item) for item in value]
+            if isinstance(value, Mapping):
+                if value.get("format") == "table-v1":
+                    columns = value.get("columns")
+                    rows = value.get("rows")
+                    if (
+                        isinstance(columns, list)
+                        and isinstance(rows, list)
+                        and all(isinstance(column, str) for column in columns)
+                        and len(set(columns)) == len(columns)
+                        and all(
+                            isinstance(row, list) and len(row) == len(columns)
+                            for row in rows
+                        )
+                    ):
+                        return [
+                            {
+                                column: expand(cell)
+                                for column, cell in zip(columns, row, strict=True)
+                            }
+                            for row in rows
+                        ]
+                return {key: expand(item) for key, item in value.items()}
+            return value
+
+        return expand(decoded)
+
+    def _payload_matcher(self, field_id: str):
+        definition = self.document.fields.get(field_id)
+        if definition is None:
+            return None
         aliases = set(definition.coverage.accepted_keys)
         rejected = set(definition.coverage.reject_values)
 
@@ -240,7 +288,81 @@ class SemanticFieldCatalog:
                 return any(walk(child) for child in value)
             return False
 
-        return walk(decoded)
+        return walk
+
+    def covers_payload(
+        self,
+        field_id: str,
+        payload: str | bytes | Mapping[str, Any] | Sequence[Any],
+    ) -> bool:
+        """Return whether a payload contains at least one meaningful field value."""
+
+        walk = self._payload_matcher(field_id)
+        decoded = self._decode_payload(payload)
+        return bool(walk is not None and decoded is not None and walk(decoded))
+
+    def covered_targets(
+        self,
+        field_id: str,
+        payload: str | bytes | Mapping[str, Any] | Sequence[Any],
+        targets: Sequence[str],
+    ) -> set[str]:
+        """Return targets for which returned rows prove semantic coverage."""
+
+        requested = {
+            str(target).strip().casefold(): str(target).strip()
+            for target in targets
+            if str(target).strip()
+        }
+        if not requested:
+            return set()
+        walk = self._payload_matcher(field_id)
+        decoded = self._decode_payload(payload)
+        if walk is None or decoded is None:
+            return set()
+
+        covered: set[str] = set()
+
+        def identity(value: Any) -> str:
+            if isinstance(value, Mapping):
+                for key in ("canonical_host", "hostname", "host_name", "name"):
+                    candidate = str(value.get(key) or "").strip()
+                    if candidate:
+                        return candidate
+                return ""
+            return str(value or "").strip()
+
+        def add(raw: Any) -> None:
+            candidate = identity(raw)
+            canonical = requested.get(candidate.casefold())
+            if canonical:
+                covered.add(canonical)
+
+        def visit(value: Any) -> None:
+            if isinstance(value, Mapping):
+                if walk(value):
+                    for key in (
+                        "canonical_host", "hostname", "host_name", "host", "name"
+                    ):
+                        if key in value:
+                            add(value[key])
+                    grouped = value.get("hosts")
+                    if isinstance(grouped, Sequence) and not isinstance(
+                        grouped, (str, bytes)
+                    ):
+                        for item in grouped:
+                            if not isinstance(item, Mapping):
+                                add(item)
+                for child in value.values():
+                    visit(child)
+            elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                for child in value:
+                    visit(child)
+
+        visit(decoded)
+        if len(requested) == 1 and not covered and walk(decoded):
+            covered.update(requested.values())
+        return covered
 
     def explain(self, name: object) -> dict[str, Any] | None:
         resolved = self.resolve(name)

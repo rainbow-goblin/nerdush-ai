@@ -1,5 +1,5 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 1
+catalog_version: 2
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
@@ -10,6 +10,9 @@ fields:
     bindings:
       redis:
         collector: get_network_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [fields]
         arguments:
           fields: processor_vcpus
           offset: 0
@@ -31,6 +34,9 @@ fields:
     bindings:
       redis:
         collector: get_network_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [fields]
         arguments:
           fields: memory_mb
           offset: 0
@@ -57,6 +63,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_devices.*.size,ansible_mounts.*.mount,ansible_mounts.*.device,ansible_mounts.*.size_total
           offset: 0
@@ -80,6 +89,9 @@ fields:
     bindings:
       redis:
         collector: get_network_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [fields]
         arguments:
           fields: primary_ip
           offset: 0
@@ -101,6 +113,9 @@ fields:
     bindings:
       redis:
         collector: get_network_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [fields]
         arguments:
           offset: 0
           limit: 500
@@ -119,13 +134,14 @@ fields:
     bindings:
       checkmk:
         collector: query_infrastructure
+        target_mode: global
         arguments:
           operation: group
           query: monitoring.host_state
         target_argument: ""
         data_paths: [host.volatile.state]
     coverage:
-      accepted_keys: [status, state, host_status, host_state]
+      accepted_keys: [status, state, host_status, host_state, value]
   host.platform.os_family:
     description: Operating-system family, distribution, and platform identity.
     aliases: [os, operating_system, os_family, distribution, platform]
@@ -135,6 +151,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_os_family,ansible_distribution,ansible_distribution_version,ansible_system
           offset: 0
@@ -156,6 +175,9 @@ fields:
     bindings:
       redis:
         collector: get_network_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [fields]
         arguments:
           fields: model
           offset: 0
@@ -177,6 +199,9 @@ fields:
     bindings:
       redis:
         collector: get_network_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [fields]
         arguments:
           fields: vendor
           offset: 0
@@ -247,6 +272,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_*.ipv4.address,ansible_*.ipv4_secondaries.*.address,ansible_*.ipv6.*.address
           offset: 0
@@ -270,6 +298,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_*.macaddress
           offset: 0
@@ -293,6 +324,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_interfaces.*
           offset: 0
@@ -316,6 +350,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_devices.*.model
           offset: 0
@@ -339,6 +376,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_devices.*.vendor
           offset: 0
@@ -362,6 +402,9 @@ fields:
     bindings:
       redis:
         collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
         arguments:
           paths: ansible_net_chassis_inventory.*.name
           offset: 0

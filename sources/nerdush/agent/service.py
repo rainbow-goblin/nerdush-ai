@@ -92,7 +92,6 @@ from .context_broker import (
     ContextPacker,
     InformationRequest,
     RequestUnderstanding,
-    collector_payload_covers_expected_field,
     context_window_notice,
     normalize_evidence_dependencies,
     normalize_inventory_source_selection,
@@ -724,7 +723,8 @@ class AgentService:
             observation["policy"] = policy
         set_tool_request_evidence_requirements(
             observation.get("evidence_requirements")
-            if isinstance(observation.get("evidence_requirements"), Mapping)
+            if observation.get("decision_status") == "selected"
+            and isinstance(observation.get("evidence_requirements"), Mapping)
             else None
         )
         record_route_decision(observation)
@@ -1179,7 +1179,8 @@ class AgentService:
 
         route_requirements = (
             route_hint.get("evidence_requirements", {})
-            if isinstance(route_hint.get("evidence_requirements"), Mapping)
+            if route_hint.get("decision_status") == "selected"
+            and isinstance(route_hint.get("evidence_requirements"), Mapping)
             else {}
         )
         route_policy = (
@@ -1230,9 +1231,7 @@ class AgentService:
             "language": str(state.get("detected_language", "xx")),
             "language_confidence": state.get("language_confidence"),
             "matched_record_ids": list(route_hint.get("matched_record_ids", [])),
-            "evidence_requirements": dict(
-                route_hint.get("evidence_requirements", {})
-            ),
+            "evidence_requirements": dict(route_requirements),
             "route_plan": [],
             "policy": policy,
         }
@@ -1396,105 +1395,209 @@ class AgentService:
             understanding,
             planned,
         )
+        candidates = [
+            (plan_index, candidate)
+            for plan_index, item in enumerate(planned)
+            for candidate in (item, *item.fallbacks)
+        ]
         runnable = [
             item for item in planned
             if any(call.name in self._tools_by_name for call in (item, *item.fallbacks))
         ]
         unavailable = [item for item in planned if item not in runnable]
 
-        async def invoke_one(item):
-            attempted: list[str] = []
-            for candidate in (item, *item.fallbacks):
-                if candidate.name not in self._tools_by_name:
-                    continue
-                base = {
-                    "tool": candidate.name,
-                    "arguments": candidate.arguments,
-                    "information_kind": item.information_kind,
-                    "reason": item.reason,
-                    "data_path": item.data_path,
-                    "required": item.required,
-                }
-                try:
-                    await self._invoke_retryable_tool(
-                        candidate.name,
-                        candidate.arguments,
-                        cache_arguments=candidate.arguments,
-                        origin="runtime-evidence",
-                    )
-                    entry = lookup_compatible_entry(candidate.name, candidate.arguments)
-                    if (
-                        entry is not None
-                        and entry.status == "ok"
-                        and collector_payload_covers_expected_field(
-                            candidate,
-                            entry.payload,
-                            self.semantic_catalog,
-                        )
-                    ):
-                        mark_visible(candidate.name, entry.arguments)
-                        return {**base, "status": "ok", "evidence_id": entry.evidence_id,
-                                "attempted_sources": attempted}
-                    attempted.append(candidate.name)
-                    failure = {
-                        **base,
-                        "status": "error",
-                        "error": (
-                            "field_unavailable"
-                            if entry is not None and entry.status == "ok"
-                            else "collector_error"
-                        ),
-                        "evidence_id": entry.evidence_id if entry is not None else "",
-                    }
-                except Exception as exc:  # noqa: BLE001 - try the next declared source
-                    attempted.append(candidate.name)
-                    failure = {**base, "status": "error", "error": type(exc).__name__}
-            return {**failure, "attempted_sources": attempted}
+        semantic_requirements: set[tuple[str, str]] = set()
+        for item in planned:
+            item_targets = item.targets or ("",)
+            semantic_requirements.update(
+                (target, field)
+                for field in item.semantic_fields
+                for target in item_targets
+            )
+        covered_requirements: set[tuple[str, str]] = set()
+        coverage_source: dict[tuple[str, str], str] = {}
+        completed_plans: set[int] = set()
+        outcomes: list[dict[str, Any]] = []
+        source_waves: list[dict[str, Any]] = []
+        invocation_results: dict[str, tuple[dict[str, Any], Any]] = {}
 
-        lanes: dict[str, list[Any]] = {}
-        for item in runnable:
-            if item.name == "run_network_probe":
-                lane = f"probe:{item.arguments.get('source', 'monitoring')}"
-            else:
-                resource = next(
-                    (
-                        item.arguments.get(key)
-                        for key in ("host", "device", "asset", "target")
-                        if item.arguments.get(key)
-                    ),
-                    "",
+        def candidate_needed(plan_index: int, candidate) -> bool:
+            fields = candidate.semantic_fields
+            if not fields:
+                return plan_index not in completed_plans
+            targets = candidate.targets or ("",)
+            return any(
+                (target, field) not in covered_requirements
+                for field in fields
+                for target in targets
+            )
+
+        def lane_for(candidate) -> str:
+            if candidate.name == "run_network_probe":
+                return f"probe:{candidate.arguments.get('source', 'monitoring')}"
+            resource = next(
+                (
+                    candidate.arguments.get(key)
+                    for key in ("host", "device", "asset", "target")
+                    if candidate.arguments.get(key)
+                ),
+                "",
+            )
+            return (
+                f"resource:{resource}"
+                if resource
+                else f"batch:{candidate.source_tier or candidate.name}"
+            )
+
+        async def invoke_candidate(plan_index: int, candidate):
+            invocation_key = (
+                f"{candidate.name}:"
+                f"{json.dumps(candidate.arguments, sort_keys=True, default=str)}"
+            )
+            base = {
+                "tool": candidate.name,
+                "arguments": candidate.arguments,
+                "information_kind": candidate.information_kind,
+                "reason": candidate.reason,
+                "data_path": candidate.data_path,
+                "required": candidate.required,
+                "source_tier": candidate.source_tier,
+                "expected_fields": list(candidate.semantic_fields),
+                "targets": list(candidate.targets),
+            }
+            if invocation_key in invocation_results:
+                previous, entry = invocation_results[invocation_key]
+                return plan_index, candidate, {**previous, **base, "deduplicated": True}, entry
+            try:
+                await self._invoke_retryable_tool(
+                    candidate.name,
+                    candidate.arguments,
+                    cache_arguments=candidate.arguments,
+                    origin="runtime-evidence",
                 )
-                lane = f"resource:{resource}" if resource else f"tool:{item.name}"
-            lanes.setdefault(lane, []).append(item)
+                entry = lookup_compatible_entry(candidate.name, candidate.arguments)
+                result = {
+                    **base,
+                    "status": "ok" if entry is not None and entry.status == "ok" else "error",
+                    "error": "" if entry is not None and entry.status == "ok" else "collector_error",
+                    "evidence_id": entry.evidence_id if entry is not None else "",
+                }
+            except Exception as exc:  # noqa: BLE001 - lower tiers remain available
+                entry = None
+                result = {
+                    **base,
+                    "status": "error",
+                    "error": type(exc).__name__,
+                    "evidence_id": "",
+                }
+            invocation_results[invocation_key] = (result, entry)
+            return plan_index, candidate, result, entry
 
-        async def invoke_lane(items):
-            async with lane_semaphore:
-                results = []
-                completed: dict[str, dict[str, Any]] = {}
-                for item in items:
-                    invocation_key = (
-                        f"{item.name}:"
-                        f"{json.dumps(item.arguments, sort_keys=True, default=str)}"
-                    )
-                    if invocation_key not in completed:
-                        completed[invocation_key] = await invoke_one(item)
-                    result = dict(completed[invocation_key])
-                    result.update(
-                        {
-                            "information_kind": item.information_kind,
-                            "reason": item.reason,
-                            "data_path": item.data_path,
-                            "required": item.required,
-                        }
-                    )
-                    results.append(result)
-                return results
+        async def execute_wave(tier: str) -> None:
+            selected = [
+                (plan_index, candidate)
+                for plan_index, candidate in candidates
+                if (candidate.source_tier or "unranked") == tier
+                and candidate.name in self._tools_by_name
+                and candidate_needed(plan_index, candidate)
+            ]
+            if not selected:
+                return
+            lanes: dict[str, list[tuple[int, Any]]] = {}
+            for plan_index, candidate in selected:
+                lanes.setdefault(lane_for(candidate), []).append(
+                    (plan_index, candidate)
+                )
 
-        lane_semaphore = asyncio.Semaphore(collector_limit)
-        lane_results = await asyncio.gather(
-            *(invoke_lane(items) for items in lanes.values())
-        )
-        outcomes = [outcome for lane in lane_results for outcome in lane]
+            semaphore = asyncio.Semaphore(collector_limit)
+
+            async def invoke_lane(items):
+                async with semaphore:
+                    return [
+                        await invoke_candidate(plan_index, candidate)
+                        for plan_index, candidate in items
+                        if candidate_needed(plan_index, candidate)
+                    ]
+
+            before = len(covered_requirements)
+            lane_results = await asyncio.gather(
+                *(invoke_lane(items) for items in lanes.values())
+            )
+            invoked = 0
+            for lane_result in lane_results:
+                for plan_index, candidate, outcome, entry in lane_result:
+                    invoked += 1
+                    covered_now: set[tuple[str, str]] = set()
+                    if entry is not None and entry.status == "ok":
+                        if candidate.semantic_fields:
+                            targets = candidate.targets or ("",)
+                            for field in candidate.semantic_fields:
+                                resolved = self.semantic_catalog.resolve(field)
+                                canonical = resolved[0] if resolved is not None else field
+                                if targets == ("",):
+                                    if self.semantic_catalog.covers_payload(
+                                        canonical, entry.payload
+                                    ):
+                                        covered_now.add(("", canonical))
+                                else:
+                                    covered_now.update(
+                                        (target, canonical)
+                                        for target in self.semantic_catalog.covered_targets(
+                                            canonical, entry.payload, targets
+                                        )
+                                    )
+                            if covered_now:
+                                mark_visible(entry.name, entry.arguments)
+                            fully_covered = (
+                                len(covered_now)
+                                == len(candidate.semantic_fields) * len(targets)
+                            )
+                            outcome["status"] = (
+                                "ok" if fully_covered else "partial"
+                            )
+                            outcome["error"] = (
+                                ""
+                                if fully_covered
+                                else (
+                                    "partial_field_coverage"
+                                    if covered_now
+                                    else "field_unavailable"
+                                )
+                            )
+                        else:
+                            completed_plans.add(plan_index)
+                            mark_visible(entry.name, entry.arguments)
+                    covered_requirements.update(covered_now)
+                    for requirement in covered_now:
+                        coverage_source.setdefault(requirement, tier)
+                    outcome["covered"] = [
+                        {"target": target, "field": field}
+                        for target, field in sorted(covered_now)
+                    ]
+                    outcomes.append(outcome)
+            wave = {
+                "source_tier": tier,
+                "invoked": invoked,
+                "newly_covered": len(covered_requirements) - before,
+                "remaining": len(semantic_requirements - covered_requirements),
+            }
+            source_waves.append(wave)
+            logger.info(
+                "CONTEXT_SOURCE_WAVE request_id=%s source_tier=%s "
+                "invoked=%s newly_covered=%s remaining=%s",
+                state["request_id"],
+                tier,
+                wave["invoked"],
+                wave["newly_covered"],
+                wave["remaining"],
+            )
+
+        # A strict barrier separates every configured source tier. Lower-cost
+        # retained evidence must finish before the planner can escalate gaps.
+        for tier in self.collector_registry.source_priority:
+            await execute_wave(tier)
+        await execute_wave("unranked")
+
         outcomes.extend(
             {
                 "tool": item.name,
@@ -1505,6 +1608,9 @@ class AgentService:
                 "required": item.required,
                 "status": "unavailable",
                 "error": "collector_not_installed",
+                "source_tier": item.source_tier,
+                "expected_fields": list(item.semantic_fields),
+                "targets": list(item.targets),
             }
             for item in unavailable
         )
@@ -1521,30 +1627,40 @@ class AgentService:
                 "",
             ))
 
+        uncovered_requirements = sorted(
+            semantic_requirements - covered_requirements
+        )
         failed_required_targets = [
+            {
+                "data_path": f"inventory.semantic.{field}",
+                "tool": "semantic_source_chain",
+                "target": target,
+                "field": field,
+            }
+            for target, field in uncovered_requirements
+        ]
+        failed_required_targets.extend(
             {
                 "data_path": item.data_path,
                 "tool": item.name,
                 "target": collection_target(item.arguments),
             }
-            for item in planned
-            if item.required and item.data_path and not any(
-                outcome.get("data_path") == item.data_path
-                and collection_target(outcome.get("arguments") or {})
-                == collection_target(item.arguments)
-                and outcome.get("status") == "ok"
-                for outcome in outcomes
-            )
-        ]
+            for index, item in enumerate(planned)
+            if not item.semantic_fields
+            and item.required
+            and item.data_path
+            and index not in completed_plans
+        )
         failed_required_paths = list(dict.fromkeys(
             item["data_path"] for item in failed_required_targets
         ))
         failed_required_calls = [
-            str(outcome.get("tool") or "")
-            for outcome in outcomes
-            if outcome.get("required")
-            and not outcome.get("data_path")
-            and outcome.get("status") != "ok"
+            item.name
+            for index, item in enumerate(planned)
+            if not item.semantic_fields
+            and item.required
+            and not item.data_path
+            and index not in completed_plans
         ]
         if unresolved_paths:
             status = "incomplete"
@@ -1573,6 +1689,18 @@ class AgentService:
                     for item in understanding.information_needed
                 ],
                 "calls": outcomes,
+                "coverage": {
+                    "requested": len(semantic_requirements),
+                    "covered": len(covered_requirements),
+                    "unresolved": len(uncovered_requirements),
+                    "covered_by_source": {
+                        tier: sum(
+                            source == tier for source in coverage_source.values()
+                        )
+                        for tier in self.collector_registry.source_priority
+                    },
+                    "waves": source_waves,
+                },
                 "unresolved_data_paths": unresolved_paths,
                 "failed_required_data_paths": failed_required_paths,
                 "failed_required_targets": failed_required_targets,

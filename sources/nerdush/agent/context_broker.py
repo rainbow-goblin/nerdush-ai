@@ -714,7 +714,16 @@ class CollectorCall:
     required: bool = True
     source_tier: str = ""
     expected_field: str = ""
+    expected_fields: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+    merge_arguments: tuple[str, ...] = ()
     fallbacks: tuple[CollectorCall, ...] = ()
+
+    @property
+    def semantic_fields(self) -> tuple[str, ...]:
+        return self.expected_fields or (
+            (self.expected_field,) if self.expected_field else ()
+        )
 
 
 def collector_payload_covers_expected_field(
@@ -724,12 +733,15 @@ def collector_payload_covers_expected_field(
 ) -> bool:
     """Return whether an otherwise successful collector satisfied its field contract."""
 
-    field = str(call.expected_field or "").strip()
-    if not field:
+    fields = call.semantic_fields
+    if not fields:
         return True
     catalog = semantic_catalog or SemanticFieldCatalog.load_default()
-    resolved = catalog.resolve(field)
-    return catalog.covers_payload(resolved[0], payload) if resolved is not None else False
+    for field in fields:
+        resolved = catalog.resolve(field)
+        if resolved is None or not catalog.covers_payload(resolved[0], payload):
+            return False
+    return True
 
 
 class CollectorRegistry:
@@ -779,13 +791,13 @@ class CollectorRegistry:
         self.semantic_catalog = semantic_catalog or SemanticFieldCatalog.load_default()
 
     def _resource_fields(self, request: InformationRequest) -> set[str]:
-        return {
-            field_id
-            for field_id, definition in self.semantic_catalog.resolve_many(
-                request.requested_fields
-            ).items()
-            if request.information_kind in definition.information_kinds
-        }
+        # requested_fields is already an explicit semantic contract.  A mixed
+        # row commonly combines identity, status, capacity and configuration;
+        # filtering those fields by the request's broad information_kind loses
+        # valid requirements and falls back to generic collectors.
+        return set(
+            self.semantic_catalog.resolve_many(request.requested_fields)
+        )
 
     def _resource_fallback(
         self, request: InformationRequest, card: Mapping[str, Any], target: str,
@@ -846,85 +858,259 @@ class CollectorRegistry:
         self, request: InformationRequest, fields: set[str],
         targets: Sequence[str], cards: Mapping[str, Mapping[str, Any]],
     ) -> list[CollectorCall]:
-        """Build one ordered source chain for every requested host field."""
+        """Build source-ranked, batch-aware chains for semantic requirements."""
 
         result: list[CollectorCall] = []
-        for target in targets:
-            card = cards.get(target)
-            for field in sorted(fields):
-                definition = self.semantic_catalog.document.fields[field]
+        canonical_targets = tuple(
+            dict.fromkeys(str(target).strip() for target in targets if str(target).strip())
+        )
+        for field in sorted(fields):
+            definition = self.semantic_catalog.document.fields[field]
+            choices: list[CollectorCall] = []
+            for target in canonical_targets:
+                card = cards.get(target)
                 fallback = (
                     self._resource_fallback(request, card, target, field)
                     if card and target
                     else None
                 )
-                choices = (
-                    [fallback[1], *fallback[1].fallbacks]
-                    if fallback is not None
-                    else []
-                )
-                # Direct collectors and passport candidates form one ordered
-                # chain. A missing value advances to the next configured tier;
-                # lower-priority sources are retained rather than discarded.
-                for tier, binding in definition.bindings.items():
-                    if binding.collector:
-                        choices.append(
-                            self._one_host_resource_call(
-                                request, field, target, tier, binding
-                            )
-                        )
-                unique_choices: list[CollectorCall] = []
-                seen: set[str] = set()
-                for call in choices:
-                    key = f"{call.name}:{json.dumps(call.arguments, sort_keys=True, default=str)}"
-                    if key not in seen:
-                        unique_choices.append(call)
-                        seen.add(key)
-                choices = unique_choices
-                if not choices:
-                    continue
-                choices.sort(
-                    key=lambda call: (
-                        self.source_priority.index(call.source_tier)
-                        if call.source_tier in self.source_priority
-                        else len(self.source_priority)
-                    )
-                )
-                data_path = f"inventory.semantic.{field}"
-                normalized = [
-                    replace(
-                        call,
-                        information_kind=request.information_kind,
-                        reason=request.reason,
-                        data_path=data_path,
-                        required=True,
-                        expected_field=field,
-                        fallbacks=(),
-                    )
-                    for call in choices
-                ]
-                result.append(
-                    replace(normalized[0], fallbacks=tuple(normalized[1:]))
-                )
-        return result
+                if fallback is not None:
+                    choices.extend((fallback[1], *fallback[1].fallbacks))
 
-    def _one_host_resource_call(
+            # Catalog collectors are source capabilities, not one-host calls.
+            # Their declared target mode controls whether the planner creates a
+            # single global call, bounded batches, or per-target calls.
+            binding_targets = canonical_targets or tuple(
+                str(target).strip() for target in targets if str(target).strip()
+            )
+            for tier, binding in definition.bindings.items():
+                if binding.collector:
+                    choices.extend(
+                        self._binding_resource_calls(
+                            request, field, binding_targets, tier, binding
+                        )
+                    )
+
+            normalized: list[CollectorCall] = []
+            seen: set[str] = set()
+            for call in choices:
+                targets_for_call = call.targets or self._call_targets(call)
+                candidate = replace(
+                    call,
+                    information_kind=request.information_kind,
+                    reason=request.reason,
+                    data_path=f"inventory.semantic.{field}",
+                    required=True,
+                    expected_field=field,
+                    expected_fields=(field,),
+                    targets=targets_for_call,
+                    fallbacks=(),
+                )
+                key = self._collector_identity(candidate)
+                if key not in seen:
+                    normalized.append(candidate)
+                    seen.add(key)
+            if not normalized:
+                continue
+            normalized.sort(key=self._source_rank)
+            primary_rank = self._source_rank(normalized[0])
+            primaries = [
+                call for call in normalized if self._source_rank(call) == primary_rank
+            ]
+            later = [
+                call for call in normalized if self._source_rank(call) != primary_rank
+            ]
+            for primary in primaries:
+                result.append(
+                    replace(
+                        primary,
+                        fallbacks=tuple(
+                            call
+                            for call in later
+                            if not primary.targets
+                            or not call.targets
+                            or set(primary.targets).intersection(call.targets)
+                            or len(primary.targets) > 1
+                        ),
+                    )
+                )
+        return self._coalesce_resource_calls(result)
+
+    def _binding_resource_calls(
         self,
         request: InformationRequest,
         field: str,
-        target: str,
+        targets: Sequence[str],
         source_tier: str,
         binding: SourceBinding,
-    ) -> CollectorCall:
-        arguments = dict(binding.arguments)
-        if target and binding.target_argument:
-            arguments.setdefault(binding.target_argument, target)
-        return CollectorCall(
-            name=binding.collector,
-            arguments=arguments,
-            information_kind=request.information_kind, reason=request.reason,
-            data_path=f"inventory.semantic.{field}", source_tier=source_tier,
+    ) -> list[CollectorCall]:
+        selected = tuple(dict.fromkeys(target for target in targets if target))
+        if binding.target_mode == "global":
+            groups = (selected,)
+        elif binding.target_mode == "batch":
+            groups = tuple(
+                selected[index : index + binding.batch_size]
+                for index in range(0, len(selected), binding.batch_size)
+            ) or ((),)
+        else:
+            groups = tuple((target,) for target in selected) or ((),)
+
+        result: list[CollectorCall] = []
+        for group in groups:
+            arguments = dict(binding.arguments)
+            if binding.target_mode != "global" and group and binding.target_argument:
+                arguments.setdefault(binding.target_argument, ",".join(group))
+            result.append(
+                CollectorCall(
+                    name=binding.collector,
+                    arguments=arguments,
+                    information_kind=request.information_kind,
+                    reason=request.reason,
+                    data_path=f"inventory.semantic.{field}",
+                    source_tier=source_tier,
+                    expected_field=field,
+                    expected_fields=(field,),
+                    targets=group,
+                    merge_arguments=tuple(binding.merge_arguments),
+                )
+            )
+        return result
+
+    def _source_rank(self, call: CollectorCall) -> int:
+        return (
+            self.source_priority.index(call.source_tier)
+            if call.source_tier in self.source_priority
+            else len(self.source_priority)
         )
+
+    @staticmethod
+    def _call_targets(call: CollectorCall) -> tuple[str, ...]:
+        for key in ("host", "hosts", "device", "asset", "target"):
+            raw = call.arguments.get(key)
+            if raw:
+                return tuple(
+                    dict.fromkeys(
+                        item.strip() for item in str(raw).split(",") if item.strip()
+                    )
+                )
+        return ()
+
+    @staticmethod
+    def _collector_identity(call: CollectorCall) -> str:
+        return json.dumps(
+            {
+                "name": call.name,
+                "arguments": call.arguments,
+                "source_tier": call.source_tier,
+                "targets": call.targets,
+                "expected_fields": call.semantic_fields,
+            },
+            sort_keys=True,
+            default=str,
+        )
+
+    @staticmethod
+    def _merge_csv(values: Sequence[object]) -> str:
+        return ",".join(
+            dict.fromkeys(
+                item.strip()
+                for value in values
+                for item in str(value or "").split(",")
+                if item.strip()
+            )
+        )
+
+    def _coalesce_resource_calls(
+        self, calls: Sequence[CollectorCall]
+    ) -> list[CollectorCall]:
+        """Merge compatible batch operations without losing field contracts."""
+
+        grouped: dict[str, list[CollectorCall]] = {}
+        for call in calls:
+            base_arguments = {
+                key: value
+                for key, value in call.arguments.items()
+                if key not in call.merge_arguments
+            }
+            key = json.dumps(
+                {
+                    "name": call.name,
+                    "source_tier": call.source_tier,
+                    "targets": call.targets,
+                    "merge_arguments": call.merge_arguments,
+                    "base_arguments": base_arguments,
+                },
+                sort_keys=True,
+                default=str,
+            )
+            grouped.setdefault(key, []).append(call)
+
+        result: list[CollectorCall] = []
+        for group in grouped.values():
+            first = group[0]
+            arguments = dict(first.arguments)
+            for argument in first.merge_arguments:
+                merged = self._merge_csv(
+                    [call.arguments.get(argument, "") for call in group]
+                )
+                if merged:
+                    arguments[argument] = merged
+                else:
+                    arguments.pop(argument, None)
+            fields = tuple(
+                dict.fromkeys(
+                    field for call in group for field in call.semantic_fields
+                )
+            )
+            fallback_candidates = [
+                fallback for call in group for fallback in call.fallbacks
+            ]
+            fallback_groups: dict[str, list[CollectorCall]] = {}
+            for fallback in fallback_candidates:
+                key = json.dumps(
+                    {
+                        "name": fallback.name,
+                        "arguments": fallback.arguments,
+                        "source_tier": fallback.source_tier,
+                        "targets": fallback.targets,
+                    },
+                    sort_keys=True,
+                    default=str,
+                )
+                fallback_groups.setdefault(key, []).append(fallback)
+            fallbacks = tuple(
+                replace(
+                    candidates[0],
+                    expected_field=(
+                        next(iter(merged_fields)) if len(merged_fields) == 1 else ""
+                    ),
+                    expected_fields=tuple(merged_fields),
+                    fallbacks=(),
+                )
+                for candidates in fallback_groups.values()
+                for merged_fields in [
+                    dict.fromkeys(
+                        field
+                        for candidate in candidates
+                        for field in candidate.semantic_fields
+                    )
+                ]
+            )
+            result.append(
+                replace(
+                    first,
+                    arguments=arguments,
+                    data_path=(
+                        f"inventory.semantic.{fields[0]}"
+                        if len(fields) == 1
+                        else "inventory.semantic.batch"
+                    ),
+                    expected_field=fields[0] if len(fields) == 1 else "",
+                    expected_fields=fields,
+                    fallbacks=fallbacks,
+                )
+            )
+        return result
 
     def plan(
         self,
@@ -1039,8 +1225,8 @@ class CollectorRegistry:
             )
             resource_fields = (
                 self._resource_fields(request)
-                if request.information_kind in {"hardware", "current_state"}
-                and not request.data_paths else set()
+                if request.requested_fields and not request.data_paths
+                else set()
             )
             if resource_fields:
                 resource_calls = self._resource_calls(
@@ -1049,9 +1235,21 @@ class CollectorRegistry:
                 planned_resource_fields = {
                     field
                     for field in resource_fields
-                    if sum(
-                        call.expected_field == field for call in resource_calls
-                    ) >= len(targets)
+                    if (
+                        not [target for target in targets if target]
+                        and any(
+                            field in call.semantic_fields for call in resource_calls
+                        )
+                    )
+                    or {target for target in targets if target}.issubset(
+                        {
+                            target
+                            for call in resource_calls
+                            for candidate in (call, *call.fallbacks)
+                            if field in candidate.semantic_fields
+                            for target in candidate.targets
+                        }
+                    )
                 }
                 for call in resource_calls:
                     key = (

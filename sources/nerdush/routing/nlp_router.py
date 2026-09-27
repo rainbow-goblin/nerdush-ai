@@ -1063,8 +1063,6 @@ class NlpRouter:
                     reason=reason,
                     language=language,
                     language_confidence=confidence,
-                    evidence_data_paths=evidence_match.data_paths,
-                    evidence_sections=evidence_match.sections,
                 )
             primary = selected[0]
 

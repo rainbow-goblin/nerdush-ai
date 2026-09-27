@@ -153,6 +153,18 @@ canonical field IDs, aliases, types, units, coverage rules, and bindings to sour
 tiers. `CollectorRegistry` uses those bindings to plan collection. The understand
 stage sees the semantic vocabulary but does not choose tools or data sources.
 
+Collector bindings also declare their target shape:
+
+- `target_mode: batch` sends a bounded host set in one collector call;
+- `target_mode: global` runs a source-wide query and attributes returned rows to
+  the requested hosts;
+- `merge_arguments` combines compatible field projections into one call.
+
+At runtime, collection proceeds as strict configured waves (`redis`, `checkmk`,
+`snmp_netconf`, then `ssh` by default). A lower-priority wave receives only the
+host/field pairs that higher-priority payloads did not actually cover. This keeps
+all fallback sources available without starting expensive fan-out speculatively.
+
 Run catalog commands inside the production container because the census needs the
 deployed Redis data, Check_MK socket, configuration, and host passports:
 

@@ -1,6 +1,9 @@
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from nerdush.agent.context_broker import (
@@ -22,6 +25,9 @@ from nerdush.agent.context_broker import (
     with_route_evidence_requirements,
 )
 from nerdush.agent.service import AgentService
+from nerdush.config import ResilienceSettings
+from nerdush.semantic_catalog import SemanticFieldCatalog
+from nerdush.tool_runtime import remember_entry, tool_request_scope
 
 
 def test_complete_evidence_request_detection_remains_a_planning_signal() -> None:
@@ -329,10 +335,9 @@ def test_resolved_network_members_are_collected_as_hosts() -> None:
 
     assert [(call.name, call.arguments) for call in calls] == [
         ("get_network_inventory", {"fields": "processor_vcpus", "offset": 0,
-                                   "limit": 500, "hosts": "gpu-dm2"}),
-        ("get_network_inventory", {"fields": "processor_vcpus", "offset": 0,
-                                   "limit": 500, "hosts": "gpu-dm3"}),
+                                   "limit": 500, "hosts": "gpu-dm2,gpu-dm3"}),
     ]
+    assert calls[0].targets == ("gpu-dm2", "gpu-dm3")
 
 
 def test_service_without_a_seed_is_discovered_instead_of_filtered_to_problems() -> None:
@@ -808,15 +813,271 @@ def test_resource_planning_uses_stored_fields_without_ssh_fanout() -> None:
     )
     cards = {host: _resource_card() for host in understanding.seed_entities}
     calls = CollectorRegistry().plan(understanding, host_cards=cards)
-    assert len(calls) == 8
+    assert len(calls) == 2
     assert all(call.source_tier == "redis" for call in calls)
-    assert {call.arguments["hosts"] for call in calls} == {"a-vm", "b-vm"}
+    assert {call.arguments["hosts"] for call in calls} == {"a-vm,b-vm"}
+    assert all(call.targets == ("a-vm", "b-vm") for call in calls)
     assert not any(call.name.startswith("get_linux_") for call in calls)
     assert any(
         fallback.name == "get_linux_hardware"
         for call in calls
         for fallback in call.fallbacks
     )
+
+
+def test_plan_context_exhausts_retained_evidence_before_expensive_tiers() -> None:
+    targets = ("a-vm", "b-vm")
+
+    def tool(name: str, payload_factory):
+        async def invoke(arguments):
+            payload = json.dumps(payload_factory(arguments))
+            remember_entry(
+                name=name,
+                arguments=arguments,
+                payload=payload,
+                payload_chars=len(payload),
+                baseline_chars=len(payload),
+                encoding="json",
+                visible_to_model=False,
+            )
+            return payload
+
+        return SimpleNamespace(name=name, ainvoke=AsyncMock(side_effect=invoke))
+
+    network = tool(
+        "get_network_inventory",
+        lambda _arguments: {
+            "hosts": [
+                {
+                    "canonical_host": host,
+                    "primary_ip": f"192.0.2.{index}",
+                    "processor_vcpus": 8,
+                    "memory_mb": 24031,
+                }
+                for index, host in enumerate(targets, start=10)
+            ]
+        },
+    )
+    hardware = tool(
+        "query_hardware_inventory",
+        lambda _arguments: {
+            "results": [
+                {"host": host, "values": {"ansible_mounts.0.size_total": 1024}}
+                for host in targets
+            ]
+        },
+    )
+    monitoring = tool(
+        "query_infrastructure",
+        lambda _arguments: {"groups": [{"value": "UP", "hosts": list(targets)}]},
+    )
+    checkmk_fallback = tool(
+        "get_host_context", lambda arguments: {"host": arguments["host"], "state": "UP"}
+    )
+    ssh = tool(
+        "get_linux_storage",
+        lambda arguments: {"host": arguments["host"], "size_total": 1024},
+    )
+
+    service = AgentService.__new__(AgentService)
+    service.semantic_catalog = SemanticFieldCatalog.load_default()
+    service.collector_registry = CollectorRegistry(
+        semantic_catalog=service.semantic_catalog
+    )
+    service.context_broker = SimpleNamespace(max_concurrent_collectors=16)
+    service.resilience = ResilienceSettings()
+    service._tools_by_name = {
+        item.name: item
+        for item in (network, hardware, monitoring, checkmk_fallback, ssh)
+    }
+
+    async def host_card(host):
+        return {
+            "volatile": {
+                "filesystem_usage": {
+                    "state": "fetch",
+                    "data_path": "host.volatile.filesystem_usage",
+                    "candidates": [{
+                        "source": "checkmk",
+                        "tool": "get_host_context",
+                        "arguments": {"host": host},
+                    }],
+                }
+            },
+            "storage": {
+                "summary": {
+                    "state": "fetch",
+                    "data_path": "storage.summary",
+                    "candidates": [{
+                        "source": "linux_ssh",
+                        "tool": "get_linux_storage",
+                        "arguments": {"host": host},
+                    }],
+                }
+            },
+        }
+
+    service.topology_repository = SimpleNamespace(
+        host_card=AsyncMock(side_effect=host_card)
+    )
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        seed_entities=list(targets),
+        information_needed=[InformationRequest(
+            information_kind="current_state",
+            requested_fields=[
+                "hostname", "status", "vcpu", "ram", "disk_space", "ip"
+            ],
+        )],
+    )
+    state = {
+        "request_id": "coverage-request",
+        "request_understanding": understanding.model_dump(mode="json"),
+        "route_decision": {
+            "decision_status": "selected",
+            "evidence_requirements": {"data_paths": [], "sections": []},
+        },
+        "resolved_target": {
+            "status": "verified",
+            "targets": [
+                {"canonical_name": host} for host in targets
+            ],
+        },
+    }
+
+    with tool_request_scope("coverage-request"):
+        result = asyncio.run(service._plan_context_node(state))
+
+    plan = result["context_plan"]
+    assert plan["status"] == "completed"
+    assert plan["coverage"]["requested"] == 12
+    assert plan["coverage"]["covered"] == 12
+    assert plan["coverage"]["unresolved"] == 0
+    assert plan["coverage"]["covered_by_source"] == {
+        "redis": 10,
+        "checkmk": 2,
+        "snmp_netconf": 0,
+        "ssh": 0,
+    }
+    network.ainvoke.assert_awaited_once()
+    hardware.ainvoke.assert_awaited_once()
+    monitoring.ainvoke.assert_awaited_once()
+    checkmk_fallback.ainvoke.assert_not_awaited()
+    ssh.ainvoke.assert_not_awaited()
+
+
+def test_plan_context_escalates_only_uncovered_target_field_pairs() -> None:
+    targets = ("a-vm", "b-vm")
+
+    def tool(name: str, payload_factory):
+        async def invoke(arguments):
+            payload = json.dumps(payload_factory(arguments))
+            remember_entry(
+                name=name,
+                arguments=arguments,
+                payload=payload,
+                payload_chars=len(payload),
+                baseline_chars=len(payload),
+                encoding="json",
+                visible_to_model=False,
+            )
+            return payload
+
+        return SimpleNamespace(name=name, ainvoke=AsyncMock(side_effect=invoke))
+
+    retained = tool(
+        "query_hardware_inventory",
+        lambda _arguments: {
+            "results": [{
+                "host": "a-vm",
+                "values": {"ansible_mounts.0.size_total": 1024},
+            }]
+        },
+    )
+    checkmk = tool(
+        "get_host_context",
+        lambda arguments: {"host": arguments["host"], "size_total": 2048},
+    )
+    ssh = tool(
+        "get_linux_storage",
+        lambda arguments: {"host": arguments["host"], "size_total": 2048},
+    )
+
+    service = AgentService.__new__(AgentService)
+    service.semantic_catalog = SemanticFieldCatalog.load_default()
+    service.collector_registry = CollectorRegistry(
+        semantic_catalog=service.semantic_catalog
+    )
+    service.context_broker = SimpleNamespace(max_concurrent_collectors=16)
+    service.resilience = ResilienceSettings()
+    service._tools_by_name = {
+        item.name: item for item in (retained, checkmk, ssh)
+    }
+
+    async def host_card(host):
+        return {
+            "volatile": {
+                "filesystem_usage": {
+                    "state": "fetch",
+                    "data_path": "host.volatile.filesystem_usage",
+                    "candidates": [{
+                        "source": "checkmk",
+                        "tool": "get_host_context",
+                        "arguments": {"host": host},
+                    }],
+                }
+            },
+            "storage": {
+                "summary": {
+                    "state": "fetch",
+                    "data_path": "storage.summary",
+                    "candidates": [{
+                        "source": "linux_ssh",
+                        "tool": "get_linux_storage",
+                        "arguments": {"host": host},
+                    }],
+                }
+            },
+        }
+
+    service.topology_repository = SimpleNamespace(
+        host_card=AsyncMock(side_effect=host_card)
+    )
+    understanding = RequestUnderstanding(
+        request_type="infrastructure_query",
+        seed_entities=list(targets),
+        information_needed=[InformationRequest(
+            information_kind="hardware",
+            requested_fields=["disk_space"],
+        )],
+    )
+    state = {
+        "request_id": "partial-coverage-request",
+        "request_understanding": understanding.model_dump(mode="json"),
+        "route_decision": {
+            "decision_status": "selected",
+            "evidence_requirements": {"data_paths": [], "sections": []},
+        },
+        "resolved_target": {
+            "status": "verified",
+            "targets": [{"canonical_name": host} for host in targets],
+        },
+    }
+
+    with tool_request_scope("partial-coverage-request"):
+        result = asyncio.run(service._plan_context_node(state))
+
+    coverage = result["context_plan"]["coverage"]
+    assert result["context_plan"]["status"] == "completed"
+    assert coverage["covered_by_source"] == {
+        "redis": 1,
+        "checkmk": 1,
+        "snmp_netconf": 0,
+        "ssh": 0,
+    }
+    retained.ainvoke.assert_awaited_once()
+    checkmk.ainvoke.assert_awaited_once_with({"host": "b-vm"})
+    ssh.ainvoke.assert_not_awaited()
 
 
 def test_resource_source_priority_is_configurable_and_platform_bounded() -> None:

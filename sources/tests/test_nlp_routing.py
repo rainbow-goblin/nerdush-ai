@@ -13,12 +13,12 @@ import pytest
 import yaml
 from nerdush.config import NlpRoutingSettings, load_nlp_routing_settings
 from nerdush.routing import NlpRouter
+from nerdush.routing.evidence_topics import compile_evidence_requirement_rules
 from nerdush.routing.linguistic_backend import (
     AnalysisDocument,
     AnalyzedToken,
     normalize_hebrew,
 )
-from nerdush.routing.evidence_topics import compile_evidence_requirement_rules
 from nerdush.routing.nlp_compile import (
     _dataset_phrase_entries,
     compile_action_catalog,
@@ -1537,7 +1537,7 @@ def test_language_detector_identifies_supported_latin_languages() -> None:
     assert portuguese_confidence is not None
 
 
-def test_router_emits_compiled_evidence_from_its_single_ud_document(
+def test_fallback_route_does_not_claim_topic_evidence_ownership(
     tmp_path: Path,
 ) -> None:
     compiled = tmp_path / "routes.yml"
@@ -1600,6 +1600,8 @@ def test_router_emits_compiled_evidence_from_its_single_ud_document(
 
     decision = asyncio.run(router.route("Show syslog", language="en"))
 
-    assert decision.evidence_data_paths == ("logs.system.anomalies",)
-    assert decision.evidence_sections == ("logs",)
+    assert decision.path_id == "fallback_conversation"
+    assert decision.decision_status == "fallback"
+    assert decision.evidence_data_paths == ()
+    assert decision.evidence_sections == ()
     router._document_for.assert_awaited_once_with("en", "Show syslog")

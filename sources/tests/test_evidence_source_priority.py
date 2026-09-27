@@ -46,15 +46,82 @@ def test_redis_covers_resource_fields_without_ssh() -> None:
         _need("vcpu", "ram", "storage", "ip"),
         host_cards={"a-vm": _card(), "b-vm": _card()},
     )
-    assert len(calls) == 8
+    assert len(calls) == 2
     assert all(call.source_tier == "redis" for call in calls)
-    assert {call.arguments["hosts"] for call in calls} == {"a-vm", "b-vm"}
+    assert {call.arguments["hosts"] for call in calls} == {"a-vm,b-vm"}
+    assert all(call.targets == ("a-vm", "b-vm") for call in calls)
     assert not any(call.name.startswith("get_linux_") for call in calls)
     assert any(
-        [fallback.name for fallback in call.fallbacks]
-        == ["get_snmp_inventory", "get_linux_hardware"]
+        {fallback.name for fallback in call.fallbacks}
+        == {"get_snmp_inventory", "get_linux_hardware"}
         for call in calls
     )
+    network = next(call for call in calls if call.name == "get_network_inventory")
+    assert network.semantic_fields == (
+        "host.cpu.logical_count",
+        "host.memory.total",
+        "host.network.primary_ip",
+    )
+    assert network.arguments["fields"] == "processor_vcpus,memory_mb,primary_ip"
+
+
+def test_resolved_fleet_plan_is_bounded_by_collectors_not_host_count() -> None:
+    targets = tuple(f"dev-{index}-vm" for index in range(14))
+    need = RequestUnderstanding(
+        request_type="infrastructure_query",
+        seed_entities=list(targets),
+        information_needed=[InformationRequest(
+            information_kind="current_state",
+            requested_fields=[
+                "hostname", "status", "vcpu", "ram", "disk_space", "ip"
+            ],
+        )],
+    )
+    cards = {
+        host: {
+            "volatile": {
+                "filesystem_usage": {
+                    "state": "fetch",
+                    "data_path": "host.volatile.filesystem_usage",
+                    "candidates": [{
+                        "source": "checkmk",
+                        "tool": "get_host_context",
+                        "arguments": {"host": host},
+                    }],
+                }
+            },
+            "storage": {
+                "summary": {
+                    "state": "fetch",
+                    "data_path": "storage.summary",
+                    "candidates": [{
+                        "source": "linux_ssh",
+                        "tool": "get_linux_storage",
+                        "arguments": {"host": host},
+                    }],
+                }
+            },
+        }
+        for host in targets
+    }
+
+    calls = CollectorRegistry().plan(
+        need, host_cards=cards, resolved_targets=targets
+    )
+
+    assert [call.name for call in calls] == [
+        "get_network_inventory",
+        "query_hardware_inventory",
+        "query_infrastructure",
+    ]
+    assert calls[0].arguments["hosts"] == ",".join(targets)
+    assert calls[1].arguments["hosts"] == ",".join(targets)
+    assert calls[2].targets == targets
+    assert sum(
+        fallback.source_tier == "ssh"
+        for call in calls
+        for fallback in call.fallbacks
+    ) == 14
 
 
 def test_config_order_changes_selected_source_and_preserves_fallback() -> None:
@@ -201,9 +268,14 @@ def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
 
     calls = CollectorRegistry().plan(mixed, host_cards={"a-vm": _card()})
 
-    assert {call.data_path for call in calls if call.expected_field} == {
-        "inventory.semantic.host.cpu.logical_count",
-        "inventory.semantic.host.memory.total",
+    assert {field for call in calls for field in call.semantic_fields} == {
+        "host.cpu.logical_count",
+        "host.memory.total",
+        "host.filesystem.capacity",
+        "host.monitoring.status",
+    }
+    assert {call.data_path for call in calls} == {
+        "inventory.semantic.batch",
         "inventory.semantic.host.filesystem.capacity",
         "inventory.semantic.host.monitoring.status",
     }
@@ -226,11 +298,11 @@ def test_understand_disk_space_alias_is_planned_from_retained_inventory() -> Non
 
     calls = CollectorRegistry().plan(need, host_cards={"a-vm": _card()})
 
-    assert [call.expected_field for call in calls] == [
+    assert {field for call in calls for field in call.semantic_fields} == {
         "host.cpu.logical_count",
         "host.filesystem.capacity",
         "host.memory.total",
-    ]
+    }
     storage = next(
         call
         for call in calls
@@ -255,11 +327,12 @@ def test_resource_field_aliases_are_configurable_without_changing_understand() -
 
     calls = registry.plan(need, host_cards={"a-vm": _card(), "b-vm": _card()})
 
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert all(
-        call.expected_field == "host.filesystem.capacity" for call in calls
+        call.semantic_fields == ("host.filesystem.capacity",) for call in calls
     )
     assert all(call.name == "query_hardware_inventory" for call in calls)
+    assert calls[0].arguments["hosts"] == "a-vm,b-vm"
 
 
 def test_successful_but_incomplete_payload_does_not_satisfy_field() -> None:
