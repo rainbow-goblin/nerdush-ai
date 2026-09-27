@@ -120,6 +120,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
         ("understand_request", "resolve_target"),
         ("understand_request", "clarify_request"),
         ("resolve_target", "collect_evidence"),
+        ("resolve_target", "plan_context"),
         ("resolve_target", "clarify_request"),
         ("collect_evidence", "plan_response"),
         ("collect_evidence", "delegate"),
