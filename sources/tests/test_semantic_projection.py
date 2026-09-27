@@ -59,8 +59,9 @@ def test_fleet_projection_uses_actual_table_row_shape_without_remote_fanout():
     data = json.loads(view.payload)
     assert len(view.covered) == 14
     assert len(data["observations"]) == 14
-    assert all(row["summary"]["local_capacity_bytes"] == 30_000 for row in data["observations"])
-    assert all(row["excluded_remote_or_pseudo"] == 80 for row in data["observations"])
+    assert all(row["status"] == "scope_ambiguous" for row in data["observations"])
+    assert all(row["filesystem_counts_by_locality"] == {"local": 3, "remote": 80}
+               for row in data["observations"])
     assert "/remote/" not in view.payload
     assert "large-unrelated-physical-device" not in view.payload
     assert len(view.payload) < len(raw) // 10
@@ -77,7 +78,7 @@ def test_exact_remote_mount_is_observed_only_when_requested():
     observation = json.loads(view.payload)["observations"][0]
     assert len(observation["filesystems"]) == 1
     assert observation["filesystems"][0]["locality"] == "remote"
-    assert observation["summary"] == {"status": "exact"}
+    assert observation["summary"] == {"status": "exact", "aggregation": "none"}
 
 
 def test_exact_mount_missing_does_not_count_another_mount_as_coverage():
@@ -89,6 +90,19 @@ def test_exact_mount_missing_does_not_count_another_mount_as_coverage():
     )
     assert view.covered == frozenset()
     assert view.dimensional_gaps[0]["reason"] == "requested_filesystem_not_observed"
+
+
+def test_explicit_all_filesystems_lists_each_capacity_without_sum():
+    view = project_semantic_payload(
+        {"results": [_facts("dev-vm", remote_count=1)]},
+        catalog=SemanticFieldCatalog.load_default(),
+        fields=["host.filesystem.capacity"], targets=["dev-vm"],
+        dimensions={"all_filesystems": True},
+    )
+    record = json.loads(view.payload)["observations"][0]
+    assert len(record["filesystems"]) == 4
+    assert record["summary"] == {"status": "itemized", "aggregation": "none"}
+    assert "local_capacity_bytes" not in view.payload
 
 
 def test_shared_zfs_datasets_are_not_added_as_independent_capacity():
@@ -106,9 +120,8 @@ def test_shared_zfs_datasets_are_not_added_as_independent_capacity():
         {"results": [row]}, catalog=SemanticFieldCatalog.load_default(),
         fields=["host.filesystem.capacity"], targets=["node2"],
     )
-    assert json.loads(view.payload)["observations"][0]["summary"] == {
-        "status": "cannot_prove_independent_local_capacity"
-    }
+    assert json.loads(view.payload)["observations"][0]["status"] == "scope_ambiguous"
+    assert "capacity_bytes" not in view.payload
 
 
 def test_device_capacity_is_separate_from_filesystem_and_partitions():
@@ -130,7 +143,8 @@ def test_device_capacity_is_separate_from_filesystem_and_partitions():
     assert records["host.storage.device.capacity"]["devices"] == [
         {"device": "nvme0n1", "value": "2 TB"}
     ]
-    assert records["host.filesystem.capacity"]["filesystems"][0]["capacity_bytes"] == 900_000
+    assert records["host.filesystem.capacity"]["status"] == "scope_ambiguous"
+    assert "900000" not in view.payload
 
 
 def test_raw_reference_cannot_be_paged_even_after_attempt_to_mark_visible():

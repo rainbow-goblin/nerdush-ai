@@ -704,6 +704,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     last_ratio = last_cached / last_prompt if last_prompt else 0.0
     last_model = metadata.get("llm_last_model") or "n/a"
+    recent_attempts = container.request_timings.thread_summary(thread_id)
 
     request_lines = ["Active requests: none"]
     if active_requests:
@@ -721,6 +722,8 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"Started: {created_at}\n"
         f"Last activity: {updated_at}\n"
         f"Turns: {turn_count}\n"
+        f"Requests on this worker: {recent_attempts['observed']} observed; "
+        f"{recent_attempts['failed']} failed before turn persistence\n"
         f"LLM calls: {llm_calls}\n"
         f"Tokens: {total_tokens:,} total; {prompt_tokens:,} prompt; "
         f"{completion_tokens:,} completion\n"

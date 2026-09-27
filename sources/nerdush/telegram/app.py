@@ -38,6 +38,14 @@ def build_telegram_application(container: Container) -> Application:
     async def post_init(application: Application) -> None:
         await container.redis.ping()
         await container.topology_repository.initialize()
+        card_refresh = container.settings.topology.host_card_refresh_seconds
+        if application.job_queue is not None:
+            application.job_queue.run_repeating(
+                host_card_refresh_job,
+                interval=card_refresh,
+                first=card_refresh,
+                name="host-card-refresh",
+            )
         await container.agent.initialize()
         await container.conversation_segments.ensure_index()
         persistence = container.settings.agent.persistence
@@ -205,6 +213,7 @@ def build_telegram_application(container: Container) -> Application:
                 warmup.keep_alive,
                 round((time.perf_counter() - started) * 1000),
             )
+
         except Exception as exc:  # noqa: BLE001 - startup warmup must be best-effort
             logger.warning(
                 "OLLAMA_CHAT_WARMUP status=error model=%s duration_ms=%d "
@@ -214,6 +223,12 @@ def build_telegram_application(container: Container) -> Application:
                 type(exc).__name__,
                 str(exc),
             )
+
+    async def host_card_refresh_job(context) -> None:
+        try:
+            await container.topology_repository.refresh_host_cards()
+        except Exception:
+            logger.exception("Host card reconciliation failed")
 
     async def embedding_warmup_job(context) -> None:
         warmup = container.settings.llm.embedding_warmup

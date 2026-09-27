@@ -56,3 +56,16 @@ class RequestTimingRegistry:
             raise ValueError("limit must be greater than zero")
         with self._lock:
             return tuple(list(self._completed)[-limit:][::-1])
+
+    def thread_summary(self, thread_id: str) -> dict[str, object]:
+        """Include failed requests which never reached turn persistence."""
+        with self._lock:
+            items = [item for item in self._completed if item.thread_id == thread_id]
+            return {
+                "observed": len(items),
+                "failed": sum(item.success is False for item in items),
+                "last_failed_request_id": next(
+                    (item.request_id for item in reversed(items) if item.success is False),
+                    "",
+                ),
+            }

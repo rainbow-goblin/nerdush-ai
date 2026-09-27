@@ -123,6 +123,7 @@ topology:
   observation_ttl_seconds: 1209600
   retained_generations: 3
   graph_snapshot_refresh_seconds: 5.0
+  host_card_refresh_seconds: 60.0
   inventory_details_page_hosts: 12
   nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: bot/recipes/hosts
@@ -161,12 +162,13 @@ topology:
   linux_proc_tools_enabled: true
   linux_proc_tool_cache_ttl_seconds: 60
   linux_proc_tool_stable_cache_ttl_seconds: 600
-  linux_proc_tool_min_interval_seconds: 5
+  linux_proc_tool_min_interval_seconds: 60
   linux_proc_tool_global_concurrency: 4
   linux_proc_tool_timeout_seconds: 20
   linux_proc_tool_lock_ttl_seconds: 30
   linux_proc_tool_singleflight_wait_seconds: 5
   linux_proc_tool_host_lock_wait_seconds: 5
+  linux_proc_tool_batch_window_seconds: 0.03
   linux_proc_tool_max_file_bytes: 32768
   # OpenZFS inventory through the fixed read-only SSH collector.
   zfs_tool_dynamic_cache_ttl_seconds: 300
@@ -495,6 +497,7 @@ agent:
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:
     enabled: true
+    min_expensive_host_interval_seconds: 60
     max_concurrent_collectors: 16
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
     # Explicit include: field meaning and source bindings live in this separate
@@ -522,7 +525,7 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: understand-v6
+      prompt_version: understand-v7
       catalog_version: tool-catalog-v1
       background_validation_enabled: true
       validation_interval_seconds: 60

@@ -10,6 +10,20 @@ The application is designed to answer operational questions from evidence rather
 than conversation memory. Expensive collectors remain available as fallbacks; source
 priority changes their order, not their visibility.
 
+At startup the application assembles complete host cards from retained Redis
+hardware and Check_MK snapshots into a resident dictionary. The planner and
+retained-fact tools read this dictionary first. A scheduled reconciliation
+checks the topology generation and card revision; changed snapshots are
+replaced as one unit. External live checks are requested only for gaps or
+freshness requirements. Automatic planning applies a shared per-host budget to
+direct SNMP, NETCONF, and SSH probes. Concurrent Linux checks for one host are
+batched over one read-only OpenSSH connection. The intervals and source order are set in
+`sources/config.yml` under `topology` and `agent.context_broker`.
+
+Storage capacity needs an explicit scope: block device, pool, named mount, or
+all filesystems itemized. An unqualified filesystem capacity question prompts
+for clarification; the application does not assume `/` or sum local mounts.
+
 ## Main capabilities
 
 - English, Russian, Hebrew, Spanish, and Portuguese request handling.

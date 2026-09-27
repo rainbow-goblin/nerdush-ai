@@ -141,32 +141,6 @@ def _mounts(flat: list[tuple[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def _filesystem_summary(mounts: list[dict[str, Any]]) -> dict[str, Any]:
-    local = [row for row in mounts if row["locality"] == "local"]
-    unknown = [row for row in mounts if row["locality"] == "unknown"]
-    domains: dict[str, dict[str, Any]] = {}
-    ambiguous = bool(unknown)
-    for row in local:
-        device = row["device"]
-        # ZFS datasets and btrfs subvolumes may share one allocation pool.
-        if not device or row["fstype"].casefold() in {"zfs", "btrfs"}:
-            ambiguous = True
-            continue
-        previous = domains.get(device)
-        if previous is not None and previous["capacity_bytes"] != row["capacity_bytes"]:
-            ambiguous = True
-        domains.setdefault(device, row)
-    if not local and not unknown:
-        return {"status": "no_local_filesystems_observed"}
-    if ambiguous or not local:
-        return {"status": "cannot_prove_independent_local_capacity"}
-    try:
-        total = sum(int(row["capacity_bytes"]) for row in domains.values())
-    except (TypeError, ValueError):
-        return {"status": "capacity_units_unknown"}
-    return {"status": "computed", "local_capacity_bytes": total, "distinct_devices": len(domains)}
-
-
 def project_semantic_payload(
     payload: str | Mapping[str, Any],
     *,
@@ -196,6 +170,7 @@ def project_semantic_payload(
     qualifier = dimensions or {}
     exact_mount = str(qualifier.get("mount") or qualifier.get("mountpoint") or "")
     exact_device = str(qualifier.get("device") or "")
+    all_filesystems = bool(qualifier.get("all_filesystems") or qualifier.get("list_all_mounts"))
 
     for row in rows:
         host = _host_name(row.get("host") or row.get("canonical_host") or row.get("hostname"))
@@ -209,24 +184,41 @@ def project_semantic_payload(
             definition = catalog.document.fields[field_id]
             if field_id == "host.filesystem.capacity":
                 mounts = _mounts(flat)
+                if not (exact_mount or exact_device or all_filesystems):
+                    if mounts:
+                        counts: dict[str, int] = defaultdict(int)
+                        for mount in mounts:
+                            counts[mount["locality"]] += 1
+                        observations.append({
+                            "host": host, "field": field_id,
+                            "observed_at": row.get("observed_at"),
+                            "status": "scope_ambiguous",
+                            "filesystem_counts_by_locality": dict(counts),
+                            "instruction": "Ask which filesystem, device, pool or storage scope is meant; no capacity was selected or summed.",
+                        })
+                        # Sources have supplied capacity evidence; another
+                        # source cannot choose the user's intended scope.
+                        covered.add((host, field_id))
+                    else:
+                        gaps.append({"host": host, "field": field_id,
+                                     "reason": "filesystem_not_observed"})
+                    continue
                 matching = [item for item in mounts if
                     (not exact_mount or item["mount"] == exact_mount)
                     and (not exact_device or item["device"] == exact_device)
                 ]
-                selected = (matching if (exact_mount or exact_device)
-                            else [item for item in matching if item["locality"] in {"local", "unknown"}])
-                if selected:
+                if matching:
                     observations.append({
                         "host": host, "field": field_id,
                         "observed_at": row.get("observed_at"),
-                        "filesystems": selected,
-                        "excluded_remote_or_pseudo": len(matching) - len(selected),
-                        "summary": _filesystem_summary(selected) if not (exact_mount or exact_device) else {"status": "exact"},
+                        "filesystems": matching,
+                        "summary": {"status": "itemized" if all_filesystems else "exact",
+                                    "aggregation": "none"},
                     })
                     covered.add((host, field_id))
                 else:
                     gaps.append({"host": host, "field": field_id, "reason":
-                                 "no_local_filesystem_observed" if matching else "requested_filesystem_not_observed"})
+                                 "requested_filesystem_not_observed"})
                 continue
             if field_id.startswith("host.storage.device.") and source_tier == "redis":
                 attribute = field_id.rsplit(".", 1)[-1]

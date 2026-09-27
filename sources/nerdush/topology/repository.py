@@ -4,8 +4,10 @@ import asyncio
 import copy
 import datetime as dt
 import json
+import logging
 import socket
 import time
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -29,6 +31,8 @@ from .identity import (
 )
 from .projection import compact_diff, compact_graph, compact_node
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class _HostIdentitySnapshot:
@@ -43,6 +47,16 @@ class _HostIdentitySnapshot:
 class _GraphSnapshot:
     generation: str
     graph: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _HostCardSnapshot:
+    generation: str
+    revision: str
+    cards: dict[str, dict[str, Any]]
+    documents: dict[str, dict[str, Any]]
+    services: dict[str, dict[str, Any]]
+    hardware_index: list[dict[str, Any]]
 
 
 def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
@@ -87,6 +101,9 @@ class TopologyRepository:
         self._next_graph_snapshot_refresh = 0.0
         self._host_identity_snapshot: _HostIdentitySnapshot | None = None
         self._host_identity_snapshot_lock = asyncio.Lock()
+        self._host_card_snapshot: _HostCardSnapshot | None = None
+        self._host_card_snapshot_lock = asyncio.Lock()
+        self._next_host_card_refresh = 0.0
 
     def _key(self, *parts: str) -> str:
         return ":".join((self.prefix, *parts))
@@ -230,6 +247,7 @@ class TopologyRepository:
             time.monotonic() + self.settings.graph_snapshot_refresh_seconds
         )
         self._host_identity_snapshot = None
+        self._next_host_card_refresh = 0.0
         await self.cleanup_unretained_generations()
         await self.enforce_observation_ttl()
         return generation
@@ -239,9 +257,93 @@ class TopologyRepository:
         return str(value) if value else None
 
     async def initialize(self) -> None:
-        """Warm the current immutable graph snapshot during process startup."""
+        """Warm topology and retained host facts before serving requests."""
 
         await self._refresh_graph_snapshot(force=True)
+        await self.refresh_host_cards(force=True)
+
+    async def refresh_host_cards(self, *, force: bool = False) -> int:
+        """Atomically replace the in-process cards from batched Redis reads.
+
+        Live probes never run during hydration. A pointer change or periodic
+        refresh replaces one complete generation; readers keep the old snapshot
+        until the new one is ready.
+        """
+        graph = await self._refresh_graph_snapshot()
+        if graph is None:
+            self._host_card_snapshot = None
+            return 0
+        now = time.monotonic()
+        cached = self._host_card_snapshot
+        if (not force and cached is not None and
+                cached.generation == graph.generation and
+                now < self._next_host_card_refresh):
+            return len(cached.cards)
+        async with self._host_card_snapshot_lock:
+            graph = await self._refresh_graph_snapshot()
+            if graph is None:
+                return 0
+            now = time.monotonic()
+            cached = self._host_card_snapshot
+            if (not force and cached is not None and
+                    cached.generation == graph.generation and
+                    now < self._next_host_card_refresh):
+                return len(cached.cards)
+            revision = str(await self.redis.get(self._key("host-card", "revision")) or "")
+            if (not force and revision and cached is not None and
+                    cached.generation == graph.generation and
+                    cached.revision == revision):
+                self._next_host_card_refresh = now + self.settings.host_card_refresh_seconds
+                return len(cached.cards)
+            nodes = [item for item in graph.graph.get("nodes", [])
+                     if isinstance(item, Mapping) and item.get("type") == "host"
+                     and item.get("id") and item.get("name")]
+            keys = [self._key("hardware", "current", str(node["id"]))
+                    for node in nodes]
+            keys.extend(self._key("services", "current", str(node["name"]))
+                        for node in nodes)
+            keys.append(self._key("hardware", "current", "index"))
+            mget = getattr(self.redis, "mget", None)
+            raw = (await mget(keys) if callable(mget) else
+                   await asyncio.gather(*(self.redis.get(key) for key in keys)))
+
+            def decode(value: Any) -> Any:
+                if not value:
+                    return None
+                try:
+                    return json.loads(value)
+                except (TypeError, ValueError):
+                    return None
+
+            count = len(nodes)
+            documents: dict[str, dict[str, Any]] = {}
+            services: dict[str, dict[str, Any]] = {}
+            cards: dict[str, dict[str, Any]] = {}
+            for index, node in enumerate(nodes):
+                document = decode(raw[index])
+                service = decode(raw[index + count])
+                host, node_id = str(node["name"]), str(node["id"])
+                if isinstance(document, dict):
+                    documents[node_id] = document
+                if isinstance(service, dict):
+                    services[host] = service
+                facts = (document or {}).get("facts") if isinstance(document, dict) else None
+                cards[host] = build_host_card(
+                    node,
+                    facts=facts if isinstance(facts, Mapping) else None,
+                    services=service if isinstance(service, Mapping) else None,
+                    retired_zones=self.settings.retired_dns_zones,
+                )
+            index = decode(raw[-1])
+            self._host_card_snapshot = _HostCardSnapshot(
+                graph.generation, revision, cards, documents, services,
+                [dict(item) for item in index if isinstance(item, Mapping)]
+                if isinstance(index, list) else [],
+            )
+            self._next_host_card_refresh = now + self.settings.host_card_refresh_seconds
+            logger.info("HOST_CARD_SNAPSHOT generation=%s hosts=%d hardware=%d services=%d",
+                        graph.generation, len(cards), len(documents), len(services))
+            return len(cards)
 
     async def _load_graph(self, generation: str) -> dict[str, Any] | None:
         raw = await self.redis.get(self._key("generation", generation, "graph"))
@@ -276,6 +378,7 @@ class TopologyRepository:
             if not generation:
                 self._graph_snapshot = None
                 self._host_identity_snapshot = None
+                self._host_card_snapshot = None
                 return None
             if cached is not None and cached.generation == generation:
                 return cached
@@ -287,6 +390,7 @@ class TopologyRepository:
             snapshot = _GraphSnapshot(generation=generation, graph=graph)
             self._graph_snapshot = snapshot
             self._host_identity_snapshot = None
+            self._next_host_card_refresh = 0.0
             return snapshot
 
     async def get_graph(self, generation: str = "current") -> dict[str, Any] | None:
@@ -343,9 +447,18 @@ class TopologyRepository:
             json.dumps(sorted(index, key=lambda item: str(item["host"]))),
             ex=self.settings.durable_ttl_seconds,
         )
+        await self.redis.set(self._key("host-card", "revision"), uuid.uuid4().hex,
+                             ex=self.settings.durable_ttl_seconds)
+        self._next_host_card_refresh = 0.0
 
     async def get_host_services(self, host: str) -> dict[str, Any] | None:
         """Return the last known Check_MK service states for one host."""
+        if hasattr(self, "_host_card_snapshot_lock"):
+            await self.refresh_host_cards()
+        snapshot = getattr(self, "_host_card_snapshot", None)
+        if snapshot is not None and str(host) in snapshot.cards:
+            value = snapshot.services.get(str(host))
+            return copy.deepcopy(value) if value is not None else None
         raw = await self.redis.get(self._key("services", "current", str(host)))
         if not raw:
             return None
@@ -424,21 +537,24 @@ class TopologyRepository:
                 ),
                 ex=ttl,
             )
+            await self.redis.set(self._key("host-card", "revision"), uuid.uuid4().hex,
+                                 ex=self.settings.durable_ttl_seconds)
+        self._next_host_card_refresh = 0.0
 
     async def list_hardware_inventory(
         self, limit: int = 500, generation: str = "current"
     ) -> dict[str, Any]:
         selected = generation
         if generation in {"", "current", "latest"}:
-            selected = await self.current_generation() or ""
+            snapshot = await self._refresh_graph_snapshot()
+            selected = snapshot.generation if snapshot else ""
         if not selected:
             return {"generation": None, "hosts": [], "count": 0}
-        raw = await self.redis.get(self._key("hardware", "current", "index"))
-        if not raw:
-            raw = await self.redis.get(
-                self._key("generation", selected, "hardware", "index")
-            )
-        hosts = json.loads(raw) if raw else []
+        if generation in {"", "current", "latest"}:
+            hosts = await self._hardware_index()
+        else:
+            raw = await self.redis.get(self._key("generation", selected, "hardware", "index"))
+            hosts = json.loads(raw) if raw else []
         bounded = max(1, min(int(limit), 500))
         run = await self.get_run("latest") or {}
         steps = run.get("steps", {}) if isinstance(run, Mapping) else {}
@@ -470,27 +586,36 @@ class TopologyRepository:
     ) -> dict[str, Any]:
         selected = generation
         if generation in {"", "current", "latest"}:
-            selected = await self.current_generation() or ""
-        node = await self.resolve_asset(query, selected)
+            snapshot = await self._refresh_graph_snapshot()
+            selected = snapshot.generation if snapshot else ""
+        node = await self.resolve_asset(
+            query, "current" if generation in {"", "current", "latest"} else selected
+        )
         if not selected or not node or node.get("type") != "host":
             return {
                 "error": "hardware_host_not_found_or_ambiguous",
                 "query": query,
             }
-        raw = await self.redis.get(
-            self._key("generation", selected, "hardware", str(node["id"]))
+        document = (
+            await self._hardware_document(str(node["id"]))
+            if generation in {"", "current", "latest"}
+            else None
         )
-        if not raw:
+        if document is None:
             raw = await self.redis.get(
-                self._key("hardware", "current", str(node["id"]))
+                self._key("generation", selected, "hardware", str(node["id"]))
             )
-        if not raw:
+            if not raw:
+                raw = await self.redis.get(
+                    self._key("hardware", "current", str(node["id"]))
+                )
+            document = json.loads(raw) if raw else None
+        if document is None:
             return {
                 "error": "hardware_inventory_unavailable",
                 "host": node.get("name"),
                 "generation": selected,
             }
-        document = json.loads(raw)
         selected_fact = str(fact).strip()
         if selected_fact:
             facts = document.get("facts", {})
@@ -512,11 +637,21 @@ class TopologyRepository:
         return select_hardware_section(document, section)
 
     async def _hardware_index(self) -> list[dict[str, Any]]:
+        if hasattr(self, "_host_card_snapshot_lock"):
+            await self.refresh_host_cards()
+        if self._host_card_snapshot is not None:
+            return copy.deepcopy(self._host_card_snapshot.hardware_index)
         raw = await self.redis.get(self._key("hardware", "current", "index"))
         value = json.loads(raw) if raw else []
         return [dict(item) for item in value if isinstance(item, Mapping)]
 
     async def _hardware_document(self, node_id: str) -> dict[str, Any] | None:
+        if hasattr(self, "_host_card_snapshot_lock"):
+            await self.refresh_host_cards()
+        if self._host_card_snapshot is not None:
+            value = self._host_card_snapshot.documents.get(str(node_id))
+            if value is not None:
+                return copy.deepcopy(value)
         raw = await self.redis.get(self._key("hardware", "current", str(node_id)))
         return json.loads(raw) if raw else None
 
@@ -527,6 +662,17 @@ class TopologyRepository:
         selected = tuple(dict.fromkeys(str(node_id) for node_id in node_ids))
         if not selected:
             return {}
+        if hasattr(self, "_host_card_snapshot_lock"):
+            await self.refresh_host_cards()
+        snapshot = getattr(self, "_host_card_snapshot", None)
+        if snapshot is not None:
+            found = {node_id: copy.deepcopy(snapshot.documents[node_id])
+                     for node_id in selected if node_id in snapshot.documents}
+            if len(found) == len(selected):
+                return found
+            selected = tuple(node_id for node_id in selected if node_id not in found)
+        else:
+            found = {}
         keys = [self._key("hardware", "current", node_id) for node_id in selected]
         mget = getattr(self.redis, "mget", None)
         raw_documents = (
@@ -534,7 +680,7 @@ class TopologyRepository:
             if callable(mget)
             else await asyncio.gather(*(self.redis.get(key) for key in keys))
         )
-        documents: dict[str, dict[str, Any]] = {}
+        documents: dict[str, dict[str, Any]] = found
         for node_id, raw in zip(selected, raw_documents, strict=True):
             if not raw:
                 continue
@@ -1741,9 +1887,19 @@ class TopologyRepository:
         Check_MK service states. A missing part becomes a stated gap in the
         card rather than a thinner card, so completeness stays countable.
         """
+        if generation in {"current", "latest", ""} and hasattr(self, "_host_card_snapshot_lock"):
+            await self.refresh_host_cards()
+            snapshot = self._host_card_snapshot
+            if snapshot is not None and query in snapshot.cards:
+                return copy.deepcopy(snapshot.cards[query])
         node = await self.resolve_asset(query, generation)
         if node is None or node.get("type") != "host":
             return None
+        if generation in {"current", "latest", ""}:
+            snapshot = self._host_card_snapshot
+            name = str(node.get("name") or "")
+            if snapshot is not None and name in snapshot.cards:
+                return copy.deepcopy(snapshot.cards[name])
         host = str(node.get("name") or "")
         document = await self.get_hardware_inventory(
             host, section="all", generation=generation
@@ -1772,6 +1928,12 @@ class TopologyRepository:
         selected = tuple(dict.fromkeys(str(host).strip() for host in hosts if str(host).strip()))
         if not selected:
             return {}
+        if generation in {"current", "latest", ""} and hasattr(self, "_host_card_snapshot_lock"):
+            await self.refresh_host_cards()
+            snapshot = self._host_card_snapshot
+            if snapshot is not None:
+                return {host: copy.deepcopy(snapshot.cards[host]) for host in selected
+                        if host in snapshot.cards}
         graph = await self.get_graph(generation)
         if not graph:
             return {}
@@ -1808,6 +1970,11 @@ class TopologyRepository:
     ) -> list[dict[str, Any]]:
         """Build complete passports for every host in one graph generation."""
 
+        if generation in {"current", "latest", ""}:
+            await self.refresh_host_cards()
+            snapshot = self._host_card_snapshot
+            if snapshot is not None:
+                return [copy.deepcopy(snapshot.cards[host]) for host in sorted(snapshot.cards)]
         graph = await self.get_graph(generation)
         if not graph:
             return []

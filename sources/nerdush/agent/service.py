@@ -157,6 +157,17 @@ def _text_fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+async def _reserve_host_probe(
+    redis, *, prefix: str, host: str, request_id: str, interval_seconds: int
+) -> bool:
+    """Share one per-host live collection budget across requests and sources."""
+    fingerprint = hashlib.sha256(host.casefold().encode()).hexdigest()[:24]
+    key = f"{prefix}:host-probe-budget:v1:{fingerprint}"
+    if await redis.set(key, request_id, nx=True, ex=interval_seconds):
+        return True
+    return await redis.get(key) == request_id
+
+
 def _message_fingerprint(message) -> dict:
     return {
         "type": type(message).__name__,
@@ -1309,6 +1320,8 @@ class AgentService:
     @staticmethod
     def _route_after_understanding(state: AgentState) -> str:
         destination = str(state.get("route_decision", {}).get("destination", ""))
+        if destination == "infra_evidence" and AgentService._storage_scope_ambiguous(state):
+            return "clarification"
         return {
             "conversation": "conversation",
             "fallback_conversation": "conversation",
@@ -1317,6 +1330,27 @@ class AgentService:
             "infra_evidence": "infra",
             "clarification": "clarification",
         }.get(destination, "conversation")
+
+    @staticmethod
+    def _storage_scope_ambiguous(state: AgentState) -> bool:
+        """A filesystem total needs a mount/device or explicit all-filesystem scope."""
+        payload = state.get("request_understanding", {})
+        if not isinstance(payload, Mapping):
+            return False
+        for request in payload.get("information_needed", ()):
+            if not isinstance(request, Mapping):
+                continue
+            if "host.filesystem.capacity" not in request.get("requested_fields", ()):
+                continue
+            parameters = request.get("parameters") or {}
+            if not isinstance(parameters, Mapping):
+                parameters = {}
+            if any(parameters.get(key) for key in ("mount", "mountpoint", "device")):
+                continue
+            if parameters.get("all_filesystems") or parameters.get("list_all_mounts"):
+                continue
+            return True
+        return False
 
     async def _plan_context_node(self, state: AgentState) -> dict:
         """Map information needs to installed collectors and run mandatory wave zero."""
@@ -1497,6 +1531,35 @@ class AgentService:
                 else f"batch:{candidate.source_tier or candidate.name}"
             )
 
+        async def permit_host_probe(candidate) -> bool:
+            """One shared cross-request host budget for direct live sources."""
+            if candidate.source_tier not in {"snmp_netconf", "ssh"}:
+                return True
+            repository = self.topology_repository
+            redis = getattr(repository, "redis", None)
+            if redis is None:
+                return True
+            targets = candidate.targets or tuple(
+                str(candidate.arguments.get(key))
+                for key in ("host", "device", "target")
+                if candidate.arguments.get(key)
+            )
+            targets = tuple(str(target).strip() for target in targets if str(target).strip())
+            if not targets:
+                logger.warning("HOST_PROBE_DEFERRED request_id=%s tier=%s reason=no_host",
+                               state["request_id"], candidate.source_tier)
+                return False
+            interval = self.context_broker.min_expensive_host_interval_seconds
+            for target in targets:
+                if not await _reserve_host_probe(
+                    redis, prefix=repository.prefix, host=str(target),
+                    request_id=state["request_id"], interval_seconds=interval,
+                ):
+                    logger.info("HOST_PROBE_DEFERRED request_id=%s host=%s tier=%s",
+                                state["request_id"], target, candidate.source_tier)
+                    return False
+            return True
+
         async def invoke_candidate(plan_index: int, candidate):
             invocation_key = (
                 f"{candidate.name}:"
@@ -1516,6 +1579,11 @@ class AgentService:
             if invocation_key in invocation_results:
                 previous, entry = invocation_results[invocation_key]
                 return plan_index, candidate, {**previous, **base, "deduplicated": True}, entry
+            if not await permit_host_probe(candidate):
+                return plan_index, candidate, {
+                    **base, "status": "deferred", "error": "host_probe_budget_exhausted",
+                    "evidence_id": "",
+                }, None
             try:
                 await self._invoke_retryable_tool(
                     candidate.name,
@@ -1561,10 +1629,24 @@ class AgentService:
 
             async def invoke_lane(items):
                 async with semaphore:
-                    return [
-                        await invoke_candidate(plan_index, candidate)
+                    needed = [
+                        (plan_index, candidate)
                         for plan_index, candidate in items
                         if candidate_needed(plan_index, candidate)
+                    ]
+                    if tier == "ssh" and len(needed) > 1 and all(
+                        candidate.name.startswith("get_linux_")
+                        for _, candidate in needed
+                    ):
+                        # The Linux collector coalesces concurrent requests
+                        # for one host into a single fixed-command SSH session.
+                        return await asyncio.gather(*(
+                            invoke_candidate(plan_index, candidate)
+                            for plan_index, candidate in needed
+                        ))
+                    return [
+                        await invoke_candidate(plan_index, candidate)
+                        for plan_index, candidate in needed
                     ]
 
             before = len(covered_requirements)
@@ -1973,7 +2055,14 @@ class AgentService:
         candidates = [str(item) for item in candidates if str(item).strip()]
         reason = str(resolved.get("reason") or identity.get("error") or "")
         query = str(identity.get("query") or "").strip()
-        if candidates:
+        if self._storage_scope_ambiguous(state):
+            answer = {
+                "he": "לאיזה נפח אחסון התכוונת: דיסקים פיזיים, מאגר אחסון, מערכת קבצים מסוימת או כל נקודות העיגון בנפרד?",
+                "en": "Which storage capacity do you mean: physical devices, a storage pool, a specific filesystem, or all mounts listed separately?",
+                "es": "¿Qué capacidad de almacenamiento desea: dispositivos físicos, un pool, un sistema de archivos concreto o todos los montajes por separado?",
+                "pt": "Qual capacidade de armazenamento deseja: dispositivos físicos, um pool, um sistema de arquivos específico ou todos os pontos de montagem separados?",
+            }.get(language, "Какую ёмкость показать: физических дисков, пула, конкретной файловой системы или все точки монтирования по отдельности?")
+        elif candidates:
             listed = ", ".join(candidates)
             if language == "en":
                 answer = f"Which host did you mean: {listed}?"

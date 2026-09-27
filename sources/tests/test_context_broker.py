@@ -31,6 +31,16 @@ from nerdush.tool_runtime import remember_entry, tool_request_scope
 from nerdush.topology.repository import TopologyRepository
 
 
+def test_unspecified_filesystem_capacity_requests_clarification_before_collection() -> None:
+    state = {"route_decision": {"destination": "infra_evidence"},
+             "request_understanding": {"information_needed": [{
+                 "requested_fields": ["host.filesystem.capacity"], "parameters": {},
+             }]}}
+    assert AgentService._route_after_understanding(state) == "clarification"
+    state["request_understanding"]["information_needed"][0]["parameters"] = {"mount": "/"}
+    assert AgentService._route_after_understanding(state) == "infra"
+
+
 def test_complete_evidence_request_detection_remains_a_planning_signal() -> None:
     assert requires_complete_evidence(
         "Не делай вывод по неполным данным: read_evidence_parts для всех refs."

@@ -372,11 +372,42 @@ def test_different_linux_operations_wait_for_the_same_host_and_run_once_each():
             first, second = await asyncio.gather(first_task, second_task)
 
         assert "error" not in first
-        assert "error" not in second
-        assert execute_mock.call_count == 2
+        assert second["error"] == "linux_rate_limited"
+        assert execute_mock.call_count == 1
 
     asyncio.run(run())
 
+
+
+def test_concurrent_different_probes_share_one_ssh_session():
+    async def run():
+        settings = TopologySettings(linux_proc_tool_batch_window_seconds=0.05)
+        service = LinuxProcService(FakeRedis(), settings)
+        target = LinuxTarget("node1", "192.0.2.10")
+        output = (
+            "@@NERDUSH_BUNDLE:0@@\n"
+            "@@NERDUSH_FILE:/proc/uptime@@\n123.5 10.0\n"
+            "@@NERDUSH_BUNDLE:1@@\n"
+            "@@NERDUSH_FILE:/proc/meminfo@@\nMemTotal: 2048 kB\n"
+        )
+        with (
+            patch("nerdush.discovery.linux_proc_tools.resolve_linux_target", return_value=target),
+            patch("nerdush.discovery.linux_proc_tools.execute_ssh_command",
+                  return_value=SSHCommandResult(0, output, "")) as execute,
+        ):
+            system, memory = await asyncio.gather(
+                service.query("node1", "system"),
+                service.query("node1", "memory"),
+            )
+            assert execute.call_count == 1
+            command = execute.call_args.args[1]
+            assert "/proc/uptime" in command and "/proc/meminfo" in command
+            assert system["operation"] == "system"
+            assert memory["operation"] == "memory"
+            cached = await service.query("node1", "memory")
+            assert cached["cache_hit"] is True
+
+    asyncio.run(run())
 
 
 def test_zfs_probe_uses_fixed_commands_and_validates_structured_selector():

@@ -9,7 +9,7 @@ import re
 import shlex
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -378,6 +378,8 @@ class LinuxProcService:
         self.settings = settings
         self.prefix = f"{settings.redis_prefix.rstrip(':')}:linux-proc-tools:v1"
         self._semaphore = asyncio.Semaphore(settings.linux_proc_tool_global_concurrency)
+        self._pending: dict[str, list[tuple[str, str, bool, tuple[str, ...], str, LinuxTarget, asyncio.Future]]] = defaultdict(list)
+        self._pending_lock = asyncio.Lock()
 
     async def query(
         self,
@@ -388,6 +390,8 @@ class LinuxProcService:
         force_refresh: bool = False,
         aliases: Iterable[str] = (),
         expected_uuid: str = "",
+        _coalesced: bool = False,
+        _resolved_target: LinuxTarget | None = None,
     ) -> dict[str, Any]:
         selected_operation = str(operation).strip().lower()
         probe = build_linux_probe(
@@ -399,7 +403,7 @@ class LinuxProcService:
             zfs_max_property_datasets=self.settings.zfs_tool_max_property_datasets,
         )
         try:
-            target = await asyncio.to_thread(
+            target = _resolved_target or await asyncio.to_thread(
                 resolve_linux_target,
                 self.settings.runtime_inventory_path,
                 host,
@@ -439,6 +443,11 @@ class LinuxProcService:
             cached = await self._cached(cache_key)
             if cached is not None:
                 return cached
+        if not _coalesced:
+            return await self._queue_query(
+                host, selected_operation, probe.selector, force_refresh,
+                tuple(aliases), expected_uuid, target,
+            )
 
         token = uuid.uuid4().hex
         query_lock = f"{self.prefix}:singleflight:{fingerprint}"
@@ -464,7 +473,6 @@ class LinuxProcService:
         host_lock = f"{self.prefix}:host-lock:{target.host}"
         cooldown_key = f"{self.prefix}:cooldown:{target.host}"
         host_lock_acquired = False
-        waited_for_host_lock = False
         session_attempted = False
         try:
             host_wait_deadline = (
@@ -495,14 +503,9 @@ class LinuxProcService:
                             else None
                         ),
                     }
-                waited_for_host_lock = True
                 await asyncio.sleep(min(0.1, remaining))
             cooldown_ms = await self.redis.pttl(cooldown_key)
-            if (
-                not waited_for_host_lock
-                and cooldown_ms is not None
-                and int(cooldown_ms) > 0
-            ):
+            if cooldown_ms is not None and int(cooldown_ms) > 0:
                 return {
                     "error": "linux_rate_limited",
                     "host": target.name,
@@ -582,6 +585,133 @@ class LinuxProcService:
             if host_lock_acquired:
                 await self.redis.eval(_RELEASE_LOCK, 1, host_lock, token)
             await self.redis.eval(_RELEASE_LOCK, 1, query_lock, token)
+
+    async def _queue_query(
+        self, host: str, operation: str, selector: str, force: bool,
+        aliases: tuple[str, ...], expected_uuid: str, target: LinuxTarget,
+    ) -> dict[str, Any]:
+        """Collect concurrent host requests before opening an SSH connection."""
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        async with self._pending_lock:
+            pending = self._pending[host]
+            pending.append((operation, selector, force, aliases, expected_uuid, target, future))
+            if len(pending) == 1:
+                asyncio.create_task(self._flush_host(host))
+        return await future
+
+    async def _flush_host(self, host: str) -> None:
+        await asyncio.sleep(self.settings.linux_proc_tool_batch_window_seconds)
+        async with self._pending_lock:
+            pending = [item for item in self._pending.pop(host, [])
+                       if not item[-1].cancelled()]
+        if not pending:
+            return
+        try:
+            unique: dict[tuple[str, str, str], tuple] = {}
+            for item in pending:
+                unique.setdefault((item[0], item[1], item[4]), item)
+            selected = list(unique.values())
+            if len(selected) == 1:
+                operation, selector, force, aliases, uuid_expected, target, _ = selected[0]
+                values = [await self.query(
+                    host, operation, selector=selector, force_refresh=force,
+                    aliases=aliases, expected_uuid=uuid_expected, _coalesced=True,
+                    _resolved_target=target,
+                )]
+            else:
+                values = await self._execute_host_bundle(host, selected)
+            by_key = {key: value for key, value in zip(unique, values, strict=True)}
+            results = [by_key[(item[0], item[1], item[4])] for item in pending]
+        except Exception as exc:  # errors remain visible to each waiting caller
+            results = [{"error": "linux_bundle_failed", "host": host,
+                        "detail": str(exc)[:300]} for _ in pending]
+        for result, (*_, future) in zip(results, pending, strict=True):
+            if not future.done():
+                future.set_result(result)
+
+    async def _execute_host_bundle(self, host: str, pending: list[tuple]) -> list[dict[str, Any]]:
+        """Run fixed validated probes over one OpenSSH session for this host."""
+        probes = [build_linux_probe(
+            operation, selector=selector,
+            max_file_bytes=self.settings.linux_proc_tool_max_file_bytes,
+            zfs_max_dataset_records=self.settings.zfs_tool_max_dataset_records,
+            zfs_max_snapshot_records=self.settings.zfs_tool_max_snapshot_records,
+            zfs_max_property_datasets=self.settings.zfs_tool_max_property_datasets,
+        ) for operation, selector, *_ in pending]
+        target = pending[0][5]
+        token = uuid.uuid4().hex
+        host_lock = f"{self.prefix}:host-lock:{target.host}"
+        cooldown_key = f"{self.prefix}:cooldown:{target.host}"
+        acquired = False
+        attempted = False
+        try:
+            deadline = time.monotonic() + self.settings.linux_proc_tool_host_lock_wait_seconds
+            while not acquired:
+                acquired = bool(await self.redis.set(
+                    host_lock, token, nx=True,
+                    ex=self.settings.linux_proc_tool_lock_ttl_seconds,
+                ))
+                if acquired:
+                    break
+                if time.monotonic() >= deadline:
+                    return [{"error": "linux_host_busy", "host": host} for _ in pending]
+                await asyncio.sleep(0.1)
+            cooldown_ms = await self.redis.pttl(cooldown_key)
+            if cooldown_ms is not None and int(cooldown_ms) > 0:
+                return [{"error": "linux_rate_limited", "host": host,
+                         "retry_after_seconds": round(int(cooldown_ms) / 1000, 3)}
+                        for _ in pending]
+            command = "; ".join(
+                f"printf '\\n@@NERDUSH_BUNDLE:{index}@@\\n'; {probe.command}"
+                for index, probe in enumerate(probes)
+            )
+            attempted = True
+            async with self._semaphore:
+                output = await asyncio.to_thread(
+                    execute_ssh_command, target, command, settings=self.settings,
+                )
+            if output.returncode != 0 or output.truncated:
+                raise RuntimeError((output.stderr or "SSH bundle incomplete")[:300])
+            chunks = re.split(r"(?m)^@@NERDUSH_BUNDLE:(\d+)@@\r?$", output.stdout)
+            by_index = {int(chunks[index]): chunks[index + 1]
+                        for index in range(1, len(chunks) - 1, 2)}
+            results = []
+            for index, (probe, item) in enumerate(zip(probes, pending, strict=True)):
+                operation, _, _, _, uuid_expected, _, _ = item
+                chunk = by_index.get(index)
+                if not chunk:
+                    results.append({"error": "linux_bundle_incomplete", "host": host,
+                                    "operation": operation})
+                    continue
+                data = normalise_probe_data(
+                    operation, parse_probe_output(chunk), selector=probe.selector,
+                    zfs_max_dataset_records=self.settings.zfs_tool_max_dataset_records,
+                    zfs_max_snapshot_records=self.settings.zfs_tool_max_snapshot_records,
+                    zfs_max_property_datasets=self.settings.zfs_tool_max_property_datasets,
+                )
+                epoch = time.time()
+                result = {"host": target.name, "address": target.host,
+                          "source": "openssh-fixed-readonly", "operation": operation,
+                          "selector": probe.selector or None,
+                          "collected_at": datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat(),
+                          "collected_epoch": epoch, "cache_hit": False, "data": data}
+                if warning := identity_warning(uuid_expected, _observed_identity(chunk)):
+                    result["identity_warning"] = warning
+                arguments = {"host": target.name, "address": target.host,
+                             "operation": operation, "selector": probe.selector}
+                fingerprint = hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest()[:32]
+                ttl = _probe_cache_ttl(operation, probe.selector, settings=self.settings)
+                await self.redis.set(f"{self.prefix}:cache:{fingerprint}",
+                                     json.dumps(result, ensure_ascii=False), ex=ttl)
+                results.append(result)
+            return results
+        finally:
+            if acquired and attempted:
+                await self.redis.set(cooldown_key, token, px=max(
+                    1, math.ceil(self.settings.linux_proc_tool_min_interval_seconds * 1000)))
+            if acquired:
+                await self.redis.eval(_RELEASE_LOCK, 1, host_lock, token)
 
     async def _cached(self, key: str) -> dict[str, Any] | None:
         raw = await self.redis.get(key)
@@ -1720,4 +1850,3 @@ def _parse_pressure(value: str) -> dict[str, dict[str, float]]:
                 metrics[key] = number
         result[parts[0]] = metrics
     return result
-
