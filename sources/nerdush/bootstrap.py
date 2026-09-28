@@ -220,6 +220,7 @@ def build_container(settings: Settings) -> Container:
         tool_result_encoding=settings.agent.tool_result_encoding,
         tool_cache=settings.agent.tool_cache,
         delegation=settings.agent.delegation,
+        evidence_source_priority=settings.agent.context_broker.evidence_source_priority,
     )
     tools.extend(build_conversation_segment_tools(conversation_segments))
     profiler = ProfilerService(

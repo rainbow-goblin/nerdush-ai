@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from langchain_core.tools import tool
@@ -273,8 +273,9 @@ def register_infrastructure_inspection_tools(
     tool_cache: ToolCacheSettings,
     topology_repository: TopologyRepository | None = None,
     linux_proc: LinuxProcService | None = None,
+    evidence_source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
 ) -> list:
-    collector_registry = CollectorRegistry()
+    collector_registry = CollectorRegistry(source_priority=evidence_source_priority)
 
     def _selected_sections(value: str) -> tuple[list[str], list[str]]:
         requested = [
@@ -740,9 +741,24 @@ def register_infrastructure_inspection_tools(
                         force_refresh=force_refresh,
                     )
 
-                outcomes = await asyncio.gather(
-                    *(invoke_planned(call) for _, call, _ in calls)
-                )
+                # Respect the same configured source barriers as plan_context.
+                # Explicit live sections still run, but only after retained
+                # inventory and earlier tiers have completed. Each call runs
+                # exactly once; there is no retry or re-planning loop here.
+                outcomes: list[dict[str, Any] | None] = [None] * len(calls)
+                for tier in (*collector_registry.source_priority, "unranked"):
+                    indexed = [
+                        (index, call)
+                        for index, (_, call, _) in enumerate(calls)
+                        if (call.source_tier or "unranked") == tier
+                    ]
+                    if indexed:
+                        results = await asyncio.gather(*(
+                            invoke_planned(call) for _, call in indexed
+                        ))
+                        for (index, _), result in zip(indexed, results, strict=True):
+                            outcomes[index] = result
+                outcomes = [result or {"error": "collector_not_installed"} for result in outcomes]
                 live_failures: list[dict[str, str]] = []
                 section_failures: list[dict[str, str]] = []
                 partial_sections: list[dict[str, str]] = []

@@ -778,6 +778,21 @@ class CollectorRegistry:
         "dynamic_data": (),
     }
 
+    _DEFAULT_TIERS: Mapping[str, str] = {
+        "get_network_inventory": "redis",
+        "get_hardware_inventory": "redis",
+        "search_infrastructure_inventory": "redis",
+        "get_topology_subgraph": "redis",
+        "get_host_context": "checkmk",
+        "get_monitoring_summary": "checkmk",
+        "get_problem_services": "checkmk",
+        "get_problem_hosts": "checkmk",
+        "get_recent_state_changes": "checkmk",
+        "get_downtime_problems": "checkmk",
+        "find_monitored_objects": "checkmk",
+        "search_linux_log_anomalies": "ssh",
+    }
+
     _CARD_BRANCHES: Mapping[str, tuple[str, ...]] = {
         "current_state": ("volatile",),
         "service_health": ("services",),
@@ -1513,6 +1528,7 @@ class CollectorRegistry:
                     information_kind=request.information_kind,
                     reason=request.reason,
                     data_path="inventory.hardware",
+                    source_tier="redis",
                 )
             ]
         if request.information_kind == "service_health" and not target:
@@ -1533,6 +1549,7 @@ class CollectorRegistry:
                         information_kind=request.information_kind,
                         reason=request.reason,
                         data_path="checkmk.service.search",
+                        source_tier="checkmk",
                     ),
                     CollectorCall(
                         name="search_infrastructure_inventory",
@@ -1546,6 +1563,7 @@ class CollectorRegistry:
                         information_kind=request.information_kind,
                         reason=request.reason,
                         data_path="topology.search",
+                        source_tier="redis",
                     ),
                 ]
         result: list[CollectorCall] = []
@@ -1646,6 +1664,7 @@ class CollectorRegistry:
                     arguments=arguments,
                     information_kind=request.information_kind,
                     reason=request.reason,
+                    source_tier=self._DEFAULT_TIERS.get(name, ""),
                 )
             )
         return result

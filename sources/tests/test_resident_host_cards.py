@@ -2,8 +2,16 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+from nerdush.agent.context_broker import CollectorRegistry, InformationRequest, RequestUnderstanding
+from nerdush.agent.semantic_projection import project_semantic_payload
+from nerdush.agent.service import AgentService
 from nerdush.config import TopologySettings
+from nerdush.config import ResilienceSettings
+from nerdush.semantic_catalog import SemanticFieldCatalog
+from nerdush.tool_runtime import current_tool_state, remember_entry, tool_request_scope
 from nerdush.topology.repository import TopologyRepository
 
 
@@ -21,6 +29,57 @@ class RedisStub:
         self.reads += 1
         self.bulk_reads += 1
         return [self.values.get(key) for key in keys]
+
+
+def test_bulk_canonical_hosts_use_one_graph_without_per_host_resolution():
+    async def run():
+        repository = TopologyRepository.__new__(TopologyRepository)
+        repository.settings = TopologySettings()
+        nodes = [
+            {"id": f"host:{index}", "type": "host", "name": f"node{index}",
+             "attributes": {"address": f"192.0.2.{index}",
+                            "identity": {"status": "verified"}}}
+            for index in range(1, 88)
+        ]
+        repository.get_graph = AsyncMock(return_value={"nodes": nodes, "edges": []})
+        repository.resolve_asset = AsyncMock(
+            side_effect=AssertionError("canonical host must not be resolved again")
+        )
+        repository._hardware_index = AsyncMock(return_value=[
+            {"id": item["id"], "name": item["name"]} for item in nodes
+        ])
+        hosts = ",".join(item["name"] for item in nodes)
+        page = await repository.get_network_inventory(hosts=hosts)
+        selected = await repository._select_hardware_entries(hosts)
+        assert page["count"] == len(selected["entries"]) == 87
+        assert repository.get_graph.await_count == 2
+        repository.resolve_asset.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_bulk_selector_with_colliding_alias_uses_general_resolver():
+    async def run():
+        repository = TopologyRepository.__new__(TopologyRepository)
+        repository.settings = TopologySettings()
+        nodes = [
+            {"id": "host:one", "type": "host", "name": "node1",
+             "attributes": {"identity": {"status": "verified"}}},
+            {"id": "host:two", "type": "host", "name": "node2",
+             "aliases": ["node1"],
+             "attributes": {"identity": {"status": "verified"}}},
+        ]
+        repository.get_graph = AsyncMock(return_value={"nodes": nodes, "edges": []})
+        repository.resolve_asset = AsyncMock(return_value=None)
+        repository._hardware_index = AsyncMock(return_value=[
+            {"id": node["id"], "name": node["name"]} for node in nodes
+        ])
+        result = await repository._select_hardware_entries("node1")
+        assert result["entries"] == []
+        assert result["errors"][0]["host"] == "node1"
+        repository.resolve_asset.assert_awaited_once_with("node1")
+
+    asyncio.run(run())
 
 
 def test_startup_cards_serve_planning_and_hardware_without_per_host_redis_reads():
@@ -73,5 +132,199 @@ def test_startup_cards_serve_planning_and_hardware_without_per_host_redis_reads(
         repository._next_graph_snapshot_refresh = 0
         assert await repository.refresh_host_cards() == 2
         assert (await repository.host_card("node2"))["host"] == "node2"
+
+    asyncio.run(run())
+
+
+def test_semantic_planner_reads_resident_values_before_redis_and_escalates_only_gaps():
+    async def run():
+        settings = TopologySettings()
+        prefix = settings.redis_prefix
+        nodes = [
+            {"id": f"host:{host}", "type": "host", "name": host,
+             "attributes": {"identity": {"status": "verified"},
+                            "address": f"192.0.2.{index}",
+                            "facts": {"processor_vcpus": 8}}}
+            for index, host in enumerate(("a-vm", "b-vm"), start=10)
+        ]
+        document = {"host": {"name": "a-vm"},
+                    "observed_at": "2026-09-27T12:00:00Z",
+                    "facts": {"ansible_memtotal_mb": 8192,
+                              "ansible_processor_vcpus": 8,
+                              "ansible_env": {"SECRET": "must_not_leave_snapshot"}}}
+        redis = RedisStub({
+            f"{prefix}:current": "gen1",
+            f"{prefix}:generation:gen1:graph": json.dumps({"nodes": nodes}),
+            f"{prefix}:hardware:current:host:a-vm": json.dumps(document),
+            f"{prefix}:hardware:current:index": json.dumps([
+                {"id": "host:a-vm", "name": "a-vm"}]),
+            f"{prefix}:host-card:revision": "revision-1",
+        })
+        repository = TopologyRepository(redis, settings)
+        await repository.initialize()
+        baseline_reads = redis.reads
+
+        async def network(arguments):
+            payload = json.dumps({"hosts": [{"canonical_host": "b-vm", "memory_mb": 4096}]})
+            remember_entry(name="get_network_inventory", arguments=arguments,
+                           payload=payload, payload_chars=len(payload),
+                           baseline_chars=len(payload), encoding="json",
+                           visible_to_model=False)
+            return payload
+
+        network_tool = SimpleNamespace(
+            name="get_network_inventory", ainvoke=AsyncMock(side_effect=network),
+        )
+        service = AgentService.__new__(AgentService)
+        service.semantic_catalog = SemanticFieldCatalog.load_default()
+        service.collector_registry = CollectorRegistry(
+            semantic_catalog=service.semantic_catalog,
+        )
+        service.context_broker = SimpleNamespace(max_concurrent_collectors=8)
+        service.resilience = ResilienceSettings()
+        service.topology_repository = repository
+        service._tools_by_name = {network_tool.name: network_tool}
+        understanding = RequestUnderstanding(
+            request_type="infrastructure_query",
+            information_needed=[InformationRequest(
+                information_kind="hardware",
+                requested_fields=["hostname", "ip", "vcpu", "ram"],
+            )],
+        )
+        state = {
+            "request_id": "resident-first",
+            "request_understanding": understanding.model_dump(mode="json"),
+            "route_decision": {"evidence_requirements": {"data_paths": [], "sections": []}},
+            "resolved_target": {"targets": [
+                {"canonical_name": "a-vm"}, {"canonical_name": "b-vm"},
+            ]},
+        }
+        with tool_request_scope("resident-first"):
+            result = await service._plan_context_node(state)
+            views = [entry.payload for entry in current_tool_state().entries.values()
+                     if entry.visible_to_model]
+        assert redis.reads == baseline_reads
+        assert result["context_plan"]["coverage"]["covered_by_source"] == {
+            "memory": 7, "redis": 1, "checkmk": 0, "snmp_netconf": 0, "ssh": 0,
+        }
+        assert result["context_plan"]["status"] == "completed"
+        assert [wave["source_tier"] for wave in result["context_plan"]["coverage"]["waves"]] == [
+            "memory", "redis",
+        ]
+        assert "must_not_leave_snapshot" not in "".join(views)
+        assert any('"source_tier":"memory"' in view for view in views)
+        network_tool.ainvoke.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_resident_projection_preserves_filesystem_and_device_dimensions():
+    async def run():
+        settings = TopologySettings()
+        prefix = settings.redis_prefix
+        node = {"id": "host:one", "type": "host", "name": "one",
+                "attributes": {"identity": {"status": "verified"}}}
+        document = {
+            "observed_at": "2026-09-27T12:00:00Z",
+            "facts": {
+                "ansible_mounts": [
+                    {"mount": "/", "device": "/dev/sda1", "fstype": "ext4",
+                     "size_total": 100},
+                    {"mount": "/data", "device": "/dev/nvme0n1p1", "fstype": "ext4",
+                     "size_total": 900},
+                ],
+                "ansible_devices": {"nvme0n1": {"model": "FastDrive"}},
+            },
+        }
+        redis = RedisStub({
+            f"{prefix}:current": "gen1",
+            f"{prefix}:generation:gen1:graph": json.dumps({"nodes": [node]}),
+            f"{prefix}:hardware:current:host:one": json.dumps(document),
+            f"{prefix}:host-card:revision": "revision-1",
+        })
+        repository = TopologyRepository(redis, settings)
+        await repository.initialize()
+        catalog = SemanticFieldCatalog.load_default()
+        paths = [
+            *catalog.document.fields["host.filesystem.capacity"].bindings["redis"].result_paths,
+            *catalog.document.fields["host.storage.device.model"].bindings["redis"].result_paths,
+        ]
+        rows = await repository.resident_semantic_rows(["one"], fact_paths=paths)
+        assert "FastDrive" in json.dumps(rows)
+        exact = project_semantic_payload(
+            rows, catalog=catalog, fields=["host.filesystem.capacity"],
+            targets=["one"], source_tier="redis", dimensions={"mount": "/data"},
+        )
+        assert exact.covered == {("one", "host.filesystem.capacity")}
+        assert json.loads(exact.payload)["observations"][0]["filesystems"][0]["capacity_bytes"] == 900
+        ambiguous = project_semantic_payload(
+            rows, catalog=catalog, fields=["host.filesystem.capacity"],
+            targets=["one"], source_tier="redis",
+        )
+        assert json.loads(ambiguous.payload)["observations"][0]["status"] == "scope_ambiguous"
+        devices = project_semantic_payload(
+            rows, catalog=catalog, fields=["host.storage.device.model"],
+            targets=["one"], source_tier="redis",
+        )
+        assert json.loads(devices.payload)["observations"][0]["devices"] == [
+            {"device": "nvme0n1", "value": "FastDrive"}
+        ]
+
+    asyncio.run(run())
+
+
+def test_legacy_snapshot_without_revision_reloads_once_per_refresh_window():
+    async def run():
+        settings = TopologySettings(host_card_refresh_seconds=60)
+        prefix = settings.redis_prefix
+        node = {"id": "host:one", "type": "host", "name": "one"}
+        key = f"{prefix}:hardware:current:host:one"
+        redis = RedisStub({
+            f"{prefix}:current": "gen1",
+            f"{prefix}:generation:gen1:graph": json.dumps({"nodes": [node]}),
+            key: json.dumps({"facts": {"ansible_memtotal_mb": 1024}}),
+        })
+        repository = TopologyRepository(redis, settings)
+        await repository.initialize()
+        assert redis.bulk_reads == 1
+        await repository.resident_semantic_rows(["one"])
+        assert redis.bulk_reads == 1
+        redis.values[key] = json.dumps({"facts": {"ansible_memtotal_mb": 2048}})
+        repository._next_host_card_refresh = 0
+        await repository.resident_semantic_rows(["one"])
+        assert redis.bulk_reads == 2
+        assert (await repository.host_card("one"))["facts"]["memtotal_mb"]["value"] == 2048
+
+    asyncio.run(run())
+
+
+def test_repeated_single_host_identity_uses_one_resident_index():
+    async def run():
+        settings = TopologySettings()
+        prefix = settings.redis_prefix
+        nodes = [
+            {"id": f"host:node{index}", "type": "host", "name": f"node{index}",
+             "sources": ["checkmk_livestatus"],
+             "attributes": {"identity": {"status": "verified"},
+                            "address": f"192.0.2.{index}"}}
+            for index in range(1, 4)
+        ]
+        redis = RedisStub({
+            f"{prefix}:current": "gen1",
+            f"{prefix}:generation:gen1:graph": json.dumps({"nodes": nodes}),
+            f"{prefix}:host-card:revision": "revision-1",
+        })
+        repository = TopologyRepository(redis, settings)
+        await repository.initialize()
+        reads = redis.reads
+        with patch.object(repository, "_host_identity_index",
+                          side_effect=AssertionError("index rebuilt")), \
+             patch.object(repository, "get_graph", new_callable=AsyncMock,
+                          side_effect=AssertionError("graph copied")):
+            for index in range(1, 4):
+                identity = await repository.resolve_host_identity(f"node{index}")
+                assert identity["canonical_name"] == f"node{index}"
+                assert (await repository.get_node(identity["asset_id"]))["name"] == f"node{index}"
+        assert redis.reads == reads
 
     asyncio.run(run())

@@ -143,6 +143,38 @@ def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
     linux_system.ainvoke.assert_awaited_once_with({"host": "node2"})
 
 
+def test_inspection_honors_retained_before_live_source_barrier() -> None:
+    repository = SimpleNamespace(
+        resolve_host_identity=AsyncMock(return_value={
+            "status": "verified", "canonical_name": "node2",
+            "locators": {"inventory_host": "node2", "checkmk_host": "node2"},
+        })
+    )
+    order: list[str] = []
+
+    async def retained(_arguments):
+        order.append("redis")
+        return '{"facts": {"ansible_distribution": "Linux"}}'
+
+    async def live(_arguments):
+        order.append("ssh")
+        return '{"kernel": "5.10"}'
+
+    inventory = _fake_tool()
+    inventory.ainvoke.side_effect = retained
+    linux_system = _fake_tool()
+    linux_system.ainvoke.side_effect = live
+    tools = _tools(
+        topology_repository=repository,
+        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
+        get_hardware_inventory=inventory,
+        get_linux_system=linux_system,
+    )
+    result = _invoke(tools["inspect_infrastructure"], targets="node2", sections="os")
+    assert result["coverage"]["complete"] is True
+    assert order == ["redis", "ssh"]
+
+
 def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(

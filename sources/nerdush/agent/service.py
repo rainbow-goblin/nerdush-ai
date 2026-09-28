@@ -78,6 +78,7 @@ from nerdush.tool_runtime import (
     lookup_entry,
     mandatory_delegation_call,
     model_readable,
+    remember_entry,
     remember_model_view,
     request_snapshot,
     set_tool_request_evidence_requirements,
@@ -1476,10 +1477,8 @@ class AgentService:
 
             await asyncio.gather(*(load_card(entity) for entity in entities))
 
-        # Semantic catalog bindings can plan retained batch reads without a
-        # passport. A passport fetch itself reads several Redis collections per
-        # host; doing that for an entire fleet before the first batch read can
-        # exhaust the request deadline without ever starting a collector.
+        # Keep the capability-card fallback lazy. Retained values are read from
+        # the resident snapshot below, without copying whole cards per host.
         defer_cards = bool(understanding.information_needed) and all(
             request.requested_fields
             and not request.data_paths
@@ -1793,8 +1792,94 @@ class AgentService:
                 wave["remaining"],
             )
 
-        # A strict barrier separates every configured source tier. Lower-cost
-        # retained evidence must finish before the planner can escalate gaps.
+        # One bounded, read-only pass over the resident cards precedes every
+        # configured source tier. It marks coverage only when the same semantic
+        # projector that handles Redis has made an addressable model view.
+        # Missing values continue through the ordinary, finite source chain.
+        resident_reader = getattr(self.topology_repository, "resident_semantic_rows", None)
+        memory_targets = sorted({target for target, _ in semantic_requirements if target})
+        memory_fields = sorted({
+            field for _, field in semantic_requirements
+            if field in self.semantic_catalog.document.fields
+            and "redis" in self.semantic_catalog.document.fields[field].bindings
+        })
+        if callable(resident_reader) and memory_targets and memory_fields:
+            try:
+                paths = list(dict.fromkeys(
+                    path
+                    for field in memory_fields
+                    for path in self.semantic_catalog.document.fields[field]
+                    .bindings["redis"].result_paths
+                    if path.startswith("facts.ansible_")
+                ))
+                resident = await resident_reader(memory_targets, fact_paths=paths)
+                if resident.get("results"):
+                    payload = json.dumps(resident, ensure_ascii=False, separators=(",", ":"), default=str)
+                    entry = remember_entry(
+                        name="resident_host_card_snapshot",
+                        arguments={"generation": resident.get("generation", ""),
+                                   "fields": memory_fields, "hosts": memory_targets},
+                        payload=payload, payload_chars=len(payload),
+                        baseline_chars=len(payload), encoding="json",
+                        visible_to_model=False,
+                    )
+                    if entry is not None:
+                        entry.source = "resident_host_card"
+                        groups: dict[str, tuple[list[str], Mapping[str, Any]]] = {}
+                        for field in memory_fields:
+                            dimensions = semantic_dimensions.get(field, {})
+                            group_key = json.dumps(dimensions, sort_keys=True, default=str)
+                            if group_key not in groups:
+                                groups[group_key] = ([], dimensions)
+                            groups[group_key][0].append(field)
+                        before_memory = len(covered_requirements)
+                        for group_fields, dimensions in groups.values():
+                            projection = project_semantic_payload(
+                                resident, catalog=self.semantic_catalog,
+                                fields=group_fields, targets=memory_targets,
+                                source_tier="redis", dimensions=dimensions,
+                                provenance={
+                                    "source": "resident_host_card",
+                                    "source_tier": "memory",
+                                    "generation": resident.get("generation"),
+                                    "revision": resident.get("revision"),
+                                    "source_hash": entry.payload_hash,
+                                },
+                            )
+                            view = remember_model_view(
+                                entry, payload=projection.payload, fields=tuple(group_fields),
+                            )
+                            if view is None:
+                                continue
+                            newly_covered = (projection.covered & semantic_requirements) - covered_requirements
+                            covered_requirements.update(newly_covered)
+                            for requirement in newly_covered:
+                                coverage_source.setdefault(requirement, "memory")
+                            outcomes.append({
+                                "tool": "resident_host_card_snapshot",
+                                "source_tier": "memory",
+                                "status": "ok" if newly_covered else "partial",
+                                "evidence_id": entry.evidence_id,
+                                "model_evidence_id": view.evidence_id,
+                                "expected_fields": group_fields,
+                                "targets": memory_targets,
+                                "covered": [
+                                    {"target": target, "field": field}
+                                    for target, field in sorted(newly_covered)
+                                ],
+                            })
+                        source_waves.append({
+                            "source_tier": "memory", "invoked": 0,
+                            "newly_covered": len(covered_requirements) - before_memory,
+                            "remaining": len(semantic_requirements - covered_requirements),
+                        })
+            except Exception as exc:  # noqa: BLE001 - Redis remains the next tier
+                logger.warning(
+                    "CONTEXT_RESIDENT_SNAPSHOT_UNAVAILABLE request_id=%s error_type=%s",
+                    state["request_id"], type(exc).__name__,
+                )
+
+        # A strict barrier separates every configured source tier.
         cards_loaded = not defer_cards
         for tier in self.collector_registry.source_priority:
             await execute_wave(tier)
@@ -1931,7 +2016,11 @@ class AgentService:
                         tier: sum(
                             source == tier for source in coverage_source.values()
                         )
-                        for tier in self.collector_registry.source_priority
+                        for tier in (
+                            ("memory", *self.collector_registry.source_priority)
+                            if "memory" in coverage_source.values()
+                            else self.collector_registry.source_priority
+                        )
                     },
                     "waves": source_waves,
                 },

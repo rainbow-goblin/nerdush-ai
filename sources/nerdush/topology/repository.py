@@ -47,6 +47,8 @@ class _HostIdentitySnapshot:
 class _GraphSnapshot:
     generation: str
     graph: dict[str, Any]
+    nodes_by_id: dict[str, dict[str, Any]]
+    identities: dict[str, dict[str, set[str]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,8 @@ class _HostCardSnapshot:
     documents: dict[str, dict[str, Any]]
     services: dict[str, dict[str, Any]]
     hardware_index: list[dict[str, Any]]
+    summaries: dict[str, dict[str, Any]]
+    node_ids: frozenset[str]
 
 
 def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
@@ -107,6 +111,20 @@ class TopologyRepository:
 
     def _key(self, *parts: str) -> str:
         return ":".join((self.prefix, *parts))
+
+    def _make_graph_snapshot(
+        self, generation: str, graph: dict[str, Any]
+    ) -> _GraphSnapshot:
+        return _GraphSnapshot(
+            generation=generation,
+            graph=graph,
+            nodes_by_id={
+                str(node["id"]): node
+                for node in graph.get("nodes", [])
+                if isinstance(node, dict) and node.get("id")
+            },
+            identities=self._host_identity_index(graph),
+        )
 
     async def delete_generation_artifacts(self, generation: str) -> int:
         """Delete every Redis key owned by one immutable graph generation."""
@@ -239,9 +257,8 @@ class TopologyRepository:
         await pipe.execute()
         # Publish the fully validated local document in one assignment. Other
         # processes observe it on their next cheap generation-pointer refresh.
-        self._graph_snapshot = _GraphSnapshot(
-            generation=generation,
-            graph=copy.deepcopy(dict(graph)),
+        self._graph_snapshot = self._make_graph_snapshot(
+            generation, copy.deepcopy(dict(graph))
         )
         self._next_graph_snapshot_refresh = (
             time.monotonic() + self.settings.graph_snapshot_refresh_seconds
@@ -290,7 +307,7 @@ class TopologyRepository:
                     now < self._next_host_card_refresh):
                 return len(cached.cards)
             revision = str(await self.redis.get(self._key("host-card", "revision")) or "")
-            if (not force and revision and cached is not None and
+            if (not force and cached is not None and revision and
                     cached.generation == graph.generation and
                     cached.revision == revision):
                 self._next_host_card_refresh = now + self.settings.host_card_refresh_seconds
@@ -339,11 +356,85 @@ class TopologyRepository:
                 graph.generation, revision, cards, documents, services,
                 [dict(item) for item in index if isinstance(item, Mapping)]
                 if isinstance(index, list) else [],
+                {str(node["name"]): compact_node(node) for node in nodes},
+                frozenset(str(node["id"]) for node in nodes),
             )
             self._next_host_card_refresh = now + self.settings.host_card_refresh_seconds
             logger.info("HOST_CARD_SNAPSHOT generation=%s hosts=%d hardware=%d services=%d",
                         graph.generation, len(cards), len(documents), len(services))
             return len(cards)
+
+    async def resident_semantic_rows(
+        self, hosts: Sequence[str], *, fact_paths: Sequence[str] = ()
+    ) -> dict[str, Any]:
+        """Select retained values from one resident card generation.
+
+        The caller asks for semantic catalog paths. Missing branches are left
+        missing so the planner can use its ordinary Redis/source fallbacks.
+        This method performs no collector calls and never invokes a resolver.
+        """
+
+        await self.refresh_host_cards()
+        snapshot = self._host_card_snapshot
+        if snapshot is None:
+            return {"results": []}
+        patterns = tuple(dict.fromkeys(
+            str(path).removeprefix("facts.")
+            for path in fact_paths if str(path).startswith("facts.ansible_")
+        ))
+        selected_roots = {
+            pattern.split(".", 1)[0]
+            for pattern in patterns
+            if "*" not in pattern.split(".", 1)[0]
+        }
+        rows: list[dict[str, Any]] = []
+        for host in dict.fromkeys(str(host).strip() for host in hosts if str(host).strip()):
+            card = snapshot.cards.get(host)
+            summary = snapshot.summaries.get(host)
+            if card is None or summary is None:
+                continue
+            identity = summary.get("identity") or {}
+            capacity = summary.get("capacity") or {}
+            hardware = summary.get("hardware") or {}
+            collection = summary.get("collection") or {}
+            branches = card.get("facts") or {}
+
+            def retained_fact(name: str) -> Any:
+                branch = branches.get(name) if isinstance(branches, Mapping) else None
+                return (branch.get("value") if isinstance(branch, Mapping)
+                        and branch.get("state") == "value" else None)
+
+            values: dict[str, Any] = {
+                "canonical_host": host,
+                "primary_ip": identity.get("address"),
+                "processor_vcpus": retained_fact("processor_vcpus")
+                or capacity.get("processor_vcpus"),
+                "memory_mb": retained_fact("memtotal_mb") or capacity.get("memory_mb"),
+                "model": retained_fact("product_name")
+                or hardware.get("product_name") or identity.get("model"),
+                "vendor": retained_fact("system_vendor") or hardware.get("system_vendor"),
+                "os": (summary.get("platform") or {}).get("os_name"),
+            }
+            if patterns and isinstance(branches, Mapping):
+                facts = {
+                    root: branch["value"]
+                    for root in selected_roots
+                    if isinstance((branch := branches.get(root.removeprefix("ansible_"))), Mapping)
+                    and branch.get("state") == "value"
+                }
+                if facts:
+                    values["facts"] = select_fact_paths(facts, list(patterns))
+            document = snapshot.documents.get(str(card.get("id") or "")) or {}
+            rows.append({
+                "host": host,
+                "observed_at": document.get("observed_at") or collection.get("observed_at"),
+                "values": values,
+            })
+        return {
+            "generation": snapshot.generation,
+            "revision": snapshot.revision,
+            "results": rows,
+        }
 
     async def _load_graph(self, generation: str) -> dict[str, Any] | None:
         raw = await self.redis.get(self._key("generation", generation, "graph"))
@@ -387,7 +478,7 @@ class TopologyRepository:
                 # Keep the last complete snapshot if a pointer is temporarily
                 # visible while its generation document cannot be read.
                 return cached
-            snapshot = _GraphSnapshot(generation=generation, graph=graph)
+            snapshot = self._make_graph_snapshot(generation, graph)
             self._graph_snapshot = snapshot
             self._host_identity_snapshot = None
             self._next_host_card_refresh = 0.0
@@ -397,6 +488,12 @@ class TopologyRepository:
         if generation in {"", "current", "latest"}:
             snapshot = await self._refresh_graph_snapshot()
             return copy.deepcopy(snapshot.graph) if snapshot else None
+        # A caller may have just read the current generation pointer to require
+        # immediate discovery visibility.  That check does not require loading
+        # the same generation document from Redis a second time.
+        snapshot = self._graph_snapshot
+        if snapshot is not None and snapshot.generation == str(generation):
+            return copy.deepcopy(snapshot.graph)
         graph = await self._load_graph(str(generation))
         return copy.deepcopy(graph) if graph else None
 
@@ -601,7 +698,13 @@ class TopologyRepository:
             if generation in {"", "current", "latest"}
             else None
         )
-        if document is None:
+        resident = self._host_card_snapshot if generation in {"", "current", "latest"} else None
+        known_missing = (
+            resident is not None and resident.generation == selected
+            and str(node["id"]) in resident.node_ids
+            and str(node["id"]) not in resident.documents
+        )
+        if document is None and not known_missing:
             raw = await self.redis.get(
                 self._key("generation", selected, "hardware", str(node["id"]))
             )
@@ -652,6 +755,8 @@ class TopologyRepository:
             value = self._host_card_snapshot.documents.get(str(node_id))
             if value is not None:
                 return copy.deepcopy(value)
+            if str(node_id) in self._host_card_snapshot.node_ids:
+                return None
         raw = await self.redis.get(self._key("hardware", "current", str(node_id)))
         return json.loads(raw) if raw else None
 
@@ -668,9 +773,10 @@ class TopologyRepository:
         if snapshot is not None:
             found = {node_id: copy.deepcopy(snapshot.documents[node_id])
                      for node_id in selected if node_id in snapshot.documents}
-            if len(found) == len(selected):
+            if all(node_id in snapshot.node_ids for node_id in selected):
                 return found
-            selected = tuple(node_id for node_id in selected if node_id not in found)
+            selected = tuple(node_id for node_id in selected
+                             if node_id not in snapshot.node_ids)
         else:
             found = {}
         keys = [self._key("hardware", "current", node_id) for node_id in selected]
@@ -692,17 +798,56 @@ class TopologyRepository:
                 documents[node_id] = document
         return documents
 
+    def _unique_authoritative_hosts(
+        self, graph: Mapping[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """Index verified canonical names once, rejecting alias collisions.
+
+        Model/planner bulk calls usually carry canonical names from target-set
+        resolution.  Public callers can pass arbitrary selectors, so an exact
+        name is fast only when it identifies exactly one authoritative host and
+        no other authoritative host advertises it as an alias.  Everything else
+        still goes through the general resolver.
+        """
+
+        candidates: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        references: dict[str, set[str]] = defaultdict(set)
+        identities = self._host_identity_index(graph)
+        for item in graph.get("nodes", []):
+            if not isinstance(item, Mapping) or item.get("type") != "host":
+                continue
+            if not self._is_authoritative_host(item):
+                continue
+            node = dict(item)
+            node_id = str(item.get("id") or "")
+            key = str(item.get("name") or "").casefold()
+            if not key or not node_id:
+                continue
+            candidates[key].append(node)
+            for alias in identities.get(node_id, {}).get("names", set()):
+                references[str(alias).casefold()].add(node_id)
+        return {
+            key: nodes[0]
+            for key, nodes in candidates.items()
+            if len(nodes) == 1
+            and references.get(key) == {str(nodes[0]["id"])}
+        }
+
     async def _select_hardware_entries(self, hosts: str) -> dict[str, Any]:
         index = await self._hardware_index()
         if not str(hosts).strip():
             return {"entries": index, "errors": []}
         by_id = {str(item.get("id")): item for item in index}
+        graph = await self.get_graph()
+        by_name = self._unique_authoritative_hosts(graph or {})
         entries: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
         for selector in dict.fromkeys(
             item.strip() for item in str(hosts).split(",") if item.strip()
         ):
-            node = await self.resolve_asset(selector)
+            node = by_name.get(selector.casefold())
+            if node is None:
+                node = await self.resolve_asset(selector)
             node_id = str(node.get("id")) if node else ""
             if not node_id or node_id not in by_id:
                 errors.append(
@@ -944,12 +1089,15 @@ class TopologyRepository:
         )
         selection_errors: list[dict[str, str]] = []
         if str(hosts).strip():
+            by_name = self._unique_authoritative_hosts(graph)
             selected_nodes: list[dict[str, Any]] = []
             seen_host_ids: set[str] = set()
             for host_selector in dict.fromkeys(
                 item.strip() for item in str(hosts).split(",") if item.strip()
             ):
-                node = await self.resolve_asset(host_selector)
+                node = by_name.get(host_selector.casefold())
+                if node is None:
+                    node = await self.resolve_asset(host_selector)
                 if not node or node.get("type") != "host":
                     selection_errors.append(
                         {"host": host_selector, "error": "host_not_found_or_ambiguous"}
@@ -1423,17 +1571,18 @@ class TopologyRepository:
         self, node_id: str, generation: str = "current"
     ) -> dict[str, Any] | None:
         if generation in {"", "current", "latest"}:
-            graph = await self.get_graph()
-            if not graph:
-                return None
-            return next(
-                (
-                    dict(node)
-                    for node in graph.get("nodes", [])
-                    if str(node.get("id")) == str(node_id)
-                ),
-                None,
+            snapshot = (
+                await self._refresh_graph_snapshot()
+                if hasattr(self, "_graph_snapshot_lock") else None
             )
+            if snapshot is not None:
+                node = snapshot.nodes_by_id.get(str(node_id))
+                return copy.deepcopy(node) if node is not None else None
+            graph = await self.get_graph()
+            if graph is None:
+                return None
+            return next((dict(node) for node in graph.get("nodes", [])
+                         if str(node.get("id")) == str(node_id)), None)
         selected = generation
         if not selected:
             return None
@@ -1583,7 +1732,11 @@ class TopologyRepository:
             and node.get("type") == "host"
             and self._is_authoritative_host(node)
         }
-        identities = self._host_identity_index(graph)
+        cached = getattr(self, "_graph_snapshot", None)
+        identities = (
+            cached.identities if cached is not None and cached.graph is graph
+            else self._host_identity_index(graph)
+        )
         references: dict[str, set[str]] = defaultdict(set)
         reference_kinds: dict[str, str] = {}
         canonical_names: dict[str, str] = {}
@@ -1735,7 +1888,12 @@ class TopologyRepository:
         topology identity; a DNS answer alone never becomes a tool target.
         """
 
-        graph = await self.get_graph(generation)
+        snapshot = (
+            await self._refresh_graph_snapshot()
+            if generation in {"", "current", "latest"}
+            and hasattr(self, "_graph_snapshot_lock") else None
+        )
+        graph = snapshot.graph if snapshot is not None else await self.get_graph(generation)
         requested = str(selector or "").strip()
         if not graph or not requested:
             return {
@@ -1746,7 +1904,7 @@ class TopologyRepository:
         normalized_ip = normalize_ipv4(requested)
         normalized_mac = normalize_mac(requested)
         normalized_name = requested.rstrip(".").casefold()
-        identities = self._host_identity_index(graph)
+        identities = snapshot.identities if snapshot is not None else self._host_identity_index(graph)
         matched: dict[str, set[str]] = defaultdict(set)
         for node_id, values in identities.items():
             if normalized_ip and normalized_ip in values["ips"]:

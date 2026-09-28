@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Sequence
 
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
@@ -125,6 +125,7 @@ def build_agent_tools(
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
     delegation: DelegationSettings | None = None,
+    evidence_source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
 ) -> list:
     tool_logging = tool_logging or ToolLoggingSettings()
     tool_cache = tool_cache or ToolCacheSettings()
@@ -254,6 +255,7 @@ def build_agent_tools(
         tool_cache=tool_cache,
         topology_repository=topology_repository,
         linux_proc=linux_proc,
+        evidence_source_priority=evidence_source_priority,
     )
 
     infrastructure_query_tools = register_infrastructure_query_tools(
