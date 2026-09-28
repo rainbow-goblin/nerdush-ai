@@ -246,6 +246,7 @@ def _text_fingerprint(value: str) -> str:
 def _resident_answer_trace(
     entries: Sequence[Any], *, dynamic_context: str, model_prompt: str, static_prefix: str,
     answer: str, loaded_refs: Sequence[str], pending_refs: Sequence[str],
+    later_loaded_refs: Sequence[str] = (), model_tool_context: str = "",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Trace resident semantic facts through the packed prompt and final text.
 
@@ -265,6 +266,7 @@ def _resident_answer_trace(
                 observations.append((entry, observation))
 
     lines = answer.splitlines()
+    later_loaded = set(later_loaded_refs)
     details: list[dict[str, Any]] = []
     for entry, observation in observations:
         host, field = str(observation.get("host") or ""), str(observation.get("field") or "")
@@ -276,20 +278,29 @@ def _resident_answer_trace(
             continue
         serialized = json.dumps(observation, ensure_ascii=False, separators=(",", ":"), default=str)
         values = [item for item in observation["values"] if isinstance(item, Mapping)]
+        initial_parts = [ref for ref in loaded_refs if ref.startswith(entry.evidence_ref + ":")]
+        pending_parts = [ref for ref in pending_refs if ref.startswith(entry.evidence_ref + ":")]
+        late_parts = [ref for ref in pending_parts if ref in later_loaded]
         details.append({
             "host": host,
             "field": field,
             "evidence_id": entry.evidence_id,
             "observation_in_dynamic_context": serialized in dynamic_context,
             "observation_in_model_prompt": serialized in model_prompt,
-            "loaded_refs": [ref for ref in loaded_refs if ref.startswith(entry.evidence_ref + ":")],
-            "pending_parts": sum(ref.startswith(entry.evidence_ref + ":") for ref in pending_refs),
+            "initial_loaded_parts": len(initial_parts),
+            "initial_pending_parts": len(pending_parts),
+            "later_loaded_parts": len(late_parts),
+            "final_pending_parts": len(pending_parts) - len(late_parts),
+            "entire_evidence_delivered": bool(initial_parts or late_parts)
+                and len(pending_parts) == len(late_parts),
+            "observation_in_tool_messages": serialized in model_tool_context,
             "values": [{
                 "path": str(item.get("path") or ""),
                 "sha256": hashlib.sha256(str(item.get("value")).encode("utf-8")).hexdigest()[:16],
                 "literal_in_dynamic_context": str(item.get("value")) in dynamic_context,
                 "literal_in_model_prompt": str(item.get("value")) in model_prompt,
                 "literal_in_static_prefix": str(item.get("value")) in static_prefix,
+                "literal_in_tool_messages": str(item.get("value")) in model_tool_context,
                 "literal_in_answer": str(item.get("value")) in answer,
             } for item in values],
             "answer_lines": answer_lines,
@@ -299,6 +310,8 @@ def _resident_answer_trace(
         "answer_fields_traced": len(details),
         "answer_hosts_traced": len({detail["host"] for detail in details}),
         "observations_in_dynamic_context": sum(detail["observation_in_dynamic_context"] for detail in details),
+        "fields_with_entire_evidence_delivered": sum(detail["entire_evidence_delivered"] for detail in details),
+        "fields_with_final_pending_parts": sum(detail["final_pending_parts"] > 0 for detail in details),
     }
     return summary, details
 
@@ -1704,6 +1717,13 @@ class AgentService:
                 "predicate_fields": sorted(predicate_fields),
                 "search_query_present": any(bool(request.search_query)
                                             for request in understanding.information_needed),
+                "search_queries": [str(request.search_query)
+                                   for request in understanding.information_needed
+                                   if request.search_query],
+                "parameter_keys": sorted({str(key)
+                                          for request in understanding.information_needed
+                                          for key in request.parameters}),
+                "predicate_count": len(query_predicates),
                 "resolved_targets": len(resolved_targets),
                 "semantic_requirements": len(semantic_requirements),
             }, sort_keys=True))
@@ -2351,6 +2371,29 @@ class AgentService:
             status = "completed"
         if planned and status == "completed":
             disable_model_collection()
+
+        if resident_trace != "off" and (query_predicates or any(
+            request.search_query for request in understanding.information_needed
+        )):
+            logger.info("CONTEXT_SELECTION_DECISION %s", json.dumps({
+                "request_id": state["request_id"],
+                "search_queries": [str(request.search_query)
+                                   for request in understanding.information_needed
+                                   if request.search_query],
+                "predicate_count": len(query_predicates),
+                "predicate_fields": sorted(predicate_fields),
+                "matched_hosts": sorted(host for host, result in selection_status.items()
+                                        if result == "matched"),
+                "excluded_count": sum(result == "absent" for result in selection_status.values()),
+                "unknown_count": sum(
+                    1 for target, field in semantic_requirements
+                    if field in predicate_fields and target not in selection_status
+                ),
+                "requirements": len(semantic_requirements),
+                "covered": len(covered_requirements & semantic_requirements),
+                "unresolved": len(uncovered_requirements),
+                "source_calls": sum(wave["invoked"] for wave in source_waves),
+            }, ensure_ascii=False, sort_keys=True))
 
         records = [
             record for record in evidence_manifest() if record["tool"] != "consult_model"
@@ -4351,6 +4394,14 @@ class AgentService:
                             answer=answer,
                             loaded_refs=state.get("loaded_context_refs", ()),
                             pending_refs=state.get("pending_context_refs", ()),
+                            later_loaded_refs=(
+                                tuple(trace_state.loaded_evidence_part_refs)
+                                if trace_state else ()
+                            ),
+                            model_tool_context="\n".join(
+                                _content_text(message.content)
+                                for message in turn_tail if isinstance(message, ToolMessage)
+                            ),
                         )
                         logger.info("RESIDENT_ANSWER_SUMMARY %s", json.dumps({
                             "request_id": state["request_id"], "mode": resident_trace,
@@ -4359,6 +4410,7 @@ class AgentService:
                         for detail in details:
                             if (resident_trace == "gaps"
                                     and detail["observation_in_model_prompt"]
+                                    and detail["final_pending_parts"] == 0
                                     and all(value["literal_in_answer"]
                                             for value in detail["values"])):
                                 continue
