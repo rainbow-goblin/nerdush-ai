@@ -33,6 +33,9 @@ from nerdush.data_integrity import assert_payload_hash
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
     argument_fingerprint,
+    cache_source_enabled,
+    collector_source,
+    collector_source_enabled,
     current_origin,
     current_tool_state,
     entry_age_seconds,
@@ -331,6 +334,8 @@ async def execute_tool(
 ) -> str:
     start = time.monotonic()
     origin = current_origin()
+    source_class = collector_source(name)
+    cache_enabled = cache_enabled and cache_source_enabled()
     fingerprint = argument_fingerprint(name, arguments)
     logged_arguments = loggable_arguments(
         arguments,
@@ -456,6 +461,16 @@ async def execute_tool(
                     "The model-visible tool budget is exhausted. Use the evidence "
                     "already returned and produce the best bounded final answer now."
                 ),
+            }
+        elif source_class and not collector_source_enabled(source_class):
+            logger.info(
+                "COLLECTOR_SOURCE_DISABLED request_id=%s tool=%s source=%s",
+                current_request_id(), name, source_class,
+            )
+            result = {
+                "error": "collector_source_disabled",
+                "tool": name,
+                "source_class": source_class,
             }
         else:
             pending = operation()

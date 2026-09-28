@@ -502,6 +502,18 @@ agent:
     min_expensive_host_interval_seconds: 60
     max_concurrent_collectors: 16
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
+    # Evidence collectors only. Redis remains available for sessions/checkpoints.
+    # Keep just cache for resident in-process evidence; add redis to allow
+    # inventory/topology reads without Checkmk, SNMP/NETCONF or SSH probes.
+    collector_sources:
+      cache: true
+      redis: true
+      checkmk: true
+      snmp_netconf: true
+      ssh: true
+      network_discovery: true
+      network_probe: true
+      web_search: true
     # Explicit include: field meaning and source bindings live in this separate
     # contract, while source ordering remains an operator policy here.
     semantic_catalog:

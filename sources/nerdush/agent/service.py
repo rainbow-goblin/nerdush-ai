@@ -33,6 +33,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from nerdush.config import (
     AgentSettings,
+    CollectorSourcesSettings,
     ContextBrokerSettings,
     ConversationSegmentSettings,
     ModelCandidate,
@@ -77,6 +78,9 @@ from nerdush.observability import (
 from nerdush.routing import ActionExecutor, NlpRouter, RouteDecision
 from nerdush.semantic_catalog import SemanticFieldCatalog
 from nerdush.tool_runtime import (
+    cache_source_enabled,
+    collector_source,
+    collector_source_enabled,
     current_tool_state,
     disable_model_collection,
     entry_is_fresh,
@@ -522,6 +526,13 @@ class AgentService:
         self.semantic_catalog = semantic_catalog or SemanticFieldCatalog.load_default()
         self.context_broker = getattr(
             settings, "context_broker", ContextBrokerSettings()
+        )
+        source_settings = getattr(
+            self.context_broker, "collector_sources", CollectorSourcesSettings()
+        )
+        self.enabled_collector_sources = frozenset(
+            name for name, enabled in source_settings.model_dump().items()
+            if enabled
         )
         self.conversation_segments = getattr(
             settings, "conversation_segments", ConversationSegmentSettings()
@@ -1970,11 +1981,18 @@ class AgentService:
         # Run one tier of the evidence plan, grouping calls by their collector lanes.
         # Coverage is reconsidered between waves to avoid unnecessary probes.
         async def execute_wave(tier: str) -> None:
+            if tier != "unranked" and not collector_source_enabled(tier):
+                logger.info(
+                    "CONTEXT_SOURCE_DISABLED request_id=%s source_tier=%s",
+                    state["request_id"], tier,
+                )
+                return
             selected = [
                 (plan_index, narrow_candidate(candidate))
                 for plan_index, candidate in candidates
                 if (candidate.source_tier or "unranked") == tier
                 and candidate.name in self._tools_by_name
+                and collector_source_enabled(collector_source(candidate.name))
                 and candidate_needed(plan_index, candidate)
             ]
             if not selected:
@@ -2135,7 +2153,7 @@ class AgentService:
         memory_projected: set[tuple[str, str]] = set()
         memory_accepted: set[tuple[str, str]] = set()
         memory_entry_created = False
-        if callable(resident_reader) and memory_targets and memory_fields:
+        if cache_source_enabled() and callable(resident_reader) and memory_targets and memory_fields:
             try:
                 paths = list(dict.fromkeys(
                     path
@@ -2240,7 +2258,8 @@ class AgentService:
                     "uncovered": len(semantic_requirements - covered_requirements),
                     "evidence_entry_created": memory_entry_created,
                     "skip_reason": (
-                        "reader_unavailable" if not callable(resident_reader) else
+                        "source_disabled" if not cache_source_enabled() else
+                    "reader_unavailable" if not callable(resident_reader) else
                         "no_targets" if not memory_targets else
                         "no_redis_bindings" if not memory_fields else
                         "no_resident_rows" if not resident_rows else ""
@@ -2325,6 +2344,25 @@ class AgentService:
                     await execute_wave(tier)
         await execute_wave("unranked")
 
+        outcomes.extend(
+            {
+                "tool": call.name,
+                "arguments": call.arguments,
+                "data_path": call.data_path,
+                "required": call.required,
+                "status": "unavailable",
+                "error": "collector_source_disabled",
+                "source_tier": call.source_tier or collector_source(call.name),
+                "expected_fields": list(call.semantic_fields),
+                "targets": list(call.targets),
+            }
+            for item in planned
+            for call in (item, *item.fallbacks)
+            if (
+                not collector_source_enabled(call.source_tier)
+                or not collector_source_enabled(collector_source(call.name))
+            )
+        )
         outcomes.extend(
             {
                 "tool": item.name,
@@ -2433,6 +2471,7 @@ class AgentService:
             "context_plan": {
                 "status": status,
                 "complexity": understanding.complexity,
+                "enabled_collector_sources": sorted(self.enabled_collector_sources),
                 "requested": [
                     item.model_dump(mode="json")
                     for item in understanding.information_needed
@@ -5295,7 +5334,17 @@ class AgentService:
             ),
             evidence_part_tokens=self.evidence_part_tokens,
             chars_per_token=self.conversation_segments.chars_per_token,
+            enabled_collector_sources=self.enabled_collector_sources,
         ):
+            logger.info(
+                "COLLECTOR_SOURCE_POLICY request_id=%s enabled=%s disabled=%s",
+                request_id,
+                sorted(self.enabled_collector_sources),
+                sorted(
+                    set(CollectorSourcesSettings.model_fields)
+                    - self.enabled_collector_sources
+                ),
+            )
             semaphore_started = time.perf_counter()
             deadlines = self.resilience.deadlines
             async with bounded_acquire(

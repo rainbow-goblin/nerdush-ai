@@ -19,6 +19,7 @@ from fnmatch import fnmatchcase
 from typing import Any
 
 from nerdush.config import TopologySettings
+from nerdush.tool_runtime import cache_source_enabled, collector_source_enabled
 
 from .card import build_host_card
 from .hardware import (
@@ -283,6 +284,8 @@ class TopologyRepository:
 
     # Produce current generation for versioned topology queries.
     async def current_generation(self) -> str | None:
+        if not (collector_source_enabled("redis") or cache_source_enabled()):
+            return None
         value = await self.redis.get(self._key("current"))
         return str(value) if value else None
 
@@ -299,6 +302,8 @@ class TopologyRepository:
         refresh replaces one complete generation; readers keep the old snapshot
         until the new one is ready.
         """
+        if not (collector_source_enabled("redis") or cache_source_enabled()):
+            return 0
         graph = await self._refresh_graph_snapshot()
         if graph is None:
             self._host_card_snapshot = None
@@ -474,6 +479,8 @@ class TopologyRepository:
     async def _refresh_graph_snapshot(
         self, *, force: bool = False
     ) -> _GraphSnapshot | None:
+        if not (collector_source_enabled("redis") or cache_source_enabled()):
+            return None
         now = time.monotonic()
         cached = self._graph_snapshot
         if not force and cached is not None and now < self._next_graph_snapshot_refresh:
@@ -520,6 +527,8 @@ class TopologyRepository:
         snapshot = self._graph_snapshot
         if snapshot is not None and snapshot.generation == str(generation):
             return copy.deepcopy(snapshot.graph)
+        if not collector_source_enabled("redis"):
+            return None
         graph = await self._load_graph(str(generation))
         return copy.deepcopy(graph) if graph else None
 
@@ -787,6 +796,8 @@ class TopologyRepository:
                 return copy.deepcopy(value)
             if str(node_id) in self._host_card_snapshot.node_ids:
                 return None
+        if not collector_source_enabled("redis"):
+            return None
         raw = await self.redis.get(self._key("hardware", "current", str(node_id)))
         return json.loads(raw) if raw else None
 
@@ -809,6 +820,8 @@ class TopologyRepository:
                              if node_id not in snapshot.node_ids)
         else:
             found = {}
+        if not collector_source_enabled("redis"):
+            return found
         keys = [self._key("hardware", "current", node_id) for node_id in selected]
         mget = getattr(self.redis, "mget", None)
         raw_documents = (
@@ -1589,7 +1602,10 @@ class TopologyRepository:
                 item for item in str(name_patterns).split(",") if item.strip()
             ],
             "selector": selector,
-            "source": "topology_redis",
+            "source": (
+                "topology_redis" if collector_source_enabled("redis")
+                else "resident_topology"
+            ),
         }
         if not targets:
             return {
@@ -1628,6 +1644,8 @@ class TopologyRepository:
                          if str(node.get("id")) == str(node_id)), None)
         selected = generation
         if not selected:
+            return None
+        if not collector_source_enabled("redis"):
             return None
         raw = await self.redis.get(
             self._key("generation", selected, "node", str(node_id))
@@ -1966,7 +1984,8 @@ class TopologyRepository:
         }
 
         dns_addresses: set[str] = set()
-        if not normalized_ip and not normalized_mac and "." in normalized_name:
+        if (not normalized_ip and not normalized_mac and "." in normalized_name
+                and collector_source_enabled("network_discovery")):
             dns_addresses = await self._resolve_dns_ipv4(normalized_name)
             for node_id, values in identities.items():
                 if dns_addresses.intersection(values["ips"]):
@@ -2112,6 +2131,8 @@ class TopologyRepository:
             snapshot = self._host_card_snapshot
             if snapshot is not None and query in snapshot.cards:
                 return copy.deepcopy(snapshot.cards[query])
+        if not collector_source_enabled("redis"):
+            return None
         node = await self.resolve_asset(query, generation)
         if node is None or node.get("type") != "host":
             return None
@@ -2154,6 +2175,8 @@ class TopologyRepository:
             if snapshot is not None:
                 return {host: copy.deepcopy(snapshot.cards[host]) for host in selected
                         if host in snapshot.cards}
+        if not collector_source_enabled("redis"):
+            return {}
         graph = await self.get_graph(generation)
         if not graph:
             return {}

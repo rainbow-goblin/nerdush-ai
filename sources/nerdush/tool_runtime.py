@@ -93,6 +93,7 @@ class ToolRequestState:
     static_topology_snapshot: Any = None
     evidence_part_tokens: int = 4096
     chars_per_token: float = 3.0
+    enabled_collector_sources: frozenset[str] | None = None
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -107,6 +108,64 @@ _mandatory_delegation: ContextVar[bool] = ContextVar(
 _internal_tool_call: ContextVar[bool] = ContextVar(
     "nerdush_internal_tool_call", default=False
 )
+
+
+# Model-visible aggregators are intentionally absent: their nested collectors
+# pass through execute_tool and are checked individually. Keep this registry in
+# one place so an internal call cannot bypass the same request policy.
+_COLLECTOR_TO_SOURCE: dict[str, str] = {
+    **dict.fromkeys((
+        "get_monitoring_summary", "get_critical_services", "get_problem_hosts",
+        "get_problem_services", "get_recent_state_changes", "get_downtime_problems",
+        "find_monitored_objects", "get_group_problems", "get_host_context",
+        "get_service_context",
+    ), "checkmk"),
+    **dict.fromkeys((
+        "search_confirmed_incidents", "get_topology_asset",
+        "search_topology_assets", "get_topology_subgraph",
+        "get_topology_blast_radius", "get_unaccounted_hosts",
+        "get_topology_changes", "get_host_details",
+        "list_hardware_inventory", "get_hardware_inventory",
+        "query_hardware_inventory", "search_infrastructure_inventory",
+        "get_network_inventory",
+    ), "redis"),
+    **dict.fromkeys((
+        "get_junos_system", "get_junos_chassis", "get_snmp_inventory",
+        "get_snmp_interfaces", "get_snmp_standard", "get_snmp_subtree",
+        "get_junos_interfaces", "get_junos_diagnostics",
+        "get_junos_committed_config",
+    ), "snmp_netconf"),
+    **dict.fromkeys((
+        "get_linux_system", "get_linux_hardware", "get_linux_interfaces",
+        "get_linux_storage", "get_linux_zfs", "get_linux_diagnostics",
+        "search_linux_log_anomalies", "get_pfsense_config",
+    ), "ssh"),
+    "discover_network_hosts": "network_discovery",
+    "run_network_probe": "network_probe",
+    "search_web": "web_search",
+    # Identity lookup can use the resident graph without a Redis read.
+    "resolve_host_identity": "cache",
+}
+
+
+def collector_source(name: str) -> str:
+    """Return the source class for a leaf collector, or empty for an aggregator."""
+
+    if name == "resolve_host_identity":
+        return "cache" if cache_source_enabled() else "redis"
+    return _COLLECTOR_TO_SOURCE.get(name, "")
+
+
+def collector_source_enabled(source: str) -> bool:
+    """Apply the active request's evidence policy without affecting Redis state."""
+
+    state = _current_state.get()
+    enabled = state.enabled_collector_sources if state is not None else None
+    return not source or enabled is None or source in enabled
+
+
+def cache_source_enabled() -> bool:
+    return collector_source_enabled("cache")
 
 
 # Normalize the requested value.
@@ -154,6 +213,7 @@ def tool_request_scope(
     reserved_evidence_part_tool_calls: int = 0,
     evidence_part_tokens: int = 4096,
     chars_per_token: float = 3.0,
+    enabled_collector_sources: frozenset[str] | None = None,
 ) -> Iterator[ToolRequestState]:
     state = ToolRequestState(
         request_id=request_id,
@@ -166,6 +226,7 @@ def tool_request_scope(
         ),
         evidence_part_tokens=max(128, int(evidence_part_tokens)),
         chars_per_token=max(1.0, float(chars_per_token)),
+        enabled_collector_sources=enabled_collector_sources,
     )
     token = _current_state.set(state)
     try:

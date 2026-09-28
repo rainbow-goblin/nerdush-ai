@@ -76,6 +76,27 @@ The minimum environment template is `sources/.env.example`. Production also need
 the Redis service, the configured Check_MK Livestatus socket, and the mounts declared
 by the deployment environment.
 
+## Infrastructure evidence sources
+
+`agent.context_broker.collector_sources` in `sources/config.yml` controls
+which source classes may provide evidence during a bot request. Set a class to
+`false` to prevent its collector from running. The classes are `cache`
+(resident snapshots and request-local tool reuse), `redis` (inventory and
+topology collector reads), `checkmk`, `snmp_netconf`, `ssh`,
+`network_discovery`, `network_probe`, and `web_search`. pfSense configuration
+retrieval uses SCP and is controlled by `ssh`. All classes are enabled by
+default.
+
+For **cache only**, leave `cache: true` and set the other seven classes to
+`false`. For **cache and Redis**, leave `cache: true` and `redis: true`
+and set the other six classes to `false`. Missing evidence is reported as a
+gap; disabling a source never turns missing facts into a negative finding.
+
+Resident graph and host-card snapshots continue their scheduled refresh from
+Redis when `cache` is enabled, even with the `redis` collector disabled.
+Redis also remains available for sessions, checkpoints, and other runtime state.
+The semantic understanding cache has its own `semantic_cache.enabled` setting.
+
 ## Service operations
 
 Run these commands on the application server.

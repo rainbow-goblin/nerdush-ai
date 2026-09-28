@@ -1294,12 +1294,35 @@ class SemanticCatalogSettings(BaseModel):
     catalog_hash: str = Field(default="", exclude=True)
 
 
+class CollectorSourcesSettings(BaseModel):
+    """Allowed infrastructure evidence sources for one agent request.
+
+    Redis remains available for sessions and checkpoints when its evidence
+    collector is disabled. The cache switch controls resident evidence and
+    request-local tool result reuse, not the understanding classifier cache.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cache: bool = True
+    redis: bool = True
+    checkmk: bool = True
+    snmp_netconf: bool = True
+    ssh: bool = True
+    network_discovery: bool = True
+    network_probe: bool = True
+    web_search: bool = True
+
+
 class ContextBrokerSettings(BaseModel):
     """LLM-led request understanding and capacity-aware evidence delivery."""
 
     model_config = ConfigDict(extra="forbid")
 
     max_concurrent_collectors: int = Field(default=8, ge=1, le=64)
+    collector_sources: CollectorSourcesSettings = Field(
+        default_factory=CollectorSourcesSettings
+    )
     evidence_source_priority: list[Literal["redis", "checkmk", "snmp_netconf", "ssh"]] = Field(
         default_factory=lambda: ["redis", "checkmk", "snmp_netconf", "ssh"]
     )

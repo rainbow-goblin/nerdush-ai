@@ -23,6 +23,7 @@ from langchain_core.tools import tool
 from nerdush.checkmk import TopologyService
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
+from nerdush.tool_runtime import collector_source_enabled
 
 from .semantic_projection import project_fact_paths
 from .tool_execution import execute_tool, invoke_internal_tool
@@ -453,6 +454,11 @@ def register_infrastructure_query_tools(
                     internal_tools, "get_monitoring_summary", {}
                 )
             if operation == "group":
+                if not collector_source_enabled("checkmk"):
+                    return {
+                        "error": "collector_source_disabled",
+                        "source_class": "checkmk",
+                    }
                 return await topology.group_hosts_by_monitoring_selector(query)
             return {"error": "unsupported_query_operation"}
 
