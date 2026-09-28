@@ -509,10 +509,10 @@ agent:
       cache: true
       redis: true
       checkmk: true
-      snmp_netconf: true
-      ssh: true
-      network_discovery: true
-      network_probe: true
+      snmp_netconf: false
+      ssh: false
+      network_discovery: false
+      network_probe: false
       web_search: true
     # Explicit include: field meaning and source bindings live in this separate
     # contract, while source ordering remains an operator policy here.
