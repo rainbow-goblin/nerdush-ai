@@ -1279,6 +1279,9 @@ class ContextBrokerSettings(BaseModel):
         default_factory=SemanticCatalogSettings
     )
     enabled: bool = True
+    # Off by default. "gaps" logs only fields that resident evidence did not
+    # cover; "all" also logs covered fields. Neither mode logs fact values.
+    resident_trace: Literal["off", "gaps", "all"] = "off"
     min_expensive_host_interval_seconds: int = Field(default=60, ge=1, le=3600)
     classifier_enabled: bool = True
     # Own model list for the request-understanding call, isolated from the

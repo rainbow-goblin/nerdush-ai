@@ -497,6 +497,8 @@ agent:
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:
     enabled: true
+    # Resident card coverage: off, gaps, all. No raw fact values are logged.
+    resident_trace: gaps
     min_expensive_host_interval_seconds: 60
     max_concurrent_collectors: 16
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]

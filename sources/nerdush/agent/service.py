@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from typing import Any, ClassVar
 
 from langchain.agents import create_agent
@@ -152,6 +153,88 @@ from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
 from .understanding_cache import UnderstandingSemanticCache
 
 logger = logging.getLogger(__name__)
+
+
+def _trace_leaf_paths(value: Any, prefix: str = "") -> list[str]:
+    """Path names only; never retain or log the values in a diagnostic row."""
+    if isinstance(value, Mapping):
+        return [path for key, child in value.items()
+                for path in _trace_leaf_paths(child, f"{prefix}.{key}" if prefix else str(key))]
+    if isinstance(value, (list, tuple)):
+        return [path for index, child in enumerate(value)
+                for path in _trace_leaf_paths(child, f"{prefix}.{index}")]
+    return [prefix] if prefix else []
+
+
+def _resident_field_trace(
+    *, host: str, field: str, paths: Sequence[str], snapshot: Any,
+    row: Mapping[str, Any] | None, projected: bool, accepted: bool,
+    raw_paths: Sequence[str] | None = None,
+    selected_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Explain one resident requirement using the same in-process snapshot."""
+    card = snapshot.cards.get(host) if snapshot is not None else None
+    document = (snapshot.documents.get(str(card.get("id") or ""))
+                if card is not None else None)
+    facts = document.get("facts") if isinstance(document, Mapping) else None
+    card_facts = card.get("facts") if isinstance(card, Mapping) else None
+    fact_paths = [path for path in paths if path.startswith("facts.ansible_")]
+    states = {}
+    for path in fact_paths:
+        root = path.split(".", 2)[1].removeprefix("ansible_")
+        branch = card_facts.get(root) if isinstance(card_facts, Mapping) else None
+        states[root] = (str(branch.get("state") or "unknown")
+                        if isinstance(branch, Mapping) else "absent")
+    if raw_paths is None:
+        raw_paths = ([f"facts.{path}" for path in _trace_leaf_paths(facts)]
+                     if isinstance(facts, Mapping) else [])
+    if selected_paths is None:
+        selected_values = row.get("values") if isinstance(row, Mapping) else None
+        selected_paths = (_trace_leaf_paths(selected_values)
+                          if isinstance(selected_values, Mapping) else [])
+    raw_count = sum(any(fnmatchcase(path, pattern) for pattern in fact_paths)
+                    for path in raw_paths)
+    selected_count = sum(any(fnmatchcase(path, pattern) for pattern in paths)
+                         for path in selected_paths)
+    enumerations = row.get("enumerations") if isinstance(row, Mapping) else None
+    known = enumerations.get("ansible_devices") if isinstance(enumerations, Mapping) else None
+    sizes = {match.group(1) for path in selected_paths
+             if (match := re.fullmatch(r"facts\.ansible_devices\.(.+)\.size", path))}
+    missing_devices = (sorted(set(map(str, known)) - sizes)
+                       if field == "host.storage.device.capacity" and isinstance(known, list)
+                       else [])
+    if accepted:
+        reason = "covered_by_memory"
+    elif projected:
+        reason = "model_view_not_accepted"
+    elif snapshot is None:
+        reason = "resident_snapshot_unavailable"
+    elif card is None:
+        reason = "host_card_missing"
+    elif row is None:
+        reason = "resident_row_missing"
+    elif missing_devices:
+        reason = "enumerated_devices_without_size"
+    elif selected_count:
+        reason = "selected_value_not_covered_by_projector"
+    elif raw_count:
+        reason = "document_value_not_selected"
+    elif any(state == "value" for state in states.values()):
+        reason = "card_branch_value_but_field_path_absent"
+    elif not isinstance(document, Mapping) and fact_paths:
+        reason = "hardware_document_missing"
+    else:
+        reason = "field_not_present_in_resident_card"
+    return {
+        "host": host, "field": field, "card_present": card is not None,
+        "hardware_document_present": isinstance(document, Mapping),
+        "card_fact_states": states, "document_path_count": raw_count,
+        "resident_path_count": selected_count,
+        "known_devices": len(known) if field == "host.storage.device.capacity"
+                         and isinstance(known, list) else None,
+        "missing_device_names": missing_devices,
+        "projected": projected, "accepted": accepted, "reason": reason,
+    }
 
 
 def _text_fingerprint(value: str) -> str:
@@ -1546,6 +1629,24 @@ class AgentService:
                 for field in item.semantic_fields
                 for target in item_targets
             )
+        resident_trace = getattr(
+            getattr(getattr(self, "settings", None), "context_broker", None),
+            "resident_trace", "off",
+        )
+        if resident_trace != "off":
+            requested_fields = sorted({field for request in understanding.information_needed
+                                       for field in request.requested_fields})
+            logger.info("CONTEXT_FIELD_CONTRACT %s", json.dumps({
+                "request_id": state["request_id"],
+                "requested_fields": requested_fields,
+                "unmapped_fields": [field for field in requested_fields
+                                    if self.semantic_catalog.resolve(field) is None],
+                "predicate_fields": sorted(predicate_fields),
+                "search_query_present": any(bool(request.search_query)
+                                            for request in understanding.information_needed),
+                "resolved_targets": len(resolved_targets),
+                "semantic_requirements": len(semantic_requirements),
+            }, sort_keys=True))
         covered_requirements: set[tuple[str, str]] = set()
         coverage_source: dict[tuple[str, str], str] = {}
         selection_status: dict[str, str] = {}
@@ -1926,6 +2027,10 @@ class AgentService:
             if field in self.semantic_catalog.document.fields
             and "redis" in self.semantic_catalog.document.fields[field].bindings
         })
+        resident: dict[str, Any] = {}
+        memory_projected: set[tuple[str, str]] = set()
+        memory_accepted: set[tuple[str, str]] = set()
+        memory_entry_created = False
         if callable(resident_reader) and memory_targets and memory_fields:
             try:
                 paths = list(dict.fromkeys(
@@ -1946,6 +2051,7 @@ class AgentService:
                         baseline_chars=len(payload), encoding="json",
                         visible_to_model=False,
                     )
+                    memory_entry_created = entry is not None
                     if entry is not None:
                         entry.source = "resident_host_card"
                         groups: dict[str, tuple[list[str], Mapping[str, Any]]] = {}
@@ -1970,6 +2076,7 @@ class AgentService:
                                 },
                             )
                             projection = assess_query(projection, memory_targets)
+                            memory_projected.update(projection.covered & semantic_requirements)
                             newly_covered = (projection.covered & semantic_requirements) - covered_requirements
                             if not newly_covered:
                                 continue
@@ -1979,6 +2086,7 @@ class AgentService:
                             if view is None:
                                 continue
                             covered_requirements.update(newly_covered)
+                            memory_accepted.update(newly_covered)
                             for requirement in newly_covered:
                                 coverage_source.setdefault(requirement, "memory")
                             outcomes.append({
@@ -2002,6 +2110,76 @@ class AgentService:
             except Exception as exc:  # noqa: BLE001 - Redis remains the next tier
                 logger.warning(
                     "CONTEXT_RESIDENT_SNAPSHOT_UNAVAILABLE request_id=%s error_type=%s",
+                    state["request_id"], type(exc).__name__,
+                )
+
+        if resident_trace != "off":
+            try:
+                snapshot = getattr(self.topology_repository, "_host_card_snapshot", None)
+                if snapshot is not None and resident and snapshot.generation != resident.get("generation"):
+                    snapshot = None  # never compare rows against another generation
+                resident_rows = {str(row.get("host")): row
+                                 for row in resident.get("results", [])
+                                 if isinstance(row, Mapping)}
+                logger.info("RESIDENT_COVERAGE_SUMMARY %s", json.dumps({
+                    "request_id": state["request_id"],
+                    "mode": resident_trace,
+                    "generation": resident.get("generation", ""),
+                    "revision": resident.get("revision", ""),
+                    "snapshot_matches": snapshot is not None,
+                    "requested_hosts": len(memory_targets),
+                    "resident_rows": len(resident_rows),
+                    "requested_fields": memory_fields,
+                    "requirements": len(semantic_requirements),
+                    "projected": len(memory_projected),
+                    "accepted": len(memory_accepted),
+                    "uncovered": len(semantic_requirements - covered_requirements),
+                    "evidence_entry_created": memory_entry_created,
+                    "skip_reason": (
+                        "reader_unavailable" if not callable(resident_reader) else
+                        "no_targets" if not memory_targets else
+                        "no_redis_bindings" if not memory_fields else
+                        "no_resident_rows" if not resident_rows else ""
+                    ),
+                }, sort_keys=True))
+                path_cache: dict[str, tuple[list[str], list[str]]] = {}
+                for host, field in sorted(semantic_requirements):
+                    accepted = (host, field) in memory_accepted
+                    if resident_trace == "gaps" and accepted:
+                        continue
+                    definition = self.semantic_catalog.document.fields.get(field)
+                    binding = definition.bindings.get("redis") if definition else None
+                    if binding is None:
+                        detail = {"host": host, "field": field,
+                                  "reason": "no_redis_binding", "accepted": False}
+                    else:
+                        row = resident_rows.get(host)
+                        if host not in path_cache:
+                            card = snapshot.cards.get(host) if snapshot is not None else None
+                            document = (snapshot.documents.get(str(card.get("id") or ""))
+                                        if card is not None else None)
+                            facts = document.get("facts") if isinstance(document, Mapping) else None
+                            values = row.get("values") if isinstance(row, Mapping) else None
+                            path_cache[host] = (
+                                [f"facts.{path}" for path in _trace_leaf_paths(facts)]
+                                if isinstance(facts, Mapping) else [],
+                                _trace_leaf_paths(values) if isinstance(values, Mapping) else [],
+                            )
+                        raw_paths, selected_paths = path_cache[host]
+                        detail = _resident_field_trace(
+                            host=host, field=field, paths=binding.result_paths,
+                            snapshot=snapshot, row=row,
+                            projected=(host, field) in memory_projected,
+                            accepted=accepted, raw_paths=raw_paths,
+                            selected_paths=selected_paths,
+                        )
+                    logger.info("RESIDENT_COVERAGE_FIELD %s", json.dumps({
+                        "request_id": state["request_id"], **detail,
+                    }, ensure_ascii=False, sort_keys=True))
+
+            except Exception as exc:  # diagnostics must never block the request
+                logger.warning(
+                    "RESIDENT_TRACE_FAILED request_id=%s error_type=%s",
                     state["request_id"], type(exc).__name__,
                 )
 

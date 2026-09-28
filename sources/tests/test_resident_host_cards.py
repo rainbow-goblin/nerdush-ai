@@ -9,7 +9,7 @@ from nerdush.agent.context_broker import (
     CollectorRegistry, InformationRequest, RequestUnderstanding, SemanticPredicate,
 )
 from nerdush.agent.semantic_projection import project_semantic_payload
-from nerdush.agent.service import AgentService
+from nerdush.agent.service import AgentService, _resident_field_trace
 from nerdush.config import TopologySettings
 from nerdush.config import ResilienceSettings
 from nerdush.semantic_catalog import SemanticFieldCatalog
@@ -31,6 +31,38 @@ class RedisStub:
         self.reads += 1
         self.bulk_reads += 1
         return [self.values.get(key) for key in keys]
+
+
+def test_resident_trace_explains_partial_device_sizes_without_values():
+    snapshot = SimpleNamespace(
+        cards={"node": {"id": "host:node", "facts": {
+            "devices": {"state": "value", "value": {"sda": {}, "sdb": {}}},
+        }}},
+        documents={"host:node": {"facts": {"ansible_devices": {
+            "sda": {"size": "500 GB"}, "sdb": {"model": "Disk"},
+        }}}},
+    )
+    row = {"values": {"facts": {"ansible_devices.sda.size": "500 GB"}},
+           "enumerations": {"ansible_devices": ["sda", "sdb"]}}
+    detail = _resident_field_trace(
+        host="node", field="host.storage.device.capacity",
+        paths=["facts.ansible_devices.*.size"], snapshot=snapshot,
+        row=row, projected=False, accepted=False,
+    )
+    assert detail["card_fact_states"] == {"devices": "value"}
+    assert detail["document_path_count"] == 1
+    assert detail["resident_path_count"] == 1
+    assert detail["missing_device_names"] == ["sdb"]
+    assert detail["reason"] == "enumerated_devices_without_size"
+    assert "500 GB" not in json.dumps(detail)
+
+    absent = _resident_field_trace(
+        host="other", field="host.storage.device.capacity",
+        paths=["facts.ansible_devices.*.size"], snapshot=snapshot,
+        row=None, projected=False, accepted=False,
+    )
+    assert absent["card_present"] is False
+    assert absent["reason"] == "host_card_missing"
 
 
 def test_bulk_canonical_hosts_use_one_graph_without_per_host_resolution():
