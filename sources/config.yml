@@ -507,8 +507,8 @@ agent:
     # inventory/topology reads without Checkmk, SNMP/NETCONF or SSH probes.
     collector_sources:
       cache: true
-      redis: true
-      checkmk: true
+      redis: false
+      checkmk: false
       snmp_netconf: false
       ssh: false
       network_discovery: false
