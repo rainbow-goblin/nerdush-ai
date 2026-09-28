@@ -81,10 +81,31 @@ def test_resident_answer_trace_locates_value_lost_after_prompt_delivery():
     assert summary["answer_fields_traced"] == 1
     assert details[0]["observation_in_dynamic_context"] is True
     assert details[0]["observation_in_model_prompt"] is True
+    assert details[0]["entire_evidence_delivered"] is True
     assert details[0]["values"][0]["literal_in_dynamic_context"] is True
     assert details[0]["values"][0]["literal_in_answer"] is False
     assert details[0]["answer_lines"] == ["| storage-a | модель не определена |"]
     assert "Model Q" not in json.dumps(details[0], ensure_ascii=False)
+
+
+def test_resident_answer_trace_accounts_for_evidence_read_after_initial_prompt():
+    observation = {"host": "storage-b", "field": "host.memory.total",
+                   "values": [{"path": "facts.ansible_memtotal_mb", "value": 191517}]}
+    payload = json.dumps({"observations": [observation]}, separators=(",", ":"))
+    entry = SimpleNamespace(source="resident_host_card", evidence_kind="model_view",
+                            visible_to_model=True, payload=payload,
+                            evidence_id="E2", evidence_ref="req:E2")
+    summary, details = _resident_answer_trace(
+        [entry], dynamic_context="", model_prompt="", static_prefix="",
+        answer="| storage-b | RAM: нет данных |",
+        loaded_refs=["req:E2:part:1"], pending_refs=["req:E2:part:2"],
+        later_loaded_refs=["req:E2:part:2"], model_tool_context=payload,
+    )
+    assert summary["fields_with_entire_evidence_delivered"] == 1
+    assert details[0]["initial_pending_parts"] == 1
+    assert details[0]["later_loaded_parts"] == 1
+    assert details[0]["final_pending_parts"] == 0
+    assert details[0]["values"][0]["literal_in_tool_messages"] is True
 
 
 def test_bulk_canonical_hosts_use_one_graph_without_per_host_resolution():
