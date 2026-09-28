@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from zipfile import ZipFile
@@ -91,7 +92,10 @@ def test_private_authorized_command_sends_zip():
     """The Telegram command sends a readable archive to the permitted user."""
 
     payload = {}
+
     def capture_document(**kwargs):
+        # Telegram inspects the file object name even when filename is supplied.
+        assert Path(kwargs["document"].name).is_file()
         payload.update(kwargs)
         payload["archive"] = kwargs["document"].read()
 

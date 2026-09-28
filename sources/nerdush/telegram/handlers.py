@@ -645,7 +645,7 @@ async def resident_dump_command(update: Update, context: ContextTypes.DEFAULT_TY
         await message.reply_text("В этом процессе ещё нет резидентных снимков.")
         return
     try:
-        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b") as output:
+        with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-resident-", suffix=".zip") as output:
             manifest = await asyncio.to_thread(write_resident_dump, snapshots, output)
             filename = f"nerdush-resident-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.zip"
             details = manifest["snapshots"]
