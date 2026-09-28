@@ -9,7 +9,7 @@ from nerdush.agent.context_broker import (
     CollectorRegistry, InformationRequest, RequestUnderstanding, SemanticPredicate,
 )
 from nerdush.agent.semantic_projection import project_semantic_payload
-from nerdush.agent.service import AgentService, _resident_field_trace
+from nerdush.agent.service import AgentService, _resident_answer_trace, _resident_field_trace
 from nerdush.config import TopologySettings
 from nerdush.config import ResilienceSettings
 from nerdush.semantic_catalog import SemanticFieldCatalog
@@ -63,6 +63,28 @@ def test_resident_trace_explains_partial_device_sizes_without_values():
     )
     assert absent["card_present"] is False
     assert absent["reason"] == "host_card_missing"
+
+
+def test_resident_answer_trace_locates_value_lost_after_prompt_delivery():
+    observation = {"host": "storage-a", "field": "host.hardware.model",
+                   "values": [{"path": "facts.ansible_product_name", "value": "Model Q"}]}
+    payload = json.dumps({"observations": [observation]}, ensure_ascii=False,
+                         separators=(",", ":"))
+    entry = SimpleNamespace(source="resident_host_card", evidence_kind="model_view",
+                            visible_to_model=True, payload=payload,
+                            evidence_id="E2", evidence_ref="req:E2")
+    summary, details = _resident_answer_trace(
+        [entry], dynamic_context=payload, model_prompt=payload, static_prefix="",
+        answer="| storage-a | модель не определена |",
+        loaded_refs=["req:E2:part:1"], pending_refs=[],
+    )
+    assert summary["answer_fields_traced"] == 1
+    assert details[0]["observation_in_dynamic_context"] is True
+    assert details[0]["observation_in_model_prompt"] is True
+    assert details[0]["values"][0]["literal_in_dynamic_context"] is True
+    assert details[0]["values"][0]["literal_in_answer"] is False
+    assert details[0]["answer_lines"] == ["| storage-a | модель не определена |"]
+    assert "Model Q" not in json.dumps(details[0], ensure_ascii=False)
 
 
 def test_bulk_canonical_hosts_use_one_graph_without_per_host_resolution():
