@@ -73,6 +73,7 @@ def test_core_commands_are_registered(application: Application) -> None:
         "chat_new",
         "chat_end",
         "profiling",
+        "resident_dump",
     }
 
 

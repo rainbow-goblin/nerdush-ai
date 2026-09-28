@@ -23,6 +23,7 @@ from .handlers import (
     live_crit_command,
     new_command,
     profile_command,
+    resident_dump_command,
     set_commands,
     status_command,
 )
@@ -361,6 +362,9 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler("profiling", profile_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("resident_dump", resident_dump_command, filters=authorized)
     )
     application.add_handler(
         MessageHandler(

@@ -289,6 +289,20 @@ class TopologyRepository:
         value = await self.redis.get(self._key("current"))
         return str(value) if value else None
 
+    def capture_resident_snapshots(self) -> dict[str, Any]:
+        """Capture the current in-process snapshot references without Redis reads.
+
+        Snapshots are replaced as a whole, so an export can retain these references
+        while background refreshes publish newer objects. Their generation fields
+        reveal if a refresh was in progress at capture time.
+        """
+
+        return {
+            "graph": self._graph_snapshot,
+            "identity": self._host_identity_snapshot,
+            "host_cards": self._host_card_snapshot,
+        }
+
     async def initialize(self) -> None:
         """Warm topology and retained host facts before serving requests."""
 

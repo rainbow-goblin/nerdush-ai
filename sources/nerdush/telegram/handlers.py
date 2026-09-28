@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import re
+import tempfile
 from datetime import UTC, datetime, timedelta
 
 from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
@@ -22,6 +23,7 @@ from nerdush.bootstrap import Container
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
+from nerdush.topology.resident_dump import write_resident_dump
 
 from .activity import TelegramActivity
 from .formatting import (
@@ -614,8 +616,66 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"Version: {__version__}\n"
         "Status: ready\n"
         f"{redis_status}\n\n"
-        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /profiling"
+        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /resident_dump, /profiling"
     )
+
+
+# Export this bot process's resident topology snapshots for an authorized operator.
+async def resident_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send the in-memory graph, identity index, and host cards to a private chat."""
+
+    container = _container(context)
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if (
+        chat is None or chat.type != "private" or user is None
+        or user.id not in container.settings.telegram.allowed_user_ids
+    ):
+        if message is not None:
+            await message.reply_text(
+                "Дамп доступен только разрешённому пользователю в личном чате с ботом."
+            )
+        return
+    if message is None:
+        return
+
+    snapshots = container.topology_repository.capture_resident_snapshots()
+    if all(snapshot is None for snapshot in snapshots.values()):
+        await message.reply_text("В этом процессе ещё нет резидентных снимков.")
+        return
+    try:
+        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b") as output:
+            manifest = await asyncio.to_thread(write_resident_dump, snapshots, output)
+            filename = f"nerdush-resident-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.zip"
+            details = manifest["snapshots"]
+            caption = (
+                "Снимки из памяти этого процесса; поля с учётными данными скрыты. "
+                f"Граф: {details['graph']['nodes']} узлов, "
+                f"карточки: {details['host_cards']['cards']}, "
+                f"индекс имён: {details['identity']['references']} записей. "
+                "Поколения и время: manifest.json."
+            )
+            await message.reply_document(
+                document=output,
+                filename=filename,
+                caption=caption,
+                read_timeout=120.0,
+                write_timeout=120.0,
+                connect_timeout=10.0,
+                pool_timeout=10.0,
+            )
+            logger.info(
+                "RESIDENT_DUMP sent user_id=%s graph_generation=%s "
+                "cards_generation=%s size_bytes=%s",
+                user.id,
+                details["graph"]["generation"],
+                details["host_cards"]["generation"],
+                output.seek(0, io.SEEK_END),
+            )
+    except Exception:
+        logger.exception("RESIDENT_DUMP failed user_id=%s", user.id)
+        await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
 
 
 # Handle the Telegram /new command.
@@ -1969,6 +2029,7 @@ async def set_commands(application) -> None:
         BotCommand("chat_new", "Start a new conversation"),
         BotCommand("chat_end", "End the active conversation"),
         BotCommand("profiling", "Control on-demand Python profiling"),
+        BotCommand("resident_dump", "Export resident snapshots (private chat)"),
     ]
     await application.bot.set_my_commands(commands)
     await application.bot.set_my_commands(
