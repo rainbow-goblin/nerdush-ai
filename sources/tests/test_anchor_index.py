@@ -26,6 +26,7 @@ def _noise_frame(anchor_lemma: str) -> dict:
     }
 
 
+# Regression case: index prunes unrelated catalog noise.
 def test_index_prunes_unrelated_catalog_noise() -> None:
     doc = _document(
         [
@@ -42,6 +43,7 @@ def test_index_prunes_unrelated_catalog_noise() -> None:
     evaluated: list[str] = []
     original = matcher._match_frame
 
+    # Set up the test scenario for counting.
     def counting(rule_id, frame, *args, **kwargs):
         evaluated.append(rule_id)
         return original(rule_id, frame, *args, **kwargs)
@@ -55,6 +57,7 @@ def test_index_prunes_unrelated_catalog_noise() -> None:
     )
 
 
+# Regression case: index does not reject multi anchor frame on partial overlap.
 def test_index_does_not_reject_multi_anchor_frame_on_partial_overlap() -> None:
     two_anchor_frame = {
         "schema": "does-not-matter-for-this-test",
@@ -104,6 +107,7 @@ def test_index_does_not_reject_multi_anchor_frame_on_partial_overlap() -> None:
     assert len(matches_full) == 1
 
 
+# Regression case: index still evaluates and reports unanchored frame.
 def test_index_still_evaluates_and_reports_unanchored_frame() -> None:
     unanchored_frame = {
         "schema": "does-not-matter-for-this-test",

@@ -103,6 +103,7 @@ return 0
 class JuniperNetconfService:
     """Cross-request cached, rate-limited, read-only Junos diagnostics."""
 
+    # Initialize JuniperNetconfService from the supplied settings and collaborators.
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
         self.settings = settings
@@ -112,6 +113,9 @@ class JuniperNetconfService:
             settings.juniper_netconf_tool_global_concurrency
         )
 
+    # Produce query for discovery observations.
+    # Collector output is parsed into allow-listed observations before it can enter
+    # topology normalization.
     async def query(
         self,
         host: str,
@@ -301,6 +305,7 @@ class JuniperNetconfService:
                 await self.redis.eval(_RELEASE_LOCK, 1, host_lock, token)
             await self.redis.eval(_RELEASE_LOCK, 1, query_lock, token)
 
+    # Produce cached for discovery observations.
     async def _cached(self, key: str) -> dict[str, Any] | None:
         raw = await self.redis.get(key)
         if not raw:
@@ -313,6 +318,7 @@ class JuniperNetconfService:
         )
         return result
 
+    # Wait for for cache.
     async def _wait_for_cache(self, key: str) -> dict[str, Any] | None:
         deadline = (
             time.monotonic()
@@ -326,6 +332,7 @@ class JuniperNetconfService:
         return None
 
 
+# Build diagnostic request.
 def build_diagnostic_request(
     operation: str,
     *,
@@ -470,12 +477,14 @@ def build_diagnostic_request(
     return NetconfRequest(message_id, body)
 
 
+# Produce required selector for discovery observations.
 def _required_selector(value: str, operation: str) -> str:
     if not value:
         raise ValueError(f"{operation} requires a selector")
     return value
 
 
+# Produce required interface for discovery observations.
 def _required_interface(value: str) -> str:
     selected = _required_selector(value, "interface operation")
     if not _INTERFACE_RE.fullmatch(selected):
@@ -483,10 +492,12 @@ def _required_interface(value: str) -> str:
     return selected
 
 
+# Produce optional interface for discovery observations.
 def _optional_interface(value: str) -> str:
     return _required_interface(value) if value else ""
 
 
+# Produce validated table for discovery observations.
 def _validated_table(value: str) -> str:
     selected = str(value).strip()
     if not _TABLE_RE.fullmatch(selected):
@@ -494,10 +505,12 @@ def _validated_table(value: str) -> str:
     return selected
 
 
+# Produce optional tag for discovery observations.
 def _optional_tag(name: str, value: str) -> str:
     return f"<{name}>{_xml_text(value)}</{name}>" if value else ""
 
 
+# Format the xml text from value.
 def _xml_text(value: str) -> str:
     return (
         str(value)
@@ -509,6 +522,7 @@ def _xml_text(value: str) -> str:
     )
 
 
+# Redact the requested value.
 def _redact(value: Any, *, key: str = "") -> Any:
     if _REDACTED_KEY_RE.search(key):
         return "<redacted>"

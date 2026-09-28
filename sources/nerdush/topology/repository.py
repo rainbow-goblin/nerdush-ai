@@ -1,3 +1,7 @@
+# Versioned Redis topology storage and bounded read queries.
+# Writes stage a generation before moving the current pointer; identity, hardware,
+# graph, and host-card reads share that version.
+
 from __future__ import annotations
 
 import asyncio
@@ -76,10 +80,12 @@ def _node_product_uuid(node: Mapping[str, Any] | None) -> str:
     return str(hardware.get("product_uuid") or "").strip()
 
 
+# Produce utc now for versioned topology queries.
 def _utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+# Produce service state counts for versioned topology queries.
 def _service_state_counts(entries: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for entry in entries:
@@ -96,6 +102,7 @@ class TopologyRepository:
     adjacency sets make tool queries independent from the monolithic export.
     """
 
+    # Initialize TopologyRepository from the supplied settings and collaborators.
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
         self.settings = settings
@@ -109,9 +116,11 @@ class TopologyRepository:
         self._host_card_snapshot_lock = asyncio.Lock()
         self._next_host_card_refresh = 0.0
 
+    # Produce key for versioned topology queries.
     def _key(self, *parts: str) -> str:
         return ":".join((self.prefix, *parts))
 
+    # Create graph snapshot.
     def _make_graph_snapshot(
         self, generation: str, graph: dict[str, Any]
     ) -> _GraphSnapshot:
@@ -186,6 +195,9 @@ class TopologyRepository:
                 updated += 1
         return updated
 
+    # Publish a validated topology generation as the current read snapshot.
+    # The pointer changes only after the generation is complete, keeping concurrent
+    # readers on a coherent version.
     async def publish(self, graph: Mapping[str, Any]) -> str:
         generation = str(graph.get("generation") or "").strip()
         if not generation:
@@ -269,6 +281,7 @@ class TopologyRepository:
         await self.enforce_observation_ttl()
         return generation
 
+    # Produce current generation for versioned topology queries.
     async def current_generation(self) -> str | None:
         value = await self.redis.get(self._key("current"))
         return str(value) if value else None
@@ -324,6 +337,7 @@ class TopologyRepository:
             raw = (await mget(keys) if callable(mget) else
                    await asyncio.gather(*(self.redis.get(key) for key in keys)))
 
+            # Decode the requested value.
             def decode(value: Any) -> Any:
                 if not value:
                     return None
@@ -399,6 +413,7 @@ class TopologyRepository:
             collection = summary.get("collection") or {}
             branches = card.get("facts") or {}
 
+            # Produce retained fact for versioned topology queries.
             def retained_fact(name: str) -> Any:
                 branch = branches.get(name) if isinstance(branches, Mapping) else None
                 return (branch.get("value") if isinstance(branch, Mapping)
@@ -444,6 +459,7 @@ class TopologyRepository:
             "results": rows,
         }
 
+    # Load graph.
     async def _load_graph(self, generation: str) -> dict[str, Any] | None:
         raw = await self.redis.get(self._key("generation", generation, "graph"))
         if not raw:
@@ -454,6 +470,7 @@ class TopologyRepository:
             return None
         return value if isinstance(value, dict) else None
 
+    # Refresh graph snapshot.
     async def _refresh_graph_snapshot(
         self, *, force: bool = False
     ) -> _GraphSnapshot | None:
@@ -492,6 +509,7 @@ class TopologyRepository:
             self._next_host_card_refresh = 0.0
             return snapshot
 
+    # Retrieve graph.
     async def get_graph(self, generation: str = "current") -> dict[str, Any] | None:
         if generation in {"", "current", "latest"}:
             snapshot = await self._refresh_graph_snapshot()
@@ -646,6 +664,7 @@ class TopologyRepository:
                                  ex=self.settings.durable_ttl_seconds)
         self._next_host_card_refresh = 0.0
 
+    # List hardware inventory.
     async def list_hardware_inventory(
         self, limit: int = 500, generation: str = "current"
     ) -> dict[str, Any]:
@@ -681,6 +700,7 @@ class TopologyRepository:
             },
         }
 
+    # Retrieve hardware inventory.
     async def get_hardware_inventory(
         self,
         query: str,
@@ -747,6 +767,7 @@ class TopologyRepository:
             }
         return select_hardware_section(document, section)
 
+    # Produce hardware index for versioned topology queries.
     async def _hardware_index(self) -> list[dict[str, Any]]:
         if hasattr(self, "_host_card_snapshot_lock"):
             await self.refresh_host_cards()
@@ -756,6 +777,7 @@ class TopologyRepository:
         value = json.loads(raw) if raw else []
         return [dict(item) for item in value if isinstance(item, Mapping)]
 
+    # Produce hardware document for versioned topology queries.
     async def _hardware_document(self, node_id: str) -> dict[str, Any] | None:
         if hasattr(self, "_host_card_snapshot_lock"):
             await self.refresh_host_cards()
@@ -841,6 +863,7 @@ class TopologyRepository:
             and references.get(key) == {str(nodes[0]["id"])}
         }
 
+    # Select hardware entries.
     async def _select_hardware_entries(self, hosts: str) -> dict[str, Any]:
         index = await self._hardware_index()
         if not str(hosts).strip():
@@ -1220,6 +1243,7 @@ class TopologyRepository:
                         "selector": clause,
                         "supported": ["virtualization:host", "virtualization:guest"],
                     }
+                # Produce virtualization role for versioned topology queries.
                 def virtualization_role(node: Mapping[str, Any]) -> str:
                     attributes = node.get("attributes")
                     facts = attributes.get("facts") if isinstance(attributes, Mapping) else None
@@ -1585,6 +1609,7 @@ class TopologyRepository:
             "selection_errors": selection_errors,
         }
 
+    # Retrieve node.
     async def get_node(
         self, node_id: str, generation: str = "current"
     ) -> dict[str, Any] | None:
@@ -1727,6 +1752,7 @@ class TopologyRepository:
             attributes.get("unaccounted")
         )
 
+    # Build the host reference key from value and kind.
     @staticmethod
     def _host_reference_key(value: object, kind: str = "") -> str:
         requested = str(value or "").strip()
@@ -1738,6 +1764,7 @@ class TopologyRepository:
             return mac or ""
         return requested.rstrip(".").casefold()
 
+    # Build host identity snapshot.
     def _build_host_identity_snapshot(
         self,
         generation: str,
@@ -1782,6 +1809,7 @@ class TopologyRepository:
             authoritative_host_count=len(nodes),
         )
 
+    # Produce host identity snapshot for for versioned topology queries.
     async def _host_identity_snapshot_for(
         self, generation: str = "current"
     ) -> _HostIdentitySnapshot | None:
@@ -2192,6 +2220,7 @@ class TopologyRepository:
             )
         return passports
 
+    # Resolve asset.
     async def resolve_asset(
         self, query: str, generation: str = "current"
     ) -> dict[str, Any] | None:
@@ -2220,12 +2249,14 @@ class TopologyRepository:
         matches = exact or partial
         return matches[0] if len(matches) == 1 else None
 
+    # Resolve asset compact.
     async def resolve_asset_compact(
         self, query: str, generation: str = "current"
     ) -> dict[str, Any] | None:
         node = await self.resolve_asset(query, generation)
         return compact_node(node) if node else None
 
+    # Search for the requested value.
     async def search(
         self,
         query: str,
@@ -2257,6 +2288,7 @@ class TopologyRepository:
                     break
         return matches
 
+    # Search for compact.
     async def search_compact(
         self,
         query: str,
@@ -2362,6 +2394,7 @@ class TopologyRepository:
             )
         return result
 
+    # List hosts.
     async def list_hosts(
         self,
         limit: int = 500,
@@ -2383,6 +2416,7 @@ class TopologyRepository:
         )[:bounded]
         return [compact_node(node) for node in hosts] if compact else hosts
 
+    # Retrieve unaccounted.
     async def get_unaccounted(self, limit: int = 100) -> list[dict[str, Any]]:
         graph = await self.get_graph()
         if not graph:
@@ -2395,6 +2429,7 @@ class TopologyRepository:
             and bool(node.get("attributes", {}).get("unaccounted"))
         ][:bounded]
 
+    # Retrieve unaccounted compact.
     async def get_unaccounted_compact(self, limit: int = 100) -> list[dict[str, Any]]:
         return [compact_node(node) for node in await self.get_unaccounted(limit)]
 
@@ -2419,6 +2454,7 @@ class TopologyRepository:
             },
         }
 
+    # Retrieve neighbors.
     async def get_neighbors(
         self,
         node_id: str,
@@ -2453,6 +2489,7 @@ class TopologyRepository:
             "edges": edges,
         }
 
+    # Retrieve subgraph.
     async def get_subgraph(
         self,
         node_id: str,
@@ -2508,6 +2545,7 @@ class TopologyRepository:
             "truncated": len(visited) >= max_nodes or len(selected_edges) >= max_edges,
         }
 
+    # Retrieve subgraph compact.
     async def get_subgraph_compact(
         self,
         node_id: str,
@@ -2526,6 +2564,7 @@ class TopologyRepository:
         )
         return compact_graph(graph)
 
+    # Retrieve blast radius.
     async def get_blast_radius(self, node_id: str, depth: int = 3) -> dict[str, Any]:
         # Reverse traversal over explicit causal relations only. Check_MK parents
         # and LLDP links are deliberately not proof of causality.
@@ -2533,11 +2572,13 @@ class TopologyRepository:
             node_id, depth=depth, causal_only=True, reverse=True
         )
 
+    # Retrieve blast radius compact.
     async def get_blast_radius_compact(
         self, node_id: str, depth: int = 3
     ) -> dict[str, Any]:
         return compact_graph(await self.get_blast_radius(node_id, depth))
 
+    # Produce diff previous for versioned topology queries.
     async def diff_previous(self) -> dict[str, Any]:
         generations = await self.redis.lrange(self._key("generations"), 0, 1)
         if len(generations) < 2:
@@ -2572,6 +2613,7 @@ class TopologyRepository:
             ],
         }
 
+    # Produce diff previous compact for versioned topology queries.
     async def diff_previous_compact(
         self, *, offset: int = 0, limit: int = 100
     ) -> dict[str, Any]:
@@ -2581,6 +2623,7 @@ class TopologyRepository:
             limit=max(1, min(int(limit), 500)),
         )
 
+    # Save run.
     async def save_run(self, run_id: str, value: Mapping[str, Any]) -> None:
         await self.redis.set(
             self._key("run", run_id),
@@ -2670,6 +2713,7 @@ class TopologyRepository:
             return None
         return value if isinstance(value, dict) else None
 
+    # Retrieve run.
     async def get_run(self, run_id: str = "latest") -> dict[str, Any] | None:
         selected = run_id
         if run_id in {"", "latest"}:

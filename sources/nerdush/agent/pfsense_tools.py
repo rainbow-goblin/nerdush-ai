@@ -25,6 +25,9 @@ from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool
 
 
+# Register pfsense tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_pfsense_tools(
     pfsense_config: PfSenseConfigService,
     *,

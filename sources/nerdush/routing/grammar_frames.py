@@ -69,6 +69,7 @@ def slot_surrogate(slot_type: str, position: int) -> str:
     return f"value{position + 1:03d}"
 
 
+# Produce dep base for deterministic request routing.
 def _dep_base(value: object) -> str:
     relation = str(value or "").strip().lower()
     if len(relation) >= 2 and relation[0] == relation[-1] and relation[0] in "'\"":
@@ -76,14 +77,17 @@ def _dep_base(value: object) -> str:
     return relation.split(":", 1)[0]
 
 
+# Produce casefold for deterministic request routing.
 def _casefold(value: object) -> str:
     return str(value or "").strip().casefold()
 
 
+# Check whether the value has negative polarity.
 def _has_negative_polarity(feats: object) -> bool:
     return any(item.casefold() == "polarity=neg" for item in str(feats or "").split("|"))
 
 
+# Produce morphology for deterministic request routing.
 def _morphology(feats: object) -> dict[str, str]:
     parsed: dict[str, str] = {}
     for item in str(feats or "").split("|"):
@@ -95,6 +99,7 @@ def _morphology(feats: object) -> dict[str, str]:
     return parsed
 
 
+# Check whether content anchor.
 def _is_content_anchor(token: object) -> bool:
     upos = str(getattr(token, "upos", "") or "").upper()
     relation = _dep_base(getattr(token, "deprel", ""))
@@ -267,6 +272,7 @@ def build_grammar_frame_v5(
         if slot_name is not None or (upos != "PUNCT" and relation != "punct"):
             retained.add(index)
 
+    # Produce retained head for deterministic request routing.
     def retained_head(index: int) -> int | None:
         head = raw_heads.get(index)
         visited = {index}
@@ -409,6 +415,7 @@ class _Token:
     head: int
 
 
+# Produce tokens from doc for deterministic request routing.
 def _tokens_from_doc(doc: Iterable[object]) -> list[_Token]:
     result: list[_Token] = []
     for fallback_index, token in enumerate(doc):
@@ -469,6 +476,7 @@ def _normalize_runtime_tokens(
         or (token.upos != "PUNCT" and token.deprel != "punct")
     }
 
+    # Produce retained head for deterministic request routing.
     def retained_head(token: _Token) -> int | None:
         if token.deprel == "root" or token.head == token.index:
             return None
@@ -505,6 +513,7 @@ def _normalize_runtime_tokens(
     return result
 
 
+# Produce root of for deterministic request routing.
 def _root_of(token: _Token, by_index: Mapping[int, _Token]) -> int:
     current = token
     visited: set[int] = set()
@@ -519,6 +528,7 @@ def _root_of(token: _Token, by_index: Mapping[int, _Token]) -> int:
     return current.index
 
 
+# Produce frame root for deterministic request routing.
 def _frame_root(node_id: str, by_id: Mapping[str, Mapping[str, Any]]) -> str:
     current = node_id
     visited: set[str] = set()
@@ -534,6 +544,7 @@ def _frame_root(node_id: str, by_id: Mapping[str, Mapping[str, Any]]) -> str:
     return current
 
 
+# Check token matches for deterministic request routing.
 def _token_matches(node: Mapping[str, Any], token: _Token) -> bool:
     if node.get("kind") == "slot":
         if node.get("slot_type") == "asset_ref":
@@ -581,6 +592,7 @@ def _v5_token_is_neutral_extra(token: _Token, language: str) -> bool:
     }
 
 
+# Check relations hold for deterministic request routing.
 def _relations_hold(
     nodes: Sequence[Mapping[str, Any]],
     mapping: Mapping[str, int],
@@ -637,6 +649,7 @@ def _relations_hold(
     return True
 
 
+# Produce slot positions for deterministic request routing.
 def _slot_positions(
     root_index: int,
     *,
@@ -672,6 +685,7 @@ def _slot_positions(
 class GrammarFrameMatcher:
     """Match reviewed semantic frames against model-produced UD trees."""
 
+    # Initialize GrammarFrameMatcher from the supplied settings and collaborators.
     def __init__(
         self,
         frames: Mapping[str, Mapping[str, Any]] | None = None,
@@ -702,6 +716,7 @@ class GrammarFrameMatcher:
         for rule_id, frame in (frames or {}).items():
             self.add(str(rule_id), frame)
 
+    # Add the requested value.
     def add(self, rule_id: str, frame: Mapping[str, Any]) -> None:
         if self._expected_schema is not None:
             validate_grammar_frame(frame, expected_schema=self._expected_schema)
@@ -777,6 +792,7 @@ class GrammarFrameMatcher:
                 keys.add(("text", lower))
         return keys
 
+    # Invoke this object using its configured dependencies and arguments.
     def __call__(
         self,
         doc: Iterable[object],
@@ -830,6 +846,7 @@ class GrammarFrameMatcher:
             diagnostics["pruned_by_index"] = len(self._frames) - len(candidate_ids)
         return matches
 
+    # Match frame.
     def _match_frame(
         self,
         rule_id: str,
@@ -888,6 +905,7 @@ class GrammarFrameMatcher:
                 anchors = [node for node in required if node.get("kind") != "slot"]
                 anchor_match = False
 
+                # Produce visit anchors for deterministic request routing.
                 def visit_anchors(
                     position: int, mapping: dict[str, int], used: set[int]
                 ) -> None:
@@ -929,6 +947,7 @@ class GrammarFrameMatcher:
             return [], "slot_extraction_failed"
         found: list[dict[str, int]] = []
 
+        # Produce visit for deterministic request routing.
         def visit(position: int, mapping: dict[str, int], used: set[int]) -> None:
             if position == len(required):
                 if evidence_scope or _relations_hold(

@@ -19,12 +19,14 @@ from nerdush.agent.infrastructure_inspection_tool import (
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings
 
 
+# Provide a test double for tool.
 def _fake_tool(result="{}"):
     tool = AsyncMock()
     tool.ainvoke = AsyncMock(return_value=result)
     return tool
 
 
+# Set up the test scenario for tools.
 def _tools(*, topology_repository=None, linux_proc=None, **internal_tools):
     tools = register_infrastructure_inspection_tools(
         internal_tools,
@@ -37,15 +39,18 @@ def _tools(*, topology_repository=None, linux_proc=None, **internal_tools):
     return {tool.name: tool for tool in tools}
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools = _tools()
     assert set(tools) == {"inspect_infrastructure"}
 
 
+# Regression case: unknown section is rejected before any dispatch.
 def test_unknown_section_is_rejected_before_any_dispatch() -> None:
     tools = _tools()
     result = _invoke(tools["inspect_infrastructure"], sections="not_a_real_section")
@@ -55,6 +60,7 @@ def test_unknown_section_is_rejected_before_any_dispatch() -> None:
     }
 
 
+# Regression case: no targets falls back to fleet overview.
 def test_no_targets_falls_back_to_fleet_overview() -> None:
     summary = _fake_tool('{"hosts": 10}')
     problems = _fake_tool('{"count": 2}')
@@ -72,6 +78,7 @@ def test_no_targets_falls_back_to_fleet_overview() -> None:
     problems.ainvoke.assert_awaited_once_with({"limit": 100})
 
 
+# Regression case: fleet hardware section returns hardware fields not monitoring only.
 def test_fleet_hardware_section_returns_hardware_fields_not_monitoring_only() -> None:
     inventory = _fake_tool(
         '{"hosts": [{"canonical_host": "node1", "model": "PowerEdge"}], '
@@ -96,6 +103,7 @@ def test_fleet_hardware_section_returns_hardware_fields_not_monitoring_only() ->
     )
 
 
+# Regression case: unverified target reports the identity error.
 def test_unverified_target_reports_the_identity_error() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -118,6 +126,7 @@ def test_unverified_target_reports_the_identity_error() -> None:
     assert result["coverage"]["complete"] is False
 
 
+# Regression case: linux target dispatches linux collectors for os section.
 def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -143,6 +152,7 @@ def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
     linux_system.ainvoke.assert_awaited_once_with({"host": "node2"})
 
 
+# Regression case: inspection honors retained before live source barrier.
 def test_inspection_honors_retained_before_live_source_barrier() -> None:
     repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(return_value={
@@ -152,10 +162,12 @@ def test_inspection_honors_retained_before_live_source_barrier() -> None:
     )
     order: list[str] = []
 
+    # Set up the test scenario for retained.
     async def retained(_arguments):
         order.append("redis")
         return '{"facts": {"ansible_distribution": "Linux"}}'
 
+    # Set up the test scenario for live.
     async def live(_arguments):
         order.append("ssh")
         return '{"kernel": "5.10"}'
@@ -175,6 +187,7 @@ def test_inspection_honors_retained_before_live_source_barrier() -> None:
     assert order == ["redis", "ssh"]
 
 
+# Regression case: junos target dispatches junos collectors for os section.
 def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -205,6 +218,7 @@ def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
     junos_system.ainvoke.assert_awaited_once_with({"host": "junos-314"})
 
 
+# Regression case: freebsd zfs uses the passport collection contract.
 def test_freebsd_zfs_uses_the_passport_collection_contract() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -241,6 +255,7 @@ def test_freebsd_zfs_uses_the_passport_collection_contract() -> None:
     zfs.ainvoke.assert_awaited_once_with({"host": "zfs-freebsd", "view": "datasets"})
 
 
+# Regression case: today time window does not raise without targets.
 def test_today_time_window_does_not_raise_without_targets() -> None:
     tools = _tools(
         get_monitoring_summary=_fake_tool("{}"),

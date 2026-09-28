@@ -88,6 +88,7 @@ def literal_set(path: Path, name: str) -> set[str]:
     raise RuntimeError(f"{name} not found in {path}")
 
 
+# Produce literal mapping keys for this module's workflow.
 def literal_mapping_keys(path: Path, name: str) -> set[str]:
     for statement in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(statement, ast.Assign) and any(
@@ -97,6 +98,7 @@ def literal_mapping_keys(path: Path, name: str) -> set[str]:
     raise RuntimeError(f"{name} not found in {path}")
 
 
+# Produce implemented tool names for this module's workflow.
 def implemented_tool_names() -> set[str]:
     names: set[str] = set()
     for source in AGENT.glob("*.py"):
@@ -109,6 +111,7 @@ def implemented_tool_names() -> set[str]:
     return names
 
 
+# Produce offline for this module's workflow.
 def offline() -> dict[str, Any]:
     declared, implemented = registered_tool_names(), implemented_tool_names()
     families: dict[str, Any] = {}
@@ -175,6 +178,7 @@ def offline() -> dict[str, Any]:
     return {"ok": not errors, "families": families, "errors": errors}
 
 
+# Produce summarize for this module's workflow.
 def _summarize(result: Any) -> dict[str, Any]:
     payload = result.get("result", result) if isinstance(result, dict) else result
     if not isinstance(payload, dict):
@@ -201,6 +205,7 @@ def _summarize(result: Any) -> dict[str, Any]:
     }
 
 
+# Produce live for this module's workflow.
 async def live(
     hosts: list[str], config: Path, selectors: dict[str, str], *, all_pages: bool = False,
 ) -> dict[str, Any]:
@@ -272,6 +277,7 @@ async def live(
     return {"checks": checks}
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Contact configured devices (read only)")

@@ -14,6 +14,7 @@ from nerdush.agent.context_broker import (
 from nerdush.semantic_catalog import SemanticFieldCatalog
 
 
+# Set up the test scenario for need.
 def _need(*fields: str) -> RequestUnderstanding:
     return RequestUnderstanding(
         request_type="infrastructure_query",
@@ -24,6 +25,7 @@ def _need(*fields: str) -> RequestUnderstanding:
     )
 
 
+# Set up the test scenario for card.
 def _card(*, complete: bool = True) -> dict:
     return {
         "facts": {
@@ -41,6 +43,7 @@ def _card(*, complete: bool = True) -> dict:
     }
 
 
+# Regression case: redis covers resource fields without ssh.
 def test_redis_covers_resource_fields_without_ssh() -> None:
     calls = CollectorRegistry().plan(
         _need("vcpu", "ram", "storage", "ip"),
@@ -65,6 +68,7 @@ def test_redis_covers_resource_fields_without_ssh() -> None:
     assert network.arguments["fields"] == "processor_vcpus,memory_mb,primary_ip"
 
 
+# Regression case: resolved fleet plan is bounded by collectors not host count.
 def test_resolved_fleet_plan_is_bounded_by_collectors_not_host_count() -> None:
     targets = tuple(f"dev-{index}-vm" for index in range(14))
     need = RequestUnderstanding(
@@ -124,6 +128,7 @@ def test_resolved_fleet_plan_is_bounded_by_collectors_not_host_count() -> None:
     ) == 14
 
 
+# Regression case: config order changes selected source and preserves fallback.
 def test_config_order_changes_selected_source_and_preserves_fallback() -> None:
     need = RequestUnderstanding(
         seed_entities=["a-vm"],
@@ -160,6 +165,7 @@ def test_config_order_changes_selected_source_and_preserves_fallback() -> None:
     ]
 
 
+# Regression case: all available storage sources remain in priority chain.
 def test_all_available_storage_sources_remain_in_priority_chain() -> None:
     card = {
         "volatile": {
@@ -219,6 +225,7 @@ def test_all_available_storage_sources_remain_in_priority_chain() -> None:
     ]
 
 
+# Regression case: legacy model paths are removed before route paths are merged.
 def test_legacy_model_paths_are_removed_before_route_paths_are_merged() -> None:
     need = _need("ram")
     need.information_needed[0].data_paths = ["hardware.live"]
@@ -227,6 +234,7 @@ def test_legacy_model_paths_are_removed_before_route_paths_are_merged() -> None:
     assert "Leave data_paths empty" in understanding_prompt_prefix()
 
 
+# Regression case: understanding keeps atomic fields and generic source policy.
 def test_understanding_keeps_atomic_fields_and_generic_source_policy() -> None:
     mixed = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -256,6 +264,7 @@ def test_understanding_keeps_atomic_fields_and_generic_source_policy() -> None:
         assert forbidden not in prompt
 
 
+# Regression case: mixed legacy need plans status and all resource fields.
 def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
     mixed = RequestUnderstanding(
         seed_entities=["a-vm"],
@@ -287,6 +296,7 @@ def test_mixed_legacy_need_plans_status_and_all_resource_fields() -> None:
     )
 
 
+# Regression case: understand disk space alias is planned from retained inventory.
 def test_understand_disk_space_alias_is_planned_from_retained_inventory() -> None:
     need = RequestUnderstanding(
         seed_entities=["a-vm"],
@@ -314,6 +324,7 @@ def test_understand_disk_space_alias_is_planned_from_retained_inventory() -> Non
     assert not any(call.name == "get_hardware_inventory" for call in calls)
 
 
+# Regression case: resource field aliases are configurable without changing understand.
 def test_resource_field_aliases_are_configurable_without_changing_understand() -> None:
     catalog = SemanticFieldCatalog.load_default()
     document = catalog.document.model_copy(deep=True)
@@ -335,6 +346,7 @@ def test_resource_field_aliases_are_configurable_without_changing_understand() -
     assert calls[0].arguments["hosts"] == "a-vm,b-vm"
 
 
+# Regression case: successful but incomplete payload does not satisfy field.
 def test_successful_but_incomplete_payload_does_not_satisfy_field() -> None:
     ram = CollectorCall(
         name="get_linux_hardware",
@@ -352,6 +364,7 @@ def test_successful_but_incomplete_payload_does_not_satisfy_field() -> None:
     assert collector_payload_covers_expected_field(ram, complete)
 
 
+# Regression case: storage field accepts flattened inventory paths.
 def test_storage_field_accepts_flattened_inventory_paths() -> None:
     storage = CollectorCall(
         name="query_hardware_inventory",

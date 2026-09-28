@@ -8,6 +8,7 @@ from nerdush.config import NlpRoutingSettings
 from nerdush.routing.nlp_router import NlpRouter
 
 
+# Set up the test scenario for startup router.
 def _startup_router(resolver: AsyncMock) -> NlpRouter:
     router = NlpRouter(
         NlpRoutingSettings(
@@ -26,6 +27,7 @@ def _startup_router(resolver: AsyncMock) -> NlpRouter:
     return router
 
 
+# Regression case: missing identity index does not stop bot startup.
 def test_missing_identity_index_does_not_stop_bot_startup() -> None:
     resolver = AsyncMock(
         return_value={
@@ -42,6 +44,7 @@ def test_missing_identity_index_does_not_stop_bot_startup() -> None:
     router._grammar_matcher_for.assert_called_once_with("en")
 
 
+# Regression case: identity repository error does not stop bot startup.
 def test_identity_repository_error_does_not_stop_bot_startup() -> None:
     resolver = AsyncMock(side_effect=ConnectionError("redis unavailable"))
     router = _startup_router(resolver)

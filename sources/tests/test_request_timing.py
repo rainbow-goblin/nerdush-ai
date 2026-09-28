@@ -1,6 +1,7 @@
 from nerdush.observability import RequestTimingRegistry
 
 
+# Regression case: request timing registry records phases and recent order.
 def test_request_timing_registry_records_phases_and_recent_order() -> None:
     registry = RequestTimingRegistry(max_completed=3)
     registry.start("r1", "thread-a")

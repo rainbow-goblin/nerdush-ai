@@ -335,6 +335,7 @@ def execute_local_command(
     )
 
 
+# Produce resolved inventory variables for discovery observations.
 def _resolved_inventory_variables(
     host: str, settings: TopologySettings
 ) -> dict[str, Any]:
@@ -376,6 +377,7 @@ def _resolved_inventory_variables(
     return result if isinstance(result, dict) else {}
 
 
+# Produce ansible config defaults for discovery observations.
 def _ansible_config_defaults(path: str | None) -> dict[str, str]:
     if not path or not Path(path).is_file():
         return {}
@@ -418,6 +420,7 @@ _KEX_ALGORITHMS = (
 )
 
 
+# Handle the Telegram /_ssh command.
 def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str]:
     command = [
         settings.linux_ssh_binary,
@@ -470,6 +473,7 @@ def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str
     return command
 
 
+# Run ssh.
 def _run_ssh(
     command: list[str], *, environment: dict[str, str], timeout_seconds: float
 ) -> subprocess.CompletedProcess[str]:
@@ -486,6 +490,7 @@ def _run_ssh(
     )
 
 
+# Configure askpass.
 def _configure_askpass(
     directory: Path, password: str, environment: dict[str, str]
 ) -> None:
@@ -508,6 +513,7 @@ def _configure_askpass(
     )
 
 
+# Produce tokens to variables for discovery observations.
 def _tokens_to_variables(tokens: list[str]) -> dict[str, str]:
     result: dict[str, str] = {}
     for token in tokens:
@@ -517,6 +523,7 @@ def _tokens_to_variables(tokens: list[str]) -> dict[str, str]:
     return result
 
 
+# Produce port for discovery observations.
 def _port(value: Any) -> int:
     try:
         port = int(value)
@@ -532,6 +539,7 @@ class LinuxConnectionConfigError(RuntimeError):
     the actual cause, instead of collapsing into a generic tool failure.
     """
 
+    # Initialize LinuxConnectionConfigError from the supplied settings and collaborators.
     def __init__(self, code: str, detail: str, *, host: str) -> None:
         super().__init__(detail)
         self.code = code
@@ -539,6 +547,7 @@ class LinuxConnectionConfigError(RuntimeError):
         self.host = host
 
 
+# Validate target.
 def _validate_target(target: LinuxTarget) -> None:
     if not _USER_RE.fullmatch(target.user):
         raise LinuxConnectionConfigError(
@@ -560,6 +569,7 @@ def _validate_target(target: LinuxTarget) -> None:
         )
 
 
+# Format the bounded text from value and max_bytes.
 def _bounded_text(value: str, max_bytes: int) -> tuple[str, bool]:
     encoded = str(value or "").encode("utf-8", errors="replace")
     if len(encoded) <= max_bytes:

@@ -1,3 +1,5 @@
+# Manage conversation segment lifecycle, rollups, and archived references.
+
 from __future__ import annotations
 
 import asyncio
@@ -56,6 +58,7 @@ class SessionIdentity:
     conversation_id: str
 
 
+# Produce session identity for conversation persistence.
 def session_identity(thread_id: str, metadata: dict[str, str]) -> SessionIdentity:
     conversation_id = metadata.get("conversation_id") or thread_id.rsplit(":", 1)[0]
     parts = conversation_id.split(":")
@@ -79,6 +82,7 @@ class PreparedConversation:
 
 
 class ConversationSegmentManager:
+    # Initialize ConversationSegmentManager from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -122,6 +126,7 @@ class ConversationSegmentManager:
         state_token = _held_lifecycle_locks.set({**held, thread_id: token})
         stop = asyncio.Event()
 
+        # Produce renew for conversation persistence.
         async def renew() -> None:
             interval = max(1.0, self.lifecycle.session_lock_seconds / 3)
             while True:
@@ -155,6 +160,7 @@ class ConversationSegmentManager:
             _held_lifecycle_locks.reset(state_token)
             await self.sessions.release_lifecycle_lock(thread_id, token)
 
+    # Produce active thread for conversation persistence.
     async def active_thread(self, conversation_id: str) -> str:
         thread_id = await self.sessions.current_thread(conversation_id)
         if thread_id is None:
@@ -171,6 +177,7 @@ class ConversationSegmentManager:
         current = await self.sessions.current_thread(conversation_id)
         return current or await self._create_thread(conversation_id)
 
+    # Create thread.
     async def _create_thread(self, conversation_id: str) -> str:
         token = uuid.uuid4().hex
         acquired = await self.sessions.acquire_creation_lock(
@@ -186,6 +193,7 @@ class ConversationSegmentManager:
         finally:
             await self.sessions.release_creation_lock(conversation_id, token)
 
+    # Produce new session for conversation persistence.
     async def new_session(self, conversation_id: str) -> str:
         current = await self.sessions.current_thread(conversation_id)
         if current is not None:
@@ -196,6 +204,7 @@ class ConversationSegmentManager:
             )
         return await self._create_thread(conversation_id)
 
+    # Prepare the requested value.
     async def prepare(
         self,
         thread_id: str,
@@ -349,6 +358,7 @@ class ConversationSegmentManager:
             ),
         )
 
+    # Produce archive open segment for conversation persistence.
     async def archive_open_segment(
         self, thread_id: str, *, reason: CloseReason
     ) -> SegmentPassport | None:
@@ -358,6 +368,7 @@ class ConversationSegmentManager:
         async with self.session_operation(thread_id):
             return await self._archive_locked(thread_id, reason=reason)
 
+    # Produce archive locked for conversation persistence.
     async def _archive_locked(
         self, thread_id: str, *, reason: CloseReason
     ) -> SegmentPassport | None:
@@ -428,6 +439,7 @@ class ConversationSegmentManager:
         )
         return stored
 
+    # Close session.
     async def close_session(
         self,
         conversation_id: str,
@@ -535,6 +547,7 @@ class ConversationSegmentManager:
         )
         return stored
 
+    # Close inactive sessions.
     async def close_inactive_sessions(self) -> dict[str, int]:
         candidates = await self.sessions.inactive_active_threads()
         closed = 0
@@ -556,6 +569,7 @@ class ConversationSegmentManager:
                 )
         return {"inactive_candidates": len(candidates), "inactive_closed": closed, "inactive_skipped": skipped}
 
+    # Produce automatic retrieval for conversation persistence.
     async def _automatic_retrieval(
         self, *, user_text: str, identity: SessionIdentity
     ) -> str:

@@ -38,6 +38,7 @@ class TavilySearchError(RuntimeError):
     """Raised for a non-2xx response from the Tavily API."""
 
 
+# Resolve api key.
 def _resolve_api_key() -> str:
     key = os.environ.get(_API_KEY_ENV, "").strip()
     if not key:
@@ -56,6 +57,7 @@ class TavilySearchService:
     NetworkProbeService).
     """
 
+    # Initialize TavilySearchService from the supplied settings and collaborators.
     def __init__(
         self,
         settings: TavilySettings,
@@ -69,10 +71,12 @@ class TavilySearchService:
             timeout=settings.timeout_seconds,
         )
 
+    # Produce aclose for this module's workflow.
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
 
+    # Search for the requested value.
     async def search(
         self,
         query: str,

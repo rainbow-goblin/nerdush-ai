@@ -23,6 +23,9 @@ from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from .tool_execution import execute_tool, invoke_internal_tool
 
 
+# Register topology exploration tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_topology_exploration_tools(
     internal_tools: dict[str, Any],
     *,
@@ -58,6 +61,7 @@ def register_topology_exploration_tools(
             "limit": bounded_limit,
         }
 
+        # Produce operation impl for the agent's evidence workflow.
         async def operation_impl() -> object:
             if operation == "resolve":
                 value = target or query

@@ -1,3 +1,7 @@
+# Semantic cache for typed request understanding.
+# Cached interpretations may save a model call, but they do not create new
+# infrastructure evidence.
+
 from __future__ import annotations
 
 import asyncio
@@ -82,6 +86,7 @@ class UnderstandingValidationResult:
     reason: str = ""
 
 
+# Format the as text from value.
 def _as_text(value: Any) -> str:
     return value.decode("utf-8") if isinstance(value, bytes) else str(value)
 
@@ -100,10 +105,12 @@ def _vector_to_hash_value(
     return array_to_buffer(list(vector), dtype="float32")
 
 
+# Format the normalized text from value.
 def _normalized_text(value: str) -> str:
     return " ".join(str(value).split())
 
 
+# Produce unique for the agent's evidence workflow.
 def _unique(values: Sequence[str]) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(
@@ -114,6 +121,7 @@ def _unique(values: Sequence[str]) -> tuple[str, ...]:
     )
 
 
+# Check contains value for the agent's evidence workflow.
 def _contains_value(value: Any, needles: Sequence[str]) -> bool:
     if isinstance(value, str):
         folded = value.casefold()
@@ -125,6 +133,7 @@ def _contains_value(value: Any, needles: Sequence[str]) -> bool:
     return False
 
 
+# Format the replace text from value and replacements.
 def _replace_text(value: str, replacements: dict[str, str]) -> str:
     result = str(value)
     for old in sorted(replacements, key=len, reverse=True):
@@ -134,6 +143,7 @@ def _replace_text(value: str, replacements: dict[str, str]) -> str:
     return result
 
 
+# Produce replace values for the agent's evidence workflow.
 def _replace_values(value: Any, replacements: dict[str, str]) -> Any:
     if isinstance(value, str):
         return _replace_text(value, replacements)
@@ -344,6 +354,7 @@ def _semantic_signature(understanding: RequestUnderstanding) -> str:
     )
 
 
+# Produce bound entities for the agent's evidence workflow.
 def _bound_entities(understanding: RequestUnderstanding) -> tuple[str, ...]:
     return _unique(
         [
@@ -357,6 +368,7 @@ def _bound_entities(understanding: RequestUnderstanding) -> tuple[str, ...]:
     )
 
 
+# Produce rebound information requests for the agent's evidence workflow.
 def _rebound_information_requests(
     requests: Sequence[InformationRequest],
     *,
@@ -512,6 +524,7 @@ def select_understanding_cache_hit(
 class UnderstandingSemanticCache:
     """RedisVL/HNSW cache trained by successful request-understanding LLM calls."""
 
+    # Initialize UnderstandingSemanticCache from the supplied settings and collaborators.
     def __init__(
         self,
         redis: Redis,
@@ -534,26 +547,31 @@ class UnderstandingSemanticCache:
         self._ready_indexes: set[str] = set()
         self._index_lock = asyncio.Lock()
 
+    # Produce descriptor for the agent's evidence workflow.
     def _descriptor(self) -> EmbeddingDescriptor:
         return self.embeddings.descriptor(route_name=self.settings.embedding_route)
 
+    # Produce index name for the agent's evidence workflow.
     def _index_name(self, descriptor: EmbeddingDescriptor) -> str:
         return (
             f"idx:nerdush:{self.settings.index_namespace}:"
             f"{self.settings.schema_version}:{descriptor.index_suffix}"
         )
 
+    # Produce prefix for the agent's evidence workflow.
     def _prefix(self, descriptor: EmbeddingDescriptor) -> str:
         return (
             f"nerdush:{self.settings.key_namespace}:"
             f"{self.settings.schema_version}:{descriptor.index_suffix}:"
         )
 
+    # Produce safe language for the agent's evidence workflow.
     @staticmethod
     def _safe_language(language: str) -> str:
         value = re.sub(r"[^a-z0-9_-]", "", str(language).casefold())
         return value or "xx"
 
+    # Build the context key from route_hint and context_digest.
     def _context_key(
         self,
         route_hint: dict[str, Any],
@@ -587,6 +605,7 @@ class UnderstandingSemanticCache:
             )
         ).hexdigest()
 
+    # Produce schema for the agent's evidence workflow.
     def _schema(self, descriptor: EmbeddingDescriptor) -> IndexSchema:
         return IndexSchema.from_dict(
             {
@@ -624,6 +643,7 @@ class UnderstandingSemanticCache:
             }
         )
 
+    # Produce index for the agent's evidence workflow.
     def _index(self, descriptor: EmbeddingDescriptor) -> AsyncSearchIndex:
         name = self._index_name(descriptor)
         index = self._indexes.get(name)
@@ -635,6 +655,7 @@ class UnderstandingSemanticCache:
             self._indexes[name] = index
         return index
 
+    # Ensure index.
     async def _ensure_index(
         self, descriptor: EmbeddingDescriptor
     ) -> AsyncSearchIndex:
@@ -648,6 +669,7 @@ class UnderstandingSemanticCache:
                 self._ready_indexes.add(name)
         return index
 
+    # Record hit.
     async def _record_hit(self, redis_key: str) -> None:
         try:
             async with self.redis.pipeline(transaction=True) as pipe:
@@ -758,6 +780,9 @@ class UnderstandingSemanticCache:
             logger.info("REQUEST_UNDERSTANDING_CACHE_VALIDATED stats=%s", stats)
         return stats
 
+    # Find a semantically similar, valid interpretation of this user request.
+    # A cache hit saves understanding work but does not satisfy fresh evidence
+    # requirements.
     async def lookup(
         self,
         query_text: str,
@@ -875,6 +900,9 @@ class UnderstandingSemanticCache:
             hit=hit,
         )
 
+    # Save a typed understanding for later semantic lookup.
+    # Only the interpretation is cached; infrastructure facts retain their source
+    # lifecycle.
     async def store(
         self,
         probe: UnderstandingCacheProbe | None,

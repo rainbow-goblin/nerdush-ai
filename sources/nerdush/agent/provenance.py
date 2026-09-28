@@ -44,6 +44,7 @@ def is_execution_provenance_query(text: str) -> bool:
     return any(pattern.search(normalized) for pattern in _PROVENANCE_PATTERNS)
 
 
+# Produce final metadata for the agent's evidence workflow.
 def _final_metadata(messages: list) -> dict[str, Any]:
     for message in reversed(messages):
         metadata = getattr(message, "additional_kwargs", None)
@@ -154,6 +155,7 @@ def build_execution_manifest(
     }
 
 
+# Produce language for the agent's evidence workflow.
 def _language(text: str) -> str:
     if sum("\u0590" <= char <= "\u05ff" for char in text) >= 2:
         return "he"
@@ -167,6 +169,7 @@ def _language(text: str) -> str:
     return "en"
 
 
+# Produce tool lines for the agent's evidence workflow.
 def _tool_lines(manifest: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for item in list(manifest.get("tools", []))[:32]:

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from nerdush.memory.outbox import OutboxJob, PersistenceWorker
 
 
+# Regression case: worker completes claimed job once.
 def test_worker_completes_claimed_job_once() -> None:
     fields = {
         "job_id": "job-1",
@@ -37,6 +38,7 @@ def test_worker_completes_claimed_job_once() -> None:
     outbox.fail.assert_not_awaited()
 
 
+# Regression case: worker leaves transient failure for reclaim.
 def test_worker_leaves_transient_failure_for_reclaim() -> None:
     job = OutboxJob(job_id="job-retry", kind="derived", payload={})
     outbox = SimpleNamespace(
@@ -66,6 +68,7 @@ def test_worker_leaves_transient_failure_for_reclaim() -> None:
     )
 
 
+# Regression case: worker acknowledges duplicate without repeating handler.
 def test_worker_acknowledges_duplicate_without_repeating_handler() -> None:
     job = OutboxJob(job_id="job-done", kind="derived", payload={})
     outbox = SimpleNamespace(

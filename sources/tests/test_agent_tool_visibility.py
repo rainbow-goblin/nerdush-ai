@@ -53,12 +53,14 @@ MODEL_VISIBLE_TOOL_NAMES = frozenset(
 )
 
 
+# Set up the test scenario for agent.
 def _agent():
     os.environ.setdefault("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     settings = load_settings(str(CONFIG_PATH))
     return build_container(settings).agent
 
 
+# Regression case: internal tool names are all real tools.
 def test_internal_tool_names_are_all_real_tools() -> None:
     agent = _agent()
     all_tool_names = set(agent._tools_by_name)
@@ -69,6 +71,7 @@ def test_internal_tool_names_are_all_real_tools() -> None:
     )
 
 
+# Regression case: model visible tools are exactly this set.
 def test_model_visible_tools_are_exactly_this_set() -> None:
     agent = _agent()
     visible = {tool.name for tool in agent.tools}
@@ -80,6 +83,7 @@ def test_model_visible_tools_are_exactly_this_set() -> None:
     )
 
 
+# Regression case: every real tool is accounted for as visible or internal.
 def test_every_real_tool_is_accounted_for_as_visible_or_internal() -> None:
     # Catches the opposite drift: a brand new tool added to neither set, so
     # it silently becomes model-visible (or silently becomes uncallable)
@@ -94,6 +98,7 @@ def test_every_real_tool_is_accounted_for_as_visible_or_internal() -> None:
     )
 
 
+# Regression case: tool count includes standard snmp collectors.
 def test_tool_count_includes_standard_snmp_collectors() -> None:
     # A blunt tripwire: the total count changing at all, in either direction,
     # is worth a human look during the refactor even if the two tests above

@@ -1,3 +1,5 @@
+# Read-only Check_MK/Livestatus access for current monitoring evidence.
+
 from __future__ import annotations
 
 import asyncio
@@ -20,6 +22,7 @@ class LivestatusClient:
         re.IGNORECASE,
     )
 
+    # Initialize LivestatusClient from the supplied settings and collaborators.
     def __init__(
         self,
         socket_path: str,
@@ -119,6 +122,7 @@ class LivestatusClient:
             raise LivestatusError("Livestatus returned malformed statistics")
         return dict(zip(expressions, rows[0], strict=True))
 
+    # Produce request for monitoring evidence.
     async def _request(self, lines: list[str]) -> Any:
         payload = "\n".join(lines).encode()
         process: asyncio.subprocess.Process | None = None
@@ -181,21 +185,25 @@ class LivestatusClient:
         except json.JSONDecodeError as exc:
             raise LivestatusError("Livestatus returned invalid JSON") from exc
 
+    # Produce safe value for monitoring evidence.
     @staticmethod
     def safe_value(value: str) -> str:
         if "\n" in value or "\r" in value:
             raise ValueError("Livestatus filter values cannot contain newlines")
         return value
 
+    # Produce safe regex for monitoring evidence.
     @classmethod
     def safe_regex(cls, value: str) -> str:
         return re.escape(cls.safe_value(value))
 
+    # Validate identifier.
     @classmethod
     def _validate_identifier(cls, value: str, kind: str) -> None:
         if not cls._IDENTIFIER.fullmatch(value):
             raise ValueError(f"Invalid Livestatus {kind}: {value!r}")
 
+    # Validate header values.
     @classmethod
     def _validate_header_values(cls, values: list[str], kind: str) -> None:
         for value in values:
@@ -204,6 +212,7 @@ class LivestatusClient:
                     f"Livestatus {kind} expressions cannot contain newlines"
                 )
 
+    # Parse header.
     @staticmethod
     def _parse_header(header: bytes) -> tuple[int, int]:
         try:

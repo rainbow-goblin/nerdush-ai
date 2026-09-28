@@ -25,6 +25,7 @@ from nerdush.topology.hardware import (
 from nerdush.topology.projection import compact_graph, compact_host_node
 
 
+# Regression case: compact host projection normalizes platform and replaces heavy facts.
 def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
     node = {
         "id": "host:qfx01",
@@ -79,6 +80,7 @@ def test_compact_host_projection_normalizes_platform_and_replaces_heavy_facts():
     assert len(node["attributes"]["facts"]["interfaces"]) == 48
 
 
+# Regression case: compact graph keeps edges and exposes only model visible interfaces.
 def test_compact_graph_keeps_edges_and_exposes_only_model_visible_interfaces():
     graph = {
         "generation": "test",
@@ -129,6 +131,7 @@ def test_compact_graph_keeps_edges_and_exposes_only_model_visible_interfaces():
     }
 
 
+# Regression case: compact linux host points to public facades and passport paths.
 def test_compact_linux_host_points_to_public_facades_and_passport_paths():
     summary = compact_host_node(
         {
@@ -169,6 +172,7 @@ def test_compact_linux_host_points_to_public_facades_and_passport_paths():
     assert "get_linux_" not in json.dumps(access)
 
 
+# Regression case: full hardware facts are retained and secret fields are redacted.
 def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
     graph = {
         "generation": "gen-1",
@@ -217,6 +221,7 @@ def test_full_hardware_facts_are_retained_and_secret_fields_are_redacted():
     assert storage["facts"]["ansible_devices"]["sda"]["serial"] == "DISK-1"
 
 
+# Regression case: duplicate hardware collectors are not reported as unmapped.
 def test_duplicate_hardware_collectors_are_not_reported_as_unmapped():
     graph = {
         "generation": "gen-duplicate",
@@ -274,6 +279,7 @@ def test_duplicate_hardware_collectors_are_not_reported_as_unmapped():
     assert set(facts) - matched == {"unrelated"}
 
 
+# Set up the test scenario for checkmk.
 def _checkmk():
     return {
         "hosts": [
@@ -302,6 +308,7 @@ def _checkmk():
     }
 
 
+# Regression case: checkmk is authoritative and unknown nmap host stays an observation.
 def test_checkmk_is_authoritative_and_unknown_nmap_host_stays_an_observation():
     graph = build_canonical_graph(
         checkmk=_checkmk(),
@@ -325,6 +332,7 @@ def test_checkmk_is_authoritative_and_unknown_nmap_host_stays_an_observation():
     assert graph["normalization"]["unresolved_observations"]["nmap"] == 2
 
 
+# Regression case: reachability parent is not causal.
 def test_reachability_parent_is_not_causal():
     graph = build_canonical_graph(checkmk=_checkmk())
     parent = next(
@@ -334,6 +342,7 @@ def test_reachability_parent_is_not_causal():
     assert parent["attributes"]["causal_evidence"] is False
 
 
+# Regression case: checkmk service catalog is not duplicated in structural graph.
 def test_checkmk_service_catalog_is_not_duplicated_in_structural_graph():
     graph = build_canonical_graph(checkmk=_checkmk())
 
@@ -342,6 +351,7 @@ def test_checkmk_service_catalog_is_not_duplicated_in_structural_graph():
     assert graph["summary"]["services"] == 0
 
 
+# Regression case: netconf facts publish interfaces hardware and lldp edges.
 def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
     checkmk = {
         "hosts": [
@@ -425,6 +435,7 @@ def test_netconf_facts_publish_interfaces_hardware_and_lldp_edges():
     assert link["sources"] == ["openssh_netconf"]
 
 
+# Regression case: inventory preserves safe baseline vars and groups.
 def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     baseline_path = tmp_path / "hosts"
     baseline_path.write_text(
@@ -444,6 +455,7 @@ def test_inventory_preserves_safe_baseline_vars_and_groups(tmp_path: Path):
     assert "[production]" in content
 
 
+# Regression case: inventory preserves explicit pfsense group.
 def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
     baseline_path = tmp_path / "hosts"
     baseline_path.write_text(
@@ -466,6 +478,7 @@ def test_inventory_preserves_explicit_pfsense_group(tmp_path: Path):
     assert "[all:children]\nmanaged\njuniper_netconf\npfsense" in content
 
 
+# Regression case: inventory excludes logical hosts without connectable addresses.
 def test_inventory_excludes_logical_hosts_without_connectable_addresses():
     graph = {
         "generation": "test",
@@ -503,6 +516,7 @@ def test_inventory_excludes_logical_hosts_without_connectable_addresses():
     assert "node3 ansible_host=192.0.2.3" in content
 
 
+# Regression case: inventory includes host explicitly permitted by the baseline.
 def test_inventory_includes_host_explicitly_permitted_by_the_baseline():
     graph = {
         "generation": "test",
@@ -543,6 +557,7 @@ def test_inventory_includes_host_explicitly_permitted_by_the_baseline():
     assert "node3 ansible_host=192.0.2.3" in content
 
 
+# Regression case: inventory contains only explicit linux hosts.
 def test_inventory_contains_only_explicit_linux_hosts():
     graph = {
         "generation": "test",
@@ -596,6 +611,7 @@ def test_inventory_contains_only_explicit_linux_hosts():
     assert "freebsd-node" not in content
 
 
+# Regression case: checkmk agent linux evidence allows ansible inventory.
 def test_checkmk_agent_linux_evidence_allows_ansible_inventory():
     node = {
         "type": "host",
@@ -611,6 +627,7 @@ def test_checkmk_agent_linux_evidence_allows_ansible_inventory():
     assert "agent-linux ansible_host=192.0.2.20" in content
 
 
+# Regression case: juniper with open netconf uses read only key account.
 def test_juniper_with_open_netconf_uses_read_only_key_account():
     graph = {
         "generation": "test",
@@ -663,6 +680,7 @@ def test_juniper_with_open_netconf_uses_read_only_key_account():
     assert "ansible_user=nerdush-netconf" in content
 
 
+# Regression case: openshift production worker uses core with sudo.
 def test_openshift_production_worker_uses_core_with_sudo():
     node = {
         "id": "host:worker3-prod",
@@ -682,6 +700,7 @@ def test_openshift_production_worker_uses_core_with_sudo():
     assert "ansible_become_user=root" in content
 
 
+# Regression case: probe targets exclude unverified scans and include permitted baseline.
 def test_probe_targets_exclude_unverified_scans_and_include_permitted_baseline():
     graph = {
         "nodes": [
@@ -717,6 +736,7 @@ def test_probe_targets_exclude_unverified_scans_and_include_permitted_baseline()
     }
 
 
+# Regression case: checkmk agent parser keeps metadata not raw output.
 def test_checkmk_agent_parser_keeps_metadata_not_raw_output():
     parsed = parse_checkmk_agent_output(
         b"<<<check_mk>>>\nVersion: 2.3.0\nAgentOS: linux\n<<<df>>>\n/dev/sda1\n",
@@ -728,10 +748,13 @@ def test_checkmk_agent_parser_keeps_metadata_not_raw_output():
     assert "output" not in parsed
 
 
+# Regression case: checkmk agent probe uses native asyncio tcp.
 def test_checkmk_agent_probe_uses_native_asyncio_tcp():
+    # Set up the test scenario for scenario.
     async def scenario():
         import asyncio
 
+        # Set up the test scenario for handler.
         async def handler(_reader, writer):
             writer.write(b"<<<check_mk>>>\nAgentOS: linux\n<<<df>>>\n")
             await writer.drain()
@@ -758,6 +781,7 @@ def test_checkmk_agent_probe_uses_native_asyncio_tcp():
     assert result["tcp_response"] is True
 
 
+# Regression case: graph attaches snmp and checkmk probe results.
 def test_graph_attaches_snmp_and_checkmk_probe_results():
     graph = build_canonical_graph(
         checkmk=_checkmk(),
@@ -779,6 +803,7 @@ def test_graph_attaches_snmp_and_checkmk_probe_results():
     assert "service_probes" in node["sources"]
 
 
+# Regression case: netconf tcp probe creates inventory endpoint.
 def test_netconf_tcp_probe_creates_inventory_endpoint():
     checkmk = {
         "hosts": [
@@ -820,6 +845,7 @@ def test_netconf_tcp_probe_creates_inventory_endpoint():
     assert "ansible_network_os" not in content
 
 
+# Regression case: inventory write validates then atomically replaces.
 def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
     target = tmp_path / "opt" / "nerdush" / "ansible-hosts"
     temporary = target.with_name(".ansible-hosts.new")
@@ -839,11 +865,13 @@ def test_inventory_write_validates_then_atomically_replaces(tmp_path: Path):
     assert temporary.exists() is False
 
 
+# Regression case: ansible facts default gather subset is broad.
 def test_ansible_facts_default_gather_subset_is_broad(tmp_path: Path) -> None:
     inventory = tmp_path / "ansible-hosts"
     inventory.write_text("[linux]\nnode3 ansible_host=192.0.2.3\n", encoding="utf-8")
     captured = {}
 
+    # Provide a test double for run.
     def fake_run(**kwargs):
         captured["playbook_content"] = json.loads(
             (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
@@ -874,6 +902,7 @@ def test_ansible_facts_default_gather_subset_is_broad(tmp_path: Path) -> None:
     ]
 
 
+# Regression case: ansible facts gather subset comes from the caller not a literal.
 def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal(
     tmp_path: Path,
 ) -> None:
@@ -881,6 +910,7 @@ def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal(
     inventory.write_text("[linux]\nnode3 ansible_host=192.0.2.3\n", encoding="utf-8")
     captured = {}
 
+    # Provide a test double for run.
     def fake_run(**kwargs):
         captured["playbook_content"] = json.loads(
             (Path(kwargs["project_dir"]) / kwargs["playbook"]).read_text(
@@ -909,6 +939,7 @@ def test_ansible_facts_gather_subset_comes_from_the_caller_not_a_literal(
     assert task["ansible.builtin.setup"]["gather_subset"] == ["min", "network"]
 
 
+# Regression case: ansible facts use config and vault password fallback.
 def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     inventory = tmp_path / "ansible-hosts"
     inventory.write_text("[linux]\nnode3 ansible_host=192.0.2.3\n", encoding="utf-8")
@@ -920,6 +951,7 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
     vault_password.write_text("password-placeholder\n", encoding="utf-8")
     captured = {}
 
+    # Provide a test double for run.
     def fake_run(**kwargs):
         captured.update(kwargs)
         captured["playbook_content"] = json.loads(
@@ -995,19 +1027,23 @@ def test_ansible_facts_use_config_and_vault_password_fallback(tmp_path: Path):
 
 
 class _MemoryRedis:
+    # Initialize _MemoryRedis from the supplied settings and collaborators.
     def __init__(self):
         self.values: dict[str, str] = {}
         self.lists: dict[str, list[str]] = {}
         self.expirations: dict[str, int | None] = {}
 
+    # Set the requested value.
     async def set(self, key, value, **kwargs):
         self.values[str(key)] = str(value)
         self.expirations[str(key)] = kwargs.get("ex")
         return True
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self.values.get(str(key))
 
+    # Delete the requested value.
     async def delete(self, *keys):
         removed = 0
         for key in keys:
@@ -1019,16 +1055,19 @@ class _MemoryRedis:
             self.expirations.pop(selected, None)
         return removed
 
+    # Set up the test scenario for lrange.
     async def lrange(self, key, start, end):
         values = self.lists.get(str(key), [])
         return values[start:] if end == -1 else values[start : end + 1]
 
+    # Set up the test scenario for ttl.
     async def ttl(self, key):
         selected = str(key)
         if selected not in self.values:
             return -2
         return self.expirations.get(selected) or -1
 
+    # Set up the test scenario for expire.
     async def expire(self, key, seconds):
         selected = str(key)
         if selected not in self.values:
@@ -1036,6 +1075,7 @@ class _MemoryRedis:
         self.expirations[selected] = int(seconds)
         return True
 
+    # Scan iter.
     async def scan_iter(self, match):
         import fnmatch
 
@@ -1044,10 +1084,12 @@ class _MemoryRedis:
                 yield key
 
 
+# Regression case: repository resolves patterns to one authoritative target set.
 def test_repository_resolves_patterns_to_one_authoritative_target_set():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         repository = TopologyRepository(redis, TopologySettings())
@@ -1127,10 +1169,12 @@ def test_repository_resolves_patterns_to_one_authoritative_target_set():
     }
 
 
+# Regression case: cleanup unretained generations deletes complete orphaned namespaces.
 def test_cleanup_unretained_generations_deletes_complete_orphaned_namespaces():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         prefix = "nerdush:topology:v1"
@@ -1155,10 +1199,12 @@ def test_cleanup_unretained_generations_deletes_complete_orphaned_namespaces():
     assert any(":generation:previous-gen:" in key for key in redis.values)
 
 
+# Regression case: source observations use short independent ttl.
 def test_source_observations_use_short_independent_ttl():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         repository = TopologyRepository(
@@ -1178,10 +1224,12 @@ def test_source_observations_use_short_independent_ttl():
     assert redis.expirations[key] == 259_200
 
 
+# Regression case: repository exposes complete hardware by host and coverage index.
 def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         repository = TopologyRepository(redis, TopologySettings())
@@ -1318,10 +1366,12 @@ def test_repository_exposes_complete_hardware_by_host_and_coverage_index():
     assert topology_only["results"][0]["asset"]["name"] == "switch1"
 
 
+# Regression case: legacy observation ttl is capped on publish cleanup.
 def test_legacy_observation_ttl_is_capped_on_publish_cleanup():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         key = "nerdush:topology:v1:observation:old-run:nmap"
@@ -1340,10 +1390,12 @@ def test_legacy_observation_ttl_is_capped_on_publish_cleanup():
     assert redis.expirations[key] == 259_200
 
 
+# Regression case: cleanup incomplete runs removes observations only for abandoned runs.
 def test_cleanup_incomplete_runs_removes_observations_only_for_abandoned_runs():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         repository = TopologyRepository(redis, TopologySettings())
@@ -1364,10 +1416,12 @@ def test_cleanup_incomplete_runs_removes_observations_only_for_abandoned_runs():
     assert "nerdush:topology:v1:observation:completed:nmap" in redis.values
 
 
+# Regression case: repository host identity catalog groups aliases and all ipv4s.
 def test_repository_host_identity_catalog_groups_aliases_and_all_ipv4s():
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         repository = TopologyRepository(redis, TopologySettings())
@@ -1423,12 +1477,14 @@ def test_repository_host_identity_catalog_groups_aliases_and_all_ipv4s():
     ]
 
 
+# Regression case: network selector projects hardware fields and reports missing values.
 def test_network_selector_projects_hardware_fields_and_reports_missing_values():
     import asyncio
 
     from nerdush.config import TopologySettings
     from nerdush.topology.repository import TopologyRepository
 
+    # Set up the test scenario for scenario.
     async def scenario():
         redis = _MemoryRedis()
         repository = TopologyRepository(redis, TopologySettings())

@@ -16,10 +16,12 @@ NERDUSH_INDEX_PREFIXES = ("idx:nerdush:", "idx:sb:")
 NERDUSH_KEY_PATTERNS = ("nerdush:*", "sb:*")
 
 
+# Produce text for this module's workflow.
 def _text(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
+# Produce reset nerdush vector state for this module's workflow.
 async def _reset_nerdush_vector_state(redis: RedisClients) -> dict[str, object]:
     dropped_indexes: list[str] = []
     raw_indexes = await redis.vectors.execute_command("FT._LIST")
@@ -51,6 +53,7 @@ async def _reset_nerdush_vector_state(redis: RedisClients) -> dict[str, object]:
     }
 
 
+# Run the requested value.
 async def _run(config_path: str, *, confirm: bool, reindex_incidents: bool) -> int:
     if not confirm:
         raise SystemExit(
@@ -100,6 +103,7 @@ async def _run(config_path: str, *, confirm: bool, reindex_incidents: bool) -> i
         await redis.close()
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(

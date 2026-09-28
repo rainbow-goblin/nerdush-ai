@@ -30,6 +30,7 @@ class RequestDeadlineExceeded(TimeoutError):
 
     code = "request_deadline_exceeded"
 
+    # Initialize RequestDeadlineExceeded from the supplied settings and collaborators.
     def __init__(self, operation: str) -> None:
         super().__init__(self.code)
         self.operation = str(operation)[:96]
@@ -47,13 +48,16 @@ class RetryableToolFailure(RuntimeError):
 class RequestDeadline:
     expires_monotonic: float
 
+    # Start the requested value.
     @classmethod
     def start(cls, timeout_seconds: float) -> RequestDeadline:
         return cls(time.monotonic() + max(0.001, float(timeout_seconds)))
 
+    # Produce remaining seconds for the agent's evidence workflow.
     def remaining_seconds(self) -> float:
         return max(0.0, self.expires_monotonic - time.monotonic())
 
+    # Produce child timeout for the agent's evidence workflow.
     def child_timeout(self, configured_seconds: float | None) -> float:
         remaining = self.remaining_seconds()
         if remaining <= 0:
@@ -69,6 +73,7 @@ _current_deadline: ContextVar[RequestDeadline | None] = ContextVar(
 )
 
 
+# Produce request deadline scope for the agent's evidence workflow.
 @contextmanager
 def request_deadline_scope(
     timeout_seconds: float | None,
@@ -85,10 +90,12 @@ def request_deadline_scope(
         _current_deadline.reset(token)
 
 
+# Produce current request deadline for the agent's evidence workflow.
 def current_request_deadline() -> RequestDeadline | None:
     return _current_deadline.get()
 
 
+# Produce effective timeout for the agent's evidence workflow.
 def effective_timeout(configured_seconds: float | None) -> float | None:
     deadline = current_request_deadline()
     if deadline is None:
@@ -167,6 +174,7 @@ def classify_failure(exc: BaseException, *, component: str) -> FailureDispositio
     return FailureDisposition("non_retryable_error", False)
 
 
+# Produce bounded sleep for the agent's evidence workflow.
 async def _bounded_sleep(seconds: float, *, operation: str) -> None:
     timeout = effective_timeout(None)
     delay = max(0.0, float(seconds))

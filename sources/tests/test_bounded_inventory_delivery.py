@@ -9,6 +9,7 @@ from nerdush.agent.budget_middleware import ModelInputBudgetMiddleware
 from nerdush.topology.repository import TopologyRepository
 
 
+# Regression case: host ip summary and complete details pagination.
 def test_host_ip_summary_and_complete_details_pagination() -> None:
     repo = TopologyRepository(None, TopologySettings(inventory_details_page_hosts=3))
     graph = {
@@ -27,15 +28,18 @@ def test_host_ip_summary_and_complete_details_pagination() -> None:
         "edges": [],
     }
 
+    # Retrieve graph.
     async def get_graph():
         return graph
 
+    # Set up the test scenario for hardware document.
     async def hardware_document(_node_id):
         return None
 
     repo.get_graph = get_graph
     repo._hardware_document = hardware_document
 
+    # Check the requested value.
     async def check() -> None:
         summary = await repo.get_network_inventory(
             fields="address,addresses", limit=500, view="summary"
@@ -69,6 +73,7 @@ def test_host_ip_summary_and_complete_details_pagination() -> None:
     asyncio.run(check())
 
 
+# Regression case: large provider window does not raise the per call input budget.
 def test_large_provider_window_does_not_raise_the_per_call_input_budget() -> None:
     settings = ConversationSegmentSettings(
         context_length=131_072,

@@ -47,9 +47,11 @@ CONFIG = b"""<pfsense>
 
 
 class FakeRedis:
+    # Initialize FakeRedis from the supplied settings and collaborators.
     def __init__(self):
         self.values = {}
 
+    # Retrieve the requested value.
     async def get(self, key):
         item = self.values.get(key)
         if not item:
@@ -60,6 +62,7 @@ class FakeRedis:
             return None
         return value
 
+    # Set the requested value.
     async def set(self, key, value, *, ex=None, px=None, nx=False, **_kwargs):
         if nx and await self.get(key) is not None:
             return False
@@ -70,12 +73,14 @@ class FakeRedis:
         )
         return True
 
+    # Set up the test scenario for pttl.
     async def pttl(self, key):
         item = self.values.get(key)
         if not item or await self.get(key) is None:
             return -2
         return max(0, int((item[1] - time.monotonic()) * 1000)) if item[1] else -1
 
+    # Set up the test scenario for eval.
     async def eval(self, _script, _count, key, token):
         if await self.get(key) == token:
             self.values.pop(key, None)
@@ -83,6 +88,7 @@ class FakeRedis:
         return 0
 
 
+# Regression case: parser normalizes control plane without secret material.
 def test_parser_normalizes_control_plane_without_secret_material():
     config = parse_pfsense_config(CONFIG, source_host="pf01")
 
@@ -99,6 +105,7 @@ def test_parser_normalizes_control_plane_without_secret_material():
     assert config["source"]["raw_config_stored"] is False
 
 
+# Regression case: parser accepts configuration without high availability section.
 def test_parser_accepts_configuration_without_high_availability_section():
     config = parse_pfsense_config(
         b"<pfsense><system><hostname>pf02</hostname></system></pfsense>",
@@ -114,12 +121,14 @@ def test_parser_accepts_configuration_without_high_availability_section():
     }
 
 
+# Regression case: scp uses dedicated strict known hosts file.
 def test_scp_uses_dedicated_strict_known_hosts_file(tmp_path: Path):
     known_hosts = tmp_path / "pfsense_known_hosts"
     known_hosts.write_text("trusted-host-key\n", encoding="utf-8")
     settings = TopologySettings(pfsense_known_hosts_path=str(known_hosts))
     target = LinuxTarget("pf01", "192.0.2.10", user="root")
 
+    # Execute the requested value.
     def execute(command, **_kwargs):
         Path(command[-1]).write_bytes(CONFIG)
         return SimpleNamespace(returncode=0, stderr=b"")
@@ -140,6 +149,7 @@ def test_scp_uses_dedicated_strict_known_hosts_file(tmp_path: Path):
     assert "StrictHostKeyChecking=yes" in command
 
 
+# Regression case: scp timeout preserves bounded stderr detail.
 def test_scp_timeout_preserves_bounded_stderr_detail(tmp_path: Path):
     known_hosts = tmp_path / "pfsense_known_hosts"
     known_hosts.write_text("trusted-host-key\n", encoding="utf-8")
@@ -164,6 +174,7 @@ def test_scp_timeout_preserves_bounded_stderr_detail(tmp_path: Path):
         )
 
 
+# Regression case: graph gets compact pfsense dependency projection.
 def test_graph_gets_compact_pfsense_dependency_projection():
     config = parse_pfsense_config(CONFIG, source_host="pf01")
     graph = build_canonical_graph(
@@ -179,7 +190,9 @@ def test_graph_gets_compact_pfsense_dependency_projection():
     assert any(edge["relation"] == "depends_on" for edge in graph["edges"])
 
 
+# Regression case: service reuses digest normalized snapshot.
 def test_service_reuses_digest_normalized_snapshot():
+    # Run the requested value.
     async def run():
         redis = FakeRedis()
         settings = TopologySettings(pfsense_config_min_interval_seconds=1)

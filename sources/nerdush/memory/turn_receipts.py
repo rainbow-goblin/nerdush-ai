@@ -65,6 +65,7 @@ class TurnReceiptRepository:
 
     KEY_PREFIX = "nerdush:turn-receipt:v1"
 
+    # Initialize TurnReceiptRepository from the supplied settings and collaborators.
     def __init__(
         self, redis: Redis, *, ttl_seconds: int, max_evidence_records: int = 64
     ) -> None:
@@ -72,22 +73,27 @@ class TurnReceiptRepository:
         self.ttl_seconds = ttl_seconds
         self.max_evidence_records = max_evidence_records
 
+    # Build the receipt key from receipt_id.
     @classmethod
     def _receipt_key(cls, receipt_id: str) -> str:
         return f"{cls.KEY_PREFIX}:receipt:{receipt_id}"
 
+    # Build the request key from request_id.
     @classmethod
     def _request_key(cls, request_id: str) -> str:
         return f"{cls.KEY_PREFIX}:request:{request_id}"
 
+    # Build the turn key from turn_id.
     @classmethod
     def _turn_key(cls, turn_id: str) -> str:
         return f"{cls.KEY_PREFIX}:turn:{turn_id}"
 
+    # Build the message record key from message_record_id.
     @classmethod
     def _message_record_key(cls, message_record_id: str) -> str:
         return f"{cls.KEY_PREFIX}:record:{message_record_id}"
 
+    # Build the telegram key from chat_id and message_id.
     @classmethod
     def _telegram_key(cls, chat_id: int, message_id: int) -> str:
         return f"{cls.KEY_PREFIX}:telegram:{chat_id}:{message_id}"
@@ -117,18 +123,22 @@ class TurnReceiptRepository:
         for key, receipt_id in indexes.items():
             pipeline.set(key, receipt_id, ex=self.ttl_seconds)
 
+    # Retrieve the requested value.
     async def get(self, receipt_id: str) -> TurnReceipt | None:
         payload = await self.redis.get(self._receipt_key(receipt_id))
         return TurnReceipt.model_validate_json(payload) if payload else None
 
+    # Retrieve by request id.
     async def get_by_request_id(self, request_id: str) -> TurnReceipt | None:
         receipt_id = await self.redis.get(self._request_key(request_id))
         return await self.get(str(receipt_id)) if receipt_id else None
 
+    # Retrieve by turn id.
     async def get_by_turn_id(self, turn_id: str) -> TurnReceipt | None:
         receipt_id = await self.redis.get(self._turn_key(turn_id))
         return await self.get(str(receipt_id)) if receipt_id else None
 
+    # Retrieve by message record id.
     async def get_by_message_record_id(
         self, message_record_id: str
     ) -> TurnReceipt | None:
@@ -137,6 +147,7 @@ class TurnReceiptRepository:
         )
         return await self.get(str(receipt_id)) if receipt_id else None
 
+    # Retrieve by telegram message.
     async def get_by_telegram_message(
         self, chat_id: int, message_id: int
     ) -> TurnReceipt | None:

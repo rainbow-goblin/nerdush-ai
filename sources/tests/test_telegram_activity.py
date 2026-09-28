@@ -9,7 +9,9 @@ from telegram.constants import ChatAction, ChatType
 from telegram.error import TelegramError
 
 
+# Regression case: private activity uses one native thinking draft without heartbeat.
 def test_private_activity_uses_one_native_thinking_draft_without_heartbeat() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         source_message = SimpleNamespace(message_thread_id=77)
         chat = SimpleNamespace(
@@ -32,7 +34,9 @@ def test_private_activity_uses_one_native_thinking_draft_without_heartbeat() -> 
     asyncio.run(exercise())
 
 
+# Regression case: group activity uses one user scoped ephemeral message and deletes it.
 def test_group_activity_uses_one_user_scoped_ephemeral_message_and_deletes_it() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         bot = SimpleNamespace(
             _post=AsyncMock(
@@ -83,7 +87,9 @@ def test_group_activity_uses_one_user_scoped_ephemeral_message_and_deletes_it() 
     asyncio.run(exercise())
 
 
+# Regression case: group activity without ephemeral id does not send periodic calls.
 def test_group_activity_without_ephemeral_id_does_not_send_periodic_calls() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         bot = SimpleNamespace(_post=AsyncMock(return_value={"message_id": 1}))
         source_message = SimpleNamespace(
@@ -115,7 +121,9 @@ def test_group_activity_without_ephemeral_id_does_not_send_periodic_calls() -> N
     asyncio.run(exercise())
 
 
+# Regression case: activity falls back to one typing action when ephemeral is rejected.
 def test_activity_falls_back_to_one_typing_action_when_ephemeral_is_rejected() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         bot = SimpleNamespace(
             _post=AsyncMock(side_effect=TelegramError("ephemeral not permitted"))
@@ -143,7 +151,9 @@ def test_activity_falls_back_to_one_typing_action_when_ephemeral_is_rejected() -
     asyncio.run(exercise())
 
 
+# Regression case: activity can be disabled without telegram calls.
 def test_activity_can_be_disabled_without_telegram_calls() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         bot = SimpleNamespace(_post=AsyncMock())
         source_message = SimpleNamespace(
@@ -169,7 +179,9 @@ def test_activity_can_be_disabled_without_telegram_calls() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: private activity coalesces graph progress into one draft.
 def test_private_activity_coalesces_graph_progress_into_one_draft() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         source_message = SimpleNamespace(message_thread_id=77)
         chat = SimpleNamespace(
@@ -199,7 +211,9 @@ def test_private_activity_coalesces_graph_progress_into_one_draft() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: group activity rate limits ephemeral progress edits.
 def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         bot = SimpleNamespace(
             _post=AsyncMock(
@@ -263,6 +277,7 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: activity renders safe inner tool progress details.
 def test_activity_renders_safe_inner_tool_progress_details() -> None:
     evidence = ProgressEvent.create(
         request_id="request-1",
@@ -291,6 +306,7 @@ def test_activity_renders_safe_inner_tool_progress_details() -> None:
     )
 
 
+# Regression case: progress labels do not use hourglass.
 def test_progress_labels_do_not_use_hourglass() -> None:
     assert TelegramActivity._render_progress(
         ProgressEvent.create(request_id="request-1", phase="queued")

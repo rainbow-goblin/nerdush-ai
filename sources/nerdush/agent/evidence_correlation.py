@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 
+# Produce records for the agent's evidence workflow.
 def _records(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [item for item in value if isinstance(item, dict)]
@@ -26,11 +27,13 @@ def _records(value: Any) -> list[dict[str, Any]]:
     ]
 
 
+# Produce physical interface for the agent's evidence workflow.
 def _physical_interface(value: Any) -> str:
     name = str(value or "").strip().rstrip("*")
     return re.sub(r"\.\d+$", "", name)
 
 
+# Sort key.
 def _sort_key(name: str) -> tuple[Any, ...]:
     return tuple(
         int(part) if part.isdigit() else part
@@ -38,6 +41,7 @@ def _sort_key(name: str) -> tuple[Any, ...]:
     )
 
 
+# Produce bundle name for the agent's evidence workflow.
 def _bundle_name(value: Any) -> str:
     for record in _records(value):
         for address_family in _records(record.get("address-family")):
@@ -47,6 +51,7 @@ def _bundle_name(value: Any) -> str:
     return ""
 
 
+# Produce latest payload for the agent's evidence workflow.
 def _latest_payload(
     entries: Iterable[Any],
     *,

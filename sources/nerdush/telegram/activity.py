@@ -36,6 +36,7 @@ class TelegramActivity:
     Activity failures never fail the underlying user request.
     """
 
+    # Initialize TelegramActivity from the supplied settings and collaborators.
     def __init__(self, message, chat, settings: TelegramActivitySettings) -> None:
         self._message = message
         self._chat = chat
@@ -52,13 +53,16 @@ class TelegramActivity:
         self._last_progress_update = 0.0
         self._stopped = False
 
+    # Asynchronously enter the managed context and return its active resource.
     async def __aenter__(self) -> Self:
         await self.start()
         return self
 
+    # Asynchronously leave the managed context and release its resource.
     async def __aexit__(self, exc_type, exc, tb) -> None:
         await self.stop()
 
+    # Start the requested value.
     async def start(self) -> None:
         if not self._settings.enabled:
             return
@@ -102,6 +106,7 @@ class TelegramActivity:
         self._progress_queue.put_nowait((text, event))
         self._last_progress_text = text
 
+    # Stop the requested value.
     async def stop(self) -> None:
         if self._stopped:
             return
@@ -120,10 +125,12 @@ class TelegramActivity:
         # returned an ephemeral message id.
         await self._delete_group_ephemeral()
 
+    # Check whether private chat.
     def _is_private_chat(self) -> bool:
         chat_type = getattr(self._chat, "type", None)
         return chat_type == ChatType.PRIVATE or chat_type == "private"
 
+    # Check whether group chat.
     def _is_group_chat(self) -> bool:
         chat_type = getattr(self._chat, "type", None)
         return chat_type in {
@@ -133,6 +140,7 @@ class TelegramActivity:
             "supergroup",
         }
 
+    # Send native draft.
     async def _send_native_draft(self, text: str = "") -> bool:
         send_message_draft = getattr(self._chat, "send_message_draft", None)
         if not callable(send_message_draft):
@@ -155,6 +163,7 @@ class TelegramActivity:
             logger.exception("Unexpected Telegram native thinking draft failure")
         return False
 
+    # Produce progress worker for Telegram presentation and delivery.
     async def _progress_worker(self) -> None:
         try:
             while True:
@@ -183,6 +192,7 @@ class TelegramActivity:
         except Exception:
             logger.exception("Unexpected Telegram progress worker failure")
 
+    # Update visual.
     async def _update_visual(self, text: str) -> bool:
         if self._is_private_chat() and self._draft_id is not None:
             return await self._send_native_draft(text)
@@ -213,6 +223,7 @@ class TelegramActivity:
                 logger.exception("Unexpected Telegram ephemeral progress edit failure")
         return False
 
+    # Render progress for the response surface.
     @staticmethod
     def _render_progress(event: ProgressEvent) -> str:
         if event.status != "started":
@@ -242,6 +253,7 @@ class TelegramActivity:
             return f"{text} · {event.detail}"
         return text
 
+    # Send group ephemeral.
     async def _send_group_ephemeral(self) -> bool:
         bot = self._get_bot()
         receiver_user_id = self._requesting_user_id()
@@ -280,6 +292,7 @@ class TelegramActivity:
             logger.exception("Unexpected Telegram group ephemeral activity failure")
         return False
 
+    # Delete group ephemeral.
     async def _delete_group_ephemeral(self) -> None:
         if self._ephemeral_message_id is None or self._ephemeral_receiver_user_id is None:
             return
@@ -305,6 +318,7 @@ class TelegramActivity:
             self._ephemeral_message_id = None
             self._ephemeral_receiver_user_id = None
 
+    # Retrieve bot.
     def _get_bot(self):
         for owner in (self._message, self._chat):
             getter = getattr(owner, "get_bot", None)
@@ -315,6 +329,7 @@ class TelegramActivity:
                     continue
         return None
 
+    # Build the requesting user id from the available state.
     def _requesting_user_id(self) -> int | None:
         from_user = getattr(self._message, "from_user", None)
         user_id = getattr(from_user, "id", None)
@@ -322,6 +337,7 @@ class TelegramActivity:
             return None
         return user_id
 
+    # Extract ephemeral message id.
     @staticmethod
     def _extract_ephemeral_message_id(result) -> int | None:
         if isinstance(result, dict):
@@ -336,6 +352,7 @@ class TelegramActivity:
             return None
         return value
 
+    # Send typing once.
     async def _send_typing_once(self) -> None:
         try:
             thread_id = getattr(self._message, "message_thread_id", None)

@@ -9,6 +9,7 @@ from nerdush.config import load_nlp_routing_settings
 from nerdush.routing.stanza_models import ensure_stanza_models
 
 
+# Run the requested value.
 def _run(config_path: Path, *, force: bool) -> None:
     settings = load_nlp_routing_settings(config_path)
     status = ensure_stanza_models(
@@ -29,6 +30,7 @@ def _run(config_path: Path, *, force: bool) -> None:
     print(f"stanza_models_ready state={state} fingerprint={status.fingerprint}")
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Prepare or verify the versioned persistent Stanza model cache."

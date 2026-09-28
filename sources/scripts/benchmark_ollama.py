@@ -41,6 +41,7 @@ CSV_FIELDS = (
 )
 
 
+# Parse int csv.
 def parse_int_csv(value: str) -> list[int]:
     values: list[int] = []
     for raw in value.split(","):
@@ -56,6 +57,7 @@ def parse_int_csv(value: str) -> list[int]:
     return values
 
 
+# Parse keep alive.
 def parse_keep_alive(value: str) -> str | int:
     stripped = value.strip()
     try:
@@ -64,6 +66,7 @@ def parse_keep_alive(value: str) -> str | int:
         return stripped
 
 
+# Build prompt.
 def build_prompt(target_chars: int, *, decode: bool) -> str:
     if target_chars < 1:
         raise ValueError("target_chars must be positive")
@@ -88,6 +91,7 @@ def build_prompt(target_chars: int, *, decode: bool) -> str:
     return "".join(pieces)[:target_chars]
 
 
+# Produce ns to seconds for this module's workflow.
 def ns_to_seconds(value: object) -> float:
     try:
         return max(0.0, int(value or 0) / 1_000_000_000)
@@ -95,10 +99,12 @@ def ns_to_seconds(value: object) -> float:
         return 0.0
 
 
+# Produce rate for this module's workflow.
 def rate(count: int, seconds: float) -> float | None:
     return round(count / seconds, 3) if count > 0 and seconds > 0 else None
 
 
+# Produce request json for this module's workflow.
 def request_json(
     base_url: str,
     path: str,
@@ -132,6 +138,7 @@ def request_json(
     return value
 
 
+# Produce model placement for this module's workflow.
 def model_placement(
     base_url: str,
     model: str,
@@ -166,6 +173,7 @@ def model_placement(
     }
 
 
+# Produce result record for this module's workflow.
 def result_record(
     *,
     phase: str,
@@ -202,6 +210,7 @@ def result_record(
     }
 
 
+# Produce error record for this module's workflow.
 def error_record(
     *,
     phase: str,
@@ -225,6 +234,7 @@ def error_record(
     return record
 
 
+# Produce benchmark request for this module's workflow.
 def benchmark_request(
     args: argparse.Namespace,
     *,
@@ -278,11 +288,13 @@ def benchmark_request(
     )
 
 
+# Produce median or none for this module's workflow.
 def median_or_none(values: Iterable[object]) -> float | None:
     numbers = [float(value) for value in values if isinstance(value, (int, float))]
     return round(statistics.median(numbers), 3) if numbers else None
 
 
+# Produce summarize for this module's workflow.
 def summarize(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     grouped: dict[tuple[str, int, int, int], list[dict[str, Any]]] = {}
     for record in records:
@@ -328,6 +340,7 @@ def summarize(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return summaries
 
 
+# Produce print record for this module's workflow.
 def print_record(record: dict[str, Any]) -> None:
     if record.get("error"):
         print(
@@ -353,6 +366,7 @@ def print_record(record: dict[str, Any]) -> None:
     )
 
 
+# Write results.
 def write_results(
     output_dir: Path,
     metadata: dict[str, Any],
@@ -380,6 +394,7 @@ def write_results(
     return json_path, csv_path
 
 
+# Build parser.
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -419,6 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Produce planned cases for this module's workflow.
 def planned_cases(args: argparse.Namespace) -> list[tuple[str, int, int, int, int]]:
     cases: list[tuple[str, int, int, int, int]] = []
     for context_length in args.contexts:
@@ -440,6 +456,7 @@ def planned_cases(args: argparse.Namespace) -> list[tuple[str, int, int, int, in
     return cases
 
 
+# Run the command-line entry point for this module.
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.repeats < 1 or args.warmup_runs < 0:

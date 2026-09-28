@@ -7,16 +7,20 @@ from nerdush.memory.l2_profile import L2ProfileStore
 
 
 class _Redis:
+    # Initialize _Redis from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
 
+    # Retrieve the requested value.
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
 
+    # Set the requested value.
     async def set(self, key: str, value: str) -> None:
         self.values[key] = value
 
 
+# Regression case: l2 update keeps only structured context and provenance.
 def test_l2_update_keeps_only_structured_context_and_provenance() -> None:
     redis = _Redis()
     sessions = SimpleNamespace(

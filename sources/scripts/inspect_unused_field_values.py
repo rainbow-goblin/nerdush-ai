@@ -22,11 +22,13 @@ NODE_ATTR_KEYS_TO_INSPECT = (
 HARDWARE_DOC_KEYS_TO_INSPECT = ("summary",)
 
 
+# Produce preview for this module's workflow.
 def _preview(value: object, limit: int = 800) -> str:
     text = json.dumps(value, ensure_ascii=False, default=str)
     return text if len(text) <= limit else text[:limit] + f"... ({len(text)} chars total)"
 
 
+# Run the command-line entry point for this module.
 async def main() -> None:
     settings = load_settings(CONFIG_PATH)
     redis = RedisClients.build(settings.redis)

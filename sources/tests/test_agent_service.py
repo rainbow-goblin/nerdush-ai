@@ -28,25 +28,31 @@ from nerdush.tool_runtime import remember_entry, tool_request_scope
 
 
 class FakeModels:
+    # Initialize FakeModels from the supplied settings and collaborators.
     def __init__(self, driver: str):
         self.defaults = SimpleNamespace(
             system_prompt="STATIC", options={}, temperature=None, mode="tool_agent"
         )
         self._driver = driver
 
+    # Set up the test scenario for connection.
     def connection(self, _name):
         return SimpleNamespace(driver=self._driver)
 
+    # Set up the test scenario for model.
     def model(self, _name):
         return SimpleNamespace(mode="tool_agent", options={})
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return [ResolvedChatCandidate("primary", f"{self._driver}_primary")]
 
+    # Set up the test scenario for available chat profiles.
     def available_chat_profiles(self, model_names):
         return list(model_names)
 
 
+# Set up the test scenario for service.
 def _service(driver: str) -> AgentService:
     return AgentService(
         settings=SimpleNamespace(
@@ -60,6 +66,7 @@ def _service(driver: str) -> AgentService:
     )
 
 
+# Regression case: model tool surface excludes collectors but runtime keeps them.
 def test_model_tool_surface_excludes_collectors_but_runtime_keeps_them() -> None:
     facade = SimpleNamespace(name="query_infrastructure")
     collector = SimpleNamespace(name="get_host_context")
@@ -78,6 +85,7 @@ def test_model_tool_surface_excludes_collectors_but_runtime_keeps_them() -> None
     assert service._tools_by_name["get_host_context"] is collector
 
 
+# Regression case: openai static prompt has explicit cache breakpoint.
 def test_openai_static_prompt_has_explicit_cache_breakpoint() -> None:
     message = _service("openai")._static_system_message(
         ResolvedChatCandidate("primary", "openai_primary")
@@ -87,6 +95,7 @@ def test_openai_static_prompt_has_explicit_cache_breakpoint() -> None:
     assert message.content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
 
 
+# Regression case: openai understanding prefix has explicit cache breakpoint.
 def test_openai_understanding_prefix_has_explicit_cache_breakpoint() -> None:
     service = _service("openai")
     message = service._understanding_prefix_message(
@@ -99,6 +108,7 @@ def test_openai_understanding_prefix_has_explicit_cache_breakpoint() -> None:
     assert message.content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
 
 
+# Regression case: fireworks static prompt is plain exact prefix.
 def test_fireworks_static_prompt_is_plain_exact_prefix() -> None:
     message = _service("fireworks")._static_system_message(
         ResolvedChatCandidate("fallback", "fireworks_primary")
@@ -106,6 +116,7 @@ def test_fireworks_static_prompt_is_plain_exact_prefix() -> None:
     assert message.content == "STATIC"
 
 
+# Regression case: fireworks understanding prefix is plain exact prefix.
 def test_fireworks_understanding_prefix_is_plain_exact_prefix() -> None:
     service = _service("fireworks")
     message = service._understanding_prefix_message(
@@ -117,6 +128,7 @@ def test_fireworks_understanding_prefix_is_plain_exact_prefix() -> None:
     assert message.content == "UNDERSTANDING_PREFIX"
 
 
+# Regression case: openai understanding cache boundary precedes only dynamic suffix.
 def test_openai_understanding_cache_boundary_precedes_only_dynamic_suffix() -> None:
     service = _service("openai")
     candidate = ResolvedChatCandidate("primary", "openai_primary")
@@ -144,6 +156,7 @@ def test_openai_understanding_cache_boundary_precedes_only_dynamic_suffix() -> N
     assert prompt[2].content == "CURRENT_REQUEST"
 
 
+# Regression case: fireworks session affinity is stable opaque and session scoped.
 def test_fireworks_session_affinity_is_stable_opaque_and_session_scoped() -> None:
     service = _service("fireworks")
     first = service._fireworks_session_affinity("telegram:123:0:456:session-123")
@@ -156,6 +169,7 @@ def test_fireworks_session_affinity_is_stable_opaque_and_session_scoped() -> Non
     assert "123" not in first
 
 
+# Regression case: fireworks request receives session affinity header.
 def test_fireworks_request_receives_session_affinity_header() -> None:
     service = _service("fireworks")
     service._invoke = AsyncMock(return_value=AIMessage(content="ok"))
@@ -184,6 +198,7 @@ def test_fireworks_request_receives_session_affinity_header() -> None:
     )
 
 
+# Regression case: prompt places frozen catalog before transcript and tail after user.
 def test_prompt_places_frozen_catalog_before_transcript_and_tail_after_user() -> None:
     service = _service("fireworks")
     candidate = ResolvedChatCandidate("primary", "fireworks_primary")
@@ -217,6 +232,7 @@ def test_prompt_places_frozen_catalog_before_transcript_and_tail_after_user() ->
     )
 
 
+# Regression case: provider turn tail preserves tool exchange.
 def test_provider_turn_tail_preserves_tool_exchange() -> None:
     current_user = HumanMessage(content="inspect node3", id="u1")
     result_messages = [
@@ -248,6 +264,7 @@ def test_provider_turn_tail_preserves_tool_exchange() -> None:
     assert isinstance(tail[2], AIMessage)
 
 
+# Regression case: delegated final is extracted without treating it as transcript.
 def test_delegated_final_is_extracted_without_treating_it_as_transcript() -> None:
     current_user = HumanMessage(content="diagnose", id="u1")
     delegated_tool = ToolMessage(
@@ -287,6 +304,7 @@ def test_delegated_final_is_extracted_without_treating_it_as_transcript() -> Non
     }
 
 
+# Regression case: respond node persists only delegated final answer.
 def test_respond_node_persists_only_delegated_final_answer(caplog) -> None:
     service = _service("fireworks")
     service._invoke = AsyncMock(
@@ -353,6 +371,7 @@ def test_respond_node_persists_only_delegated_final_answer(caplog) -> None:
     assert final_response["delegation_profile"] == "nemotron_ultra"
 
 
+# Regression case: failed delegation never reuses previous turn answer.
 def test_failed_delegation_never_reuses_previous_turn_answer() -> None:
     service = _service("fireworks")
     service._invoke = AsyncMock(
@@ -407,6 +426,7 @@ def test_failed_delegation_never_reuses_previous_turn_answer() -> None:
     assert "no_configured_delegation_model" not in result["answer"]
 
 
+# Regression case: explicit level forces runtime consultation when model skips tool.
 def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> None:
     consult = SimpleNamespace(
         name="consult_model",
@@ -469,6 +489,7 @@ def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> N
     assert result["messages"][-1].additional_kwargs["delegated_final"] is True
 
 
+# Regression case: explicit level parsing.
 def test_explicit_level_parsing() -> None:
     assert explicit_delegation_level("Use E2, but perform E4.") == "E4"
     assert explicit_delegation_level("Проведи E2-анализ node3") == "E2"
@@ -478,6 +499,7 @@ def test_explicit_level_parsing() -> None:
     assert explicit_delegation_level("host-e3-cache") is None
 
 
+# Regression case: live evidence contract and host extraction are multilingual.
 def test_live_evidence_contract_and_host_extraction_are_multilingual() -> None:
     requests = [
         "Проведи E4 для node3 по актуальным данным Check_MK.",
@@ -492,7 +514,9 @@ def test_live_evidence_contract_and_host_extraction_are_multilingual() -> None:
     assert extract_host_candidate("Check the host state for E4.") is None
 
 
+# Set up the test scenario for runtime tool.
 def _runtime_tool(name: str, *, fail: bool = False):
+    # Invoke the requested value.
     async def invoke(arguments):
         if fail:
             raise RuntimeError(f"{name} failed")
@@ -516,6 +540,7 @@ def _runtime_tool(name: str, *, fail: bool = False):
     return SimpleNamespace(name=name, ainvoke=AsyncMock(side_effect=invoke))
 
 
+# Regression case: explicit live e4 collects runtime baseline before consultation.
 def test_explicit_live_e4_collects_runtime_baseline_before_consultation() -> None:
     baseline_names = (
         "get_host_context",
@@ -525,6 +550,7 @@ def test_explicit_live_e4_collects_runtime_baseline_before_consultation() -> Non
     )
     baseline_tools = [_runtime_tool(name) for name in baseline_names]
 
+    # Set up the test scenario for consult result.
     async def consult_result(arguments):
         assert arguments["level"] == "E4"
         assert arguments["evidence_ids"] == "E1,E2,E3,E4"
@@ -581,6 +607,7 @@ def test_explicit_live_e4_collects_runtime_baseline_before_consultation() -> Non
     consult.ainvoke.assert_awaited_once()
 
 
+# Regression case: explicit live e4 does not consult when baseline is incomplete.
 def test_explicit_live_e4_does_not_consult_when_baseline_is_incomplete() -> None:
     baseline_tools = [
         _runtime_tool("get_host_context"),
@@ -618,6 +645,7 @@ def test_explicit_live_e4_does_not_consult_when_baseline_is_incomplete() -> None
     consult.ainvoke.assert_not_awaited()
 
 
+# Regression case: normal request keeps compact primary output limit.
 def test_normal_request_keeps_compact_primary_output_limit() -> None:
     service = AgentService(
         settings=AgentSettings(),
@@ -643,6 +671,7 @@ def test_normal_request_keeps_compact_primary_output_limit() -> None:
     assert service._invoke.await_args.kwargs["options"]["max_tokens"] == 2400
 
 
+# Regression case: hidden reasoning is removed without provider fallback.
 def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
     service = _service("fireworks")
     service.models.model = lambda _name: SimpleNamespace(
@@ -672,6 +701,7 @@ def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
     assert service._invoke.await_count == 1
 
 
+# Regression case: numeric verification replaces the model reply in checkpoint.
 def test_numeric_verification_replaces_the_model_reply_in_checkpoint() -> None:
     service = _service("fireworks")
     service._invoke = AsyncMock(return_value=AIMessage(content="42 installed transceivers."))
@@ -711,6 +741,7 @@ def test_numeric_verification_replaces_the_model_reply_in_checkpoint() -> None:
     assert result["messages"][-1].content == result["answer"]
 
 
+# Regression case: canonical checkpoint turn is append only until rollover.
 def test_canonical_checkpoint_turn_is_append_only_until_rollover() -> None:
     service = _service("openai")
     state = {
@@ -743,6 +774,7 @@ def test_canonical_checkpoint_turn_is_append_only_until_rollover() -> None:
     ]
 
 
+# Regression case: load context does not rewrite canonical checkpoint.
 def test_load_context_does_not_rewrite_canonical_checkpoint() -> None:
     sessions = SimpleNamespace(load_context=AsyncMock(return_value={}))
     service = AgentService(
@@ -767,6 +799,7 @@ def test_load_context_does_not_rewrite_canonical_checkpoint() -> None:
     assert "messages" not in update
 
 
+# Regression case: route node enforces explicit level over nlp policy.
 def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:
     service = _service("openai")
     decision = SimpleNamespace(
@@ -799,6 +832,7 @@ def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:
     assert result["route_decision"]["policy"]["delegation_level"] == "E4"
     assert result["route_decision"]["policy"]["delegation_source"] == "explicit_request"
 
+# Regression case: understanding cache hit bypasses llm and uses rebound target.
 def test_understanding_cache_hit_bypasses_llm_and_uses_rebound_target() -> None:
     service = _service("openai")
     cached = RequestUnderstanding(
@@ -863,6 +897,7 @@ def test_understanding_cache_hit_bypasses_llm_and_uses_rebound_target() -> None:
         == 0.98
     )
 
+# Set up the test scenario for understanding state.
 def _understanding_state(user_text: str) -> dict:
     return {
         "request_id": "request-understanding",
@@ -882,6 +917,7 @@ def _understanding_state(user_text: str) -> dict:
     }
 
 
+# Regression case: understanding llm receives host identity catalog.
 def test_understanding_llm_receives_host_identity_catalog() -> None:
     service = _service("openai")
     service.topology_repository = SimpleNamespace(
@@ -928,6 +964,7 @@ def test_understanding_llm_receives_host_identity_catalog() -> None:
     assert "Known infrastructure hosts" not in prompt_request
 
 
+# Regression case: successful understanding llm call trains cache.
 def test_successful_understanding_llm_call_trains_cache() -> None:
     service = _service("openai")
     probe = SimpleNamespace(hit=None)
@@ -959,6 +996,7 @@ def test_successful_understanding_llm_call_trains_cache() -> None:
     assert result["route_decision"]["policy"]["understanding_source"] == "llm"
 
 
+# Regression case: understanding cache failure falls back to llm.
 def test_understanding_cache_failure_falls_back_to_llm() -> None:
     service = _service("openai")
     cache = SimpleNamespace(

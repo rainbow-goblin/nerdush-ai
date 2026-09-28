@@ -35,6 +35,7 @@ from nerdush.observability import (
 from pydantic import PrivateAttr
 
 
+# Set up the test scenario for settings.
 def _settings(*, context_length: int = 4096) -> ConversationSegmentSettings:
     return ConversationSegmentSettings(
         context_length=context_length,
@@ -47,6 +48,7 @@ def _settings(*, context_length: int = 4096) -> ConversationSegmentSettings:
     )
 
 
+# Set up the test scenario for candidate.
 def _candidate(
     label: str,
     *,
@@ -65,6 +67,7 @@ def _candidate(
     )
 
 
+# Regression case: provider fallback reuses accumulated tool exchange.
 def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
     primary = _candidate("primary@openai")
     fallback = _candidate("fallback@fireworks")
@@ -97,6 +100,7 @@ def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
     )
     seen_messages: list[list] = []
 
+    # Set up the test scenario for handler.
     async def handler(candidate_request: ModelRequest) -> ModelResponse:
         seen_messages.append(candidate_request.messages)
         if candidate_request.model is primary.model:
@@ -128,6 +132,7 @@ def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
     ] == [1, 1]
 
 
+# Regression case: transient provider retry stays inside one model call.
 def test_transient_provider_retry_stays_inside_one_model_call() -> None:
     primary = _candidate("primary@openai")
     middleware = ModelCallPipelineMiddleware(
@@ -149,6 +154,7 @@ def test_transient_provider_retry_stays_inside_one_model_call() -> None:
     )
     calls = 0
 
+    # Set up the test scenario for handler.
     async def handler(_request: ModelRequest) -> ModelResponse:
         nonlocal calls
         calls += 1
@@ -176,13 +182,16 @@ class _ScriptedToolModel(BaseChatModel):
     calls: int = 0
     _seen: list[list] = PrivateAttr(default_factory=list)
 
+    # Bind tools.
     def bind_tools(self, _tools, **_kwargs):
         return self
 
+    # Set up the test scenario for llm type.
     @property
     def _llm_type(self) -> str:
         return f"scripted-{self.role}"
 
+    # Set up the test scenario for generate.
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._seen.append(list(messages))
         self.calls += 1
@@ -205,6 +214,7 @@ class _ScriptedToolModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=message)])
 
 
+# Regression case: real agent loop does not repeat tool after model fallback.
 def test_real_agent_loop_does_not_repeat_tool_after_model_fallback() -> None:
     calls = 0
 
@@ -267,6 +277,7 @@ def test_real_agent_loop_does_not_repeat_tool_after_model_fallback() -> None:
     )
 
 
+# Regression case: model specific budget fails closed without blind fallback.
 def test_model_specific_budget_fails_closed_without_blind_fallback() -> None:
     primary = _candidate("primary@openai", context_length=2048)
     fallback = _candidate("fallback@fireworks", context_length=4096)
@@ -281,6 +292,7 @@ def test_model_specific_budget_fails_closed_without_blind_fallback() -> None:
     )
     handler_calls = 0
 
+    # Set up the test scenario for handler.
     async def handler(_request: ModelRequest) -> ModelResponse:
         nonlocal handler_calls
         handler_calls += 1
@@ -292,6 +304,7 @@ def test_model_specific_budget_fails_closed_without_blind_fallback() -> None:
     assert handler_calls == 0
 
 
+# Regression case: hidden reasoning is removed without model fallback.
 def test_hidden_reasoning_is_removed_without_model_fallback() -> None:
     primary = _candidate("primary@openai")
     fallback = _candidate("fallback@fireworks")
@@ -305,6 +318,7 @@ def test_hidden_reasoning_is_removed_without_model_fallback() -> None:
         messages=[HumanMessage(content="Diagnose node3")],
     )
 
+    # Set up the test scenario for handler.
     async def handler(candidate_request: ModelRequest) -> ModelResponse:
         if candidate_request.model is primary.model:
             return ModelResponse(
@@ -320,6 +334,7 @@ def test_hidden_reasoning_is_removed_without_model_fallback() -> None:
     assert selected_model_candidate(response.result)[0] == "primary@openai"
 
 
+# Regression case: older tool message moves to retrievable reference when window fills.
 def test_older_tool_message_moves_to_retrievable_reference_when_window_fills() -> None:
     budget = ModelInputBudgetMiddleware(_settings(), [])
     old_result = "x" * 3600

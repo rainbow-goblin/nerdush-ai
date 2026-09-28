@@ -19,6 +19,7 @@ from nerdush.discovery.network_probe_tools import NetworkProbeService
 from .tool_execution import execute_tool
 
 
+# Register network probe tools.
 def register_network_probe_tools(
     network_probes: NetworkProbeService,
     *,

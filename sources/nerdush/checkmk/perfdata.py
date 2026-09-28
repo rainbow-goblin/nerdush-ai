@@ -31,6 +31,7 @@ class PerfMetric:
     raw_value: str
 
 
+# Produce number for monitoring evidence.
 def _number(value: str) -> float | None:
     text = value.strip()
     if not text:
@@ -41,6 +42,7 @@ def _number(value: str) -> float | None:
         return None
 
 
+# Produce value and unit for monitoring evidence.
 def _value_and_unit(raw: str) -> tuple[float | None, str | None]:
     if raw.upper() == "U":
         return None, None

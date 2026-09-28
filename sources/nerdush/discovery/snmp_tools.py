@@ -48,6 +48,7 @@ _NUMERIC_OID_RE = re.compile(r'^(?:[0-9]+\.)+[0-9]+$')
 _PRIVATE_FIELD_RE = re.compile(r'password|secret|community|private[-_ ]?key|auth(?:entication)?[-_ ]?key', re.I)
 
 
+# Produce validated subtree for discovery observations.
 def _validated_subtree(root: str, cursor: str) -> tuple[str, str]:
     root = root.lstrip('.')
     cursor = cursor.lstrip('.')
@@ -118,6 +119,7 @@ _COUNTERS = (
 class SnmpInterfaceService:
     '''Bounded read-only SNMP interface and physical inventory collector.'''
 
+    # Initialize SnmpInterfaceService from the supplied settings and collaborators.
     def __init__(self, settings: TopologySettings) -> None:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.snmp_tool_global_concurrency)
@@ -188,6 +190,7 @@ class SnmpInterfaceService:
             'coverage': {'supported': bool(page), 'complete': not has_more, 'has_more': has_more},
         }
 
+    # Produce query inventory for discovery observations.
     async def query_inventory(self, *, host: str, address: str) -> dict[str, Any]:
         try:
             target_address = str(ipaddress.ip_address(address))
@@ -308,6 +311,7 @@ class SnmpInterfaceService:
             },
         }
 
+    # Collect table.
     async def _collect_table(
         self, engine: SnmpEngine, target: Any, root: str,
         fields: dict[str, str],
@@ -369,6 +373,7 @@ class SnmpInterfaceService:
                         row[field] = value
         return rows, limited
 
+    # Collect inventory.
     async def _collect_inventory(
         self, engine: SnmpEngine, target: Any
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -412,6 +417,7 @@ class SnmpInterfaceService:
             components.extend(details[index] for index, _ in batch)
         return identity, components
 
+    # Produce query interfaces for discovery observations.
     async def query_interfaces(
         self, *, host: str, address: str, fallback_from: str = ''
     ) -> dict[str, Any]:
@@ -464,6 +470,7 @@ class SnmpInterfaceService:
             'interfaces': interfaces,
         }
 
+    # Collect interfaces.
     async def _collect_interfaces(
         self, engine: SnmpEngine, target: Any
     ) -> list[dict[str, Any]]:
@@ -492,6 +499,7 @@ class SnmpInterfaceService:
             for index, name in selected
         ]
 
+    # Produce walk if names for discovery observations.
     async def _walk_if_names(
         self, engine: SnmpEngine, target: Any, *, oid_root: str = IF_NAME_OID
     ) -> dict[int, str]:
@@ -520,12 +528,14 @@ class SnmpInterfaceService:
         return result
 
 
+# Produce community for discovery observations.
 def _community(settings: TopologySettings) -> CommunityData:
     return CommunityData(
         settings.snmp_community, mpModel=0 if settings.snmp_version == '1' else 1
     )
 
 
+# Produce walk entity descriptions for discovery observations.
 async def _walk_entity_descriptions(
     engine: SnmpEngine, target: Any, settings: TopologySettings
 ):
@@ -535,6 +545,7 @@ async def _walk_entity_descriptions(
         yield row
 
 
+# Produce walk column for discovery observations.
 async def _walk_column(
     engine: SnmpEngine, target: Any, settings: TopologySettings,
     root: str, limit: int | None, *, start_oid: str = '',
@@ -578,6 +589,7 @@ async def _walk_column(
         cursor = identifier
 
 
+# Produce snmp value for discovery observations.
 def _snmp_value(value: Any) -> str | None:
     if value is None:
         return None
@@ -587,6 +599,7 @@ def _snmp_value(value: Any) -> str | None:
     return rendered
 
 
+# Retrieve the requested value.
 async def _get(
     engine: SnmpEngine, target: Any, settings: TopologySettings,
     var_binds: list[ObjectType],
@@ -613,6 +626,7 @@ async def _get(
     return [value for _, value in response]
 
 
+# Produce raise snmp error for discovery observations.
 def _raise_snmp_error(error_indication: Any, error_status: Any, error_index: Any) -> None:
     if error_indication:
         raise RuntimeError(_pretty(error_indication)[:200])
@@ -623,11 +637,13 @@ def _raise_snmp_error(error_indication: Any, error_status: Any, error_index: Any
         raise RuntimeError(detail[:200])
 
 
+# Produce pretty for discovery observations.
 def _pretty(value: Any) -> str:
     pretty_print = getattr(value, 'prettyPrint', None)
     return str(pretty_print() if callable(pretty_print) else value)
 
 
+# Produce integer for discovery observations.
 def _integer(value: Any) -> int | None:
     try:
         return int(_pretty(value))

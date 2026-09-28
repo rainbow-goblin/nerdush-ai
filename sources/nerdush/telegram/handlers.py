@@ -1,3 +1,7 @@
+# Translate Telegram updates into agent turns and deliver readable replies.
+# Command handlers expose status and read-only tools; message delivery handles retries,
+# long output, and conversation identity.
+
 from __future__ import annotations
 
 import asyncio
@@ -76,14 +80,17 @@ _TOOL_CATALOG = (
 )
 
 
+# Retrieve the shared application container from Telegram callback context.
 def _container(context: ContextTypes.DEFAULT_TYPE) -> Container:
     return context.application.bot_data["container"]
 
 
+# Retrieve the Telegram delivery runtime from callback context.
 def _runtime(context: ContextTypes.DEFAULT_TYPE) -> TelegramRuntime:
     return context.application.bot_data["telegram_runtime"]
 
 
+# Return the forum topic identifier, or zero outside a topic message.
 def _topic_id(update: Update) -> int:
     message = update.effective_message
     if message is None or not bool(getattr(message, "is_topic_message", False)):
@@ -91,6 +98,8 @@ def _topic_id(update: Update) -> int:
     return int(getattr(message, "message_thread_id", None) or 0)
 
 
+# Build the stable conversation key from chat, forum topic, and user identifiers.
+# A topic receives its own thread while ordinary chats use topic zero.
 def _conversation_id(update: Update) -> str:
     return (
         f"telegram:{update.effective_chat.id}:{_topic_id(update)}:"
@@ -140,6 +149,7 @@ async def _claim_telegram_update(update: Update, container: Container) -> bool:
     return True
 
 
+# Find or create the active conversation thread for this Telegram update.
 async def _thread_id(update: Update, container: Container) -> str:
     manager = getattr(container, "segment_manager", None)
     if manager is not None:
@@ -147,10 +157,12 @@ async def _thread_id(update: Update, container: Container) -> str:
     return await container.sessions.active_thread(_conversation_id(update))
 
 
+# Look up the active thread without creating a new conversation.
 async def _current_thread_id(update: Update, container: Container) -> str | None:
     return await container.sessions.current_thread(_conversation_id(update))
 
 
+# Coerce a value to an integer, falling back to the supplied default.
 def _integer(value, default: int = 0) -> int:
     try:
         return int(value)
@@ -158,6 +170,7 @@ def _integer(value, default: int = 0) -> int:
         return default
 
 
+# Format an elapsed age for compact mobile display.
 def _age_text(seconds) -> str:
     value = _integer(seconds, -1)
     if value < 0:
@@ -171,6 +184,7 @@ def _age_text(seconds) -> str:
     return f"{value // 86_400}d"
 
 
+# Format one host and its current state for a Telegram list.
 def _host_line(item: dict) -> str:
     flags: list[str] = []
     if _integer(item.get("acknowledged")):
@@ -187,6 +201,7 @@ def _host_line(item: dict) -> str:
     )
 
 
+# Format one service alert for a Telegram list.
 def _service_line(item: dict) -> str:
     flags: list[str] = []
     if _integer(item.get("acknowledged")):
@@ -204,6 +219,7 @@ def _service_line(item: dict) -> str:
     )
 
 
+# Produce large result caption for Telegram presentation and delivery.
 def _large_result_caption(text: str) -> str:
     # Telegram does not render Markdown tables. Normalize them into list items,
     # select only complete lines within the preview budget, and then use the same
@@ -232,6 +248,7 @@ def _large_result_caption(text: str) -> str:
     )
 
 
+# Normalize caption markdown.
 def _normalize_caption_markdown(text: str) -> list[str]:
     lines: list[str] = []
     table_headers: list[str] | None = None
@@ -272,6 +289,7 @@ def _normalize_caption_markdown(text: str) -> list[str]:
     return lines
 
 
+# Parse the cells in a Markdown table row before Telegram pagination.
 def _markdown_table_cells(line: str) -> list[str] | None:
     if not (line.startswith("|") and line.endswith("|")):
         return None
@@ -279,6 +297,7 @@ def _markdown_table_cells(line: str) -> list[str] | None:
     return cells if cells and all(cells) else None
 
 
+# Check whether markdown table separator.
 def _is_markdown_table_separator(line: str) -> bool:
     cells = _markdown_table_cells(line)
     return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
@@ -292,6 +311,7 @@ def _telegram_table_pages(text: str, rows_per_page: int) -> list[str]:
     source = text.splitlines()
     index = 0
 
+    # Produce flush prose for Telegram presentation and delivery.
     def flush_prose() -> None:
         value = "\n".join(prose).strip()
         if value:
@@ -335,6 +355,7 @@ def _telegram_table_pages(text: str, rows_per_page: int) -> list[str]:
     return pages or [text]
 
 
+# Render telegram table pages for the response surface.
 def _render_telegram_table_pages(
     headers: list[str],
     rows: list[list[str]],
@@ -373,6 +394,7 @@ def _render_telegram_table_pages(
         )
     return pages
 
+# Send a large result as a document and retry Telegram flood-limit responses.
 async def _reply_document_with_flood_retry(
     message,
     *,
@@ -446,6 +468,7 @@ async def _reply_document_with_flood_retry(
             await asyncio.sleep(delay)
 
 
+# Send normal replies in Telegram-sized chunks with delivery accounting.
 async def _reply_text_chunks(
     update: Update,
     text: str,
@@ -487,6 +510,7 @@ async def _reply_text_chunks(
         )
 
 
+# Deliver live error through the Telegram reply API.
 async def _reply_live_error(update: Update, action: str, exc: Exception) -> None:
     logger.exception("Check_MK command failed action=%s", action)
     await update.effective_message.reply_text(
@@ -494,17 +518,20 @@ async def _reply_live_error(update: Update, action: str, exc: Exception) -> None
     )
 
 
+# Format the message text from message.
 def _message_text(message) -> str:
     if message is None:
         return ""
     return (message.text or message.caption or "").strip()
 
 
+# Check whether forward.
 def _is_forward(update: Update) -> bool:
     message = update.effective_message
     return bool(message is not None and getattr(message, "forward_origin", None))
 
 
+# Produce forward source for Telegram presentation and delivery.
 def _forward_source(update: Update) -> tuple[int | str | None, int | None]:
     message = update.effective_message
     origin = getattr(message, "forward_origin", None)
@@ -516,6 +543,7 @@ def _forward_source(update: Update) -> tuple[int | str | None, int | None]:
     return source_chat_id, source_message_id
 
 
+# Combine pending forwards.
 def _combine_pending_forwards(items, current_text: str) -> str:
     blocks = [
         f"Forwarded message {index}:\n{item.text}"
@@ -535,6 +563,7 @@ def _combine_pending_forwards(items, current_text: str) -> str:
     )
 
 
+# Check whether ambiguous forward follow up.
 def _is_ambiguous_forward_follow_up(text: str) -> bool:
     normalized = " ".join(text.lower().split())
     if not normalized or len(normalized) > 240:
@@ -542,6 +571,7 @@ def _is_ambiguous_forward_follow_up(text: str) -> bool:
     return any(re.search(pattern, normalized) for pattern in _AMBIGUOUS_FORWARD_PATTERNS)
 
 
+# Combine user text with relevant forwarded-message context for the agent.
 def _compose_input(update: Update) -> str:
     message = update.effective_message
     text = _message_text(message)
@@ -564,12 +594,14 @@ def _compose_input(update: Update) -> str:
     return text
 
 
+# Handle the Telegram /start command.
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "Nerdush AI is ready. Send a question, forward an alert, or ask me to inspect Check_MK."
     )
 
 
+# Handle the Telegram /hello command.
 async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     try:
@@ -586,6 +618,7 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+# Handle the Telegram /new command.
 async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     conversation_id = _conversation_id(update)
@@ -601,6 +634,7 @@ async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
 
 
+# Handle the Telegram /end command.
 async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     conversation_id = _conversation_id(update)
@@ -622,6 +656,7 @@ async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
 
 
+# Produce session timestamp for Telegram presentation and delivery.
 def _session_timestamp(raw: object, *, now: datetime) -> str:
     try:
         timestamp = datetime.fromtimestamp(float(raw), tz=UTC)
@@ -631,6 +666,7 @@ def _session_timestamp(raw: object, *, now: datetime) -> str:
     return f"{timestamp:%Y-%m-%d %H:%M:%S UTC} ({_format_elapsed(age)} ago)"
 
 
+# Produce understanding cache status for Telegram presentation and delivery.
 def _understanding_cache_status(metadata: dict[str, str]) -> str:
     requests = max(0, int(metadata.get("understanding_requests", "0") or 0))
     hits = min(
@@ -646,6 +682,9 @@ def _understanding_cache_status(metadata: dict[str, str]) -> str:
     )
 
 
+# Handle the Telegram /status command.
+# Read the command arguments, use the application container for data access, and send a
+# Telegram-sized result.
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     active_requests = _runtime(context).active_requests(_conversation_id(update))
@@ -754,6 +793,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+# Handle the Telegram /sessions command.
 async def sessions_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     sessions = await container.sessions.list_threads(_conversation_id(update))
@@ -768,6 +808,7 @@ async def sessions_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await update.effective_message.reply_text("\n".join(lines))
 
 
+# Handle the Telegram /resume command.
 async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     session_id = " ".join(context.args).strip()
     if not session_id:
@@ -782,6 +823,7 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
 
+# Handle the Telegram /live_crit command.
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     host = " ".join(context.args).strip()
@@ -825,6 +867,7 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     )
 
 
+# Handle the Telegram /live_summary command.
 async def live_summary_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -846,6 +889,7 @@ async def live_summary_command(
     )
 
 
+# Handle the Telegram /live_problems command.
 async def live_problems_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -878,6 +922,7 @@ async def live_problems_command(
     )
 
 
+# Handle the Telegram /live_recent command.
 async def live_recent_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -917,6 +962,7 @@ async def live_recent_command(
     await _reply_text_chunks(update, "\n".join(lines), container)
 
 
+# Handle the Telegram /live_downtime command.
 async def live_downtime_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -943,6 +989,7 @@ async def live_downtime_command(
     await _reply_text_chunks(update, "\n".join(lines), container)
 
 
+# Handle the Telegram /live_host command.
 async def live_host_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -983,6 +1030,9 @@ async def live_host_command(
     await _reply_text_chunks(update, "\n".join(lines), container)
 
 
+# Handle the Telegram /live_discovery command.
+# Read the command arguments, use the application container for data access, and send a
+# Telegram-sized result.
 async def live_discovery_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -1117,6 +1167,7 @@ async def live_discovery_command(
         )
 
 
+# Format nmap networks for display.
 def _format_nmap_networks(
     networks: list[dict[str, object]], *, show_cache_state: bool = False
 ) -> list[str]:
@@ -1247,6 +1298,7 @@ async def tool_run_disabled_command(
     )
 
 
+# Handle the Telegram /tools command.
 async def tools_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     tools = {item.name: item for item in container.agent.tools}
@@ -1274,6 +1326,7 @@ async def tools_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await _reply_text_chunks(update, "\n".join(lines), container)
 
 
+# Format elapsed for display.
 def _format_elapsed(seconds: float) -> str:
     if seconds < 60:
         return f"{seconds:.1f}s"
@@ -1284,6 +1337,9 @@ def _format_elapsed(seconds: float) -> str:
     return f"{hours}h {minutes}m {remainder}s"
 
 
+# Handle the Telegram /profile command.
+# Read the command arguments, use the application container for data access, and send a
+# Telegram-sized result.
 async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     profiler = container.profiler
@@ -1450,6 +1506,7 @@ async def resolved_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
 
 
+# Format the action proposal text from proposal.
 def _action_proposal_text(proposal: ActionProposal) -> str:
     expires = datetime.fromtimestamp(proposal.expires_at, tz=UTC).isoformat(
         timespec="seconds"
@@ -1473,6 +1530,7 @@ def _action_proposal_text(proposal: ActionProposal) -> str:
     return "\n".join(lines)
 
 
+# Handle the Telegram /action_status command.
 async def action_status_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
@@ -1493,6 +1551,7 @@ async def action_status_command(
     await update.effective_message.reply_text(_action_proposal_text(proposal))
 
 
+# Handle the Telegram /_action_decision command.
 async def _action_decision_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -1523,18 +1582,24 @@ async def _action_decision_command(
     await update.effective_message.reply_text(_action_proposal_text(proposal))
 
 
+# Handle the Telegram /action_approve command.
 async def action_approve_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
     await _action_decision_command(update, context, approved=True)
 
 
+# Handle the Telegram /action_reject command.
 async def action_reject_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
     await _action_decision_command(update, context, approved=False)
 
 
+# Accept a Telegram message, assemble its conversation input, and deliver the agent
+# response.
+# Turn ownership and delivery receipts protect retries and concurrent updates in the same
+# conversation.
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message is None or update.effective_user is None:
         return
@@ -1743,6 +1808,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
 
 
+# Bind turn delivery.
 async def _bind_turn_delivery(
     container,
     *,
@@ -1769,6 +1835,7 @@ async def _bind_turn_delivery(
         )
 
 
+# Retry after seconds.
 def _retry_after_seconds(exc: RetryAfter) -> float:
     value = exc.retry_after
     if isinstance(value, timedelta):
@@ -1776,6 +1843,7 @@ def _retry_after_seconds(exc: RetryAfter) -> float:
     return max(0.0, float(value))
 
 
+# Deliver text with flood retry through the Telegram reply API.
 async def _reply_text_with_flood_retry(message, *args, max_retries: int = 3, **kwargs):
     attempt = 0
     while True:
@@ -1809,6 +1877,9 @@ async def _reply_text_with_flood_retry(message, *args, max_retries: int = 3, **k
             await asyncio.sleep(delay)
 
 
+# Send a response in Telegram-sized pieces while preserving the chosen rendering format.
+# This is the final delivery boundary; failures here must not be mistaken for model
+# failures.
 async def _reply_chunks(
     update: Update,
     text: str,
@@ -1889,6 +1960,7 @@ async def _reply_chunks(
     return tuple(delivered_message_ids)
 
 
+# Set commands.
 async def set_commands(application) -> None:
     commands = [
         BotCommand("hello", "Show Nerdush AI version and health"),

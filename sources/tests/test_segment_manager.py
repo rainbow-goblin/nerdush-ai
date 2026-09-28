@@ -11,6 +11,7 @@ from nerdush.memory.segment_manager import ConversationSegmentManager
 from nerdush.memory.session_records import SessionMessageRecord
 
 
+# Set up the test scenario for records.
 def _records():
     return [
         SessionMessageRecord(id="m1", seq=1, role="user", content="hello", created_at=10),
@@ -18,6 +19,7 @@ def _records():
     ]
 
 
+# Regression case: retry after archive write does not resummarize.
 def test_retry_after_archive_write_does_not_resummarize() -> None:
     records = _records()
     passport = build_passport(
@@ -69,6 +71,7 @@ def test_retry_after_archive_write_does_not_resummarize() -> None:
     sessions.commit_segment_archive.assert_awaited_once()
 
 
+# Regression case: summarizer failure fallback can still be archived.
 def test_summarizer_failure_fallback_can_still_be_archived() -> None:
     records = _records()
     sessions = SimpleNamespace(
@@ -89,6 +92,7 @@ def test_summarizer_failure_fallback_can_still_be_archived() -> None:
     )
     stored = []
 
+    # Set up the test scenario for upsert.
     async def upsert(passport, raw):
         stored.append((passport, raw))
         return passport
@@ -125,6 +129,7 @@ def test_summarizer_failure_fallback_can_still_be_archived() -> None:
     assert stored[0][0].resolution_state == "unknown"
 
 
+# Regression case: background archive uses frozen range and is idempotent.
 def test_background_archive_uses_frozen_range_and_is_idempotent() -> None:
     records = _records()
     thread_id = "telegram:1:0:42:sess"
@@ -179,6 +184,7 @@ def test_background_archive_uses_frozen_range_and_is_idempotent() -> None:
     )
 
 
+# Regression case: rollover queues l3 archive without waiting for summary.
 def test_rollover_queues_l3_archive_without_waiting_for_summary() -> None:
     thread_id = "telegram:1:0:42:sess"
     sessions = SimpleNamespace(

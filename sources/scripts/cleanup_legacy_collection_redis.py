@@ -28,14 +28,17 @@ EXPERIENCE_KEYS = "nerdush:tool-experience:*"
 EXPERIENCE_INDEX_PREFIX = "idx:nerdush:tool-experience:"
 
 
+# Produce text for this module's workflow.
 def _text(value: bytes | str) -> str:
     return value.decode("utf-8") if isinstance(value, bytes) else value
 
 
+# Produce matching keys for this module's workflow.
 async def _matching_keys(client: redis.Redis, pattern: str) -> list[bytes | str]:
     return [key async for key in client.scan_iter(match=pattern, count=500)]
 
 
+# Count without ttl.
 async def _count_without_ttl(client: redis.Redis, keys: list[bytes | str]) -> int:
     if not keys:
         return 0
@@ -45,6 +48,7 @@ async def _count_without_ttl(client: redis.Redis, keys: list[bytes | str]) -> in
     return sum(ttl == -1 for ttl in await pipeline.execute())
 
 
+# Produce cleanup for this module's workflow.
 async def _cleanup(config_path: str, *, apply: bool = False) -> dict[str, Any]:
     settings = load_settings(config_path)
     v1_prefix = f"{settings.topology.redis_prefix.rstrip(':')}:netconf-tools:v1:"
@@ -110,6 +114,7 @@ async def _cleanup(config_path: str, *, apply: bool = False) -> dict[str, Any]:
         await asyncio.gather(*(client.aclose() for client in clients.values()))
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

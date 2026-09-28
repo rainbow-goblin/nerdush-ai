@@ -1,3 +1,5 @@
+# Build normalized topology nodes and edges from collector observations.
+
 from __future__ import annotations
 
 import copy
@@ -20,19 +22,23 @@ CAUSAL_RELATIONS = {"depends_on", "hosted_on", "mounts_from", "runs_on"}
 MAC_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
 
 
+# Produce utc now for versioned topology queries.
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+# Build the stable id from prefix.
 def stable_id(prefix: str, *parts: Any) -> str:
     body = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
     return f"{prefix}:{hashlib.sha256(body.encode()).hexdigest()[:20]}"
 
 
+# Build the host id from name.
 def host_id(name: str) -> str:
     return f"host:{name}"
 
 
+# List the requested value.
 def _list(value: Any) -> list[str]:
     if isinstance(value, list):
         return [str(item) for item in value if item not in (None, "")]
@@ -74,11 +80,13 @@ def _ip(value: Any) -> str | None:
     return str(address)
 
 
+# Produce mac for versioned topology queries.
 def _mac(value: Any) -> str | None:
     text = str(value or "").strip().lower().replace("-", ":")
     return text if MAC_RE.fullmatch(text) else None
 
 
+# Produce labels for versioned topology queries.
 def _labels(value: Any) -> dict[str, str]:
     if isinstance(value, Mapping):
         return {str(key): str(item) for key, item in value.items()}
@@ -94,6 +102,7 @@ def _labels(value: Any) -> dict[str, str]:
     return result
 
 
+# Produce criticality for versioned topology queries.
 def criticality(row: Mapping[str, Any]) -> str:
     labels = _labels(row.get("labels"))
     groups = {item.lower() for item in _list(row.get("groups"))}
@@ -115,6 +124,7 @@ def criticality(row: Mapping[str, Any]) -> str:
     return "production"
 
 
+# Merge dict.
 def _merge_dict(left: dict[str, Any], right: Mapping[str, Any]) -> dict[str, Any]:
     for key, value in right.items():
         if value in (None, "", [], {}):
@@ -132,6 +142,7 @@ def _merge_dict(left: dict[str, Any], right: Mapping[str, Any]) -> dict[str, Any
 
 
 class GraphBuilder:
+    # Initialize GraphBuilder from the supplied settings and collaborators.
     def __init__(self, generated_at: str) -> None:
         self.generated_at = generated_at
         self.nodes: dict[str, dict[str, Any]] = {}
@@ -139,6 +150,7 @@ class GraphBuilder:
         self.sources: dict[str, Any] = {}
         self.normalization: dict[str, Any] = {}
 
+    # Produce node for versioned topology queries.
     def node(
         self,
         node_id: str,
@@ -181,6 +193,7 @@ class GraphBuilder:
             item["evidence"].append(evidence)
         return item
 
+    # Produce edge for versioned topology queries.
     def edge(
         self,
         relation: str,
@@ -221,6 +234,7 @@ class GraphBuilder:
         if evidence not in item["evidence"]:
             item["evidence"].append(evidence)
 
+    # Produce graph for versioned topology queries.
     def graph(self) -> dict[str, Any]:
         nodes = [self.nodes[key] for key in sorted(self.nodes)]
         edges = [self.edges[key] for key in sorted(self.edges)]
@@ -283,6 +297,7 @@ def _structural_value(value: Any) -> Any:
     return value
 
 
+# Produce nmap rows for versioned topology queries.
 def _nmap_rows(
     snapshot: Mapping[str, Any] | None,
 ) -> Iterable[tuple[str, str, Mapping[str, Any]]]:
@@ -309,6 +324,7 @@ def _name_forms(value: Any) -> list[str]:
     return forms
 
 
+# Produce identity index for versioned topology queries.
 def _identity_index(
     nodes: Mapping[str, Mapping[str, Any]],
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
@@ -347,6 +363,7 @@ def _is_logical_object(row: Mapping[str, Any]) -> bool:
     return str(row.get("address") or "").strip() in _UNROUTABLE_ADDRESSES
 
 
+# Clean serial.
 def _clean_serial(value: Any) -> str | None:
     text = str(value or "").strip()
     return text if normalize_hardware_identifier(text) else None
@@ -479,6 +496,7 @@ def _lookup_identity(
     return None
 
 
+# Check whether checkmk host.
 def _is_checkmk_host(node: Mapping[str, Any]) -> bool:
     attributes = node.get("attributes", {})
     return (
@@ -713,6 +731,7 @@ def _apply_service_probes(
     return unresolved
 
 
+# Build the network id from value.
 def _network_id(value: Any) -> str:
     return f"network:{str(value or '').strip()}"
 
@@ -1143,6 +1162,7 @@ def _canonicalize_asset_ids(builder: GraphBuilder) -> None:
             )
 
 
+# Produce nvdct parts for versioned topology queries.
 def _nvdct_parts(connection: Any) -> tuple[Any, Any, dict[str, Any]] | None:
     if not isinstance(connection, list):
         return None
@@ -1169,6 +1189,7 @@ def _nvdct_parts(connection: Any) -> tuple[Any, Any, dict[str, Any]] | None:
     return None
 
 
+# Produce endpoint for versioned topology queries.
 def _endpoint(value: Any) -> str | None:
     if isinstance(value, str):
         return value
@@ -1177,6 +1198,7 @@ def _endpoint(value: Any) -> str | None:
     return None
 
 
+# Produce nvdct owner for versioned topology queries.
 def _nvdct_owner(
     object_id: str,
     obj: Mapping[str, Any],

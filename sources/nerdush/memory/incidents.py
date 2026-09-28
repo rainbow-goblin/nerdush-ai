@@ -26,6 +26,7 @@ class IncidentSearchResult:
     resolution: str
     confirmed_at: int
 
+    # Produce as dict for conversation persistence.
     def as_dict(self) -> dict[str, object]:
         return {
             "incident_id": self.incident_id,
@@ -41,20 +42,24 @@ class IncidentSearchResult:
 class IncidentMemory:
     """Authoritative confirmed incidents plus versioned semantic retrieval."""
 
+    # Initialize IncidentMemory from the supplied settings and collaborators.
     def __init__(self, metadata_redis: Redis, vector_redis: Redis, embeddings: EmbeddingRegistry) -> None:
         self.metadata_redis = metadata_redis
         self.redis = vector_redis
         self.embeddings = embeddings
         self._ready_indexes: set[str] = set()
 
+    # Produce index name for conversation persistence.
     @staticmethod
     def _index_name(descriptor: EmbeddingDescriptor) -> str:
         return f"idx:nerdush:incidents:{descriptor.index_suffix}"
 
+    # Produce prefix for conversation persistence.
     @staticmethod
     def _prefix(descriptor: EmbeddingDescriptor) -> str:
         return f"nerdush:incident:{descriptor.index_suffix}:"
 
+    # Produce vector bytes for conversation persistence.
     @staticmethod
     def _vector_bytes(vector: list[float]) -> bytes:
         values = array("f", vector)
@@ -62,6 +67,7 @@ class IncidentMemory:
             values.byteswap()
         return values.tobytes()
 
+    # Ensure index.
     async def _ensure_index(self, descriptor: EmbeddingDescriptor) -> None:
         name = self._index_name(descriptor)
         if name in self._ready_indexes:
@@ -94,6 +100,7 @@ class IncidentMemory:
             )
         self._ready_indexes.add(name)
 
+    # Produce remember confirmed for conversation persistence.
     async def remember_confirmed(
         self,
         *,
@@ -221,6 +228,7 @@ class IncidentMemory:
             "embedding_identity": descriptor.identity,
         }
 
+    # Search for the requested value.
     async def search(
         self,
         query_text: str,
@@ -264,10 +272,12 @@ class IncidentMemory:
             for doc in result.docs
         ]
 
+    # Produce text for conversation persistence.
     @staticmethod
     def _text(value: object) -> str:
         return value.decode() if isinstance(value, bytes) else str(value)
 
+    # Produce escape tag for conversation persistence.
     @staticmethod
     def _escape_tag(value: str) -> str:
         special = set(r" ,.<>{}[]\"':;!@#$%^&*()-+=~")

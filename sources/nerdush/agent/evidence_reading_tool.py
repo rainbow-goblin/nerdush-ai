@@ -31,6 +31,9 @@ from nerdush.tool_runtime import (
 from .tool_execution import execute_tool
 
 
+# Register evidence reading tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_evidence_reading_tools(
     *,
     tool_logging: ToolLoggingSettings,
@@ -59,6 +62,9 @@ def register_evidence_reading_tools(
             "start_part": first_part,
         }
 
+        # Produce operation impl for the agent's evidence workflow.
+        # The tool translates validated arguments into read-only collector calls and
+        # returns a structured evidence result.
         async def operation_impl() -> object:
             state = current_tool_state()
             if state is None:

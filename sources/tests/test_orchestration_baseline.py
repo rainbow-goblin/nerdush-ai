@@ -31,6 +31,7 @@ from nerdush.tool_runtime import (
 
 
 class BaselineModels:
+    # Initialize BaselineModels from the supplied settings and collaborators.
     def __init__(self, candidates: list[ResolvedChatCandidate] | None = None) -> None:
         self.defaults = SimpleNamespace(
             system_prompt="STATIC",
@@ -42,16 +43,20 @@ class BaselineModels:
             ResolvedChatCandidate("primary", "fireworks_primary")
         ]
 
+    # Set up the test scenario for connection.
     def connection(self, _name):
         return SimpleNamespace(driver="fireworks")
 
+    # Set up the test scenario for model.
     def model(self, _name):
         return SimpleNamespace(mode="tool_agent", options={})
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return list(self.candidates)
 
 
+# Set up the test scenario for sessions.
 def _sessions():
     return SimpleNamespace(
         load=AsyncMock(return_value=[]),
@@ -62,6 +67,7 @@ def _sessions():
     )
 
 
+# Set up the test scenario for service.
 def _service(
     *,
     candidates: list[ResolvedChatCandidate] | None = None,
@@ -75,6 +81,7 @@ def _service(
     )
 
 
+# Set up the test scenario for baseline record.
 def _baseline_record(caplog) -> dict[str, object]:
     message = next(
         record.message
@@ -84,7 +91,9 @@ def _baseline_record(caplog) -> dict[str, object]:
     return json.loads(message.removeprefix("ORCHESTRATION_BASELINE "))
 
 
+# Set up the test scenario for conversation then.
 def _conversation_then(answer: str):
+    # Invoke the requested value.
     def invoke(*_args, **kwargs):
         if str(kwargs.get("log_profile", "")).startswith("request-understanding:"):
             return AIMessage(
@@ -100,6 +109,7 @@ def _conversation_then(answer: str):
     return invoke
 
 
+# Regression case: understanding provenance is request local and content free.
 def test_understanding_provenance_is_request_local_and_content_free() -> None:
     with orchestration_trace_context("receipt-request") as trace:
         record_understanding_provenance(
@@ -125,6 +135,7 @@ def test_understanding_provenance_is_request_local_and_content_free() -> None:
     }
 
 
+# Regression case: normal conversation emits comparable baseline.
 def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     service = _service()
     service._invoke = AsyncMock(side_effect=_conversation_then("Короткий ответ."))
@@ -173,6 +184,7 @@ def test_normal_conversation_emits_comparable_baseline(caplog) -> None:
     service.sessions.append_turn.assert_awaited_once()
 
 
+# Regression case: provider fallback is visible without changing result.
 def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
     candidates = [
         ResolvedChatCandidate("primary", "fireworks_primary"),
@@ -211,8 +223,10 @@ def test_provider_fallback_is_visible_without_changing_result(caplog) -> None:
     assert payload["final"]["model"] == "fallback"
 
 
+# Regression case: explicit escalation levels preserve delegated final.
 @pytest.mark.parametrize("level", ["E2", "E3", "E4"])
 def test_explicit_escalation_levels_preserve_delegated_final(level: str) -> None:
+    # Set up the test scenario for consult.
     async def consult(arguments):
         return json.dumps(
             {
@@ -249,6 +263,7 @@ def test_explicit_escalation_levels_preserve_delegated_final(level: str) -> None
     assert tool.ainvoke.await_args.args[0]["level"] == level
 
 
+# Regression case: tool and evidence metrics are bounded and content free.
 def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
     registry = RequestTimingRegistry()
     registry.start("r-tools", "thread-tools")
@@ -307,6 +322,7 @@ def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
     assert "secret user text" not in serialized
 
 
+# Regression case: hard failure emits failure baseline without persistence.
 def test_hard_failure_emits_failure_baseline_without_persistence(caplog) -> None:
     service = _service()
     service.models.candidates = []

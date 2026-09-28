@@ -23,10 +23,12 @@ class _Models:
         mode="tool_agent",
     )
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return []
 
 
+# Set up the test scenario for sessions.
 def _sessions(manifest: dict) -> SimpleNamespace:
     return SimpleNamespace(
         load=AsyncMock(return_value=[]),
@@ -37,6 +39,7 @@ def _sessions(manifest: dict) -> SimpleNamespace:
     )
 
 
+# Set up the test scenario for manifest.
 def _manifest() -> dict:
     return {
         "schema_version": 2,
@@ -74,6 +77,7 @@ def _manifest() -> dict:
     }
 
 
+# Regression case: provenance query detection is multilingual and bounded.
 def test_provenance_query_detection_is_multilingual_and_bounded() -> None:
     assert is_execution_provenance_query(
         "Какие данные ты использовал и какие инструменты?"
@@ -88,6 +92,7 @@ def test_provenance_query_detection_is_multilingual_and_bounded() -> None:
     )
 
 
+# Regression case: manifest is aggregated and contains no payload or request identity.
 def test_manifest_is_aggregated_and_contains_no_payload_or_request_identity() -> None:
     manifest = build_execution_manifest(
         snapshot={
@@ -151,6 +156,7 @@ def test_manifest_is_aggregated_and_contains_no_payload_or_request_identity() ->
         assert forbidden not in serialized
 
 
+# Regression case: provenance answer is runtime backed and preserves previous manifest.
 def test_provenance_answer_is_runtime_backed_and_preserves_previous_manifest() -> None:
     manifest = _manifest()
     sessions = _sessions(manifest)
@@ -195,6 +201,7 @@ def test_provenance_answer_is_runtime_backed_and_preserves_previous_manifest() -
     assert saved["last_execution_manifest"] == manifest
 
 
+# Regression case: missing manifest is reported as unknown not as zero calls.
 def test_missing_manifest_is_reported_as_unknown_not_as_zero_calls() -> None:
     answer = render_execution_manifest({}, "Какие tools ты вызывал?")
 

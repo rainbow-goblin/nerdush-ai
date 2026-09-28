@@ -14,6 +14,7 @@ class ModelInputBudgetExceeded(RuntimeError):
 class ModelInputBudgetMiddleware(AgentMiddleware):
     """Validate the budget immediately before every model call in a tool loop."""
 
+    # Initialize ModelInputBudgetMiddleware from the supplied settings and collaborators.
     def __init__(
         self,
         settings: ConversationSegmentSettings,
@@ -33,6 +34,7 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
             tools, chars_per_token=settings.chars_per_token
         )
 
+    # Produce remaining tokens for the agent's evidence workflow.
     def remaining_tokens(self, messages: list) -> int:
         # The state already contains all system/dynamic/catalog messages. Tool
         # schemas are provider metadata and therefore reserved separately.
@@ -49,6 +51,7 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
         )
         return input_limit - used
 
+    # Check messages.
     def check_messages(self, messages: list) -> None:
         if self.remaining_tokens(messages) < 0:
             raise ModelInputBudgetExceeded(
@@ -56,13 +59,16 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
                 "the exchange was not split or partially persisted"
             )
 
+    # Check the requested value.
     def _check(self, state: AgentState) -> None:
         self.check_messages(state["messages"])
 
+    # Produce before model for the agent's evidence workflow.
     def before_model(self, state: AgentState, runtime) -> dict | None:
         self._check(state)
         return None
 
+    # Produce abefore model for the agent's evidence workflow.
     async def abefore_model(self, state: AgentState, runtime) -> dict | None:
         self._check(state)
         return None

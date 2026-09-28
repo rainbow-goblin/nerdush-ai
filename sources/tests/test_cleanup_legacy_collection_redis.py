@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
+# Regression case: legacy cleanup dry run then deletes only legacy state.
 def test_legacy_cleanup_dry_run_then_deletes_only_legacy_state(monkeypatch):
     script = Path(__file__).resolve().parents[1] / "scripts" / "cleanup_legacy_collection_redis.py"
     spec = importlib.util.spec_from_file_location("cleanup_legacy_collection_redis", script)
@@ -16,16 +17,20 @@ def test_legacy_cleanup_dry_run_then_deletes_only_legacy_state(monkeypatch):
     spec.loader.exec_module(cleanup)
 
     class RedisStub:
+        # Initialize RedisStub from the supplied settings and collaborators.
         def __init__(self, keys, indexes=()):
             self.keys = dict(keys)
             self.indexes = set(indexes)
 
+        # Set up the test scenario for ping.
         async def ping(self):
             return True
 
+        # Set up the test scenario for aclose.
         async def aclose(self):
             pass
 
+        # Scan iter.
         async def scan_iter(self, *, match, count):
             assert count == 500
             prefix = match.removesuffix("*").encode()
@@ -33,26 +38,31 @@ def test_legacy_cleanup_dry_run_then_deletes_only_legacy_state(monkeypatch):
                 if key.startswith(prefix):
                     yield key
 
+        # Set up the test scenario for pipeline.
         def pipeline(self, *, transaction):
             assert transaction is False
             keys = []
             parent = self
 
             class Pipeline:
+                # Set up the test scenario for pttl.
                 def pttl(self, key):
                     keys.append(key)
 
+                # Execute the requested value.
                 async def execute(self):
                     return [parent.keys[key] for key in keys]
 
             return Pipeline()
 
+        # Handle the Telegram /execute command.
         async def execute_command(self, command, *args):
             if command == "FT._LIST":
                 return [index.encode() for index in sorted(self.indexes)]
             assert command == "FT.DROPINDEX" and len(args) == 1
             self.indexes.remove(args[0])
 
+        # Set up the test scenario for unlink.
         async def unlink(self, *keys):
             for key in keys:
                 self.keys.pop(key)

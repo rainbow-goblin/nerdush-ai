@@ -7,6 +7,7 @@ from nerdush.topology.context_audit import (
 )
 
 
+# Set up the test scenario for passport.
 def _passport(host: str) -> dict:
     return {
         "schema": "host-card/v1",
@@ -22,6 +23,7 @@ def _passport(host: str) -> dict:
     }
 
 
+# Regression case: passport subtree deduplication is lossless.
 def test_passport_subtree_deduplication_is_lossless() -> None:
     passports = [_passport("node1"), _passport("node2")]
     bundle = deduplicate_passports(passports)
@@ -29,6 +31,7 @@ def test_passport_subtree_deduplication_is_lossless() -> None:
     assert bundle["pool"]
 
 
+# Regression case: context audit compares configured model windows.
 def test_context_audit_compares_configured_model_windows() -> None:
     graph = {
         "generation": "topology-test",

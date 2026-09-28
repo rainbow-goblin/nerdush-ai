@@ -84,6 +84,7 @@ def sanitize_hardware_facts(value: Any, *, key: str = "") -> Any:
     return value
 
 
+# Produce hardware summary for versioned topology queries.
 def hardware_summary(facts: Mapping[str, Any]) -> dict[str, Any]:
     devices = facts.get("ansible_devices")
     devices = devices if isinstance(devices, Mapping) else {}
@@ -179,6 +180,7 @@ def matched_hardware_collectors(
     return matched
 
 
+# Build hardware documents.
 def build_hardware_documents(
     graph: Mapping[str, Any],
     facts_by_host: Mapping[str, Mapping[str, Any]],
@@ -268,6 +270,7 @@ def build_hardware_documents(
     return documents
 
 
+# Select hardware section.
 def select_hardware_section(
     document: Mapping[str, Any], section: str
 ) -> dict[str, Any]:
@@ -307,6 +310,7 @@ def select_fact_paths(
 
     selected: dict[str, Any] = {}
 
+    # Produce walk for versioned topology queries.
     def walk(value: Any, path: str) -> None:
         if path and any(fnmatchcase(path, pattern) for pattern in patterns):
             selected[path] = value
@@ -337,6 +341,7 @@ def search_inventory_value(
     matches: list[dict[str, Any]] = []
     truncated = False
 
+    # Check matched for versioned topology queries.
     def matched(selected_path: str, item: Any) -> bool:
         haystack = f"{selected_path} {item}".lower()
         if needle in haystack:
@@ -346,6 +351,7 @@ def search_inventory_value(
             return compact_needle in compact_haystack
         return False
 
+    # Produce walk for versioned topology queries.
     def walk(item: Any, selected_path: str) -> None:
         nonlocal truncated
         if len(matches) >= limit:

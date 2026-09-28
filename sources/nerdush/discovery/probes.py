@@ -26,6 +26,7 @@ SYS_DESCR_OID = "1.3.6.1.2.1.1.1.0"
 SYS_OBJECT_ID_OID = "1.3.6.1.2.1.1.2.0"
 
 
+# Produce ip for discovery observations.
 def _ip(value: Any) -> str | None:
     try:
         address = ipaddress.ip_address(str(value).strip())
@@ -61,6 +62,7 @@ def probe_targets_from_graph(graph: Mapping[str, Any]) -> dict[str, str]:
     return targets
 
 
+# Parse checkmk agent output.
 def parse_checkmk_agent_output(output: bytes, max_bytes: int) -> dict[str, Any]:
     sample = output[:max_bytes].decode("utf-8", errors="replace")
     sections: list[str] = []
@@ -87,11 +89,13 @@ def parse_checkmk_agent_output(output: bytes, max_bytes: int) -> dict[str, Any]:
     }
 
 
+# Produce pretty for discovery observations.
 def _pretty(value: Any) -> str:
     pretty_print = getattr(value, "prettyPrint", None)
     return str(pretty_print() if callable(pretty_print) else value)
 
 
+# Probe snmp.
 async def _probe_snmp(
     address: str,
     *,
@@ -148,6 +152,7 @@ async def _probe_snmp(
         return result
 
 
+# Probe checkmk agent.
 async def _probe_checkmk_agent(
     address: str,
     *,
@@ -158,6 +163,7 @@ async def _probe_checkmk_agent(
     output = bytearray()
     connected = False
 
+    # Produce exchange for discovery observations.
     async def exchange() -> None:
         nonlocal connected
         reader, writer = await asyncio.open_connection(address, int(port))
@@ -193,6 +199,7 @@ async def _probe_checkmk_agent(
     return result
 
 
+# Probe tcp port.
 async def _probe_tcp_port(
     address: str,
     *,
@@ -221,6 +228,7 @@ async def _probe_tcp_port(
     return result
 
 
+# Probe graph hosts.
 async def probe_graph_hosts(
     graph: Mapping[str, Any],
     *,
@@ -241,6 +249,7 @@ async def probe_graph_hosts(
     semaphore = asyncio.Semaphore(max(1, int(concurrency)))
     snmp_engine = SnmpEngine() if snmp_enabled else None
 
+    # Probe one.
     async def probe_one(name: str, address: str) -> tuple[str, dict[str, Any]]:
         async with semaphore:
             result: dict[str, Any] = {"address": address}

@@ -13,11 +13,13 @@ from nerdush.config import ResponseLanguageSettings
 _block = AgentService._response_language_block
 
 
+# Set up the test scenario for service.
 def _service(**overrides) -> SimpleNamespace:
     settings = ResponseLanguageSettings(**overrides)
     return SimpleNamespace(settings=SimpleNamespace(response_language=settings))
 
 
+# Regression case: settings defaults cover supported languages.
 def test_settings_defaults_cover_supported_languages() -> None:
     settings = ResponseLanguageSettings()
 
@@ -25,6 +27,7 @@ def test_settings_defaults_cover_supported_languages() -> None:
     assert set(settings.names) == {"en", "ru", "he", "es", "pt"}
 
 
+# Regression case: block names the detected language.
 def test_block_names_the_detected_language() -> None:
     block = _block(
         _service(),
@@ -36,6 +39,7 @@ def test_block_names_the_detected_language() -> None:
     assert "verbatim" in block
 
 
+# Regression case: block is empty for unknown or low confidence language.
 def test_block_is_empty_for_unknown_or_low_confidence_language() -> None:
     service = _service()
 
@@ -45,6 +49,7 @@ def test_block_is_empty_for_unknown_or_low_confidence_language() -> None:
     assert _block(service, {"detected_language": "", "language_confidence": 1.0}) == ""
 
 
+# Regression case: block is empty for unlisted language.
 def test_block_is_empty_for_unlisted_language() -> None:
     block = _block(
         _service(), {"detected_language": "de", "language_confidence": 1.0}
@@ -53,6 +58,7 @@ def test_block_is_empty_for_unlisted_language() -> None:
     assert block == ""
 
 
+# Regression case: block is empty when disabled.
 def test_block_is_empty_when_disabled() -> None:
     block = _block(
         _service(enabled=False),
@@ -62,8 +68,10 @@ def test_block_is_empty_when_disabled() -> None:
     assert block == ""
 
 
+# Regression case: host literal inherits previous natural language.
 def test_host_literal_inherits_previous_natural_language() -> None:
     class Router:
+        # Set up the test scenario for detect language.
         @staticmethod
         def detect_language(text: str) -> tuple[str, float]:
             if text == "node2":

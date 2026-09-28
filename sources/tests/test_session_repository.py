@@ -12,23 +12,29 @@ from nerdush.memory.turn_receipts import (
 
 
 class _Pipeline:
+    # Initialize _Pipeline from the supplied settings and collaborators.
     def __init__(self, redis) -> None:
         self.redis = redis
         self.operations = []
 
+    # Asynchronously enter the managed context and return its active resource.
     async def __aenter__(self):
         return self
 
+    # Asynchronously leave the managed context and release its resource.
     async def __aexit__(self, *args):
         return False
 
+    # Set up the test scenario for getattr.
     def __getattr__(self, name):
+        # Set up the test scenario for queue.
         def queue(*args, **kwargs):
             self.operations.append((name, args, kwargs))
             return self
 
         return queue
 
+    # Execute the requested value.
     async def execute(self):
         results = []
         for name, args, kwargs in self.operations:
@@ -37,25 +43,32 @@ class _Pipeline:
 
 
 class _Redis:
+    # Initialize _Redis from the supplied settings and collaborators.
     def __init__(self, active_key: str, meta_key: str, thread_id: str) -> None:
         self.values = {active_key: thread_id}
         self.hashes = {meta_key: {"state": "active"}}
 
+    # Set up the test scenario for pipeline.
     def pipeline(self, *, transaction: bool):
         return _Pipeline(self)
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self.values.get(key)
 
+    # Set up the test scenario for exists.
     async def exists(self, key):
         return int(key in self.values or key in self.hashes)
 
+    # Set up the test scenario for hset.
     async def hset(self, key, *, mapping):
         self.hashes.setdefault(key, {}).update(mapping)
 
+    # Set up the test scenario for expire.
     async def expire(self, key, seconds):
         return int(key in self.values or key in self.hashes)
 
+    # Delete the requested value.
     async def delete(self, *keys):
         for key in keys:
             self.values.pop(key, None)
@@ -63,45 +76,56 @@ class _Redis:
 
 
 class _MessageRedis:
+    # Initialize _MessageRedis from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.values = {}
         self.lists = {}
         self.hashes = {}
         self.streams = {}
 
+    # Set up the test scenario for pipeline.
     def pipeline(self, *, transaction: bool):
         return _Pipeline(self)
 
+    # Set up the test scenario for lrange.
     async def lrange(self, key, start, end):
         values = self.lists.get(key, [])
         if end == -1:
             return values[start:]
         return values[start : end + 1]
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self.values.get(key)
 
+    # Set the requested value.
     async def set(self, key, value, **_kwargs):
         self.values[key] = value
         return True
 
+    # Set up the test scenario for rpush.
     async def rpush(self, key, *values):
         self.lists.setdefault(key, []).extend(values)
 
+    # Set up the test scenario for llen.
     async def llen(self, key):
         return len(self.lists.get(key, []))
 
+    # Set up the test scenario for hgetall.
     async def hgetall(self, key):
         return dict(self.hashes.get(key, {}))
 
+    # Set up the test scenario for xadd.
     async def xadd(self, key, fields):
         stream_id = f"{len(self.streams.get(key, [])) + 1}-0"
         self.streams.setdefault(key, []).append((stream_id, dict(fields)))
         return stream_id
 
+    # Set up the test scenario for expire.
     async def expire(self, key, seconds):
         return 1
 
+    # Set up the test scenario for hset.
     async def hset(self, key, *args, mapping=None):
         target = self.hashes.setdefault(key, {})
         if mapping:
@@ -109,6 +133,7 @@ class _MessageRedis:
         elif len(args) == 2:
             target[args[0]] = args[1]
 
+    # Set up the test scenario for hsetnx.
     async def hsetnx(self, key, field, value):
         target = self.hashes.setdefault(key, {})
         if field in target:
@@ -116,23 +141,29 @@ class _MessageRedis:
         target[field] = value
         return 1
 
+    # Set up the test scenario for hget.
     async def hget(self, key, field):
         return self.hashes.get(key, {}).get(field)
 
+    # Set up the test scenario for hdel.
     async def hdel(self, key, field):
         self.hashes.get(key, {}).pop(field, None)
 
+    # Set up the test scenario for hvals.
     async def hvals(self, key):
         return list(self.hashes.get(key, {}).values())
 
+    # Set up the test scenario for hlen.
     async def hlen(self, key):
         return len(self.hashes.get(key, {}))
 
+    # Set up the test scenario for hincrby.
     async def hincrby(self, key, field, amount):
         target = self.hashes.setdefault(key, {})
         target[field] = str(int(target.get(field, 0)) + amount)
 
 
+# Regression case: end thread keeps history metadata and removes active pointer.
 def test_end_thread_keeps_history_metadata_and_removes_active_pointer() -> None:
     conversation_id = "telegram:1:0:2"
     thread_id = f"{conversation_id}:session-123"
@@ -153,6 +184,7 @@ def test_end_thread_keeps_history_metadata_and_removes_active_pointer() -> None:
     assert asyncio.run(repository.current_thread(conversation_id)) is None
 
 
+# Regression case: message records add ids and keep legacy history compatible.
 def test_message_records_add_ids_and_keep_legacy_history_compatible() -> None:
     redis = _MessageRedis()
     repository = SessionRepository(
@@ -175,6 +207,7 @@ def test_message_records_add_ids_and_keep_legacy_history_compatible() -> None:
     assert records[2].content == "תשובה"
 
 
+# Regression case: record llm usage persists delegation breakdown.
 def test_record_llm_usage_persists_delegation_breakdown() -> None:
     redis = _MessageRedis()
     repository = SessionRepository(
@@ -224,6 +257,7 @@ def test_record_llm_usage_persists_delegation_breakdown() -> None:
     assert "E3|nemotron-ultra" in meta["llm_last_delegation_usage"]
 
 
+# Regression case: persist turn commits transcript context usage and outbox together.
 def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> None:
     redis = _MessageRedis()
     repository = SessionRepository(
@@ -265,6 +299,7 @@ def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> 
     assert "answer" not in queued["payload"]
 
 
+# Regression case: persist turn atomically creates content free turn receipt.
 def test_persist_turn_atomically_creates_content_free_turn_receipt() -> None:
     redis = _MessageRedis()
     receipts = TurnReceiptRepository(
@@ -338,6 +373,7 @@ def test_persist_turn_atomically_creates_content_free_turn_receipt() -> None:
     assert records[0].request_id == records[1].request_id == "request-123"
 
 
+# Regression case: turn receipt delivery binding is idempotent and addressable.
 def test_turn_receipt_delivery_binding_is_idempotent_and_addressable() -> None:
     redis = _MessageRedis()
     receipts = TurnReceiptRepository(redis, ttl_seconds=3600)
@@ -394,6 +430,7 @@ def test_turn_receipt_delivery_binding_is_idempotent_and_addressable() -> None:
     assert not_downgraded.delivery_status == "complete"
 
 
+# Regression case: queue segment archive freezes exact range without raw transcript.
 def test_queue_segment_archive_freezes_exact_range_without_raw_transcript() -> None:
     redis = _MessageRedis()
     repository = SessionRepository(

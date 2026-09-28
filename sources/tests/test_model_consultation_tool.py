@@ -20,6 +20,7 @@ from nerdush.config import (
 )
 
 
+# Set up the test scenario for delegation.
 def _delegation(**overrides):
     base = {
         "enabled": True,
@@ -33,6 +34,7 @@ def _delegation(**overrides):
     return DelegationSettings(**base)
 
 
+# Set up the test scenario for tools.
 def _tools(*, enable_model_consultation=True, delegation=None, models=None):
     models = models or SimpleNamespace(
         consultation_profiles=lambda: ["strong-model"],
@@ -50,25 +52,30 @@ def _tools(*, enable_model_consultation=True, delegation=None, models=None):
     }
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers nothing when model consultation is disabled.
 def test_registers_nothing_when_model_consultation_is_disabled() -> None:
     tools = _tools(enable_model_consultation=False)
     assert tools == {}
 
 
+# Regression case: registers nothing when delegation itself is disabled.
 def test_registers_nothing_when_delegation_itself_is_disabled() -> None:
     tools = _tools(delegation=DelegationSettings(enabled=False))
     assert tools == {}
 
 
+# Regression case: registers the one tool when enabled.
 def test_registers_the_one_tool_when_enabled() -> None:
     tools = _tools()
     assert set(tools) == {"consult_model"}
 
 
+# Regression case: invalid delegation level is rejected.
 def test_invalid_delegation_level_is_rejected() -> None:
     tools = _tools()
     with patch(
@@ -83,6 +90,7 @@ def test_invalid_delegation_level_is_rejected() -> None:
     }
 
 
+# Regression case: level above max level is rejected.
 def test_level_above_max_level_is_rejected() -> None:
     tools = _tools(delegation=_delegation(max_level=1))
     with patch(
@@ -97,6 +105,7 @@ def test_level_above_max_level_is_rejected() -> None:
     }
 
 
+# Regression case: unconfigured level is rejected.
 def test_unconfigured_level_is_rejected() -> None:
     tools = _tools(delegation=_delegation(levels={}))
     with patch(
@@ -110,6 +119,7 @@ def test_unconfigured_level_is_rejected() -> None:
     }
 
 
+# Regression case: action evidence requires action dsl origin.
 def test_action_evidence_requires_action_dsl_origin() -> None:
     tools = _tools()
     with patch(
@@ -128,6 +138,7 @@ def test_action_evidence_requires_action_dsl_origin() -> None:
     }
 
 
+# Regression case: successful delegation removes reasoning and keeps the model answer.
 def test_successful_delegation_removes_reasoning_and_keeps_the_model_answer() -> None:
     chat_response = SimpleNamespace(
         content="<reasoning>private</reasoning>the final answer"

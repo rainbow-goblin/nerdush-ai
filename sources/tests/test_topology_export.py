@@ -9,6 +9,7 @@ from nerdush.topology.export import (
 )
 
 
+# Set up the test scenario for graph.
 def _graph():
     nodes = [
         {
@@ -144,6 +145,7 @@ def _graph():
 NETWORKS = [{"id": "TEST", "name": "Test net", "cidr": "192.0.2.0/24"}]
 
 
+# Regression case: overview collapses ports without mutating canonical graph.
 def test_overview_collapses_ports_without_mutating_canonical_graph():
     graph = _graph()
     original = deepcopy(graph)
@@ -175,6 +177,7 @@ def test_overview_collapses_ports_without_mutating_canonical_graph():
     assert graph == original
 
 
+# Regression case: overview optionally includes external and isolated assets.
 def test_overview_optionally_includes_external_and_isolated_assets():
     graph = _graph()
     graph["nodes"].append(
@@ -202,6 +205,7 @@ def test_overview_optionally_includes_external_and_isolated_assets():
     )
 
 
+# Regression case: l2 keeps only participating interfaces and owners.
 def test_l2_keeps_only_participating_interfaces_and_owners():
     l2 = project_l2(_graph())
     node_ids = {node["id"] for node in l2["nodes"]}
@@ -221,6 +225,7 @@ def test_l2_keeps_only_participating_interfaces_and_owners():
     assert select_view(_graph(), "network", include_external=True)["view"] == "l2"
 
 
+# Regression case: host detail is bounded and port aware.
 def test_host_detail_is_bounded_and_port_aware():
     detail = project_host_detail(_graph(), "host:a", depth=1)
     node_ids = {node["id"] for node in detail["nodes"]}
@@ -231,6 +236,7 @@ def test_host_detail_is_bounded_and_port_aware():
     assert root["attributes"]["visual_root"] is True
 
 
+# Regression case: dot uses clusters tooltips and compact link counts.
 def test_dot_uses_clusters_tooltips_and_compact_link_counts():
     dot = render_dot(project_overview(_graph(), network_groups=NETWORKS))
 

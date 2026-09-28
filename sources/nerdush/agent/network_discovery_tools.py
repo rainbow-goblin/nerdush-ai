@@ -17,6 +17,7 @@ from nerdush.network import NetworkDiscoveryService
 from .tool_execution import execute_tool
 
 
+# Register network discovery tools.
 def register_network_discovery_tools(
     network_discovery: NetworkDiscoveryService,
     *,

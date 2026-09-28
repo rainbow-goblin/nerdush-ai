@@ -55,11 +55,13 @@ _SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 MIN_TEMPLATE_ANCHOR_TOKENS = 2
 
 
+# Produce language from path for deterministic request routing.
 def _language_from_path(path: Path, root: Path) -> str:
     relative = path.relative_to(root)
     return relative.parts[0].lower() if len(relative.parts) > 1 else ""
 
 
+# Check whether literal.
 def _is_literal(token: AnalyzedToken) -> bool:
     text = token.text
     return bool(
@@ -71,6 +73,7 @@ def _is_literal(token: AnalyzedToken) -> bool:
     )
 
 
+# Produce backend for for deterministic request routing.
 def _backend_for(
     language: str,
     backends: dict[str, LinguisticBackend],
@@ -99,6 +102,7 @@ def _backend_for(
     return backend.analyze(text)
 
 
+# Produce backend metadata for deterministic request routing.
 def _backend_metadata(
     language: str,
     backends: dict[str, LinguisticBackend],
@@ -113,6 +117,7 @@ def _backend_metadata(
     }
 
 
+# Produce syntax standards for deterministic request routing.
 def _syntax_standards(settings: NlpRoutingSettings) -> dict[str, str]:
     return {
         language: UD_STANDARD
@@ -120,10 +125,12 @@ def _syntax_standards(settings: NlpRoutingSettings) -> dict[str, str]:
     }
 
 
+# Produce analysis for deterministic request routing.
 def _analysis(tokens: tuple[AnalyzedToken, ...]) -> list[dict[str, object]]:
     return [token.as_dict() for token in tokens]
 
 
+# Check whether punctuation.
 def _is_punctuation(token: AnalyzedToken) -> bool:
     return token.upos == "PUNCT" or not token.text.strip()
 
@@ -146,6 +153,7 @@ def _punctuation_bridge() -> dict[str, Any]:
     return {"IS_PUNCT": True, "OP": "*"}
 
 
+# Produce lemma pattern for deterministic request routing.
 def _lemma_pattern(tokens: tuple[AnalyzedToken, ...]) -> list[dict[str, Any]]:
     pattern: list[dict[str, Any]] = []
     pending_punctuation = False
@@ -168,6 +176,7 @@ def _lemma_pattern(tokens: tuple[AnalyzedToken, ...]) -> list[dict[str, Any]]:
     return pattern
 
 
+# Produce pattern for for deterministic request routing.
 def _pattern_for(
     text: str,
     language: str,
@@ -745,6 +754,7 @@ def _installed_package_version(name: str) -> str:
         return "unavailable"
 
 
+# Produce compile datasets for deterministic request routing.
 def compile_datasets(
     source_dir: Path,
     output_file: Path,
@@ -879,6 +889,7 @@ def compile_datasets(
     return compiled
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Compile controlled NLP datasets into Stanza UD grammar frames."
@@ -913,6 +924,7 @@ def main() -> int:
     if not output_file.is_absolute():
         output_file = args.config.parent / output_file
 
+    # Produce configured path for deterministic request routing.
     def configured_path(value: str) -> Path:
         path = Path(value)
         return path if path.is_absolute() else args.config.parent / path

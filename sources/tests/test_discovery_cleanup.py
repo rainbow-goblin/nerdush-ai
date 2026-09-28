@@ -12,21 +12,26 @@ from nerdush.topology.repository import TopologyRepository
 
 
 class _Redis:
+    # Initialize _Redis from the supplied settings and collaborators.
     def __init__(self, keys: set[str]) -> None:
         self.keys = keys
 
+    # Scan iter.
     async def scan_iter(self, *, match: str):
         for key in sorted(self.keys):
             if fnmatch.fnmatchcase(key, match):
                 yield key
 
+    # Delete the requested value.
     async def delete(self, *keys: str) -> int:
         before = len(self.keys)
         self.keys.difference_update(keys)
         return before - len(self.keys)
 
 
+# Regression case: cleanup selects only discovery owned namespaces.
 def test_cleanup_selects_only_discovery_owned_namespaces() -> None:
+    # Set up the test scenario for scenario.
     async def scenario() -> tuple[dict[str, list[str]], set[str], int]:
         settings = TopologySettings()
         prefix = settings.redis_prefix

@@ -18,10 +18,12 @@ class ActiveRequest:
     state: str = "queued"
     thread_id: str | None = None
 
+    # Produce age seconds for Telegram presentation and delivery.
     @property
     def age_seconds(self) -> int:
         return max(0, int(time.time() - self.started_at))
 
+    # Produce started at iso for Telegram presentation and delivery.
     @property
     def started_at_iso(self) -> str:
         return datetime.fromtimestamp(self.started_at, tz=timezone.utc).isoformat(
@@ -44,6 +46,7 @@ class TelegramRuntime:
     commands intentionally do not use these locks.
     """
 
+    # Initialize TelegramRuntime from the supplied settings and collaborators.
     def __init__(self) -> None:
         self._conversation_locks: defaultdict[str, asyncio.Lock] = defaultdict(
             asyncio.Lock
@@ -54,6 +57,7 @@ class TelegramRuntime:
         self._pending_forwards: defaultdict[str, list[PendingForward]] = defaultdict(list)
         self._pending_forward_ttl_seconds = 86_400
 
+    # Produce conversation lock for Telegram presentation and delivery.
     def conversation_lock(self, conversation_id: str) -> asyncio.Lock:
         return self._conversation_locks[conversation_id]
 
@@ -96,6 +100,7 @@ class TelegramRuntime:
                 self._pending_forwards.pop(conversation_id, None)
         return expired
 
+    # Produce track request for Telegram presentation and delivery.
     @asynccontextmanager
     async def track_request(
         self,
@@ -124,6 +129,7 @@ class TelegramRuntime:
                 if not requests:
                     self._active_requests.pop(conversation_id, None)
 
+    # Produce active requests for Telegram presentation and delivery.
     def active_requests(self, conversation_id: str) -> tuple[ActiveRequest, ...]:
         requests = self._active_requests.get(conversation_id, {})
         return tuple(sorted(requests.values(), key=lambda item: item.started_at))

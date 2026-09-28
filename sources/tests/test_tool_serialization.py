@@ -15,6 +15,7 @@ from nerdush.tool_serialization import (
 )
 
 
+# Regression case: integrity rejects changed number removed row and scalar type.
 def test_integrity_rejects_changed_number_removed_row_and_scalar_type() -> None:
     source = json.dumps({"rows": [{"host": "sw1", "count": 43}, {"host": "sw2", "count": 0}]})
     for corrupted in (
@@ -26,6 +27,7 @@ def test_integrity_rejects_changed_number_removed_row_and_scalar_type() -> None:
             assert_lossless_json_transform(source, corrupted)
 
 
+# Regression case: integrity rejects changed cached bytes and missing page.
 def test_integrity_rejects_changed_cached_bytes_and_missing_page() -> None:
     import hashlib
 
@@ -39,6 +41,7 @@ def test_integrity_rejects_changed_cached_bytes_and_missing_page() -> None:
         assert_lossless_parts(source, [source[:8]])
 
 
+# Regression case: serialization handles nested tables and every leaf.
 def test_serialization_handles_nested_tables_and_every_leaf() -> None:
     source = {
         "racks": [{"id": "a", "ports": [{"slot": 1, "up": True}, {"slot": 2, "up": False}]},
@@ -49,6 +52,7 @@ def test_serialization_handles_nested_tables_and_every_leaf() -> None:
     assert_lossless_json_transform(json.dumps(source), result.payload)
 
 
+# Regression case: non json values are normalized before reversible compaction.
 def test_non_json_values_are_normalized_before_reversible_compaction() -> None:
     from datetime import UTC, datetime
 
@@ -58,11 +62,13 @@ def test_non_json_values_are_normalized_before_reversible_compaction() -> None:
     assert_lossless_json_transform(json.dumps(source, default=str), result.payload)
 
 
+# Regression case: serialization rejects colliding json object keys.
 def test_serialization_rejects_colliding_json_object_keys() -> None:
     with pytest.raises(DataIntegrityError, match="duplicate JSON field"):
         serialize_tool_result({1: "first", "1": "second"})
 
 
+# Expand the requested value.
 def _expand(value):
     if isinstance(value, dict):
         if value.get("format") == TABLE_FORMAT and set(value) == {
@@ -81,6 +87,7 @@ def _expand(value):
     return value
 
 
+# Regression case: homogeneous rows use lossless table encoding.
 def test_homogeneous_rows_use_lossless_table_encoding() -> None:
     source = [
         {
@@ -110,6 +117,7 @@ def test_homogeneous_rows_use_lossless_table_encoding() -> None:
     assert serialized.payload_chars < serialized.baseline_chars
 
 
+# Regression case: nested monitoring payload compacts each homogeneous collection.
 def test_nested_monitoring_payload_compacts_each_homogeneous_collection() -> None:
     services = [
         {"host": f"node{i}", "service": "CPU", "state": 2, "output": "x" * 30}
@@ -130,6 +138,7 @@ def test_nested_monitoring_payload_compacts_each_homogeneous_collection() -> Non
     assert serialized.payload_chars < serialized.baseline_chars * 0.7
 
 
+# Regression case: different row schemas are not forced into a table.
 def test_different_row_schemas_are_not_forced_into_a_table() -> None:
     source = [
         {"host": "node1", "state": 2},
@@ -143,6 +152,7 @@ def test_different_row_schemas_are_not_forced_into_a_table() -> None:
     assert decoded == source
 
 
+# Regression case: single detailed object is preserved without field filtering.
 def test_single_detailed_object_is_preserved_without_field_filtering() -> None:
     source = {
         "found": True,
@@ -164,6 +174,7 @@ def test_single_detailed_object_is_preserved_without_field_filtering() -> None:
     assert "line3" in serialized.payload
 
 
+# Regression case: json mode is exact v070 representation.
 def test_json_mode_is_exact_v070_representation() -> None:
     source = [
         {"host": "node1", "state": 2, "output": "CRIT"},
@@ -178,6 +189,7 @@ def test_json_mode_is_exact_v070_representation() -> None:
     assert serialized.chars_saved == 0
 
 
+# Regression case: large result keeps every record and scalar value.
 def test_large_result_keeps_every_record_and_scalar_value() -> None:
     source = {
         "hosts": [

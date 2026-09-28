@@ -28,6 +28,9 @@ from .host_locator import resolve_host_locator
 from .tool_execution import _json, execute_tool
 
 
+# Register junos tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_junos_tools(
     juniper_netconf: JuniperNetconfService,
     *,
@@ -67,6 +70,7 @@ def register_junos_tools(
             topology_repository, host, backend="inventory"
         )
         arguments = {"host": canonical or host, "operation": "chassis"}
+        # Collect chassis.
         async def collect_chassis() -> dict[str, Any]:
             if identity_error:
                 return identity_error
@@ -124,6 +128,7 @@ def register_junos_tools(
             "selector": interface,
         }
 
+        # Produce query interfaces for the agent's evidence workflow.
         async def query_interfaces() -> dict[str, Any]:
             if identity_error:
                 return identity_error
@@ -202,6 +207,7 @@ def register_junos_tools(
             "table": table,
         }
 
+        # Collect diagnostic.
         async def collect_diagnostic() -> dict[str, Any]:
             if identity_error:
                 return identity_error

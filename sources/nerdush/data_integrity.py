@@ -19,6 +19,7 @@ class DataIntegrityError(ValueError):
 def load_json_without_duplicate_keys(payload: str) -> Any:
     """Reject JSON objects whose keys would silently overwrite source fields."""
 
+    # Produce unique pairs for this module's workflow.
     def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:

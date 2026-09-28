@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 SourceFetcher = Callable[[str, str, str], Awaitable[SourceResult]]
 
 
+# Produce epoch for this module's workflow.
 def _epoch(value: str) -> float | None:
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
@@ -23,6 +24,7 @@ def _epoch(value: str) -> float | None:
 
 
 class EvidenceResolver:
+    # Initialize EvidenceResolver from the supplied settings and collaborators.
     def __init__(
         self,
         fetch: SourceFetcher,
@@ -34,6 +36,7 @@ class EvidenceResolver:
         self.registry = registry or PathRegistry()
         self.now = now or (lambda: datetime.now(tz=UTC).timestamp())
 
+    # Resolve the requested value.
     async def resolve(
         self,
         paths: Iterable[str],
@@ -130,6 +133,7 @@ class EvidenceResolver:
                     )
         return projection
 
+    # Produce leaf for this module's workflow.
     def _leaf(self, target: str, item: BoundPath, source: SourceResult) -> Leaf:
         remedy = Remedy(
             tool=item.spec.remedy_tool,

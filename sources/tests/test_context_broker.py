@@ -31,6 +31,8 @@ from nerdush.tool_runtime import remember_entry, tool_request_scope
 from nerdush.topology.repository import TopologyRepository
 
 
+# Regression case: unspecified filesystem capacity requests clarification before
+# collection.
 def test_unspecified_filesystem_capacity_requests_clarification_before_collection() -> None:
     state = {"user_text": "Show disk space", "route_decision": {"destination": "infra_evidence"},
              "request_understanding": {"information_needed": [{
@@ -43,6 +45,7 @@ def test_unspecified_filesystem_capacity_requests_clarification_before_collectio
     assert AgentService._route_after_understanding(state) == "infra"
 
 
+# Regression case: model cannot invent all filesystems scope.
 @pytest.mark.parametrize("text", [
     "Show all development machines with disk space",
     "Покажи все серверы и их дисковое пространство",
@@ -60,6 +63,7 @@ def test_model_cannot_invent_all_filesystems_scope(text: str) -> None:
     assert AgentService._route_after_understanding(state) == "clarification"
 
 
+# Regression case: explicit itemized filesystem scope is accepted.
 @pytest.mark.parametrize("text", [
     "List all filesystems separately",
     "Покажи все точки монтирования отдельно",
@@ -77,6 +81,7 @@ def test_explicit_itemized_filesystem_scope_is_accepted(text: str) -> None:
     assert AgentService._route_after_understanding(state) == "infra"
 
 
+# Regression case: complete evidence request detection remains a planning signal.
 def test_complete_evidence_request_detection_remains_a_planning_signal() -> None:
     assert requires_complete_evidence(
         "Не делай вывод по неполным данным: read_evidence_parts для всех refs."
@@ -99,11 +104,13 @@ class _Entry:
     visible_to_model: bool = True
     evidence_kind: str = "model_view"
 
+    # Finish initialization after dataclass fields have been assigned.
     def __post_init__(self) -> None:
         if not self.payload_hash:
             self.payload_hash = hashlib.sha256(self.payload.encode()).hexdigest()
 
 
+# Regression case: model understanding accepts plain or fenced json.
 def test_model_understanding_accepts_plain_or_fenced_json() -> None:
     payload = {
         "request_type": "root_cause_analysis",
@@ -125,11 +132,13 @@ def test_model_understanding_accepts_plain_or_fenced_json() -> None:
     assert understanding_destination(plain) == "tool_agent"
 
 
+# Regression case: prose is not accepted as a routing decision.
 def test_prose_is_not_accepted_as_a_routing_decision() -> None:
     with pytest.raises(ValueError):
         parse_understanding("This looks like an incident investigation.")
 
 
+# Regression case: unknown understanding requires clarification before evidence.
 def test_unknown_understanding_requires_clarification_before_evidence() -> None:
     understanding = RequestUnderstanding(
         request_type="unknown",
@@ -148,6 +157,7 @@ def test_unknown_understanding_requires_clarification_before_evidence() -> None:
     )
 
 
+# Regression case: resolved conversation cannot drop mandatory evidence.
 def test_resolved_conversation_cannot_drop_mandatory_evidence() -> None:
     understanding = RequestUnderstanding(
         request_type="conversation",
@@ -164,6 +174,7 @@ def test_resolved_conversation_cannot_drop_mandatory_evidence() -> None:
     )
 
 
+# Regression case: host card fetch branch drives collector selection.
 def test_host_card_fetch_branch_drives_collector_selection() -> None:
     understanding = RequestUnderstanding(
         request_type="network_diagnostics",
@@ -196,6 +207,7 @@ def test_host_card_fetch_branch_drives_collector_selection() -> None:
     ]
 
 
+# Regression case: information need fans out across multiple seed entities.
 def test_information_need_fans_out_across_multiple_seed_entities() -> None:
     understanding = RequestUnderstanding(
         request_type="root_cause_analysis",
@@ -220,6 +232,7 @@ def test_information_need_fans_out_across_multiple_seed_entities() -> None:
     ]
 
 
+# Regression case: configured network scope uses network collectors not host collectors.
 def test_configured_network_scope_uses_network_collectors_not_host_collectors() -> None:
     understanding = RequestUnderstanding(
         request_type="network_diagnostics",
@@ -243,6 +256,7 @@ def test_configured_network_scope_uses_network_collectors_not_host_collectors() 
     ]
 
 
+# Regression case: network path never uses concatenated prose as probe target.
 def test_network_path_never_uses_concatenated_prose_as_probe_target() -> None:
     understanding = RequestUnderstanding(
         request_type="network_diagnostics",
@@ -273,6 +287,7 @@ def test_network_path_never_uses_concatenated_prose_as_probe_target() -> None:
     }
 
 
+# Regression case: fleet service state request does not turn subject into host.
 def test_fleet_service_state_request_does_not_turn_subject_into_host() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -293,6 +308,7 @@ def test_fleet_service_state_request_does_not_turn_subject_into_host() -> None:
     ]
 
 
+# Regression case: fleet hardware need uses paged inventory instead of a host tool.
 def test_fleet_hardware_need_uses_paged_inventory_instead_of_a_host_tool() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -319,6 +335,7 @@ def test_fleet_hardware_need_uses_paged_inventory_instead_of_a_host_tool() -> No
     ]
 
 
+# Regression case: host fleet is routed through target resolution.
 def test_host_fleet_is_routed_through_target_resolution() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -336,6 +353,7 @@ def test_host_fleet_is_routed_through_target_resolution() -> None:
     assert understanding_destination(understanding) == "infra_evidence"
 
 
+# Regression case: resolved target set replaces the fleet placeholder.
 def test_resolved_target_set_replaces_the_fleet_placeholder() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -361,6 +379,7 @@ def test_resolved_target_set_replaces_the_fleet_placeholder() -> None:
     ]
 
 
+# Regression case: resolved network members are collected as hosts.
 def test_resolved_network_members_are_collected_as_hosts() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -388,6 +407,7 @@ def test_resolved_network_members_are_collected_as_hosts() -> None:
     assert calls[0].targets == ("gpu-dm2", "gpu-dm3")
 
 
+# Regression case: service without a seed is discovered instead of filtered to problems.
 def test_service_without_a_seed_is_discovered_instead_of_filtered_to_problems() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -408,6 +428,7 @@ def test_service_without_a_seed_is_discovered_instead_of_filtered_to_problems() 
     ]
 
 
+# Regression case: service name seeds are discovered before host resolution.
 def test_service_name_seeds_are_discovered_before_host_resolution() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -435,6 +456,7 @@ def test_service_name_seeds_are_discovered_before_host_resolution() -> None:
     ]
 
 
+# Regression case: explicit service role does not become an exact host target.
 def test_explicit_service_role_does_not_become_an_exact_host_target() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -458,6 +480,7 @@ def test_explicit_service_role_does_not_become_an_exact_host_target() -> None:
     assert CollectorRegistry().plan(normalized)[0].name == "find_monitored_objects"
 
 
+# Regression case: explicit host still uses host resolution.
 def test_explicit_host_still_uses_host_resolution() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -471,6 +494,7 @@ def test_explicit_host_still_uses_host_resolution() -> None:
     assert understanding_destination(normalize_service_discovery(understanding)) == "infra_evidence"
 
 
+# Regression case: fleet current state uses monitoring summary without prose arguments.
 def test_fleet_current_state_uses_monitoring_summary_without_prose_arguments() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -491,6 +515,7 @@ def test_fleet_current_state_uses_monitoring_summary_without_prose_arguments() -
     ]
 
 
+# Regression case: state history converts window and drops unsupported parameters.
 def test_state_history_converts_window_and_drops_unsupported_parameters() -> None:
     understanding = RequestUnderstanding(
         request_type="incident_investigation",
@@ -513,6 +538,7 @@ def test_state_history_converts_window_and_drops_unsupported_parameters() -> Non
     ]
 
 
+# Regression case: explicit syslog request uses log lines and not anomaly only mode.
 def test_explicit_syslog_request_uses_log_lines_and_not_anomaly_only_mode() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -561,6 +587,7 @@ def test_explicit_syslog_request_uses_log_lines_and_not_anomaly_only_mode() -> N
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
 
 
+# Regression case: context packer keeps multiple targets and names pending parts.
 def test_context_packer_keeps_multiple_targets_and_names_pending_parts() -> None:
     entries = [
         _Entry("E1", "req:E1", "get_host_context", "checkmk", "app", "A" * 900),
@@ -584,6 +611,7 @@ def test_context_packer_keeps_multiple_targets_and_names_pending_parts() -> None
     assert "req:E2:part:" in package.text
 
 
+# Regression case: large graph does not crowd out fresh observation.
 def test_large_graph_does_not_crowd_out_fresh_observation() -> None:
     entries = [
         _Entry("E1", "req:E1", "get_topology_subgraph", "topology", "node1", "A" * 60_000),
@@ -599,6 +627,7 @@ def test_large_graph_does_not_crowd_out_fresh_observation() -> None:
     assert len(package.text) < 3_600
 
 
+# Regression case: context packer never exposes runtime only evidence.
 def test_context_packer_never_exposes_runtime_only_evidence() -> None:
     hidden = _Entry("E1", "req:E1", "get_pfsense_config", "pfsense", "pf01", "secret")
     hidden.visible_to_model = False
@@ -607,6 +636,7 @@ def test_context_packer_never_exposes_runtime_only_evidence() -> None:
     assert "secret" not in package.text
 
 
+# Regression case: context metadata cannot overrun a tiny budget.
 def test_context_metadata_cannot_overrun_a_tiny_budget() -> None:
     entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", "A" * 900)
     package = ContextPacker(chars_per_token=3.0, part_tokens=100).pack(
@@ -617,6 +647,7 @@ def test_context_metadata_cannot_overrun_a_tiny_budget() -> None:
     assert package.pending_refs
 
 
+# Regression case: larger window notice is explicit not silent.
 def test_larger_window_notice_is_explicit_not_silent() -> None:
     entry = _Entry(
         "E1", "req:E1", "search_linux_log_anomalies", "linux", "node1", "X" * 6000
@@ -629,6 +660,7 @@ def test_larger_window_notice_is_explicit_not_silent() -> None:
     assert "subsequent passes" in notice
 
 
+# Regression case: already loaded parts are not repeated.
 def test_already_loaded_parts_are_not_repeated() -> None:
     entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", "A" * 900)
     packer = ContextPacker(chars_per_token=3.0, part_tokens=100)
@@ -638,6 +670,7 @@ def test_already_loaded_parts_are_not_repeated() -> None:
     assert "result=\n" not in second.text
 
 
+# Regression case: paged json reconstructs exact source and preserves all numbers.
 def test_paged_json_reconstructs_exact_source_and_preserves_all_numbers() -> None:
     from nerdush.agent.context_broker import split_evidence_payload
 
@@ -648,6 +681,7 @@ def test_paged_json_reconstructs_exact_source_and_preserves_all_numbers() -> Non
     assert json.loads("".join(parts))["hosts"][-1]["count"] == 49
 
 
+# Regression case: context packer rejects corrupted retained evidence.
 def test_context_packer_rejects_corrupted_retained_evidence() -> None:
     entry = _Entry("E1", "req:E1", "get_host_context", "checkmk", "node1", '{"count":43}')
     entry.payload = '{"count":42}'
@@ -655,6 +689,7 @@ def test_context_packer_rejects_corrupted_retained_evidence() -> None:
         ContextPacker().pack([entry], budget_tokens=1_000)
 
 
+# Set up the test scenario for dynamic passport.
 def _dynamic_passport() -> dict:
     return {
         "volatile": {
@@ -698,6 +733,7 @@ def _dynamic_passport() -> dict:
     }
 
 
+# Regression case: route evidence requirements cannot be omitted by model understanding.
 def test_route_evidence_requirements_cannot_be_omitted_by_model_understanding() -> None:
     original = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -716,6 +752,7 @@ def test_route_evidence_requirements_cannot_be_omitted_by_model_understanding() 
     assert merged.information_needed[0].priority == 100
 
 
+# Regression case: named dynamic paths drive mandatory collectors.
 def test_named_dynamic_paths_drive_mandatory_collectors() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -742,6 +779,7 @@ def test_named_dynamic_paths_drive_mandatory_collectors() -> None:
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
 
 
+# Regression case: wildcard paths expand and unresolved paths are reported.
 def test_wildcard_paths_expand_and_unresolved_paths_are_reported() -> None:
     understanding = RequestUnderstanding(
         request_type="incident_investigation",
@@ -767,6 +805,7 @@ def test_wildcard_paths_expand_and_unresolved_paths_are_reported() -> None:
     ]
 
 
+# Regression case: explicit passport path never falls back to another platform.
 def test_explicit_passport_path_never_falls_back_to_another_platform() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -797,6 +836,7 @@ def test_explicit_passport_path_never_falls_back_to_another_platform() -> None:
     ]
 
 
+# Regression case: understanding prompt tells the model to ignore an unrelated tail.
 def test_understanding_prompt_tells_the_model_to_ignore_an_unrelated_tail() -> None:
     # Reproduces the live incident: five unrelated follow-ups ("Chery chery
     # lady", "Oy wey!", "OMG", ...) after a 17-host problem table each got
@@ -819,6 +859,7 @@ def test_understanding_prompt_tells_the_model_to_ignore_an_unrelated_tail() -> N
     assert "clarification before any evidence collection" in prompt
 
 
+# Regression case: understanding prompt no longer demands every path.
 def test_understanding_prompt_no_longer_demands_every_path() -> None:
     # "Request every relevant path" actively encouraged dumping the full
     # data_path catalog regardless of relevance -- observed live as identical
@@ -833,6 +874,7 @@ def test_understanding_prompt_no_longer_demands_every_path() -> None:
     assert "junos.* or pfsense.*" not in prompt.lower()
 
 
+# Set up the test scenario for resource card.
 def _resource_card(*, facts=True, family="linux", snmp=False):
     branches = (
         {
@@ -852,6 +894,7 @@ def _resource_card(*, facts=True, family="linux", snmp=False):
     return {"platform_family": family, "facts": branches, "volatile": {"hardware_live": live}}
 
 
+# Regression case: resource planning uses stored fields without ssh fanout.
 def test_resource_planning_uses_stored_fields_without_ssh_fanout() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query", seed_entities=["a-vm", "b-vm"],
@@ -873,10 +916,13 @@ def test_resource_planning_uses_stored_fields_without_ssh_fanout() -> None:
     )
 
 
+# Regression case: plan context exhausts retained evidence before expensive tiers.
 def test_plan_context_exhausts_retained_evidence_before_expensive_tiers() -> None:
     targets = ("a-vm", "b-vm")
 
+    # Set up the test scenario for tool.
     def tool(name: str, payload_factory):
+        # Invoke the requested value.
         async def invoke(arguments):
             payload = json.dumps(payload_factory(arguments))
             remember_entry(
@@ -944,6 +990,7 @@ def test_plan_context_exhausts_retained_evidence_before_expensive_tiers() -> Non
         for item in (network, hardware, monitoring, checkmk_fallback, ssh)
     }
 
+    # Set up the test scenario for host card.
     async def host_card(host):
         return {
             "volatile": {
@@ -1020,9 +1067,11 @@ def test_plan_context_exhausts_retained_evidence_before_expensive_tiers() -> Non
     service.topology_repository.host_card.assert_not_awaited()
 
 
+# Regression case: fleet semantic collection does not load passports before redis.
 def test_fleet_semantic_collection_does_not_load_passports_before_redis() -> None:
     hosts = [f"host-{index:03d}" for index in range(87)]
 
+    # Set up the test scenario for inventory.
     async def inventory(arguments):
         payload = json.dumps({"hosts": [{"canonical_host": host} for host in hosts]})
         remember_entry(
@@ -1076,6 +1125,7 @@ def test_fleet_semantic_collection_does_not_load_passports_before_redis() -> Non
     service._tools_by_name["get_network_inventory"].ainvoke.assert_awaited_once()
 
 
+# Regression case: planning cards batch metadata without full hardware documents.
 def test_planning_cards_batch_metadata_without_full_hardware_documents() -> None:
     repository = TopologyRepository.__new__(TopologyRepository)
     repository.settings = TopologySettings()
@@ -1109,6 +1159,7 @@ def test_planning_cards_batch_metadata_without_full_hardware_documents() -> None
     repository.get_host_services.assert_not_awaited()
 
 
+# Regression case: physical and virtual host sets use observed virtualization role.
 def test_physical_and_virtual_host_sets_use_observed_virtualization_role() -> None:
     repository = TopologyRepository.__new__(TopologyRepository)
     repository.settings = TopologySettings()
@@ -1139,6 +1190,8 @@ def test_physical_and_virtual_host_sets_use_observed_virtualization_role() -> No
     assert [row["canonical_host"] for row in page["hosts"]] == ["baremetal"]
 
 
+# Regression case: physical server selection compiles model platform and category
+# exclusions.
 def test_physical_server_selection_compiles_model_platform_and_category_exclusions() -> None:
     repository = TopologyRepository.__new__(TopologyRepository)
     repository.settings = TopologySettings()
@@ -1173,6 +1226,7 @@ def test_physical_server_selection_compiles_model_platform_and_category_exclusio
         assert [row["canonical_host"] for row in page["hosts"]] == ["node1"]
 
 
+# Regression case: hardware fleet query reads one redis page.
 def test_hardware_fleet_query_reads_one_redis_page() -> None:
     repository = TopologyRepository.__new__(TopologyRepository)
     repository.prefix = "test:topology"
@@ -1201,10 +1255,13 @@ def test_hardware_fleet_query_reads_one_redis_page() -> None:
     repository.redis.get.assert_not_awaited()
 
 
+# Regression case: plan context escalates only uncovered target field pairs.
 def test_plan_context_escalates_only_uncovered_target_field_pairs() -> None:
     targets = ("a-vm", "b-vm")
 
+    # Set up the test scenario for tool.
     def tool(name: str, payload_factory):
+        # Invoke the requested value.
         async def invoke(arguments):
             payload = json.dumps(payload_factory(arguments))
             remember_entry(
@@ -1257,6 +1314,7 @@ def test_plan_context_escalates_only_uncovered_target_field_pairs() -> None:
         item.name: item for item in (retained, checkmk, ssh)
     }
 
+    # Set up the test scenario for host card.
     async def host_card(host):
         return {
             "volatile": {
@@ -1323,6 +1381,7 @@ def test_plan_context_escalates_only_uncovered_target_field_pairs() -> None:
     ssh.ainvoke.assert_not_awaited()
 
 
+# Regression case: resource source priority is configurable and platform bounded.
 def test_resource_source_priority_is_configurable_and_platform_bounded() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query", seed_entities=["a-vm"],
@@ -1340,6 +1399,7 @@ def test_resource_source_priority_is_configurable_and_platform_bounded() -> None
     assert [call.name for call in CollectorRegistry().plan(understanding, host_cards={})] == ["get_network_inventory"]
 
 
+# Regression case: passport candidates use config order with next source as fallback.
 def test_passport_candidates_use_config_order_with_next_source_as_fallback() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query", seed_entities=["a-vm"],
@@ -1362,6 +1422,7 @@ def test_passport_candidates_use_config_order_with_next_source_as_fallback() -> 
     assert reversed_calls[0].name == "get_linux_diagnostics"
 
 
+# Regression case: legacy understand paths cannot force ssh for inventory.
 def test_legacy_understand_paths_cannot_force_ssh_for_inventory() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query", seed_entities=["a-vm"],
@@ -1375,6 +1436,7 @@ def test_legacy_understand_paths_cannot_force_ssh_for_inventory() -> None:
     assert understanding.information_needed[0].data_paths == ["hardware.live", "junos.diagnostics.alarms"]
 
 
+# Regression case: understanding prompt includes stable host identity catalog.
 def test_understanding_prompt_includes_stable_host_identity_catalog() -> None:
     prompt = understanding_prompt(
         "Check status of host monitoring",
@@ -1407,6 +1469,7 @@ def test_understanding_prompt_includes_stable_host_identity_catalog() -> None:
     assert "not the host whose canonical name happens to be 'monitoring'" in prompt
 
 
+# Regression case: understanding prompt distinguishes configured networks from hosts.
 def test_understanding_prompt_distinguishes_configured_networks_from_hosts() -> None:
     prompt = understanding_prompt(
         "Show NET52",
@@ -1429,6 +1492,7 @@ def test_understanding_prompt_distinguishes_configured_networks_from_hosts() -> 
     assert "parameters.network_id" in prompt
 
 
+# Regression case: monitoring system scope is not the host named monitoring.
 def test_monitoring_system_scope_is_not_the_host_named_monitoring() -> None:
     understanding = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -1454,6 +1518,7 @@ def test_monitoring_system_scope_is_not_the_host_named_monitoring() -> None:
     }
 
 
+# Regression case: understanding prompt still carries the required sections.
 def test_understanding_prompt_still_carries_the_required_sections() -> None:
     # The fix must not drop anything the runtime depends on downstream.
     prompt = understanding_prompt(
@@ -1470,6 +1535,7 @@ def test_understanding_prompt_still_carries_the_required_sections() -> None:
     assert "JSON schema:" in prompt
 
 
+# Regression case: understanding prompt prefix is byte stable for equivalent catalogs.
 def test_understanding_prompt_prefix_is_byte_stable_for_equivalent_catalogs() -> None:
     first = understanding_prompt_prefix(
         known_hosts=[
@@ -1514,6 +1580,7 @@ def test_understanding_prompt_prefix_is_byte_stable_for_equivalent_catalogs() ->
     assert "JSON schema:" in first
 
 
+# Regression case: understanding prompt request contains only request local context.
 def test_understanding_prompt_request_contains_only_request_local_context() -> None:
     request = understanding_prompt_request(
         "Show node3",
@@ -1529,6 +1596,7 @@ def test_understanding_prompt_request_contains_only_request_local_context() -> N
     assert "JSON schema:" not in request
 
 
+# Regression case: understanding prompt context is append only canonical jsonl.
 def test_understanding_prompt_context_is_append_only_canonical_jsonl() -> None:
     first = understanding_prompt_context(
         [{"request_type": "conversation", "objective": "Hello"}]
@@ -1544,6 +1612,7 @@ def test_understanding_prompt_context_is_append_only_canonical_jsonl() -> None:
     assert "evidence_payload" not in second.casefold()
 
 
+# Regression case: understanding prompt history replays exact prior call.
 def test_understanding_prompt_history_replays_exact_prior_call() -> None:
     request = understanding_prompt_request("Show node3", language="en")
     result = '{"request_type":"infrastructure_query"}'

@@ -12,6 +12,7 @@ import pytest
 from nerdush.agent.host_locator import resolve_host_locator
 
 
+# Regression case: empty host short circuits without a lookup.
 @pytest.mark.asyncio
 async def test_empty_host_short_circuits_without_a_lookup() -> None:
     repository = AsyncMock()
@@ -22,6 +23,7 @@ async def test_empty_host_short_circuits_without_a_lookup() -> None:
     repository.resolve_host_identity.assert_not_called()
 
 
+# Regression case: no repository returns the input unchanged.
 @pytest.mark.asyncio
 async def test_no_repository_returns_the_input_unchanged() -> None:
     canonical, locator, error = await resolve_host_locator(
@@ -30,6 +32,7 @@ async def test_no_repository_returns_the_input_unchanged() -> None:
     assert (canonical, locator, error) == ("node2", "node2", None)
 
 
+# Regression case: verified host returns the backend specific locator.
 @pytest.mark.asyncio
 async def test_verified_host_returns_the_backend_specific_locator() -> None:
     repository = AsyncMock()
@@ -46,6 +49,7 @@ async def test_verified_host_returns_the_backend_specific_locator() -> None:
     assert error is None
 
 
+# Regression case: unverified host reports the identity error.
 @pytest.mark.asyncio
 async def test_unverified_host_reports_the_identity_error() -> None:
     repository = AsyncMock()
@@ -60,6 +64,7 @@ async def test_unverified_host_reports_the_identity_error() -> None:
     assert error == {"error": "multiple_candidates", "query": "node2"}
 
 
+# Regression case: verified host missing the requested backend locator.
 @pytest.mark.asyncio
 async def test_verified_host_missing_the_requested_backend_locator() -> None:
     repository = AsyncMock()

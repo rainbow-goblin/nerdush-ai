@@ -176,6 +176,7 @@ class RequestUnderstanding(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     explanation: str = Field(default="", max_length=2_000)
 
+    # Check whether investigation.
     @property
     def is_investigation(self) -> bool:
         return self.request_type in {
@@ -752,6 +753,7 @@ class CollectorCall:
     merge_arguments: tuple[str, ...] = ()
     fallbacks: tuple[CollectorCall, ...] = ()
 
+    # Produce semantic fields for the agent's evidence workflow.
     @property
     def semantic_fields(self) -> tuple[str, ...]:
         return self.expected_fields or (
@@ -827,6 +829,7 @@ class CollectorRegistry:
         "hardware": ("facts",),
     }
 
+    # Initialize CollectorRegistry from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -838,6 +841,7 @@ class CollectorRegistry:
         self.source_priority = tuple(source_priority)
         self.semantic_catalog = semantic_catalog or SemanticFieldCatalog.load_default()
 
+    # Produce resource fields for the agent's evidence workflow.
     def _resource_fields(self, request: InformationRequest) -> set[str]:
         # requested_fields is already an explicit semantic contract.  A mixed
         # row commonly combines identity, status, capacity and configuration;
@@ -847,6 +851,7 @@ class CollectorRegistry:
             self.semantic_catalog.resolve_many(request.requested_fields)
         )
 
+    # Produce resource fallback for the agent's evidence workflow.
     def _resource_fallback(
         self, request: InformationRequest, card: Mapping[str, Any], target: str,
         field: str,
@@ -984,6 +989,7 @@ class CollectorRegistry:
                 )
         return self._coalesce_resource_calls(result)
 
+    # Produce binding resource calls for the agent's evidence workflow.
     def _binding_resource_calls(
         self,
         request: InformationRequest,
@@ -1024,6 +1030,7 @@ class CollectorRegistry:
             )
         return result
 
+    # Produce source rank for the agent's evidence workflow.
     def _source_rank(self, call: CollectorCall) -> int:
         return (
             self.source_priority.index(call.source_tier)
@@ -1031,6 +1038,7 @@ class CollectorRegistry:
             else len(self.source_priority)
         )
 
+    # Produce call targets for the agent's evidence workflow.
     @staticmethod
     def _call_targets(call: CollectorCall) -> tuple[str, ...]:
         for key in ("host", "hosts", "device", "asset", "target"):
@@ -1043,6 +1051,7 @@ class CollectorRegistry:
                 )
         return ()
 
+    # Produce collector identity for the agent's evidence workflow.
     @staticmethod
     def _collector_identity(call: CollectorCall) -> str:
         return json.dumps(
@@ -1057,6 +1066,7 @@ class CollectorRegistry:
             default=str,
         )
 
+    # Merge csv.
     @staticmethod
     def _merge_csv(values: Sequence[object]) -> str:
         return ",".join(
@@ -1160,6 +1170,9 @@ class CollectorRegistry:
             )
         return result
 
+    # Choose collector calls for the request's data paths and target set.
+    # Existing resident evidence and source bindings narrow the calls before external
+    # collection.
     def plan(
         self,
         understanding: RequestUnderstanding,
@@ -1344,6 +1357,7 @@ class CollectorRegistry:
                         calls.append(call)
         return calls
 
+    # Produce targets for the agent's evidence workflow.
     @staticmethod
     def _targets(
         request: InformationRequest,
@@ -1378,6 +1392,7 @@ class CollectorRegistry:
         # selector. Fleet-wide requests intentionally use an empty host here.
         return [""]
 
+    # Produce card calls for the agent's evidence workflow.
     def _card_calls(
         self,
         request: InformationRequest,
@@ -1474,6 +1489,7 @@ class CollectorRegistry:
             result.append(replace(primary, fallbacks=tuple(call for _, call in choices[1:])))
         return result
 
+    # Fetch nodes for paths.
     @classmethod
     def _fetch_nodes_for_paths(
         cls,
@@ -1482,6 +1498,7 @@ class CollectorRegistry:
     ) -> list[Mapping[str, Any]]:
         nodes: list[Mapping[str, Any]] = []
 
+        # Produce walk for the agent's evidence workflow.
         def walk(node: Any) -> None:
             if not isinstance(node, Mapping):
                 return
@@ -1496,6 +1513,7 @@ class CollectorRegistry:
         walk(card)
         return nodes
 
+    # Check data path matches for the agent's evidence workflow.
     @staticmethod
     def data_path_matches(requested: str, actual: str) -> bool:
         expected = str(requested).strip()
@@ -1512,6 +1530,7 @@ class CollectorRegistry:
     # needed by model-facing facades.
     _data_path_matches = data_path_matches
 
+    # Produce unresolved data paths for the agent's evidence workflow.
     @classmethod
     def unresolved_data_paths(
         cls,
@@ -1530,6 +1549,7 @@ class CollectorRegistry:
             if not any(cls.data_path_matches(path, actual) for actual in planned)
         ]
 
+    # Produce default calls for the agent's evidence workflow.
     def _default_calls(
         self, request: InformationRequest, target: str
     ) -> list[CollectorCall]:
@@ -1726,6 +1746,7 @@ class ContextPackage:
     pending_refs: tuple[str, ...]
 
 
+# Produce entry value for the agent's evidence workflow.
 def _entry_value(entry: object, name: str, default: Any = "") -> Any:
     if isinstance(entry, Mapping):
         return entry.get(name, default)
@@ -1793,12 +1814,16 @@ def split_evidence_payload(
 class ContextPacker:
     """Package visible evidence into one pass while naming every pending part."""
 
+    # Initialize ContextPacker from the supplied settings and collaborators.
     def __init__(
         self, *, chars_per_token: float = 3.0, part_tokens: int = 4_096
     ) -> None:
         self.chars_per_token = chars_per_token
         self.part_tokens = max(128, part_tokens)
 
+    # Fit selected evidence into the model's available input tokens.
+    # Evidence that cannot fit is represented in the manifest for later explicit
+    # retrieval.
     def pack(
         self,
         entries: Iterable[object],

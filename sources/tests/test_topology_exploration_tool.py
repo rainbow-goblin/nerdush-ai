@@ -14,6 +14,7 @@ from nerdush.agent.topology_exploration_tool import (
 from nerdush.config import ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools(**internal_tools):
     return {
         tool.name: tool
@@ -25,21 +26,25 @@ def _tools(**internal_tools):
     }
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools = _tools()
     assert set(tools) == {"explore_topology"}
 
 
+# Regression case: resolve requires a target or query.
 def test_resolve_requires_a_target_or_query() -> None:
     tools = _tools()
     result = _invoke(tools["explore_topology"], operation="resolve")
     assert result == {"error": "target_required"}
 
 
+# Regression case: resolve prefers target over query.
 def test_resolve_prefers_target_over_query() -> None:
     resolve = AsyncMock()
     resolve.ainvoke = AsyncMock(return_value='{"ok": true}')
@@ -53,12 +58,14 @@ def test_resolve_prefers_target_over_query() -> None:
     resolve.ainvoke.assert_awaited_once_with({"query": "node2"})
 
 
+# Regression case: search requires a query.
 def test_search_requires_a_query() -> None:
     tools = _tools()
     result = _invoke(tools["explore_topology"], operation="search")
     assert result == {"error": "search_query_required"}
 
 
+# Regression case: neighborhood dispatches to topology subgraph.
 def test_neighborhood_dispatches_to_topology_subgraph() -> None:
     subgraph = AsyncMock()
     subgraph.ainvoke = AsyncMock(return_value='{"ok": true}')
@@ -78,6 +85,7 @@ def test_neighborhood_dispatches_to_topology_subgraph() -> None:
     )
 
 
+# Regression case: unaccounted needs no target or query.
 def test_unaccounted_needs_no_target_or_query() -> None:
     unaccounted = AsyncMock()
     unaccounted.ainvoke = AsyncMock(return_value="[]")

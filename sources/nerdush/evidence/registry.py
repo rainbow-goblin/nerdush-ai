@@ -53,6 +53,7 @@ Normalizer = Callable[
 ]
 
 
+# Produce rows for this module's workflow.
 def _rows(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [dict(item) for item in value if isinstance(item, Mapping)]
@@ -68,6 +69,7 @@ def _rows(value: Any) -> list[dict[str, Any]]:
     return []
 
 
+# Normalize identity.
 def normalize_identity(
     payload: Any,
     paths: tuple[BoundPath, ...],
@@ -75,6 +77,7 @@ def normalize_identity(
     return payload, ()
 
 
+# Normalize checkmk perf data.
 def normalize_checkmk_perf_data(
     payload: Any,
     paths: tuple[BoundPath, ...],
@@ -104,6 +107,7 @@ def normalize_checkmk_perf_data(
     return normalized, tuple(unmapped)
 
 
+# Produce service for this module's workflow.
 def _service(payload: Any, name: str) -> dict[str, Any] | None:
     if not isinstance(payload, Mapping):
         return None
@@ -118,6 +122,7 @@ def _service(payload: Any, name: str) -> dict[str, Any] | None:
     )
 
 
+# Extract host state.
 def extract_host_state(
     payload: Any, instances: tuple[str, ...], field: str
 ) -> Extraction:
@@ -132,6 +137,7 @@ def extract_host_state(
     return Extraction(Status.PRESENT, value=value, source_value=value)
 
 
+# Extract service field.
 def extract_service_field(
     payload: Any, instances: tuple[str, ...], field: str
 ) -> Extraction:
@@ -168,6 +174,7 @@ _IMPLIED_UNITS = {
 }
 
 
+# Produce canonical metric for this module's workflow.
 def _canonical_metric(metric: PerfMetric) -> tuple[float | None, str | None]:
     if metric.unit in _UNIT_ALIASES:
         unit, factor = _UNIT_ALIASES[metric.unit]
@@ -178,6 +185,7 @@ def _canonical_metric(metric: PerfMetric) -> tuple[float | None, str | None]:
     return metric.value, metric.unit or _IMPLIED_UNITS.get(metric.name)
 
 
+# Extract service metric.
 def extract_service_metric(
     payload: Any, instances: tuple[str, ...], field: str
 ) -> Extraction:
@@ -230,6 +238,7 @@ def extract_service_metric(
     )
 
 
+# Produce percent metric for this module's workflow.
 def _percent_metric(row: Mapping[str, Any], preferred: tuple[str, ...]) -> float | None:
     metrics = row.get("_parsed_perf_data")
     if not isinstance(metrics, Mapping):
@@ -419,6 +428,7 @@ PATHS: tuple[PathSpec, ...] = (
 )
 
 
+# Produce pattern regex for this module's workflow.
 def _pattern_regex(pattern: str) -> re.Pattern[str]:
     escaped = re.escape(pattern).replace(r"\[\*\]", r"\[([^\]]+)\]")
     return re.compile(f"^{escaped}$")
@@ -427,6 +437,7 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
 class PathRegistry:
     VERSION = 1
 
+    # Initialize PathRegistry from the supplied settings and collaborators.
     def __init__(self, paths: Iterable[PathSpec] = PATHS) -> None:
         self._paths = tuple(paths)
         self._compiled = tuple(
@@ -449,6 +460,7 @@ class PathRegistry:
                 "unknown evidence normalizers: " + ", ".join(unknown_normalizers)
             )
 
+    # Bind the requested value.
     def bind(self, path: str) -> BoundPath:
         for spec, pattern in self._compiled:
             match = pattern.fullmatch(path)
@@ -456,6 +468,7 @@ class PathRegistry:
                 return BoundPath(path=path, spec=spec, instances=match.groups())
         raise ValueError(f"unsupported evidence path: {path}")
 
+    # Produce describe for this module's workflow.
     def describe(self) -> list[dict[str, Any]]:
         return [
             {

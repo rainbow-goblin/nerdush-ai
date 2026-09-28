@@ -72,6 +72,7 @@ class ProgressEvent:
     current: int = 0
     total: int = 0
 
+    # Create the requested value.
     @classmethod
     def create(
         cls,
@@ -99,6 +100,7 @@ class ProgressEvent:
             total=bounded_total,
         )
 
+    # Produce as dict for the agent's evidence workflow.
     def as_dict(self) -> dict[str, str | float | int]:
         return {
             "schema": PROGRESS_SCHEMA,
@@ -112,6 +114,7 @@ class ProgressEvent:
             "total": self.total,
         }
 
+    # Produce from payload for the agent's evidence workflow.
     @classmethod
     def from_payload(cls, payload: object) -> ProgressEvent | None:
         if not isinstance(payload, Mapping):
@@ -168,6 +171,7 @@ def progress_callback_scope(callback: ProgressCallback) -> Iterator[None]:
         _CURRENT_PROGRESS_CALLBACK.reset(token)
 
 
+# Produce progress phase for node for the agent's evidence workflow.
 def progress_phase_for_node(name: str) -> ProgressPhase | None:
     return _NODE_PHASES.get(name)
 

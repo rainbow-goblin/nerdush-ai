@@ -53,6 +53,7 @@ DATASET_ROOTS = [
 CONFIG_FILE = "config.yml"
 
 
+# Load text files.
 def _load_text_files(roots: list[str]) -> dict[str, str]:
     contents: dict[str, str] = {}
     for root in roots:
@@ -84,6 +85,7 @@ def _whole_word_matches(text: str, term: str) -> list[str]:
     return hits
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     files = _load_text_files(DATASET_ROOTS)
     if not files:

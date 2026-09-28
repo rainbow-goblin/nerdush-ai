@@ -16,6 +16,7 @@ from nerdush.discovery.netconf_openssh import (
 )
 
 
+# Regression case: chassis inventory keeps deep components with unambiguous paths.
 def test_chassis_inventory_keeps_deep_components_with_unambiguous_paths():
     reply = ET.fromstring(
         "<rpc-reply><chassis-inventory><chassis><name>Chassis</name>"
@@ -36,6 +37,7 @@ def test_chassis_inventory_keeps_deep_components_with_unambiguous_paths():
     }
 
 
+# Regression case: chassis inventory does not drop components above legacy limit.
 def test_chassis_inventory_does_not_drop_components_above_legacy_limit():
     reply = ET.Element("rpc-reply")
     chassis = ET.SubElement(ET.SubElement(reply, "chassis-inventory"), "chassis")
@@ -48,6 +50,7 @@ def test_chassis_inventory_does_not_drop_components_above_legacy_limit():
     assert components[-1]["path"] == "Chassis / FPC 599"
 
 
+# Regression case: discovery keeps all interfaces addresses and neighbors.
 def test_discovery_keeps_all_interfaces_addresses_and_neighbors():
     reply = ET.Element("rpc-reply")
     interfaces = ET.SubElement(reply, "interface-information")
@@ -68,6 +71,7 @@ def test_discovery_keeps_all_interfaces_addresses_and_neighbors():
     assert len(_parse_lldp_neighbors(neighbors)) == 1030
 
 
+# Reply with the requested value.
 def _reply(message_id: str, body: str) -> str:
     return (
         '<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" '
@@ -75,6 +79,7 @@ def _reply(message_id: str, body: str) -> str:
     )
 
 
+# Regression case: inventory netconf targets reads only juniper group.
 def test_inventory_netconf_targets_reads_only_juniper_group(tmp_path: Path):
     inventory = tmp_path / "hosts"
     inventory.write_text(
@@ -96,6 +101,7 @@ def test_inventory_netconf_targets_reads_only_juniper_group(tmp_path: Path):
     ]
 
 
+# Regression case: collect juniper facts uses openssh and parses bounded facts.
 def test_collect_juniper_facts_uses_openssh_and_parses_bounded_facts():
     hello = """<!-- banner --><hello xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><capabilities><capability>urn:ietf:params:netconf:base:1.0</capability></capabilities><session-id>1</session-id></hello>]]>]]>"""
     reply = _reply(
@@ -175,6 +181,7 @@ def test_collect_juniper_facts_uses_openssh_and_parses_bounded_facts():
     assert "ansible_net_discovery_warnings" not in facts
 
 
+# Regression case: xml reply data preserves rpc error diagnostics.
 def test_xml_reply_data_preserves_rpc_error_diagnostics():
     reply = ET.fromstring(
         '<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">'

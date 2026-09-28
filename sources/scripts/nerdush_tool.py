@@ -15,6 +15,7 @@ from nerdush.config import load_settings
 from nerdush.tool_cli import describe_tool, describe_tools, invoke_tool
 
 
+# Produce parser for this module's workflow.
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -52,6 +53,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Produce arguments for this module's workflow.
 def _arguments(value: str) -> dict[str, Any]:
     if value == "-":
         raw = sys.stdin.read()
@@ -68,6 +70,7 @@ def _arguments(value: str) -> dict[str, Any]:
     return parsed
 
 
+# Produce print description for this module's workflow.
 def _print_description(item: dict[str, Any], *, as_json: bool) -> None:
     if as_json:
         print(json.dumps(item, ensure_ascii=False, indent=2, sort_keys=True))
@@ -82,6 +85,7 @@ def _print_description(item: dict[str, Any], *, as_json: bool) -> None:
     print(json.dumps(item["arguments_schema"], ensure_ascii=False, indent=2, sort_keys=True))
 
 
+# Run the requested value.
 async def _run(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
     container = build_container(settings)
@@ -117,6 +121,7 @@ async def _run(args: argparse.Namespace) -> int:
         await container.redis.close()
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     try:
         return asyncio.run(_run(_parser().parse_args()))

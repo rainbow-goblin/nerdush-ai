@@ -23,6 +23,7 @@ from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from .tool_execution import execute_tool, invoke_internal_tool
 
 
+# Register operational knowledge tools.
 def register_operational_knowledge_tools(
     internal_tools: dict[str, Any],
     *,
@@ -49,6 +50,7 @@ def register_operational_knowledge_tools(
             "limit": bounded_limit,
         }
 
+        # Produce operation impl for the agent's evidence workflow.
         async def operation_impl() -> object:
             return await invoke_internal_tool(
                 internal_tools,

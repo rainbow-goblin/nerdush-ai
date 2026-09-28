@@ -1,6 +1,7 @@
 from nerdush.observability.request_timing import RequestTimingRegistry
 
 
+# Regression case: failed request is visible without persisted turn.
 def test_failed_request_is_visible_without_persisted_turn() -> None:
     registry = RequestTimingRegistry()
     registry.start("failed-request", "thread:1")

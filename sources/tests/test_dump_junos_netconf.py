@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 from nerdush.discovery import netconf_openssh
 
 
+# Regression case: dump uses inventory transport and keeps rpc errors.
 def test_dump_uses_inventory_transport_and_keeps_rpc_errors(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -36,6 +37,7 @@ def test_dump_uses_inventory_transport_and_keeps_rpc_errors(
     )
     calls = []
 
+    # Execute the requested value.
     def execute(selected, requests, **kwargs):
         calls.append((selected, requests[0], kwargs))
         response = (

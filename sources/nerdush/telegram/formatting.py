@@ -13,6 +13,7 @@ _LINK_RE = re.compile(r"\[([^]\n]+)]\(([^\s)]+)\)")
 _INLINE_CODE_RE = re.compile(r"(`+)(.+?)\1")
 
 
+# Split message.
 def split_message(text: str, limit: int) -> list[str]:
     if len(text) <= limit:
         return [text]
@@ -111,26 +112,32 @@ def markdown_to_plain_text(text: str) -> str:
 
 
 class _TelegramHTMLTextExtractor(HTMLParser):
+    # Initialize _TelegramHTMLTextExtractor from the supplied settings and collaborators.
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._parts: list[str] = []
 
+    # Handle data.
     def handle_data(self, data: str) -> None:
         self._parts.append(data)
 
+    # Produce text for Telegram presentation and delivery.
     @property
     def text(self) -> str:
         return "".join(self._parts)
 
 
+# Render code block for the response surface.
 def _render_code_block(lines: list[str]) -> str:
     return f"<pre><code>{html.escape(chr(10).join(lines))}</code></pre>"
 
 
+# List indent.
 def _list_indent(indent: str) -> str:
     return "  " * min(3, len(indent.expandtabs(2)) // 2)
 
 
+# Render list item for the response surface.
 def _render_list_item(text: str) -> str:
     task = re.match(r"^\[([ xX])]\s+(.*)$", text)
     if task:
@@ -139,6 +146,7 @@ def _render_list_item(text: str) -> str:
     return _render_inline(text)
 
 
+# Render inline for the response surface.
 def _render_inline(text: str) -> str:
     rendered: list[str] = []
     cursor = 0
@@ -150,6 +158,7 @@ def _render_inline(text: str) -> str:
     return "".join(rendered)
 
 
+# Render links and emphasis for the response surface.
 def _render_links_and_emphasis(text: str) -> str:
     rendered: list[str] = []
     cursor = 0
@@ -168,10 +177,12 @@ def _render_links_and_emphasis(text: str) -> str:
     return "".join(rendered)
 
 
+# Check safe link for Telegram presentation and delivery.
 def _safe_link(url: str) -> bool:
     return urlsplit(url).scheme.lower() in {"http", "https", "mailto", "tg"}
 
 
+# Render emphasis for the response surface.
 def _render_emphasis(text: str) -> str:
     # Some providers escape CommonMark emphasis even though Telegram receives
     # an HTML projection. Normalize only emphasis punctuation outside code so

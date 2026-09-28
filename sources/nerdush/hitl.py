@@ -83,6 +83,7 @@ class ActionProposal:
     completed_at: float = 0.0
     result_code: str = ""
 
+    # Produce public payload for this module's workflow.
     def public_payload(self) -> dict[str, object]:
         return {
             "schema": "nerdush.hitl.v1",
@@ -96,6 +97,7 @@ class ActionProposal:
             "expires_at": self.expires_at,
         }
 
+    # Produce as json for this module's workflow.
     def as_json(self) -> str:
         return json.dumps(
             asdict(self),
@@ -104,6 +106,7 @@ class ActionProposal:
             separators=(",", ":"),
         )
 
+    # Produce from json for this module's workflow.
     @classmethod
     def from_json(cls, raw: str) -> ActionProposal:
         payload = json.loads(raw)
@@ -119,6 +122,7 @@ class ActionAuditEvent:
     actor_user_id: int = 0
     code: str = ""
 
+    # Produce as json for this module's workflow.
     def as_json(self) -> str:
         return json.dumps(
             asdict(self),
@@ -129,10 +133,13 @@ class ActionAuditEvent:
 
 
 class ActionStore(Protocol):
+    # Create the requested value.
     async def create(self, proposal: ActionProposal) -> None: ...
 
+    # Retrieve the requested value.
     async def get(self, proposal_id: str) -> ActionProposal | None: ...
 
+    # Produce transition for this module's workflow.
     async def transition(
         self,
         proposal_id: str,
@@ -143,24 +150,29 @@ class ActionStore(Protocol):
         code: str = "",
     ) -> ActionProposal: ...
 
+    # Produce audit for this module's workflow.
     async def audit(self, proposal_id: str) -> tuple[ActionAuditEvent, ...]: ...
 
 
 class RedisActionStore:
     """Durable proposal state plus append-only audit events."""
 
+    # Initialize RedisActionStore from the supplied settings and collaborators.
     def __init__(self, redis: Redis, *, audit_ttl_seconds: int) -> None:
         self.redis = redis
         self.audit_ttl_seconds = max(86_400, int(audit_ttl_seconds))
 
+    # Build the proposal key from proposal_id.
     @staticmethod
     def _proposal_key(proposal_id: str) -> str:
         return f"nerdush:hitl:proposal:v1:{proposal_id}"
 
+    # Build the audit key from proposal_id.
     @staticmethod
     def _audit_key(proposal_id: str) -> str:
         return f"nerdush:hitl:audit:v1:{proposal_id}"
 
+    # Create the requested value.
     async def create(self, proposal: ActionProposal) -> None:
         key = self._proposal_key(proposal.proposal_id)
         created = await self.redis.set(
@@ -181,6 +193,7 @@ class RedisActionStore:
             )
         )
 
+    # Retrieve the requested value.
     async def get(self, proposal_id: str) -> ActionProposal | None:
         raw = await self.redis.get(self._proposal_key(proposal_id))
         if not raw:
@@ -189,6 +202,7 @@ class RedisActionStore:
             raw = raw.decode("utf-8")
         return ActionProposal.from_json(str(raw))
 
+    # Produce transition for this module's workflow.
     async def transition(
         self,
         proposal_id: str,
@@ -250,6 +264,7 @@ class RedisActionStore:
                     continue
         raise ActionDecisionRejected("action_transition_conflict")
 
+    # Produce audit for this module's workflow.
     async def audit(self, proposal_id: str) -> tuple[ActionAuditEvent, ...]:
         rows = await self.redis.lrange(self._audit_key(proposal_id), 0, -1)
         events: list[ActionAuditEvent] = []
@@ -259,6 +274,7 @@ class RedisActionStore:
             events.append(ActionAuditEvent(**json.loads(str(raw))))
         return tuple(events)
 
+    # Produce append audit for this module's workflow.
     async def _append_audit(self, event: ActionAuditEvent) -> None:
         key = self._audit_key(event.proposal_id)
         async with self.redis.pipeline(transaction=True) as pipe:
@@ -275,6 +291,7 @@ class ActionGraphState(TypedDict, total=False):
 class ActionGateway:
     """Fail-closed authorization, interrupt/resume, and exactly-once claim gate."""
 
+    # Initialize ActionGateway from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -295,11 +312,13 @@ class ActionGateway:
         builder.add_edge("authorize_and_execute", END)
         self.graph = builder.compile(checkpointer=checkpointer)
 
+    # Register the requested value.
     def register(self, definition: ActionDefinition) -> None:
         if definition.name in self._definitions:
             raise ValueError(f"duplicate HITL action: {definition.name}")
         self._definitions[definition.name] = definition
 
+    # Produce propose for this module's workflow.
     async def propose(
         self,
         *,
@@ -366,6 +385,7 @@ class ActionGateway:
             raise RuntimeError("HITL graph did not interrupt before execution")
         return proposal
 
+    # Produce decide for this module's workflow.
     async def decide(
         self,
         proposal_id: str,
@@ -397,12 +417,15 @@ class ActionGateway:
             raise ActionDecisionRejected("action_proposal_not_found")
         return current
 
+    # Retrieve the requested value.
     async def get(self, proposal_id: str) -> ActionProposal | None:
         return await self.store.get(proposal_id)
 
+    # Produce audit for this module's workflow.
     async def audit(self, proposal_id: str) -> tuple[ActionAuditEvent, ...]:
         return await self.store.audit(proposal_id)
 
+    # Produce authorize and execute for this module's workflow.
     async def _authorize_and_execute(
         self, state: ActionGraphState
     ) -> dict[str, object]:
@@ -502,6 +525,7 @@ class ActionGateway:
                 }
             }
 
+    # Produce definition for for this module's workflow.
     def _definition_for(self, action: str) -> ActionDefinition:
         if not self.settings.enabled:
             raise ActionPolicyDenied("hitl_disabled")
@@ -510,15 +534,18 @@ class ActionGateway:
             raise ActionPolicyDenied("state_changing_action_not_registered")
         return definition
 
+    # Require user permission.
     def _require_user_permission(self, user_id: int) -> None:
         if int(user_id) not in self.settings.allowed_user_ids:
             raise ActionPolicyDenied("state_changing_action_not_permitted")
 
+    # Produce config for this module's workflow.
     @staticmethod
     def _config(proposal_id: str) -> dict[str, dict[str, str]]:
         return {"configurable": {"thread_id": f"hitl:{proposal_id}"}}
 
 
+# Produce safe parameters for this module's workflow.
 def _safe_parameters(values: Mapping[str, object]) -> dict[str, JsonScalar]:
     if len(values) > 32:
         raise ActionPolicyDenied("too_many_action_parameters")

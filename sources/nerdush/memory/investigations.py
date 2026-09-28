@@ -72,17 +72,22 @@ class InvestigationWorkspace(BaseModel):
 class InvestigationWorkspaceRepository:
     """Redis-backed active workspace keyed by an opaque thread digest."""
 
+    # Initialize InvestigationWorkspaceRepository from the supplied settings and
+    # collaborators.
     def __init__(self, redis, *, ttl_seconds: int = 604_800) -> None:
         self.redis = redis
         self.ttl_seconds = max(3_600, int(ttl_seconds))
 
+    # Produce thread ref for conversation persistence.
     @staticmethod
     def thread_ref(thread_id: str) -> str:
         return hashlib.sha256(str(thread_id).encode("utf-8")).hexdigest()
 
+    # Produce key for conversation persistence.
     def _key(self, thread_id: str) -> str:
         return f"nerdush:investigation-workspace:v1:{self.thread_ref(thread_id)}"
 
+    # Load the requested value.
     async def load(self, thread_id: str) -> InvestigationWorkspace | None:
         raw = await self.redis.get(self._key(thread_id))
         if not raw:
@@ -92,6 +97,7 @@ class InvestigationWorkspaceRepository:
         except (TypeError, ValueError):
             return None
 
+    # Save the requested value.
     async def save(
         self, thread_id: str, workspace: InvestigationWorkspace
     ) -> InvestigationWorkspace:
@@ -103,6 +109,7 @@ class InvestigationWorkspaceRepository:
         )
         return workspace
 
+    # Start or continue.
     async def start_or_continue(
         self,
         thread_id: str,
@@ -136,6 +143,7 @@ class InvestigationWorkspaceRepository:
             workspace.status = "active"
         return await self.save(thread_id, workspace)
 
+    # Record context pass.
     async def record_context_pass(
         self,
         thread_id: str,
@@ -162,6 +170,7 @@ class InvestigationWorkspaceRepository:
         )
         return await self.save(thread_id, workspace)
 
+    # Produce complete for conversation persistence.
     async def complete(self, thread_id: str) -> None:
         workspace = await self.load(thread_id)
         if workspace is None:
@@ -169,6 +178,7 @@ class InvestigationWorkspaceRepository:
         workspace.status = "complete"
         await self.save(thread_id, workspace)
 
+    # Record assessment.
     async def record_assessment(
         self,
         thread_id: str,

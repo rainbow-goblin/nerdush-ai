@@ -15,6 +15,7 @@ from nerdush.agent.infrastructure_query_tool import register_infrastructure_quer
 from nerdush.config import ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools(*, topology=None, **internal_tools):
     topology = topology or SimpleNamespace(
         group_hosts_by_monitoring_selector=AsyncMock(return_value={"ok": True})
@@ -28,21 +29,25 @@ def _tools(*, topology=None, **internal_tools):
     return {tool.name: tool for tool in tools}, topology
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools, _ = _tools()
     assert set(tools) == {"query_infrastructure"}
 
 
+# Regression case: search requires a query.
 def test_search_requires_a_query() -> None:
     tools, _ = _tools()
     result = _invoke(tools["query_infrastructure"], operation="search")
     assert result == {"error": "search_query_required"}
 
 
+# Regression case: search dispatches to search infrastructure inventory.
 def test_search_dispatches_to_search_infrastructure_inventory() -> None:
     search = AsyncMock()
     search.ainvoke = AsyncMock(return_value='{"ok": true}')
@@ -64,6 +69,7 @@ def test_search_dispatches_to_search_infrastructure_inventory() -> None:
     )
 
 
+# Regression case: search discovers monitoring services and retained assets.
 def test_search_discovers_monitoring_services_and_retained_assets() -> None:
     monitoring = AsyncMock()
     monitoring.ainvoke = AsyncMock(return_value='{"services": [{"host_name": "pf01", "description": "HAProxy"}]}')
@@ -83,12 +89,14 @@ def test_search_discovers_monitoring_services_and_retained_assets() -> None:
     assert result["coverage"]["failed"] == []
 
 
+# Regression case: fields requires field paths.
 def test_fields_requires_field_paths() -> None:
     tools, _ = _tools()
     result = _invoke(tools["query_infrastructure"], operation="fields")
     assert result == {"error": "field_paths_required"}
 
 
+# Regression case: fields facade returns selected facts without internal envelope.
 def test_fields_facade_returns_selected_facts_without_internal_envelope() -> None:
     collector = AsyncMock()
     collector.ainvoke = AsyncMock(return_value=json.dumps({
@@ -112,6 +120,7 @@ def test_fields_facade_returns_selected_facts_without_internal_envelope() -> Non
     assert "unrelated" not in json.dumps(result)
 
 
+# Regression case: list dispatches to get network inventory with view.
 def test_list_dispatches_to_get_network_inventory_with_view() -> None:
     inventory = AsyncMock()
     inventory.ainvoke = AsyncMock(return_value='{"ok": true}')
@@ -135,6 +144,7 @@ def test_list_dispatches_to_get_network_inventory_with_view() -> None:
     )
 
 
+# Regression case: list projects selected fields over a topology cohort.
 def test_list_projects_selected_fields_over_a_topology_cohort() -> None:
     inventory = AsyncMock()
     inventory.ainvoke = AsyncMock(return_value='{"hosts": [], "coverage": {"complete": true}}')
@@ -160,6 +170,7 @@ def test_list_projects_selected_fields_over_a_topology_cohort() -> None:
     )
 
 
+# Regression case: changes dispatches to get topology changes.
 def test_changes_dispatches_to_get_topology_changes() -> None:
     changes = AsyncMock()
     changes.ainvoke = AsyncMock(return_value='{"ok": true}')
@@ -171,6 +182,7 @@ def test_changes_dispatches_to_get_topology_changes() -> None:
     changes.ainvoke.assert_awaited_once_with({})
 
 
+# Regression case: group dispatches directly to topology not internal tools.
 def test_group_dispatches_directly_to_topology_not_internal_tools() -> None:
     tools, topology = _tools()
 
@@ -180,6 +192,7 @@ def test_group_dispatches_directly_to_topology_not_internal_tools() -> None:
     topology.group_hosts_by_monitoring_selector.assert_awaited_once_with("linux")
 
 
+# Regression case: targets list is joined into comma separated text.
 def test_targets_list_is_joined_into_comma_separated_text() -> None:
     search = AsyncMock()
     search.ainvoke = AsyncMock(return_value="[]")

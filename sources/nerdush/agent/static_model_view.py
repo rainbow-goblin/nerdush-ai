@@ -20,6 +20,7 @@ class StaticModelView:
     field_refs: int
 
 
+# Check same for the agent's evidence workflow.
 def _same(left: Any, right: Any) -> bool:
     if type(left) is not type(right):
         return False
@@ -34,6 +35,7 @@ def _same(left: Any, right: Any) -> bool:
     return left == right
 
 
+# Produce value at for the agent's evidence workflow.
 def _value_at(root: dict[str, Any], path: tuple[str, ...]) -> tuple[bool, Any]:
     value: Any = root
     for part in path:
@@ -43,6 +45,7 @@ def _value_at(root: dict[str, Any], path: tuple[str, ...]) -> tuple[bool, Any]:
     return True, value
 
 
+# Remove at.
 def _remove_at(root: dict[str, Any], path: tuple[str, ...]) -> None:
     value = root
     for part in path[:-1]:
@@ -50,6 +53,7 @@ def _remove_at(root: dict[str, Any], path: tuple[str, ...]) -> None:
     del value[path[-1]]
 
 
+# Produce static paths for the agent's evidence workflow.
 def _static_paths(stable: dict[str, Any]) -> list[tuple[tuple[str, ...], Any]]:
     fields: list[tuple[tuple[str, ...], Any]] = []
     for key, value in stable.items():
@@ -66,6 +70,7 @@ def _static_paths(stable: dict[str, Any]) -> list[tuple[tuple[str, ...], Any]]:
     return fields
 
 
+# Check whether the value has reserved.
 def _has_reserved(value: Any) -> bool:
     if isinstance(value, dict):
         return ("$static_ref" in value or "$static_table" in value
@@ -75,6 +80,7 @@ def _has_reserved(value: Any) -> bool:
     return False
 
 
+# Encode the requested value.
 def _encode(value: Any, snapshot: StaticTopologySnapshot, counts: dict[str, int]) -> Any:
     if isinstance(value, list):
         return [_encode(item, snapshot, counts) for item in value]
@@ -153,6 +159,7 @@ def _encode(value: Any, snapshot: StaticTopologySnapshot, counts: dict[str, int]
     return {key: _encode(item, snapshot, counts) for key, item in value.items()}
 
 
+# Produce restore for the agent's evidence workflow.
 def _restore(value: Any, snapshot: StaticTopologySnapshot) -> Any:
     if isinstance(value, list):
         return [_restore(item, snapshot) for item in value]

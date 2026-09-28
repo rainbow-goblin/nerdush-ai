@@ -15,6 +15,7 @@ class RedisClients:
     vectors: redis.Redis
     checkpoints: redis.Redis
 
+    # Build the requested value.
     @classmethod
     def build(cls, settings: RedisSettings) -> "RedisClients":
         return cls(
@@ -27,6 +28,7 @@ class RedisClients:
             ),
         )
 
+    # Produce ping for conversation persistence.
     async def ping(self) -> None:
         await self.runtime.ping()
         await self.sessions.ping()
@@ -34,6 +36,7 @@ class RedisClients:
         await self.vectors.ping()
         await self.checkpoints.ping()
 
+    # Close the requested value.
     async def close(self) -> None:
         await self.runtime.aclose()
         await self.sessions.aclose()

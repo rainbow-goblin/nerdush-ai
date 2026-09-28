@@ -20,11 +20,13 @@ class SerializedToolResult:
     baseline_chars: int
     payload_chars: int
 
+    # Produce chars saved for this module's workflow.
     @property
     def chars_saved(self) -> int:
         return max(0, self.baseline_chars - self.payload_chars)
 
 
+# Produce json for this module's workflow.
 def _json(value: object, *, compact: bool) -> str:
     kwargs: dict[str, Any] = {
         "ensure_ascii": False,
@@ -60,6 +62,7 @@ def _table_candidate(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     }
 
 
+# Compact structure.
 def _compact_structure(value: object) -> object:
     if isinstance(value, dict):
         return {key: _compact_structure(item) for key, item in value.items()}

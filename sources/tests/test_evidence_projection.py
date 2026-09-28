@@ -9,6 +9,7 @@ import pytest
 from nerdush.evidence import EvidenceRef, EvidenceResolver, PathRegistry, SourceResult
 
 
+# Set up the test scenario for source.
 def _source(target: str, *, observed_at: str = "2026-09-07T11:51:10Z") -> SourceResult:
     values = {"worker4-hpc": (5.58, 0), "worker10-hpc": (6.215185, 0)}
     used, swap = values[target]
@@ -49,9 +50,11 @@ def _source(target: str, *, observed_at: str = "2026-09-07T11:51:10Z") -> Source
     )
 
 
+# Regression case: registry rejects unknown path before source access.
 def test_registry_rejects_unknown_path_before_source_access() -> None:
     calls: list[tuple[str, str, str]] = []
 
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         calls.append((source, section, target))
         return _source(target)
@@ -62,9 +65,11 @@ def test_registry_rejects_unknown_path_before_source_access() -> None:
     assert calls == []
 
 
+# Regression case: multiple paths share one source section fetch per target.
 def test_multiple_paths_share_one_source_section_fetch_per_target() -> None:
     calls: list[tuple[str, str, str]] = []
 
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         calls.append((source, section, target))
         return _source(target)
@@ -101,7 +106,9 @@ def test_multiple_paths_share_one_source_section_fetch_per_target() -> None:
         )
 
 
+# Regression case: resource summary projects cpu memory filesystem and gpu.
 def test_resource_summary_projects_cpu_memory_filesystem_and_gpu() -> None:
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return SourceResult(
             source=source,
@@ -143,7 +150,9 @@ def test_resource_summary_projects_cpu_memory_filesystem_and_gpu() -> None:
     assert leaf["value"]["gpu"]["devices"][0]["metrics"]["util"]["value"] == 61
 
 
+# Regression case: resource summary marks absent service classes not applicable.
 def test_resource_summary_marks_absent_service_classes_not_applicable() -> None:
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return SourceResult(
             source=source,
@@ -161,12 +170,14 @@ def test_resource_summary_marks_absent_service_classes_not_applicable() -> None:
     )
 
 
+# Regression case: perf data is normalized once for multiple metric paths.
 def test_perf_data_is_normalized_once_for_multiple_metric_paths(monkeypatch) -> None:
     from nerdush.evidence import registry as registry_module
 
     calls = 0
     parser = registry_module.parse_perf_data
 
+    # Set up the test scenario for tracked.
     def tracked(value: str):
         nonlocal calls
         calls += 1
@@ -174,6 +185,7 @@ def test_perf_data_is_normalized_once_for_multiple_metric_paths(monkeypatch) -> 
 
     monkeypatch.setattr(registry_module, "parse_perf_data", tracked)
 
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return _source(target)
 
@@ -191,7 +203,9 @@ def test_perf_data_is_normalized_once_for_multiple_metric_paths(monkeypatch) -> 
     assert calls == 1
 
 
+# Regression case: comparison keeps each targets value and provenance.
 def test_comparison_keeps_each_targets_value_and_provenance() -> None:
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return _source(target)
 
@@ -212,7 +226,9 @@ def test_comparison_keeps_each_targets_value_and_provenance() -> None:
     assert right["provenance"][0]["evidence_id"] == "E12"
 
 
+# Regression case: missing service is explicit and symmetric.
 def test_missing_service_is_explicit_and_symmetric() -> None:
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         value = _source(target)
         if target == "worker10-hpc":
@@ -234,7 +250,9 @@ def test_missing_service_is_explicit_and_symmetric() -> None:
     assert result["coverage"]["symmetric"] is True
 
 
+# Regression case: missing service in truncated source is not reported as absent.
 def test_missing_service_in_truncated_source_is_not_reported_as_absent() -> None:
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         value = _source(target)
         value.payload["services"]["rows"] = []
@@ -252,7 +270,9 @@ def test_missing_service_in_truncated_source_is_not_reported_as_absent() -> None
     assert leaf["remedy"]["tool"] == "get_host_context"
 
 
+# Regression case: stale value is retained with provenance.
 def test_stale_value_is_retained_with_provenance() -> None:
+    # Fetch the requested value.
     async def fetch(source: str, section: str, target: str) -> SourceResult:
         return _source(target, observed_at="2026-09-07T03:33:45Z")
 
@@ -269,6 +289,7 @@ def test_stale_value_is_retained_with_provenance() -> None:
     assert leaf["provenance"][0]["evidence_id"] == "E6"
 
 
+# Regression case: registry describes handlers as versionable data.
 def test_registry_describes_handlers_as_versionable_data() -> None:
     descriptions = PathRegistry().describe()
 

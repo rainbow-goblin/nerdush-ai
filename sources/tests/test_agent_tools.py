@@ -15,6 +15,7 @@ from nerdush.tool_runtime import (
 )
 
 
+# Regression case: agent registers capability facade and runtime adapters.
 def test_agent_registers_capability_facade_and_runtime_adapters() -> None:
     from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES
 
@@ -37,6 +38,7 @@ def test_agent_registers_capability_facade_and_runtime_adapters() -> None:
     assert {"get_host_context", "get_problem_services"} <= INTERNAL_RUNTIME_TOOL_NAMES
 
 
+# Regression case: evidence projection reuses full request local collector payload.
 def test_evidence_projection_reuses_full_request_local_collector_payload() -> None:
     topology = SimpleNamespace(
         host_context=AsyncMock(
@@ -87,6 +89,7 @@ def test_evidence_projection_reuses_full_request_local_collector_payload() -> No
     topology.host_context.assert_awaited_once_with(host="worker4-hpc")
 
 
+# Regression case: evidence projection rejects unknown paths before collection.
 def test_evidence_projection_rejects_unknown_paths_before_collection() -> None:
     topology = SimpleNamespace(host_context=AsyncMock())
     tools = build_agent_tools(
@@ -112,7 +115,9 @@ def test_evidence_projection_rejects_unknown_paths_before_collection() -> None:
     topology.host_context.assert_not_awaited()
 
 
+# Regression case: compare routes registered checkmk paths through symmetric projection.
 def test_compare_routes_registered_checkmk_paths_through_symmetric_projection() -> None:
+    # Set up the test scenario for host context.
     async def host_context(*, host: str) -> dict:
         values = {"worker4-hpc": 5.58, "worker10-hpc": 6.215185}
         return {
@@ -162,6 +167,7 @@ def test_compare_routes_registered_checkmk_paths_through_symmetric_projection() 
     assert topology.host_context.await_count == 2
 
 
+# Regression case: agent exposes network discovery when configured.
 def test_agent_exposes_network_discovery_when_configured() -> None:
     tools = build_agent_tools(
         topology=object(),
@@ -175,6 +181,7 @@ def test_agent_exposes_network_discovery_when_configured() -> None:
     assert "discover_network_hosts" in names
 
 
+# Regression case: future host detail tool is a structured placeholder.
 def test_future_host_detail_tool_is_a_structured_placeholder() -> None:
     repository = SimpleNamespace(
         resolve_asset_compact=AsyncMock(
@@ -204,6 +211,7 @@ def test_future_host_detail_tool_is_a_structured_placeholder() -> None:
     assert "implement" in result["message"]
 
 
+# Regression case: agent exposes complete stored hardware inventory tools.
 def test_agent_exposes_complete_stored_hardware_inventory_tools() -> None:
     repository = SimpleNamespace(
         list_hardware_inventory=AsyncMock(
@@ -249,6 +257,7 @@ def test_agent_exposes_complete_stored_hardware_inventory_tools() -> None:
     )
 
 
+# Regression case: agent exposes cached read only junos tools.
 def test_agent_exposes_cached_read_only_junos_tools() -> None:
     netconf = SimpleNamespace(
         query=AsyncMock(
@@ -297,6 +306,7 @@ def test_agent_exposes_cached_read_only_junos_tools() -> None:
     )
 
 
+# Regression case: junos operational failure does not abort agent tool loop.
 def test_junos_operational_failure_does_not_abort_agent_tool_loop() -> None:
     netconf = SimpleNamespace(
         query=AsyncMock(side_effect=RuntimeError("device failed"))
@@ -330,6 +340,7 @@ def test_junos_operational_failure_does_not_abort_agent_tool_loop() -> None:
     }
 
 
+# Regression case: agent exposes cached read only linux tools.
 def test_agent_exposes_cached_read_only_linux_tools() -> None:
     linux_proc = SimpleNamespace(
         query=AsyncMock(
@@ -370,6 +381,7 @@ def test_agent_exposes_cached_read_only_linux_tools() -> None:
     linux_proc.query.assert_awaited_once_with("node1", "pressure", force_refresh=False)
 
 
+# Regression case: linux tool joins verified topology aliases to inventory.
 def test_linux_tool_joins_verified_topology_aliases_to_inventory() -> None:
     linux_proc = SimpleNamespace(query=AsyncMock(return_value={"data": {}}))
     repository = SimpleNamespace(
@@ -406,6 +418,7 @@ def test_linux_tool_joins_verified_topology_aliases_to_inventory() -> None:
     assert "192.168.21.4" in call.kwargs["aliases"]
 
 
+# Regression case: identical model broker call is stopped before reexecution.
 def test_identical_model_broker_call_is_stopped_before_reexecution() -> None:
     topology = SimpleNamespace(monitoring_summary=AsyncMock(return_value={"hosts": {}}))
     tools = build_agent_tools(
@@ -429,6 +442,7 @@ def test_identical_model_broker_call_is_stopped_before_reexecution() -> None:
     assert second["stop_tool_calls"] is True
 
 
+# Regression case: fleet evidence aggregates every monitored host once.
 def test_fleet_evidence_aggregates_every_monitored_host_once() -> None:
     hosts = {
         "worker4-hpc": 5.58,
@@ -502,6 +516,7 @@ def test_fleet_evidence_aggregates_every_monitored_host_once() -> None:
     assert topology.host_context.await_count == 2
 
 
+# Regression case: today log window uses configured local midnight and all events.
 def test_today_log_window_uses_configured_local_midnight_and_all_events() -> None:
     linux_proc = SimpleNamespace(
         settings=SimpleNamespace(discovery_schedule_timezone="Asia/Jerusalem"),
@@ -556,6 +571,7 @@ def test_today_log_window_uses_configured_local_midnight_and_all_events() -> Non
     assert selector["include_all"] is True
 
 
+# Regression case: agent exposes normalized pfsense config tool.
 def test_agent_exposes_normalized_pfsense_config_tool() -> None:
     pfsense = SimpleNamespace(
         query=AsyncMock(
@@ -585,6 +601,7 @@ def test_agent_exposes_normalized_pfsense_config_tool() -> None:
     )
 
 
+# Regression case: pfsense tool returns inventory locator error without awaiting dict.
 def test_pfsense_tool_returns_inventory_locator_error_without_awaiting_dict() -> None:
     pfsense = SimpleNamespace(query=AsyncMock())
     repository = SimpleNamespace(
@@ -615,6 +632,7 @@ def test_pfsense_tool_returns_inventory_locator_error_without_awaiting_dict() ->
     pfsense.query.assert_not_awaited()
 
 
+# Regression case: agent exposes bounded network probe tool.
 def test_agent_exposes_bounded_network_probe_tool() -> None:
     network_probes = SimpleNamespace(
         query=AsyncMock(
@@ -650,6 +668,7 @@ def test_agent_exposes_bounded_network_probe_tool() -> None:
     )
 
 
+# Regression case: runtime evidence origin keeps tool payload internal.
 def test_runtime_evidence_origin_keeps_tool_payload_internal() -> None:
     topology = SimpleNamespace(
         host_context=AsyncMock(return_value={"host": "node3", "state": "UP"})
@@ -672,6 +691,7 @@ def test_runtime_evidence_origin_keeps_tool_payload_internal() -> None:
         assert entry.evidence_kind == "raw"
 
 
+# Regression case: confirmed incident tool maps query to repository query text.
 def test_confirmed_incident_tool_maps_query_to_repository_query_text() -> None:
     match = SimpleNamespace(as_dict=lambda: {"incident_id": "incident-1"})
     incidents = SimpleNamespace(search=AsyncMock(return_value=[match]))
@@ -702,6 +722,7 @@ def test_confirmed_incident_tool_maps_query_to_repository_query_text() -> None:
     )
 
 
+# Regression case: consult model returns bounded delegated final envelope.
 def test_consult_model_returns_bounded_delegated_final_envelope() -> None:
     delegated_chain = SimpleNamespace(
         ainvoke=AsyncMock(return_value=SimpleNamespace(content="Final diagnosis."))
@@ -783,6 +804,7 @@ def test_consult_model_returns_bounded_delegated_final_envelope() -> None:
     assert "which may be translated" in system_prompt
 
 
+# Regression case: consult model falls back within level.
 def test_consult_model_falls_back_within_level() -> None:
     failed = SimpleNamespace(ainvoke=AsyncMock(side_effect=TimeoutError("slow")))
     succeeded = SimpleNamespace(
@@ -832,6 +854,7 @@ def test_consult_model_falls_back_within_level() -> None:
     assert models.chat.call_count == 2
 
 
+# Regression case: consult model rejects unknown evidence ids.
 def test_consult_model_rejects_unknown_evidence_ids() -> None:
     models = SimpleNamespace(
         consultation_profiles=lambda: ["deepseek"],
@@ -870,6 +893,7 @@ def test_consult_model_rejects_unknown_evidence_ids() -> None:
     models.chat.assert_not_called()
 
 
+# Regression case: consult model rejects live escalation without complete baseline.
 def test_consult_model_rejects_live_escalation_without_complete_baseline() -> None:
     models = SimpleNamespace(
         consultation_profiles=lambda: ["sol"],
@@ -910,6 +934,7 @@ def test_consult_model_rejects_live_escalation_without_complete_baseline() -> No
     models.chat.assert_not_called()
 
 
+# Regression case: consult model accepts runtime resolved complete live baseline.
 def test_consult_model_accepts_runtime_resolved_complete_live_baseline() -> None:
     delegated_chain = SimpleNamespace(
         ainvoke=AsyncMock(return_value=SimpleNamespace(content="Current E4 answer."))
@@ -962,6 +987,7 @@ def test_consult_model_accepts_runtime_resolved_complete_live_baseline() -> None
 
 
 
+# Regression case: inspection routes zfs dataset requests to live linux collector.
 def test_inspection_routes_zfs_dataset_requests_to_live_linux_collector() -> None:
     linux_proc = SimpleNamespace(
         query=AsyncMock(return_value={"host": "node2", "operation": "zfs", "data": {}})
@@ -1004,6 +1030,7 @@ def test_inspection_routes_zfs_dataset_requests_to_live_linux_collector() -> Non
     }
 
 
+# Regression case: inspection maps zpool options to pool properties.
 def test_inspection_maps_zpool_options_to_pool_properties() -> None:
     linux_proc = SimpleNamespace(
         query=AsyncMock(return_value={"host": "node2", "operation": "zfs", "data": {}})
@@ -1041,6 +1068,7 @@ def test_inspection_maps_zpool_options_to_pool_properties() -> None:
 
 
 
+# Regression case: inspection collects live evidence for volatile linux sections.
 def test_inspection_collects_live_evidence_for_volatile_linux_sections() -> None:
     linux_proc = SimpleNamespace(
         query=AsyncMock(return_value={"host": "node2", "cache_hit": False, "data": {}})
@@ -1094,6 +1122,8 @@ def test_inspection_collects_live_evidence_for_volatile_linux_sections() -> None
 
 
 
+# Regression case: inspection mandates zfs live evidence when static section is
+# insufficient.
 def test_inspection_mandates_zfs_live_evidence_when_static_section_is_insufficient() -> None:
     linux_proc = SimpleNamespace(
         query=AsyncMock(return_value={"host": "node2", "operation": "zfs", "data": {}})

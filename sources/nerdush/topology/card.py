@@ -227,6 +227,7 @@ def fact_name(key: str) -> str:
     return text.removeprefix(_FACT_PREFIX)
 
 
+# Produce value branch for versioned topology queries.
 def value_branch(
     item: Any, *, source: str, observed_at: str, note: str = ""
 ) -> dict[str, Any]:
@@ -263,10 +264,12 @@ def fetch_branch(
     return branch
 
 
+# Produce not applicable branch for versioned topology queries.
 def not_applicable_branch(reason: str) -> dict[str, Any]:
     return {"state": "not_applicable", "reason": reason}
 
 
+# Produce not implemented branch for versioned topology queries.
 def not_implemented_branch(reason: str) -> dict[str, Any]:
     return {"state": "not_implemented", "reason": reason}
 
@@ -278,6 +281,7 @@ def passport_fetch_contracts(
 
     contracts: dict[str, dict[str, Any]] = {}
 
+    # Produce walk for versioned topology queries.
     def walk(node: Any) -> None:
         if not isinstance(node, Mapping):
             return
@@ -291,6 +295,7 @@ def passport_fetch_contracts(
     return contracts
 
 
+# Produce inspection section for versioned topology queries.
 def _inspection_section(data_path: str) -> str:
     for prefix, section in _INSPECTION_SECTION_PREFIXES:
         if data_path == prefix or data_path.startswith(prefix):
@@ -298,6 +303,7 @@ def _inspection_section(data_path: str) -> str:
     return ""
 
 
+# Produce contract selector for versioned topology queries.
 def _contract_selector(
     section: str, data_path: str, contract: Mapping[str, Any]
 ) -> str:
@@ -454,6 +460,7 @@ def passport_inspection_data_paths(
     return exact
 
 
+# Produce type name for versioned topology queries.
 def _type_name(item: Any) -> str:
     if isinstance(item, bool):
         return "bool"
@@ -466,6 +473,7 @@ def _type_name(item: Any) -> str:
     return type(item).__name__
 
 
+# Produce mapping for versioned topology queries.
 def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
@@ -531,6 +539,7 @@ def build_host_card(
     )
 
 
+# Produce platform family for versioned topology queries.
 def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
     labels = _mapping(attributes.get("checkmk_labels"))
     if platform := str(
@@ -567,6 +576,7 @@ def _platform_family(attributes: Mapping[str, Any], facts: Mapping[str, Any]) ->
     return "unclassified"
 
 
+# Produce identity for versioned topology queries.
 def _identity(
     node: Mapping[str, Any],
     attributes: Mapping[str, Any],
@@ -626,6 +636,7 @@ def _identity(
     return identity
 
 
+# Produce aliases for versioned topology queries.
 def _aliases(
     node: Mapping[str, Any],
     attributes: Mapping[str, Any],
@@ -652,6 +663,7 @@ def _aliases(
     }
 
 
+# Produce facts for versioned topology queries.
 def _facts(
     facts: Mapping[str, Any] | None, family: str, observed_at: str
 ) -> dict[str, Any]:
@@ -679,6 +691,7 @@ def _facts(
     return branches
 
 
+# Produce services for versioned topology queries.
 def _services(services: Mapping[str, Any] | None, family: str) -> dict[str, Any]:
     if not services:
         return not_implemented_branch(
@@ -725,6 +738,8 @@ def _services(services: Mapping[str, Any] | None, family: str) -> dict[str, Any]
     }
 
 
+# Project changing host fields separately from the stable card content.
+# This lets consumers reuse resident facts while checking freshness where needed.
 def _volatile(
     host: str, services: Mapping[str, Any] | None, family: str,
     attributes: Mapping[str, Any] | None = None,
@@ -858,6 +873,7 @@ def _platform_live_branches(
 
     branches: dict[str, Any] = {}
 
+    # Add the requested value.
     def add(
         branch: str,
         data_path: str,
@@ -1115,6 +1131,7 @@ def _platform_live_branches(
     return branches
 
 
+# Produce capabilities for versioned topology queries.
 def _capabilities(
     attributes: Mapping[str, Any], family: str, observed_at: str
 ) -> dict[str, Any]:
@@ -1134,6 +1151,7 @@ def _capabilities(
     return capabilities
 
 
+# Produce management for versioned topology queries.
 def _management(attributes: Mapping[str, Any], observed_at: str) -> dict[str, Any]:
     sources = [str(item) for item in attributes.get("sources") or []]
     monitoring_status = str(
@@ -1175,6 +1193,7 @@ def _management(attributes: Mapping[str, Any], observed_at: str) -> dict[str, An
     }
 
 
+# Produce collection for versioned topology queries.
 def _collection(
     attributes: Mapping[str, Any], facts: Mapping[str, Any], observed_at: str
 ) -> dict[str, Any]:
@@ -1205,6 +1224,7 @@ def completeness(card: Mapping[str, Any]) -> dict[str, Any]:
     counts = {"value": 0, "fetch": 0, "not_applicable": 0, "not_implemented": 0}
     missing: list[str] = []
 
+    # Produce walk for versioned topology queries.
     def walk(node: Any, path: str) -> None:
         if isinstance(node, Mapping):
             state = node.get("state")

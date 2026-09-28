@@ -26,6 +26,7 @@ class _RuntimeToken:
     head: _RuntimeToken | None = None
 
 
+# Set up the test scenario for document.
 def _document(rows: list[tuple[str, str, str, str, int]]) -> list[_RuntimeToken]:
     tokens = [
         _RuntimeToken(index, text, lemma, upos, deprel)
@@ -36,6 +37,7 @@ def _document(rows: list[tuple[str, str, str, str, int]]) -> list[_RuntimeToken]
     return tokens
 
 
+# Set up the test scenario for host frame.
 def _host_frame() -> dict:
     return build_grammar_frame_v5(
         "ru",
@@ -58,6 +60,7 @@ def _host_frame() -> dict:
     )
 
 
+# Set up the test scenario for v5 host frame.
 def _v5_host_frame(*, match_scope: str = "full_clause") -> dict:
     return build_grammar_frame_v5(
         "en",
@@ -74,6 +77,7 @@ def _v5_host_frame(*, match_scope: str = "full_clause") -> dict:
     )
 
 
+# Regression case: compiled frame declares ud as the normative standard.
 def test_compiled_frame_declares_ud_as_the_normative_standard() -> None:
     frame = _host_frame()
 
@@ -85,6 +89,7 @@ def test_compiled_frame_declares_ud_as_the_normative_standard() -> None:
     assert frame["morphology_policy"] == "selected-constraints"
 
 
+# Regression case: grammar frame ignores inserted indirect object pronoun.
 def test_grammar_frame_ignores_inserted_indirect_object_pronoun() -> None:
     doc = _document(
         [
@@ -101,6 +106,7 @@ def test_grammar_frame_ignores_inserted_indirect_object_pronoun() -> None:
     assert matches[0].slots == {"host": "intkvm1"}
 
 
+# Regression case: verified asset slot tolerates placeholder relation drift.
 def test_verified_asset_slot_tolerates_placeholder_relation_drift() -> None:
     frame = _host_frame()
     slot = next(node for node in frame["nodes"] if node["kind"] == "slot")
@@ -120,6 +126,7 @@ def test_verified_asset_slot_tolerates_placeholder_relation_drift() -> None:
     assert any(match.slots == {"host": "intkvm1"} for match in matches)
 
 
+# Regression case: exact literal tolerates statistical pos drift.
 def test_exact_literal_tolerates_statistical_pos_drift() -> None:
     doc = _document(
         [
@@ -135,6 +142,7 @@ def test_exact_literal_tolerates_statistical_pos_drift() -> None:
     assert matches[0].slots == {"host": "intkvm1"}
 
 
+# Regression case: authored function words remain required intent anchors.
 def test_authored_function_words_remain_required_intent_anchors() -> None:
     frame = build_grammar_frame_v5(
         "ru",
@@ -180,6 +188,7 @@ def test_authored_function_words_remain_required_intent_anchors() -> None:
     assert GrammarFrameMatcher({"host_status:ru:what": frame})(conversation) == []
 
 
+# Regression case: grammar frame uses dependencies instead of word order.
 def test_grammar_frame_uses_dependencies_instead_of_word_order() -> None:
     frame = build_grammar_frame_v5(
         "en",
@@ -210,6 +219,7 @@ def test_grammar_frame_uses_dependencies_instead_of_word_order() -> None:
     assert matches[0].slots == {"host": "node3"}
 
 
+# Regression case: unmatched coordinated predicate is not silently executed.
 def test_unmatched_coordinated_predicate_is_not_silently_executed() -> None:
     doc = _document(
         [
@@ -225,6 +235,7 @@ def test_unmatched_coordinated_predicate_is_not_silently_executed() -> None:
     assert GrammarFrameMatcher({"host_status:ru:1": _host_frame()})(doc) == []
 
 
+# Regression case: unexpected negation blocks a positive action frame.
 def test_unexpected_negation_blocks_a_positive_action_frame() -> None:
     doc = _document(
         [
@@ -238,6 +249,7 @@ def test_unexpected_negation_blocks_a_positive_action_frame() -> None:
     assert GrammarFrameMatcher({"host_status:ru:1": _host_frame()})(doc) == []
 
 
+# Regression case: terminal punctuation does not change the command.
 def test_terminal_punctuation_does_not_change_the_command() -> None:
     doc = _document(
         [
@@ -253,6 +265,7 @@ def test_terminal_punctuation_does_not_change_the_command() -> None:
     assert len(matches) == 1
 
 
+# Regression case: v5 asset slot accepts only fixed pre resolved positions.
 def test_v5_asset_slot_accepts_only_fixed_pre_resolved_positions() -> None:
     doc = _document(
         [
@@ -273,6 +286,7 @@ def test_v5_asset_slot_accepts_only_fixed_pre_resolved_positions() -> None:
     assert matches[0].slots == {"host": "pf01.evogrid.internal"}
 
 
+# Regression case: v3 asset frame cannot enumerate arbitrary nouns.
 def test_v3_asset_frame_cannot_enumerate_arbitrary_nouns() -> None:
     doc = _document(
         [
@@ -290,6 +304,7 @@ def test_v3_asset_frame_cannot_enumerate_arbitrary_nouns() -> None:
     assert matches == []
 
 
+# Regression case: literal edge to protected asset tolerates parser relation drift.
 def test_literal_edge_to_protected_asset_tolerates_parser_relation_drift() -> None:
     frame = {
         "language": "ru",
@@ -350,6 +365,7 @@ def test_literal_edge_to_protected_asset_tolerates_parser_relation_drift() -> No
     ]
 
 
+# Regression case: compiler never drops protected slot with punct relation.
 def test_compiler_never_drops_protected_slot_with_punct_relation() -> None:
     tokens = [
         AnalyzedToken("что", "что", "PRON", head=3, deprel="nsubj"),
@@ -388,6 +404,7 @@ def test_compiler_never_drops_protected_slot_with_punct_relation() -> None:
     ]
 
 
+# Regression case: negation lexicons cover all supported languages.
 def test_negation_lexicons_cover_all_supported_languages() -> None:
     negative_words = {
         "en": "not",
@@ -410,6 +427,7 @@ def test_negation_lexicons_cover_all_supported_languages() -> None:
         assert GrammarFrameMatcher({f"host_status:{language}:1": frame})(doc) == []
 
 
+# Regression case: v5 frame uses a versioned strict contract.
 def test_v5_frame_uses_a_versioned_strict_contract() -> None:
     frame = _v5_host_frame()
 
@@ -421,6 +439,7 @@ def test_v5_frame_uses_a_versioned_strict_contract() -> None:
     assert grammar_frame_violations(frame) == ()
 
 
+# Regression case: v5 validator rejects multiple roots and dangling heads.
 def test_v5_validator_rejects_multiple_roots_and_dangling_heads() -> None:
     frame = _v5_host_frame()
     frame["nodes"][1]["head"] = None
@@ -435,6 +454,7 @@ def test_v5_validator_rejects_multiple_roots_and_dangling_heads() -> None:
         validate_grammar_frame(frame)
 
 
+# Regression case: v5 normalizes quoted relations and rejects unknown relations.
 def test_v5_normalizes_quoted_relations_and_rejects_unknown_relations() -> None:
     frame = build_grammar_frame_v5(
         "en",
@@ -451,6 +471,7 @@ def test_v5_normalizes_quoted_relations_and_rejects_unknown_relations() -> None:
     assert "unknown_dependency_relation" in grammar_frame_violations(frame)
 
 
+# Regression case: v4 compiler reattaches children of removed punctuation.
 def test_v4_compiler_reattaches_children_of_removed_punctuation() -> None:
     frame = build_grammar_frame_v5(
         "ru",
@@ -468,6 +489,7 @@ def test_v4_compiler_reattaches_children_of_removed_punctuation() -> None:
     assert grammar_frame_violations(frame) == ()
 
 
+# Regression case: v4 normalizes parser forests without weakening literal edges.
 def test_v4_normalizes_parser_forests_without_weakening_literal_edges() -> None:
     frame = build_grammar_frame_v5(
         "pt",
@@ -498,6 +520,7 @@ def test_v4_normalizes_parser_forests_without_weakening_literal_edges() -> None:
     assert len(matcher(runtime)) == 1
 
 
+# Regression case: v4 rejects unmatched content in the selected clause.
 def test_v4_rejects_unmatched_content_in_the_selected_clause() -> None:
     doc = _document(
         [
@@ -528,6 +551,7 @@ def test_v4_rejects_unmatched_content_in_the_selected_clause() -> None:
     }
 
 
+# Regression case: v4 allows only reviewed neutral politeness as extra content.
 def test_v4_allows_only_reviewed_neutral_politeness_as_extra_content() -> None:
     doc = _document(
         [
@@ -553,6 +577,7 @@ def test_v4_allows_only_reviewed_neutral_politeness_as_extra_content() -> None:
     ]
 
 
+# Regression case: v4 full utterance short rule does not match inside a sentence.
 def test_v4_full_utterance_short_rule_does_not_match_inside_a_sentence() -> None:
     frame = build_grammar_frame_v5(
         "en",
@@ -579,6 +604,7 @@ def test_v4_full_utterance_short_rule_does_not_match_inside_a_sentence() -> None
     ) == []
 
 
+# Regression case: v5 enforces the polarity declared by the source phrase.
 def test_v5_enforces_the_polarity_declared_by_the_source_phrase() -> None:
     positive = _v5_host_frame()
     negative = build_grammar_frame_v5(

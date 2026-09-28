@@ -4,16 +4,19 @@ from nerdush.checkmk.client import LivestatusClient
 
 
 class CapturingClient(LivestatusClient):
+    # Initialize CapturingClient from the supplied settings and collaborators.
     def __init__(self, response):
         super().__init__("/unused", timeout_seconds=2.5)
         self.response = response
         self.lines = []
 
+    # Set up the test scenario for request.
     async def _request(self, lines):
         self.lines = lines
         return self.response
 
 
+# Regression case: query builds bounded read only lql.
 def test_query_builds_bounded_read_only_lql() -> None:
     client = CapturingClient([["node2", 2]])
 
@@ -36,6 +39,7 @@ def test_query_builds_bounded_read_only_lql() -> None:
     assert all(not line.startswith("COMMAND") for line in client.lines)
 
 
+# Regression case: stats maps names to values.
 def test_stats_maps_names_to_values() -> None:
     client = CapturingClient([[10, 2, 1]])
 
@@ -54,6 +58,7 @@ def test_stats_maps_names_to_values() -> None:
     assert "Stats: state = 2" in client.lines
 
 
+# Regression case: filter value rejects header injection.
 def test_filter_value_rejects_header_injection() -> None:
     try:
         LivestatusClient.safe_value("node1\nCommand: STOP_EXECUTING_SVC_CHECKS")
@@ -63,13 +68,16 @@ def test_filter_value_rejects_header_injection() -> None:
         raise AssertionError("newline injection must be rejected")
 
 
+# Regression case: queries obey concurrency limit.
 def test_queries_obey_concurrency_limit() -> None:
     class BlockingClient(LivestatusClient):
+        # Initialize BlockingClient from the supplied settings and collaborators.
         def __init__(self) -> None:
             super().__init__("/unused", max_concurrent_queries=2)
             self.running = 0
             self.high_watermark = 0
 
+        # Set up the test scenario for request.
         async def _request(self, lines):
             self.running += 1
             self.high_watermark = max(self.high_watermark, self.running)
@@ -77,6 +85,7 @@ def test_queries_obey_concurrency_limit() -> None:
             self.running -= 1
             return [["node"]]
 
+    # Run queries.
     async def run_queries() -> int:
         client = BlockingClient()
         await asyncio.gather(

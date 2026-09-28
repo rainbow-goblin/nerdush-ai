@@ -7,15 +7,18 @@ from nerdush.observability.profiling import ProfilerService
 
 
 class FakeStats(list):
+    # Initialize FakeStats from the supplied settings and collaborators.
     def __init__(self, *items):
         super().__init__(items)
         self.saved = []
 
+    # Sort the requested value.
     def sort(self, sort_type, sort_order):
         assert sort_type == "ttot"
         assert sort_order == "desc"
         super().sort(key=lambda item: item.ttot, reverse=True)
 
+    # Save the requested value.
     def save(self, path, type):
         assert type == "pstat"
         self.saved.append((path, type))
@@ -23,6 +26,7 @@ class FakeStats(list):
 
 
 class FakeYappi:
+    # Initialize FakeYappi from the supplied settings and collaborators.
     def __init__(self):
         self.events = []
         self.stats = FakeStats(
@@ -46,22 +50,28 @@ class FakeYappi:
             ),
         )
 
+    # Clear stats.
     def clear_stats(self):
         self.events.append("clear")
 
+    # Set clock type.
     def set_clock_type(self, clock):
         self.events.append(("clock", clock))
 
+    # Start the requested value.
     def start(self):
         self.events.append("start")
 
+    # Stop the requested value.
     def stop(self):
         self.events.append("stop")
 
+    # Retrieve func stats.
     def get_func_stats(self):
         return self.stats
 
 
+# Regression case: profiler start stop and top.
 def test_profiler_start_stop_and_top(tmp_path) -> None:
     backend = FakeYappi()
     profiler = ProfilerService(output_dir=tmp_path, backend=backend)
@@ -87,6 +97,7 @@ def test_profiler_start_stop_and_top(tmp_path) -> None:
     assert profiler.status().active is False
 
 
+# Regression case: profiler disabled does not load backend.
 def test_profiler_disabled_does_not_load_backend(tmp_path) -> None:
     profiler = ProfilerService(enabled=False, output_dir=tmp_path)
 
@@ -96,12 +107,14 @@ def test_profiler_disabled_does_not_load_backend(tmp_path) -> None:
     assert profiler.status().active is False
 
 
+# Regression case: profiler stop is idempotent.
 def test_profiler_stop_is_idempotent(tmp_path) -> None:
     profiler = ProfilerService(output_dir=tmp_path, backend=FakeYappi())
 
     assert profiler.stop() is None
 
 
+# Regression case: profiler live top defaults to application scope.
 def test_profiler_live_top_defaults_to_application_scope(tmp_path) -> None:
     backend = FakeYappi()
     backend.stats.append(
@@ -127,6 +140,7 @@ def test_profiler_live_top_defaults_to_application_scope(tmp_path) -> None:
     assert profiler.status().active is True
 
 
+# Regression case: profiler completed top can filter application scope.
 def test_profiler_completed_top_can_filter_application_scope(tmp_path) -> None:
     backend = FakeYappi()
     backend.stats.append(

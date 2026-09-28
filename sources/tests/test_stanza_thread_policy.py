@@ -8,6 +8,7 @@ import pytest
 from nerdush.routing import linguistic_backend
 
 
+# Regression case: configure stanza torch threads is idempotent for one policy.
 def test_configure_stanza_torch_threads_is_idempotent_for_one_policy(
     monkeypatch,
 ) -> None:
@@ -25,6 +26,7 @@ def test_configure_stanza_torch_threads_is_idempotent_for_one_policy(
     assert calls == [("threads", 4), ("interop", 1)]
 
 
+# Regression case: configure stanza torch threads rejects conflicting process policy.
 def test_configure_stanza_torch_threads_rejects_conflicting_process_policy(
     monkeypatch,
 ) -> None:
@@ -41,15 +43,18 @@ def test_configure_stanza_torch_threads_rejects_conflicting_process_policy(
         linguistic_backend.configure_stanza_torch_threads(2, 1)
 
 
+# Regression case: stanza backend configures cpu threads before pipeline.
 def test_stanza_backend_configures_cpu_threads_before_pipeline(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
 
+    # Configure the requested value.
     def configure(num_threads: int, num_interop_threads: int) -> None:
         assert (num_threads, num_interop_threads) == (4, 1)
         calls.append("threads")
 
+    # Set up the test scenario for pipeline.
     def pipeline(**_kwargs: object) -> object:
         calls.append("pipeline")
         return object()

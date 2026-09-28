@@ -6,12 +6,14 @@ from scripts.benchmark_ollama import (
 )
 
 
+# Regression case: parse int csv and prompt size.
 def test_parse_int_csv_and_prompt_size() -> None:
     assert parse_int_csv("8192, 16384,24576") == [8192, 16384, 24576]
     assert len(build_prompt(4096, decode=False)) == 4096
     assert len(build_prompt(256, decode=True)) == 256
 
 
+# Regression case: result record calculates native ollama rates.
 def test_result_record_calculates_native_ollama_rates() -> None:
     record = result_record(
         phase="decode",
@@ -42,6 +44,7 @@ def test_result_record_calculates_native_ollama_rates() -> None:
     assert record["vram_percent"] == 80.0
 
 
+# Regression case: summary uses medians and excludes warmup.
 def test_summary_uses_medians_and_excludes_warmup() -> None:
     records = []
     for repeat, output_rate in ((1, 6.0), (2, 8.0)):

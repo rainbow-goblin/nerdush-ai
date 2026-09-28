@@ -21,10 +21,12 @@ from redis.exceptions import ResponseError
 from nerdush.config import load_settings
 
 
+# Produce text for this module's workflow.
 def _text(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
+# Produce keys for this module's workflow.
 async def _keys(client: redis.Redis, prefix: str) -> list[str]:
     keys = [
         _text(key)
@@ -33,6 +35,7 @@ async def _keys(client: redis.Redis, prefix: str) -> list[str]:
     return sorted(keys)
 
 
+# Produce indexes for this module's workflow.
 async def _indexes(client: redis.Redis, prefix: str) -> list[str]:
     try:
         values = await client.execute_command("FT._LIST")
@@ -43,6 +46,7 @@ async def _indexes(client: redis.Redis, prefix: str) -> list[str]:
     )
 
 
+# Run the requested value.
 async def _run(config_path: str, source: str, target: str, confirm: bool) -> int:
     if not source or not target or source == target:
         raise SystemExit("Source and target namespaces must be non-empty and different")
@@ -141,6 +145,7 @@ async def _run(config_path: str, source: str, target: str, confirm: bool) -> int
         await asyncio.gather(*(client.aclose() for client in clients.values()))
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.yml")

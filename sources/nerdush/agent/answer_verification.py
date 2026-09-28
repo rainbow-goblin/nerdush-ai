@@ -35,6 +35,7 @@ class TransceiverInventory:
     observed_at: str
     modules: tuple[tuple[str, str, str], ...]
 
+    # Produce counts for the agent's evidence workflow.
     @property
     def counts(self) -> Counter[str]:
         return Counter(kind for _, kind, _ in self.modules)
@@ -46,11 +47,13 @@ class InventorySelection:
     columns: tuple[str, ...]
     rows: tuple[tuple[object, ...], ...]
 
+    # Count the requested value.
     @property
     def count(self) -> int:
         return len(self.rows)
 
 
+# Produce walk modules for the agent's evidence workflow.
 def _walk_modules(value: object) -> Iterable[Mapping[str, Any]]:
     if isinstance(value, list):
         for item in value:
@@ -63,6 +66,7 @@ def _walk_modules(value: object) -> Iterable[Mapping[str, Any]]:
                 yield from _walk_modules(value[key])
 
 
+# Produce inventory for the agent's evidence workflow.
 def _inventory(entry: object) -> TransceiverInventory | None:
     if (
         getattr(entry, "name", None) != "get_junos_chassis"
@@ -92,6 +96,7 @@ def _inventory(entry: object) -> TransceiverInventory | None:
     )
 
 
+# Check wrong quantity for the agent's evidence workflow.
 def _wrong_quantity(answer: str, inventory: TransceiverInventory) -> bool:
     if any(
         int(match) != len(inventory.modules) for match in _TOTAL_CLAIM.findall(answer)
@@ -119,6 +124,7 @@ def _wrong_quantity(answer: str, inventory: TransceiverInventory) -> bool:
     return False
 
 
+# Produce verified inventory for the agent's evidence workflow.
 def _verified_inventory(inventory: TransceiverInventory) -> str:
     lines = [
         f"**{inventory.host}: {len(inventory.modules)} transceivers** "
@@ -137,6 +143,7 @@ def _verified_inventory(inventory: TransceiverInventory) -> str:
     return "\n".join(lines)
 
 
+# Produce selection for the agent's evidence workflow.
 def _selection(entry: object) -> InventorySelection | None:
     if getattr(entry, "name", None) not in {"get_network_inventory", "query_infrastructure"}:
         return None
@@ -174,6 +181,7 @@ def _selection(entry: object) -> InventorySelection | None:
     return InventorySelection(selector, tuple(columns), tuple(tuple(row) for row in rows))
 
 
+# Produce verified selection for the agent's evidence workflow.
 def _verified_selection(selection: InventorySelection) -> str:
     names = selection.columns.index("canonical_host")
     ip = selection.columns.index("primary_ip") if "primary_ip" in selection.columns else None
@@ -237,6 +245,7 @@ def _listed_hosts(answer: str) -> Counter[str] | None:
     return None
 
 
+# Check wrong group members for the agent's evidence workflow.
 def _wrong_group_members(answer: str, selection: InventorySelection) -> bool:
     listed = _listed_hosts(answer)
     if listed is None:

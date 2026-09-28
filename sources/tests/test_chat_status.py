@@ -5,14 +5,17 @@ from nerdush.telegram.handlers import _understanding_cache_status
 
 
 class _PipelineRecorder:
+    # Initialize _PipelineRecorder from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.increments: list[tuple[str, str, int]] = []
         self.mappings: list[tuple[str, dict[str, str]]] = []
 
+    # Set up the test scenario for hincrby.
     def hincrby(self, key: str, field: str, value: int) -> "_PipelineRecorder":
         self.increments.append((key, field, value))
         return self
 
+    # Set up the test scenario for hset.
     def hset(
         self,
         key: str,
@@ -23,6 +26,7 @@ class _PipelineRecorder:
         return self
 
 
+# Regression case: understanding cache status reports session hit rate.
 def test_understanding_cache_status_reports_session_hit_rate() -> None:
     line = _understanding_cache_status(
         {
@@ -37,12 +41,14 @@ def test_understanding_cache_status_reports_session_hit_rate() -> None:
     )
 
 
+# Regression case: understanding cache status is explicit before first measurement.
 def test_understanding_cache_status_is_explicit_before_first_measurement() -> None:
     assert _understanding_cache_status({}) == (
         "Understand semantic cache: n/a (0/0 measured requests)"
     )
 
 
+# Regression case: session metadata persists understanding cache counters.
 def test_session_metadata_persists_understanding_cache_counters() -> None:
     pipeline = _PipelineRecorder()
 

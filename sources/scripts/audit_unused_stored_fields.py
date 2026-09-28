@@ -49,6 +49,7 @@ _CONSUMED_HARDWARE_DOC_KEYS = {"facts"}
 SAMPLE_PER_PLATFORM = 2
 
 
+# Run the command-line entry point for this module.
 async def main() -> None:
     settings = load_settings(CONFIG_PATH)
     redis = RedisClients.build(settings.redis)
@@ -104,6 +105,7 @@ async def main() -> None:
                     if key not in _CONSUMED_SERVICE_FIELDS:
                         unused_service_entry_fields[family].add(key)
 
+    # Produce report for this module's workflow.
     def report(title: str, table: dict[str, set[str]]) -> None:
         print(f"\n=== {title} ===")
         if not table:

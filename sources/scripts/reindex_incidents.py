@@ -10,6 +10,7 @@ from nerdush.memory import IncidentMemory, RedisClients
 from nerdush.models import EmbeddingRegistry
 
 
+# Produce drop noncurrent incident indexes for this module's workflow.
 async def _drop_noncurrent_incident_indexes(redis: RedisClients, current: str) -> list[str]:
     raw_indexes = await redis.vectors.execute_command("FT._LIST")
     dropped: list[str] = []
@@ -22,6 +23,7 @@ async def _drop_noncurrent_incident_indexes(redis: RedisClients, current: str) -
     return dropped
 
 
+# Run the requested value.
 async def _run(config_path: str, drop_legacy_indexes: bool) -> int:
     settings = load_settings(config_path)
     redis = RedisClients.build(settings.redis)
@@ -45,6 +47,7 @@ async def _run(config_path: str, drop_legacy_indexes: bool) -> int:
         await redis.close()
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(

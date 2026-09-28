@@ -15,9 +15,11 @@ from nerdush.discovery.netconf_tools import (
 
 
 class FakeRedis:
+    # Initialize FakeRedis from the supplied settings and collaborators.
     def __init__(self):
         self.values = {}
 
+    # Retrieve the requested value.
     def _get(self, key):
         item = self.values.get(key)
         if item is None:
@@ -28,9 +30,11 @@ class FakeRedis:
             return None
         return value
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self._get(key)
 
+    # Set the requested value.
     async def set(self, key, value, *, nx=False, ex=None, px=None):
         if nx and self._get(key) is not None:
             return False
@@ -39,6 +43,7 @@ class FakeRedis:
         self.values[key] = (value, expires)
         return True
 
+    # Set up the test scenario for pttl.
     async def pttl(self, key):
         item = self.values.get(key)
         if item is None or self._get(key) is None:
@@ -48,6 +53,7 @@ class FakeRedis:
             return -1
         return max(0, int((expires - time.monotonic()) * 1000))
 
+    # Set up the test scenario for eval.
     async def eval(self, _script, _count, key, token):
         if self._get(key) == token:
             self.values.pop(key, None)
@@ -55,6 +61,7 @@ class FakeRedis:
         return 0
 
 
+# Regression case: diagnostic requests are read only and bounded.
 def test_diagnostic_requests_are_read_only_and_bounded():
     route = build_diagnostic_request("route", selector="192.0.2.1/32", table="inet.0")
     assert route.body == (
@@ -102,6 +109,7 @@ def test_diagnostic_requests_are_read_only_and_bounded():
         build_diagnostic_request("commit")
 
 
+# Regression case: extended junos operations and guarded rpc.
 def test_extended_junos_operations_and_guarded_rpc() -> None:
     assert build_diagnostic_request("fpc").body == "<get-fpc-information/>"
     assert build_diagnostic_request("uptime").body == "<get-system-uptime-information/>"
@@ -116,6 +124,7 @@ def test_extended_junos_operations_and_guarded_rpc() -> None:
             build_diagnostic_request("operational_rpc", selector=selector)
 
 
+# Regression case: large netconf response preserves every component and long text.
 def test_large_netconf_response_preserves_every_component_and_long_text() -> None:
     from nerdush.discovery.netconf_openssh import xml_reply_data
 
@@ -130,7 +139,9 @@ def test_large_netconf_response_preserves_every_component_and_long_text() -> Non
     assert len(data['interface-information']['description']) == 5000
 
 
+# Regression case: redis cache and cooldown prevent repeated device queries.
 def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(
             runtime_inventory_path="/opt/nerdush/ansible-hosts",
@@ -168,7 +179,9 @@ def test_redis_cache_and_cooldown_prevent_repeated_device_queries():
     asyncio.run(run())
 
 
+# Regression case: rpc error is returned as structured uncached evidence.
 def test_rpc_error_is_returned_as_structured_uncached_evidence():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(
             runtime_inventory_path="/opt/nerdush/ansible-hosts",
@@ -215,6 +228,7 @@ def test_rpc_error_is_returned_as_structured_uncached_evidence():
     asyncio.run(run())
 
 
+# Regression case: invalid selector is a structured error.
 def test_invalid_selector_is_a_structured_error():
     settings = TopologySettings(runtime_inventory_path="/opt/nerdush/ansible-hosts")
     service = JuniperNetconfService(FakeRedis(), settings)
@@ -225,7 +239,9 @@ def test_invalid_selector_is_a_structured_error():
     assert result["retryable"] is False
 
 
+# Regression case: singleflight coalesces concurrent identical queries.
 def test_singleflight_coalesces_concurrent_identical_queries():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(
             runtime_inventory_path="/opt/nerdush/ansible-hosts",
@@ -243,6 +259,7 @@ def test_singleflight_coalesces_concurrent_identical_queries():
         started = threading.Event()
         release = threading.Event()
 
+        # Execute the requested value.
         def execute(*_args, **_kwargs):
             started.set()
             assert release.wait(1)

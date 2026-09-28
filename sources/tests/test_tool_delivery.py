@@ -10,9 +10,11 @@ from nerdush.config import ToolLoggingSettings
 from nerdush.tool_runtime import tool_request_scope
 
 
+# Regression case: complete result is returned when the model has room.
 def test_complete_result_is_returned_when_the_model_has_room() -> None:
     source = {"items": [{"index": index} for index in range(40)]}
 
+    # Set up the test scenario for exercise.
     async def exercise():
         return await execute_tool(
             "large_inventory", {}, lambda: source, ToolLoggingSettings(enabled=False),
@@ -28,10 +30,12 @@ def test_complete_result_is_returned_when_the_model_has_room() -> None:
         assert entry.model_result_complete is True
 
 
+# Regression case: oversized result is read in parts without losing later rows.
 def test_oversized_result_is_read_in_parts_without_losing_later_rows() -> None:
     source = {"items": [{"index": index, "value": "data" * 40}
                         for index in range(50)]}
 
+    # Collect the requested value.
     async def collect():
         return await execute_tool(
             "large_inventory", {}, lambda: source, ToolLoggingSettings(enabled=False),

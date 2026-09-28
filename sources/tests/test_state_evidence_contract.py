@@ -24,6 +24,7 @@ from nerdush.tool_runtime import (
 
 
 class ContractModels:
+    # Initialize ContractModels from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.defaults = SimpleNamespace(
             system_prompt="STATIC",
@@ -32,16 +33,20 @@ class ContractModels:
             mode="tool_agent",
         )
 
+    # Set up the test scenario for connection.
     def connection(self, _name):
         return SimpleNamespace(driver="fireworks")
 
+    # Set up the test scenario for model.
     def model(self, _name):
         return SimpleNamespace(mode="tool_agent", options={})
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return [ResolvedChatCandidate("primary", "fireworks_primary")]
 
 
+# Regression case: request routing envelope uses only verified current message.
 def test_request_routing_envelope_uses_only_verified_current_message() -> None:
     current = "Show me the status of worker4-hpc"
     state = {
@@ -57,6 +62,7 @@ def test_request_routing_envelope_uses_only_verified_current_message() -> None:
         AgentService._verified_routing_text(state)
 
 
+# Set up the test scenario for sessions.
 def _sessions():
     return SimpleNamespace(
         load=AsyncMock(return_value=[]),
@@ -67,6 +73,7 @@ def _sessions():
     )
 
 
+# Regression case: evidence manifest has provenance freshness and no raw content.
 def test_evidence_manifest_has_provenance_freshness_and_no_raw_content() -> None:
     payload = json.dumps(
         {"error": "upstream unavailable", "secret": "RAW_SECRET"},
@@ -123,6 +130,7 @@ def test_evidence_manifest_has_provenance_freshness_and_no_raw_content() -> None
     assert current_tool_state() is None
 
 
+# Regression case: checkpoint contains only canonical transcript and context.
 def test_checkpoint_contains_only_canonical_transcript_and_context() -> None:
     checkpointer = InMemorySaver()
     service = AgentService(
@@ -140,6 +148,7 @@ def test_checkpoint_contains_only_canonical_transcript_and_context() -> None:
     )
     invocations: list[list] = []
 
+    # Invoke the requested value.
     async def invoke(_candidate, messages, **_kwargs):
         invocations.append(list(messages))
         if len(invocations) == 1:
@@ -231,6 +240,7 @@ def test_checkpoint_contains_only_canonical_transcript_and_context() -> None:
     ]
 
 
+# Regression case: load context removes legacy dynamic and tool messages.
 def test_load_context_removes_legacy_dynamic_and_tool_messages() -> None:
     service = AgentService(
         settings=AgentSettings(),

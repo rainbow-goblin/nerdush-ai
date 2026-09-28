@@ -20,6 +20,7 @@ from audit_config import _walk  # noqa: E402
 from nerdush.config import Settings  # noqa: E402
 
 
+# Set up the test scenario for audit.
 def _audit() -> tuple[list[str], list[str]]:
     data = yaml.safe_load((SOURCES / "config.yml").read_text()) or {}
     orphans: list[str] = []
@@ -28,6 +29,7 @@ def _audit() -> tuple[list[str], list[str]]:
     return orphans, defaults
 
 
+# Regression case: config has no orphan keys.
 def test_config_has_no_orphan_keys() -> None:
     orphans, _ = _audit()
 

@@ -2,9 +2,11 @@ from nerdush.config import RedisSettings
 from nerdush.memory import redis_clients as module
 
 
+# Regression case: checkpointer uses search capable db zero.
 def test_checkpointer_uses_search_capable_db_zero(monkeypatch) -> None:
     calls: list[dict] = []
 
+    # Provide a test double for from url.
     def fake_from_url(url: str, **kwargs):
         calls.append({"url": url, **kwargs})
         return object()

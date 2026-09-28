@@ -13,6 +13,7 @@ from nerdush.topology.card import (
 )
 
 
+# Set up the test scenario for passport.
 def _passport(platform: str, *, snmp: bool = False):
     return build_host_passport({
         "name": "audit-switch", "id": "host:audit-switch", "type": "host",
@@ -23,6 +24,7 @@ def _passport(platform: str, *, snmp: bool = False):
     })
 
 
+# Regression case: chassis requested as diagnostic reaches existing netconf collector.
 def test_chassis_requested_as_diagnostic_reaches_existing_netconf_collector() -> None:
     card = _passport("junos", snmp=True)
     understanding = RequestUnderstanding(
@@ -40,6 +42,8 @@ def test_chassis_requested_as_diagnostic_reaches_existing_netconf_collector() ->
     assert CollectorRegistry.unresolved_data_paths(understanding, calls) == []
 
 
+# Regression case: supermicro switch exposes system hardware interfaces health storage
+# neighbors.
 def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_neighbors() -> None:
     card = _passport("snmp")
     contracts = passport_fetch_contracts(card)
@@ -56,6 +60,7 @@ def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_nei
     assert contracts["hardware.live"]["candidates"][0]["tool"] == "get_snmp_inventory"
 
 
+# Regression case: diagnostic selector reaches exact netconf resource.
 def test_diagnostic_selector_reaches_exact_netconf_resource() -> None:
     chosen, parameters = _diagnostic_choice(
         '{"diagnostic":"interface_optics","selector":"xe-0/0/1"}'

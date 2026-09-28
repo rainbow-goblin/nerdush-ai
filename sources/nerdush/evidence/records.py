@@ -46,6 +46,7 @@ class Leaf:
     remedy: Remedy | None = None
     source_value: Any = None
 
+    # Produce as dict for this module's workflow.
     def as_dict(self) -> dict[str, Any]:
         return {
             "path": self.path,
@@ -78,6 +79,7 @@ class Projection:
 
     SCHEMA = "nerdush-evidence-projection/v1"
 
+    # Produce as dict for this module's workflow.
     def as_dict(self) -> dict[str, Any]:
         returned = sum(len(items) for items in self.records.values())
         expected = len(self.targets) * len(self.paths)

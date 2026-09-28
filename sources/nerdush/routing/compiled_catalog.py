@@ -39,6 +39,7 @@ class CompiledCatalogCacheStatus:
     reason: str
 
 
+# Produce sha256 for deterministic request routing.
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -47,6 +48,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+# Read json.
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -65,6 +67,7 @@ def _cleanup_orphaned_compilations(parent: Path) -> int:
     return removed
 
 
+# Produce source files for deterministic request routing.
 def _source_files(
     source_dir: Path,
     actions_dir: Path,
@@ -83,6 +86,7 @@ def _source_files(
     return {name: _sha256(path) for name, path in sorted(files)}
 
 
+# Produce compiler files for deterministic request routing.
 def _compiler_files() -> dict[str, str]:
     directory = Path(__file__).resolve().parent
     names = (
@@ -141,6 +145,7 @@ def compiled_catalog_spec(
     }
 
 
+# Produce compiled catalog fingerprint for deterministic request routing.
 def compiled_catalog_fingerprint(spec: Mapping[str, Any]) -> str:
     encoded = json.dumps(
         spec,
@@ -151,6 +156,7 @@ def compiled_catalog_fingerprint(spec: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+# Check catalog is valid for deterministic request routing.
 def _catalog_is_valid(path: Path, settings: object) -> bool:
     try:
         payload = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -173,6 +179,7 @@ def _catalog_is_valid(path: Path, settings: object) -> bool:
     )
 
 
+# Check report is valid for deterministic request routing.
 def _report_is_valid(path: Path, settings: object) -> bool:
     payload = _read_json(path)
     return bool(
@@ -182,6 +189,7 @@ def _report_is_valid(path: Path, settings: object) -> bool:
     )
 
 
+# Produce cache reason for deterministic request routing.
 def _cache_reason(
     *,
     output_file: Path,
@@ -209,6 +217,7 @@ def _cache_reason(
     return None
 
 
+# Produce exclusive lock for deterministic request routing.
 @contextmanager
 def _exclusive_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)

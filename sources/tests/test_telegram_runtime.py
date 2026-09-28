@@ -5,7 +5,9 @@ import pytest
 from nerdush.telegram.runtime import TelegramRuntime
 
 
+# Regression case: exception inside track request propagates.
 def test_exception_inside_track_request_propagates() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         runtime = TelegramRuntime()
         conversation_id = "telegram:1:0:2"
@@ -16,12 +18,14 @@ def test_exception_inside_track_request_propagates() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: exception still propagates if the tracking entry is already gone.
 def test_exception_still_propagates_if_the_tracking_entry_is_already_gone() -> None:
     # Simulates the race this guards against: another concurrent request for
     # the same conversation finished first and, finding the shared dict
     # empty, already popped the whole conversation_id entry before this
     # request's own cleanup runs. A `return` inside `finally` would silently
     # swallow the exception below instead of letting it propagate.
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         runtime = TelegramRuntime()
         conversation_id = "telegram:1:0:2"
@@ -33,7 +37,9 @@ def test_exception_still_propagates_if_the_tracking_entry_is_already_gone() -> N
     asyncio.run(exercise())
 
 
+# Regression case: cleanup is a harmless no op when the entry is already gone.
 def test_cleanup_is_a_harmless_no_op_when_the_entry_is_already_gone() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         runtime = TelegramRuntime()
         conversation_id = "telegram:1:0:2"
@@ -46,7 +52,9 @@ def test_cleanup_is_a_harmless_no_op_when_the_entry_is_already_gone() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: request tracking exposes state and cleans up.
 def test_request_tracking_exposes_state_and_cleans_up() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         runtime = TelegramRuntime()
         conversation_id = "telegram:1:0:2"
@@ -70,7 +78,9 @@ def test_request_tracking_exposes_state_and_cleans_up() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: conversation lock serializes stateful work only.
 def test_conversation_lock_serializes_stateful_work_only() -> None:
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         runtime = TelegramRuntime()
         conversation_id = "telegram:1:0:2"
@@ -78,11 +88,13 @@ def test_conversation_lock_serializes_stateful_work_only() -> None:
         release_first = asyncio.Event()
         second_entered = asyncio.Event()
 
+        # Set up the test scenario for first.
         async def first() -> None:
             async with runtime.conversation_lock(conversation_id):
                 first_entered.set()
                 await release_first.wait()
 
+        # Set up the test scenario for second.
         async def second() -> None:
             await first_entered.wait()
             async with runtime.conversation_lock(conversation_id):
@@ -101,6 +113,7 @@ def test_conversation_lock_serializes_stateful_work_only() -> None:
     asyncio.run(exercise())
 
 
+# Regression case: forward buffer flushes in order without request tracking.
 def test_forward_buffer_flushes_in_order_without_request_tracking() -> None:
     runtime = TelegramRuntime()
     conversation_id = "telegram:1:0:2"
@@ -114,6 +127,7 @@ def test_forward_buffer_flushes_in_order_without_request_tracking() -> None:
     assert runtime.take_pending_forwards(conversation_id) == ()
 
 
+# Regression case: stale forward buffer is expired.
 def test_stale_forward_buffer_is_expired() -> None:
     runtime = TelegramRuntime()
     conversation_id = "telegram:1:0:2"

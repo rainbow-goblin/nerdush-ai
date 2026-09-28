@@ -31,25 +31,31 @@ from nerdush.topology.repository import TopologyRepository
 
 
 class _Models:
+    # Initialize _Models from the supplied settings and collaborators.
     def __init__(self, *, available: bool = True) -> None:
         self.available = available
         self.defaults = SimpleNamespace(
             system_prompt="STATIC", options={}, temperature=None, mode="tool_agent"
         )
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return [ResolvedChatCandidate("primary", "openai_primary")]
 
+    # Set up the test scenario for available chat profiles.
     def available_chat_profiles(self, names):
         return list(names) if self.available else []
 
+    # Set up the test scenario for connection.
     def connection(self, _name):
         return SimpleNamespace(driver="openai")
 
+    # Set up the test scenario for model.
     def model(self, _name):
         return SimpleNamespace(mode="tool_agent", options={})
 
 
+# Regression case: topology identity does not require checkmk context.
 def test_topology_identity_does_not_require_checkmk_context() -> None:
     payload = {
         "status": "verified",
@@ -62,6 +68,7 @@ def test_topology_identity_does_not_require_checkmk_context() -> None:
         "identity": {"aliases": ["node2"], "ipv4": ["192.168.22.162"]},
     }
 
+    # Resolve the requested value.
     async def resolve(arguments):
         encoded = json.dumps(payload)
         remember_entry(
@@ -99,6 +106,7 @@ def test_topology_identity_does_not_require_checkmk_context() -> None:
     checkmk_tool.ainvoke.assert_not_awaited()
 
 
+# Regression case: delegation preflight stops before evidence collection.
 def test_delegation_preflight_stops_before_evidence_collection() -> None:
     settings = AgentSettings(
         delegation=DelegationSettings(
@@ -136,6 +144,7 @@ def test_delegation_preflight_stops_before_evidence_collection() -> None:
     evidence_tool.ainvoke.assert_not_awaited()
 
 
+# Regression case: linux target falls back to verified managed inventory host.
 def test_linux_target_falls_back_to_verified_managed_inventory_host(
     tmp_path: Path,
 ) -> None:
@@ -159,6 +168,7 @@ def test_linux_target_falls_back_to_verified_managed_inventory_host(
     assert target.host == "192.168.22.163"
 
 
+# Regression case: baseline only linux host is rendered as managed linux.
 def test_baseline_only_linux_host_is_rendered_as_managed_linux() -> None:
     graph = {
         "generation": "generation-1",
@@ -194,6 +204,7 @@ def test_baseline_only_linux_host_is_rendered_as_managed_linux() -> None:
     assert "[unmonitored]\nnode2 ansible_host=192.168.22.162" in output
 
 
+# Regression case: network subgraph includes incoming membership edges.
 def test_network_subgraph_includes_incoming_membership_edges() -> None:
     repository = TopologyRepository.__new__(TopologyRepository)
     repository.settings = SimpleNamespace(
@@ -231,6 +242,7 @@ def test_network_subgraph_includes_incoming_membership_edges() -> None:
     ]
 
 
+# Regression case: service state alias maps to problem service states.
 def test_service_state_alias_maps_to_problem_service_states() -> None:
     request = InformationRequest(
         information_kind="service_health",
@@ -249,6 +261,7 @@ def test_service_state_alias_maps_to_problem_service_states() -> None:
     ]
 
 
+# Regression case: problem service tool publishes deterministic counts.
 def test_problem_service_tool_publishes_deterministic_counts() -> None:
     topology = SimpleNamespace(
         problem_services=AsyncMock(
@@ -280,11 +293,13 @@ def test_problem_service_tool_publishes_deterministic_counts() -> None:
     assert len(payload["services"]) == 3
 
 
+# Regression case: today time window is canonical and not duplicated.
 def test_today_time_window_is_canonical_and_not_duplicated() -> None:
     assert extract_time_window("Show syslog from today") == "today"
     assert extract_time_window("Покажи syslog за сегодня") == "today"
 
 
+# Regression case: topology diff is counted and paginated.
 def test_topology_diff_is_counted_and_paginated() -> None:
     value = {
         "available": True,

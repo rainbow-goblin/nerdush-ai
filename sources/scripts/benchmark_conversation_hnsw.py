@@ -21,6 +21,7 @@ from nerdush.bootstrap import build_container
 from nerdush.config import load_settings
 
 
+# Run the requested value.
 async def run(config: Path, fixture: Path, k: int) -> int:
     container = build_container(load_settings(config))
     cases = json.loads(fixture.read_text(encoding="utf-8"))
@@ -57,6 +58,7 @@ async def run(config: Path, fixture: Path, k: int) -> int:
     return 0
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("fixture", type=Path)

@@ -16,6 +16,7 @@ from nerdush.agent.budget_middleware import (
 )
 
 
+# Regression case: effective budget reserves all non input components.
 def test_effective_budget_reserves_all_non_input_components() -> None:
     settings = ConversationSegmentSettings(
         context_length=10_000,
@@ -31,12 +32,14 @@ def test_effective_budget_reserves_all_non_input_components() -> None:
     assert budget.effective_input_budget == 8150
 
 
+# Regression case: tool schema budget excludes injected tool runtime.
 def test_tool_schema_budget_excludes_injected_tool_runtime() -> None:
     tools = build_conversation_segment_tools(object())
 
     assert tool_schema_tokens(tools, chars_per_token=3.0) > 0
 
 
+# Regression case: fifo catalog never exceeds token budget.
 def test_fifo_catalog_never_exceeds_token_budget() -> None:
     values = ["a" * 9, "b" * 9, "c" * 9]
     selected = fit_fifo_catalog(values, max_tokens=18, chars_per_token=1)
@@ -44,6 +47,7 @@ def test_fifo_catalog_never_exceeds_token_budget() -> None:
     assert sum(estimate_tokens(item, chars_per_token=1) for item in selected) == 18
 
 
+# Regression case: overlap keeps ai tool call and tool message together.
 def test_overlap_keeps_ai_tool_call_and_tool_message_together() -> None:
     messages = [
         HumanMessage(content="first"),
@@ -60,6 +64,7 @@ def test_overlap_keeps_ai_tool_call_and_tool_message_together() -> None:
     assert overlap == messages[2:]
 
 
+# Regression case: current user is never admitted past effective budget.
 def test_current_user_is_never_admitted_past_effective_budget() -> None:
     settings = ConversationSegmentSettings(
         context_length=2048,
@@ -79,6 +84,7 @@ def test_current_user_is_never_admitted_past_effective_budget() -> None:
     )
 
 
+# Regression case: before model guard checks each tool loop model call.
 def test_before_model_guard_checks_each_tool_loop_model_call() -> None:
     settings = ConversationSegmentSettings(
         context_length=2048,

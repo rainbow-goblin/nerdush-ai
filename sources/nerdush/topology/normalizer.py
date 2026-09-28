@@ -21,6 +21,7 @@ OBSERVATION_SOURCES = (
 )
 
 
+# Produce hosts for versioned topology queries.
 def _hosts(value: Mapping[str, Any] | None) -> Mapping[str, Mapping[str, Any]]:
     hosts = (value or {}).get("hosts")
     return hosts if isinstance(hosts, Mapping) else {}
@@ -34,9 +35,11 @@ class TopologyNormalizer:
     graph consumed by tools and the LLM-facing projections.
     """
 
+    # Initialize TopologyNormalizer from the supplied settings and collaborators.
     def __init__(self, repository: Any) -> None:
         self.repository = repository
 
+    # Normalize run.
     async def normalize_run(
         self,
         run_id: str,

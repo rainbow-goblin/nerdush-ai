@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from nerdush.agent.answer_verification import verify_numeric_answer
 
 
+# Set up the test scenario for chassis.
 def _chassis() -> SimpleNamespace:
     modules = [
         {"name": f"Xcvr {port}", "description": "SFP+-10G-SR", "serial-number": f"SR{port}"}
@@ -41,6 +42,7 @@ def _chassis() -> SimpleNamespace:
     )
 
 
+# Group the requested value.
 def _group(*, complete: bool = True) -> SimpleNamespace:
     rows = [["sw1", "192.0.2.1"], ["sw2", "192.0.2.2"]]
     payload = {
@@ -58,6 +60,7 @@ def _group(*, complete: bool = True) -> SimpleNamespace:
     )
 
 
+# Regression case: transceiver wrong total and breakdown are replaced from all modules.
 def test_transceiver_wrong_total_and_breakdown_are_replaced_from_all_modules() -> None:
     answer = (
         "qfx5110-02 has 42 installed transceivers.\n\n"
@@ -79,6 +82,7 @@ def test_transceiver_wrong_total_and_breakdown_are_replaced_from_all_modules() -
     assert "2026-09-24T19:29:43Z" in verified
 
 
+# Regression case: transceiver checks type totals even when overall total is correct.
 def test_transceiver_checks_type_totals_even_when_overall_total_is_correct() -> None:
     answer = "43 installed transceivers. Total: 37 × SFP+-10G-SR, 5 × SFP+-10G-CU3M, 1 × 100GBASE-SR4."
     verified, changed = verify_numeric_answer("Show me GBIC's", answer, [_chassis()])
@@ -86,6 +90,7 @@ def test_transceiver_checks_type_totals_even_when_overall_total_is_correct() -> 
     assert "| SFP+-10G-SR | 36 |" in verified
 
 
+# Regression case: correct grouped inventory and unrelated numbers remain untouched.
 def test_correct_grouped_inventory_and_unrelated_numbers_remain_untouched() -> None:
     answer = (
         "43 installed transceivers.\n| Ports | Type | Quantity |\n"
@@ -101,6 +106,7 @@ def test_correct_grouped_inventory_and_unrelated_numbers_remain_untouched() -> N
     assert verify_numeric_answer("Show uptime", unrelated, [_chassis()]) == (unrelated, False)
 
 
+# Regression case: complete group count is verified and partial data is not overstated.
 def test_complete_group_count_is_verified_and_partial_data_is_not_overstated() -> None:
     answer = "All 92 hosts in group network_devices are UP."
     verified, changed = verify_numeric_answer(
@@ -115,6 +121,7 @@ def test_complete_group_count_is_verified_and_partial_data_is_not_overstated() -
     ) == (answer, False)
 
 
+# Regression case: same count with missing and duplicate group member is corrected.
 def test_same_count_with_missing_and_duplicate_group_member_is_corrected() -> None:
     answer = (
         "All 2 hosts in group network_devices.\n\n"
@@ -129,6 +136,8 @@ def test_same_count_with_missing_and_duplicate_group_member_is_corrected() -> No
     assert "| sw2 | 192.0.2.2 |" in verified
 
 
+# Regression case: exact group table passes and ambiguous group evidence does not
+# correct.
 def test_exact_group_table_passes_and_ambiguous_group_evidence_does_not_correct() -> None:
     answer = (
         "All 2 hosts in group network_devices.\n\n"

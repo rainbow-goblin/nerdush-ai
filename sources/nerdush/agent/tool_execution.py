@@ -60,10 +60,12 @@ _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORE
 _DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
 
 
+# Check origin exposes evidence for the agent's evidence workflow.
 def _origin_exposes_evidence(origin: str) -> bool:
     return origin == "agent" and not is_internal_tool_call()
 
 
+# Produce json for the agent's evidence workflow.
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
@@ -247,6 +249,7 @@ def _tool_progress_completed(name: str, arguments: dict[str, Any]) -> None:
         )
 
 
+# Produce requested evidence ids for the agent's evidence workflow.
 def _requested_evidence_ids(value: str) -> list[str]:
     result: list[str] = []
     for match in _EVIDENCE_ID_RE.finditer(str(value)):
@@ -312,6 +315,9 @@ def _deterministic_evidence_bundle(
     return "".join(blocks), used, []
 
 
+# Run a registered tool through the shared cache, evidence, budget, and logging boundary.
+# Internal and model-visible calls have different delivery rules; the authoritative
+# payload remains intact.
 async def execute_tool(
     name: str,
     arguments: dict[str, Any],
@@ -551,6 +557,7 @@ async def execute_tool(
     return payload
 
 
+# Format the content text from content.
 def _content_text(content: object) -> str:
     if isinstance(content, str):
         return content
@@ -565,6 +572,7 @@ def _content_text(content: object) -> str:
     return str(content)
 
 
+# Invoke internal tool.
 async def invoke_internal_tool(
     internal_tools: dict[str, Any],
     name: str,

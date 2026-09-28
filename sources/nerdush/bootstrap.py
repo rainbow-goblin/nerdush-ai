@@ -1,3 +1,7 @@
+# Construct the runtime dependency graph from validated settings.
+# This module wires stores, collectors, model clients, the agent, and the Telegram
+# adapter; it should not own request-specific evidence.
+
 from __future__ import annotations
 
 import os
@@ -72,6 +76,9 @@ class Container:
     agent: AgentService
 
 
+# Construct the application container from validated operator settings.
+# Instantiate shared Redis clients, evidence stores, collectors, models, and the agent
+# once for the Telegram runtime.
 def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
     semantic_catalog = SemanticFieldCatalog.load(

@@ -1,3 +1,5 @@
+# Resolve configured chat models and provider clients for runtime use.
+
 from __future__ import annotations
 
 import asyncio
@@ -34,6 +36,8 @@ class ModelConfigurationError(RuntimeError):
 class GeminiInteractionStatusError(RuntimeError):
     """Gemini Interactions returned a terminal non-completed status."""
 
+    # Initialize GeminiInteractionStatusError from the supplied settings and
+    # collaborators.
     def __init__(
         self,
         status: str,
@@ -57,6 +61,7 @@ class ResolvedChatCandidate:
     model_name: str
     connection_name: str
 
+    # Produce label for model selection and invocation.
     @property
     def label(self) -> str:
         return f"{self.model_name}@{self.connection_name}"
@@ -65,6 +70,7 @@ class ResolvedChatCandidate:
 class ModelRegistry:
     """Builds models from independent model and connection definitions."""
 
+    # Initialize ModelRegistry from the supplied settings and collaborators.
     def __init__(
         self,
         connections: dict[str, ConnectionSettings],
@@ -78,12 +84,14 @@ class ModelRegistry:
         self.llm_logging = llm_logging or LLMLoggingSettings()
         self._chat_cache: dict[tuple[str, str, str, str], BaseChatModel] = {}
 
+    # Produce model for model selection and invocation.
     def model(self, model_name: str) -> ModelDefinition:
         try:
             return self.models[model_name]
         except KeyError as exc:
             raise ModelConfigurationError(f"Unknown model: {model_name}") from exc
 
+    # Produce connection for model selection and invocation.
     def connection(self, connection_name: str) -> ConnectionSettings:
         try:
             return self.connections[connection_name]
@@ -92,6 +100,7 @@ class ModelRegistry:
                 f"Unknown LLM connection: {connection_name}"
             ) from exc
 
+    # Check configured connection for model selection and invocation.
     def configured_connection(self, connection_name: str) -> bool:
         connection = self.connection(connection_name)
         if connection.driver == "ollama":
@@ -101,6 +110,7 @@ class ModelRegistry:
             return bool(connection.base_url)
         return bool(self._api_key(connection, required=False))
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(
         self,
         route_candidates: list[ModelCandidate],
@@ -141,6 +151,7 @@ class ModelRegistry:
                     )
         return resolved
 
+    # Produce default model candidates for model selection and invocation.
     def _default_model_candidates(self) -> list[ModelCandidate]:
         if self.defaults.chat_models:
             # An explicit list is operator-owned routing policy. Preserve its
@@ -172,6 +183,7 @@ class ModelRegistry:
 
         return self.available_chat_profiles(self.defaults.consultation_models)
 
+    # Produce chat for model selection and invocation.
     def chat(
         self,
         model_name: str,
@@ -304,6 +316,7 @@ class ModelRegistry:
             if connection.base_url:
                 http_options["base_url"] = connection.base_url
 
+            # Invoke interaction.
             def invoke_interaction():
                 client = genai.Client(
                     api_key=self._api_key(connection),
@@ -414,6 +427,7 @@ class ModelRegistry:
                 )
             raise
 
+    # Build the api key from connection and required.
     @staticmethod
     def _api_key(
         connection: ConnectionSettings,
@@ -435,6 +449,7 @@ class ModelRegistry:
             )
         return key
 
+    # Build the requested value.
     def _build(
         self,
         *,

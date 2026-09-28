@@ -16,6 +16,7 @@ from nerdush.agent.linux_tools import register_linux_tools
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools(*, topology_repository=None):
     linux_proc = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
     tools = register_linux_tools(
@@ -28,10 +29,12 @@ def _tools(*, topology_repository=None):
     return {tool.name: tool for tool in tools}, linux_proc
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers all seven tools.
 def test_registers_all_seven_tools() -> None:
     tools, _ = _tools()
     assert set(tools) == {
@@ -45,6 +48,7 @@ def test_registers_all_seven_tools() -> None:
     }
 
 
+# Regression case: without topology repository queries the host as given.
 def test_without_topology_repository_queries_the_host_as_given() -> None:
     # No identity service at all: the raw host string is used directly as
     # both the canonical name and the SSH execution target.
@@ -56,6 +60,7 @@ def test_without_topology_repository_queries_the_host_as_given() -> None:
     )
 
 
+# Regression case: verified host resolves to its inventory locator.
 def test_verified_host_resolves_to_its_inventory_locator() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -82,6 +87,7 @@ def test_verified_host_resolves_to_its_inventory_locator() -> None:
     )
 
 
+# Regression case: unverified host reports the identity error without querying.
 def test_unverified_host_reports_the_identity_error_without_querying() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -94,6 +100,7 @@ def test_unverified_host_reports_the_identity_error_without_querying() -> None:
     linux_proc.query.assert_not_awaited()
 
 
+# Regression case: verified host missing an inventory locator.
 def test_verified_host_missing_an_inventory_locator() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
@@ -113,6 +120,7 @@ def test_verified_host_missing_an_inventory_locator() -> None:
     linux_proc.query.assert_not_awaited()
 
 
+# Regression case: interfaces detail selects the link operation.
 def test_interfaces_detail_selects_the_link_operation() -> None:
     tools, linux_proc = _tools()
     _invoke(tools["get_linux_interfaces"], host="node2", interface="eth0", detail=True)
@@ -121,6 +129,7 @@ def test_interfaces_detail_selects_the_link_operation() -> None:
     )
 
 
+# Regression case: zfs encodes view and pool into the selector.
 def test_zfs_encodes_view_and_pool_into_the_selector() -> None:
     tools, linux_proc = _tools()
     _invoke(tools["get_linux_zfs"], host="node2", view="snapshots", pool="dpool16")
@@ -135,6 +144,7 @@ def test_zfs_encodes_view_and_pool_into_the_selector() -> None:
     )
 
 
+# Regression case: log anomalies bounds since minutes and max events.
 def test_log_anomalies_bounds_since_minutes_and_max_events() -> None:
     tools, linux_proc = _tools()
     _invoke(
@@ -149,6 +159,7 @@ def test_log_anomalies_bounds_since_minutes_and_max_events() -> None:
     assert selector["max_events"] == 100
 
 
+# Regression case: log anomalies strips control characters from query and regex.
 def test_log_anomalies_strips_control_characters_from_query_and_regex() -> None:
     tools, linux_proc = _tools()
     _invoke(

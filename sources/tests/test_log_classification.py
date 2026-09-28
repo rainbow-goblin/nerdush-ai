@@ -4,6 +4,7 @@ import pytest
 from nerdush.discovery.linux_proc_tools import _LOG_PATTERNS, _log_dedup_key
 
 
+# Set up the test scenario for classify.
 def classify(line: str) -> tuple[str, str] | None:
     return next(
         (
@@ -15,6 +16,7 @@ def classify(line: str) -> tuple[str, str] | None:
     )
 
 
+# Regression case: real kernel wording is classified.
 @pytest.mark.parametrize(
     ("line", "signal"),
     [
@@ -49,6 +51,7 @@ def test_real_kernel_wording_is_classified(line: str, signal: str) -> None:
     assert matched[0] == signal
 
 
+# Regression case: signals taken from the checkmk logwatch set.
 @pytest.mark.parametrize(
     ("line", "signal"),
     [
@@ -116,6 +119,7 @@ def test_repetitions_fold_on_what_stays_constant() -> None:
     assert len({_log_dedup_key(line) for line in lines}) == 1
 
 
+# Regression case: distinct defects do not fold.
 def test_distinct_defects_do_not_fold() -> None:
     lines = [
         "kernel: Out of memory: Killed process 4321 (python3)",
@@ -137,6 +141,7 @@ def test_identity_mismatch_warns_without_blocking() -> None:
     assert identity_warning("f9b63c24-2ac8", "") == ""
 
 
+# Regression case: every probe reports which machine answered.
 def test_every_probe_reports_which_machine_answered() -> None:
     from nerdush.discovery.linux_proc_tools import LINUX_OPERATIONS, build_linux_probe
 
@@ -148,6 +153,7 @@ def test_every_probe_reports_which_machine_answered() -> None:
         assert "/sys/class/dmi/id/product_uuid" in command, operation
 
 
+# Regression case: identity is parsed from the probe reply.
 def test_identity_is_parsed_from_the_probe_reply() -> None:
     from nerdush.discovery.linux_proc_tools import _observed_identity
 

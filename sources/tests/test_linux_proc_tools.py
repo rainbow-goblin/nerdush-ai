@@ -19,9 +19,11 @@ from nerdush.discovery.linux_proc_tools import (
 
 
 class FakeRedis:
+    # Initialize FakeRedis from the supplied settings and collaborators.
     def __init__(self):
         self.values = {}
 
+    # Retrieve the requested value.
     def _get(self, key):
         item = self.values.get(key)
         if item is None:
@@ -32,9 +34,11 @@ class FakeRedis:
             return None
         return value
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self._get(key)
 
+    # Set the requested value.
     async def set(self, key, value, *, nx=False, ex=None, px=None):
         if nx and self._get(key) is not None:
             return False
@@ -43,6 +47,7 @@ class FakeRedis:
         self.values[key] = (value, expires)
         return True
 
+    # Set up the test scenario for pttl.
     async def pttl(self, key):
         item = self.values.get(key)
         if item is None or self._get(key) is None:
@@ -52,6 +57,7 @@ class FakeRedis:
             return -1
         return max(0, int((expires - time.monotonic()) * 1000))
 
+    # Set up the test scenario for eval.
     async def eval(self, _script, _count, key, token):
         if self._get(key) == token:
             self.values.pop(key, None)
@@ -59,6 +65,7 @@ class FakeRedis:
         return 0
 
 
+# Regression case: linux probes are fixed read only and validate selectors.
 def test_linux_probes_are_fixed_read_only_and_validate_selectors():
     system = build_linux_probe("system")
     assert "/proc/uptime" in system.command
@@ -99,6 +106,7 @@ def test_linux_probes_are_fixed_read_only_and_validate_selectors():
     assert "touch /tmp/pwned" not in logs.command
 
 
+# Regression case: log anomalies are deduplicated classified and locally filtered.
 def test_log_anomalies_are_deduplicated_classified_and_locally_filtered():
     selector = json.dumps({"since_minutes": 60, "query": "storage", "max_events": 10})
     data = normalise_probe_data(
@@ -123,6 +131,7 @@ def test_log_anomalies_are_deduplicated_classified_and_locally_filtered():
     assert data["events"][0]["signal"] == "storage_io_failure"
 
 
+# Regression case: llm regex adds local matches without replacing baseline classifier.
 def test_llm_regex_adds_local_matches_without_replacing_baseline_classifier():
     selector = json.dumps(
         {
@@ -153,6 +162,7 @@ def test_llm_regex_adds_local_matches_without_replacing_baseline_classifier():
     }
 
 
+# Regression case: invalid llm regex does not disable baseline detection.
 def test_invalid_llm_regex_does_not_disable_baseline_detection():
     selector = json.dumps(
         {
@@ -172,6 +182,7 @@ def test_invalid_llm_regex_does_not_disable_baseline_detection():
     assert data["events"][0]["signal"] == "out_of_memory"
 
 
+# Regression case: pathological llm regex is stopped by runtime limit.
 def test_pathological_llm_regex_is_stopped_by_runtime_limit():
     selector = json.dumps(
         {
@@ -190,6 +201,7 @@ def test_pathological_llm_regex_is_stopped_by_runtime_limit():
     assert data["regex_error"] in {"regex_line_timeout", "regex_total_timeout"}
 
 
+# Regression case: inventory targets are restricted to linux group.
 def test_inventory_targets_are_restricted_to_linux_group(tmp_path):
     inventory = tmp_path / "hosts"
     inventory.write_text(
@@ -210,6 +222,7 @@ qfx01 ansible_host=192.0.2.20
     ]
 
 
+# Regression case: probe output is parsed and normalised.
 def test_probe_output_is_parsed_and_normalised():
     files = parse_probe_output(
         """
@@ -235,6 +248,7 @@ boot-id
     assert result["load_average"] == {"1m": 0.1, "5m": 0.2, "15m": 0.3}
 
 
+# Regression case: hardware probe collects and normalises gpu inventory.
 def test_hardware_probe_collects_and_normalises_gpu_inventory() -> None:
     probe = build_linux_probe("hardware")
     assert "nvidia-smi" in probe.command
@@ -249,6 +263,7 @@ def test_hardware_probe_collects_and_normalises_gpu_inventory() -> None:
     assert data["gpus"][0]["utilization_percent"] == 61
 
 
+# Regression case: transport uses direct openssh with fixed probe.
 def test_transport_uses_direct_openssh_with_fixed_probe():
     with patch(
         "nerdush.discovery.linux_proc_tools.execute_ssh_command",
@@ -266,7 +281,9 @@ def test_transport_uses_direct_openssh_with_fixed_probe():
     assert "ansible" not in command
 
 
+# Regression case: redis cache and cooldown prevent repeated linux queries.
 def test_redis_cache_and_cooldown_prevent_repeated_linux_queries():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(linux_proc_tool_min_interval_seconds=10)
         service = LinuxProcService(FakeRedis(), settings)
@@ -297,7 +314,9 @@ def test_redis_cache_and_cooldown_prevent_repeated_linux_queries():
     asyncio.run(run())
 
 
+# Regression case: singleflight coalesces concurrent identical linux queries.
 def test_singleflight_coalesces_concurrent_identical_linux_queries():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(
             linux_proc_tool_singleflight_wait_seconds=2,
@@ -308,6 +327,7 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
         started = threading.Event()
         release = threading.Event()
 
+        # Execute the requested value.
         def execute(*_args, **_kwargs):
             started.set()
             assert release.wait(1)
@@ -337,7 +357,9 @@ def test_singleflight_coalesces_concurrent_identical_linux_queries():
     asyncio.run(run())
 
 
+# Regression case: different linux operations wait for the same host and run once each.
 def test_different_linux_operations_wait_for_the_same_host_and_run_once_each():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(
             linux_proc_tool_host_lock_wait_seconds=1,
@@ -348,6 +370,7 @@ def test_different_linux_operations_wait_for_the_same_host_and_run_once_each():
         started = threading.Event()
         release = threading.Event()
 
+        # Execute the requested value.
         def execute(*_args, **_kwargs):
             if not started.is_set():
                 started.set()
@@ -379,7 +402,9 @@ def test_different_linux_operations_wait_for_the_same_host_and_run_once_each():
 
 
 
+# Regression case: concurrent different probes share one ssh session.
 def test_concurrent_different_probes_share_one_ssh_session():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(linux_proc_tool_batch_window_seconds=0.05)
         service = LinuxProcService(FakeRedis(), settings)
@@ -410,6 +435,7 @@ def test_concurrent_different_probes_share_one_ssh_session():
     asyncio.run(run())
 
 
+# Regression case: zfs probe uses fixed commands and validates structured selector.
 def test_zfs_probe_uses_fixed_commands_and_validates_structured_selector():
     summary = build_linux_probe("zfs")
     assert "zfs version" in summary.command
@@ -431,6 +457,7 @@ def test_zfs_probe_uses_fixed_commands_and_validates_structured_selector():
         build_linux_probe("zfs", selector=json.dumps({"pool": "dpool16; reboot"}))
 
 
+# Regression case: zfs output is normalised without exposing key locations.
 def test_zfs_output_is_normalised_without_exposing_key_locations():
     summary = normalise_probe_data(
         "zfs",

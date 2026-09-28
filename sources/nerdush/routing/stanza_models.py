@@ -29,6 +29,7 @@ class StanzaModelCacheStatus:
     reason: str
 
 
+# Produce stanza model spec for deterministic request routing.
 def stanza_model_spec(
     *,
     resources_version: str,
@@ -44,11 +45,13 @@ def stanza_model_spec(
     }
 
 
+# Produce stanza model fingerprint for deterministic request routing.
 def stanza_model_fingerprint(spec: Mapping[str, object]) -> str:
     encoded = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
+# Read manifest.
 def _read_manifest(path: Path) -> dict[str, object] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -57,6 +60,7 @@ def _read_manifest(path: Path) -> dict[str, object] | None:
     return payload if isinstance(payload, dict) else None
 
 
+# Check cache is complete for deterministic request routing.
 def _cache_is_complete(
     model_dir: Path,
     manifest: Mapping[str, object] | None,
@@ -72,6 +76,7 @@ def _cache_is_complete(
     )
 
 
+# Produce exclusive lock for deterministic request routing.
 @contextmanager
 def _exclusive_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)

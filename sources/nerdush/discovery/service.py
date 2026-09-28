@@ -1,3 +1,7 @@
+# Coordinate bounded discovery runs and their topology publication.
+# The run lock and heartbeat prevent overlap; checkpointed collector outputs are
+# normalized before a generation becomes current.
+
 from __future__ import annotations
 
 import asyncio
@@ -37,6 +41,7 @@ class DiscoveryOrchestrator:
     LOCK_KEY_SUFFIX = "discovery:active"
     HEARTBEAT_KEY_SUFFIX = "discovery:heartbeat"
 
+    # Initialize DiscoveryOrchestrator from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -53,10 +58,12 @@ class DiscoveryOrchestrator:
         self.normalizer = TopologyNormalizer(repository)
         self.settings = settings
 
+    # Build the lock key from the available state.
     @property
     def lock_key(self) -> str:
         return f"{self.settings.redis_prefix}:{self.LOCK_KEY_SUFFIX}"
 
+    # Build the heartbeat key from the available state.
     @property
     def heartbeat_key(self) -> str:
         return f"{self.settings.redis_prefix}:{self.HEARTBEAT_KEY_SUFFIX}"
@@ -103,6 +110,7 @@ class DiscoveryOrchestrator:
         )
         return removed
 
+    # Release run lock.
     async def release_run_lock(self, run_id: str) -> None:
         selected = str(run_id)
         if await self.redis.get(self.lock_key) == selected:
@@ -110,6 +118,7 @@ class DiscoveryOrchestrator:
         if await self.redis.get(self.heartbeat_key) == selected:
             await self.redis.delete(self.heartbeat_key)
 
+    # Produce maintain heartbeat for discovery observations.
     async def _maintain_heartbeat(self, run_id: str, stop: asyncio.Event) -> None:
         interval = max(1, self.settings.discovery_heartbeat_ttl_seconds // 3)
         while not stop.is_set():
@@ -126,6 +135,7 @@ class DiscoveryOrchestrator:
             except TimeoutError:
                 pass
 
+    # Produce checkpoint for discovery observations.
     async def _checkpoint(self, run_id: str, record: dict[str, Any]) -> None:
         await self.repository.save_run(run_id, record)
         logger.info(
@@ -138,6 +148,10 @@ class DiscoveryOrchestrator:
             ),
         )
 
+    # Coordinate one discovery generation across monitoring, network, and inventory
+    # collectors.
+    # Checkpoint intermediate work and publish topology only after normalization and
+    # validation.
     async def run(
         self,
         *,
@@ -680,6 +694,8 @@ class DiscoveryOrchestrator:
             await self._checkpoint(selected_run_id, record)
             await self.release_run_lock(selected_run_id)
 
+    # Build the operator-facing inventory from the collected topology evidence.
+    # It validates the proposed inventory before writing the requested output.
     async def inventory_build(self, *, force: bool = False) -> dict[str, Any]:
         graph = await self.repository.get_graph()
         if force or not graph:
@@ -718,6 +734,8 @@ class DiscoveryOrchestrator:
         }
 
 
+# Collect allow-listed host facts through the inventory SSH path.
+# Results become discovery observations; errors are retained for coverage reporting.
 def _collect_ansible_facts(
     inventory_path: str,
     timeout_seconds: int,
@@ -752,6 +770,7 @@ def _collect_ansible_facts(
         target.name for target in linux_candidates if target.name not in pfsense_names
     }
 
+    # Check event handler for discovery observations.
     def event_handler(event: dict[str, Any]) -> bool:
         data = event.get("event_data", {})
         host = data.get("host")
@@ -928,12 +947,14 @@ def _host_dimension_counts(
     return dict(sorted(counts.items()))
 
 
+# Produce utc now for discovery observations.
 def _utc_now() -> str:
     import datetime as dt
 
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+# Produce error for discovery observations.
 def _error(step: str, exc: Exception) -> dict[str, str]:
     return {
         "step": step,

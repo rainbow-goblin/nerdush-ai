@@ -5,6 +5,7 @@ from nerdush.config import load_settings
 from nerdush.prompts import render_prompt
 
 
+# Regression case: render prompt builds markdown sections.
 def test_render_prompt_builds_markdown_sections() -> None:
     rendered = render_prompt(
         {
@@ -19,6 +20,7 @@ def test_render_prompt_builds_markdown_sections() -> None:
     assert "- One" in rendered
 
 
+# Regression case: combined prompt is single yaml source.
 def test_combined_prompt_is_single_yaml_source(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     root = Path(__file__).parents[1]
@@ -37,12 +39,14 @@ def test_combined_prompt_is_single_yaml_source(monkeypatch) -> None:
     assert not (root / "styles").exists()
 
 
+# Regression case: prompt yaml has prompt root.
 def test_prompt_yaml_has_prompt_root() -> None:
     root = Path(__file__).parents[1]
     payload = yaml.safe_load((root / "prompts" / "default.yml").read_text(encoding="utf-8"))
     assert isinstance(payload["prompt"], dict)
 
 
+# Regression case: combined prompt requires compact default response formats.
 def test_combined_prompt_requires_compact_default_response_formats(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     root = Path(__file__).parents[1]
@@ -69,6 +73,7 @@ def test_combined_prompt_requires_compact_default_response_formats(monkeypatch) 
     assert "**Services:** **OK 41**" in prompt
 
 
+# Regression case: fireworks reasoning is explicit not inferred.
 def test_fireworks_reasoning_is_explicit_not_inferred(monkeypatch) -> None:
     # DeepSeek V4 promotes "low" to "high", so the non-thinking profile uses
     # explicit provider-native switches while the deep-analysis profile asks

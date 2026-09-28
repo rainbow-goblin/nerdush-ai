@@ -14,6 +14,7 @@ from nerdush.agent.static_topology import (
 from nerdush.tool_serialization import serialize_tool_result
 
 
+# Regression case: static topology preserves complete graph and stable attributes.
 def test_static_topology_preserves_complete_graph_and_stable_attributes():
     graph = {
         "generation": "a",
@@ -57,6 +58,7 @@ def test_static_topology_preserves_complete_graph_and_stable_attributes():
     assert build_static_topology(changed_structure).sha256 != snapshot.sha256
 
 
+# Regression case: static topology refuses dangling edges instead of dropping them.
 def test_static_topology_refuses_dangling_edges_instead_of_dropping_them():
     graph = {
         "nodes": [{"id": "a", "type": "host", "name": "worker"}],
@@ -66,6 +68,8 @@ def test_static_topology_refuses_dangling_edges_instead_of_dropping_them():
         build_static_topology(graph)
 
 
+# Regression case: topology tool refs preserve unrepresented evidence and reject stale
+# graph.
 def test_topology_tool_refs_preserve_unrepresented_evidence_and_reject_stale_graph():
     graph = {
         "generation": "a", "nodes": [
@@ -101,6 +105,8 @@ def test_topology_tool_refs_preserve_unrepresented_evidence_and_reject_stale_gra
     assert project_static_model_view(stale, snapshot) is None
 
 
+# Regression case: any json tool view and prefetch are reversible and raw can be
+# requested.
 def test_any_json_tool_view_and_prefetch_are_reversible_and_raw_can_be_requested():
     nodes = [
         {

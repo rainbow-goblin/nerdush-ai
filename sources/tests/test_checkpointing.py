@@ -16,6 +16,7 @@ from nerdush.config import ConversationSegmentSettings
 from nerdush.memory.checkpointing import build_conversation_checkpointer
 
 
+# Regression case: checkpointer is shallow with the configured ttl.
 def test_checkpointer_is_shallow_with_the_configured_ttl() -> None:
     client = redis_asyncio.Redis()
     settings = ConversationSegmentSettings(checkpoint_ttl_minutes=42)
@@ -26,6 +27,7 @@ def test_checkpointer_is_shallow_with_the_configured_ttl() -> None:
     assert saver.ttl_config == {"default_ttl": 42, "refresh_on_read": True}
 
 
+# Regression case: missing dependency raises a clear runtime error.
 def test_missing_dependency_raises_a_clear_runtime_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

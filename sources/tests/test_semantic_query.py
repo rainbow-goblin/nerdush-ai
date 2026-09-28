@@ -8,6 +8,7 @@ from nerdush.agent.semantic_query import evaluate_semantic_query
 from nerdush.semantic_catalog import SemanticFieldCatalog
 
 
+# Regression case: device search preserves identity and three valued coverage.
 def test_device_search_preserves_identity_and_three_valued_coverage() -> None:
     catalog = SemanticFieldCatalog.load_default()
     view = project_semantic_payload(
@@ -39,6 +40,7 @@ def test_device_search_preserves_identity_and_three_valued_coverage() -> None:
     assert "sda" not in outcome.projection.payload
 
 
+# Regression case: numeric filter closes negative when value is known.
 def test_numeric_filter_closes_negative_when_value_is_known() -> None:
     catalog = SemanticFieldCatalog.load_default()
     view = project_semantic_payload(
@@ -60,6 +62,7 @@ def test_numeric_filter_closes_negative_when_value_is_known() -> None:
     assert [row["host"] for row in json.loads(outcome.projection.payload)["observations"]] == ["large"]
 
 
+# Regression case: multiple conditions must match the same device.
 def test_multiple_conditions_must_match_the_same_device() -> None:
     catalog = SemanticFieldCatalog.load_default()
     view = project_semantic_payload(
@@ -85,6 +88,7 @@ def test_multiple_conditions_must_match_the_same_device() -> None:
     assert json.loads(outcome.projection.payload)["observations"] == []
 
 
+# Regression case: missing attribute in enumerated inventory stays unknown.
 def test_missing_attribute_in_enumerated_inventory_stays_unknown() -> None:
     catalog = SemanticFieldCatalog.load_default()
     view = project_semantic_payload(

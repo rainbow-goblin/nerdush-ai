@@ -8,27 +8,33 @@ from nerdush.network import NetworkDiscoveryService
 
 
 class FakeRedis:
+    # Initialize FakeRedis from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.values = {}
         self.ttls = {}
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self.values.get(key)
 
+    # Set the requested value.
     async def set(self, key, value, ex=None):
         self.values[key] = value
         self.ttls[key] = ex
         return True
 
+    # Set up the test scenario for ttl.
     async def ttl(self, key):
         return self.ttls.get(key, -2)
 
+    # Delete the requested value.
     async def delete(self, key):
         self.values.pop(key, None)
         self.ttls.pop(key, None)
         return 1
 
 
+# Set up the test scenario for settings.
 def _settings() -> NetworkDiscoverySettings:
     return NetworkDiscoverySettings(
         timeout_ms=2000,
@@ -41,6 +47,7 @@ def _settings() -> NetworkDiscoverySettings:
     )
 
 
+# Regression case: discovery reuses redis until missing and force refresh bypasses cache.
 def test_discovery_reuses_redis_until_missing_and_force_refresh_bypasses_cache() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -60,6 +67,7 @@ def test_discovery_reuses_redis_until_missing_and_force_refresh_bypasses_cache()
     assert json.loads(redis.values[key])["hosts"] == ["192.0.2.2", "192.0.2.3"]
 
 
+# Regression case: expired cache is rescanned.
 def test_expired_cache_is_rescanned() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -75,6 +83,7 @@ def test_expired_cache_is_rescanned() -> None:
     assert service._run_fping.await_count == 2
 
 
+# Regression case: fping cache with non positive redis ttl is rescanned.
 def test_fping_cache_with_non_positive_redis_ttl_is_rescanned() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -90,6 +99,7 @@ def test_fping_cache_with_non_positive_redis_ttl_is_rescanned() -> None:
     assert service._run_fping.await_count == 2
 
 
+# Regression case: fping cache with expired payload timestamp is rescanned.
 def test_fping_cache_with_expired_payload_timestamp_is_rescanned() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -109,6 +119,7 @@ def test_fping_cache_with_expired_payload_timestamp_is_rescanned() -> None:
     assert service._run_fping.await_count == 2
 
 
+# Regression case: fping uses two second target timeout and no retries.
 def test_fping_uses_two_second_target_timeout_and_no_retries() -> None:
     service = NetworkDiscoveryService(FakeRedis(), _settings())
 
@@ -130,6 +141,7 @@ def test_fping_uses_two_second_target_timeout_and_no_retries() -> None:
     assert hosts == ["192.0.2.2", "192.0.2.3"]
 
 
+# Regression case: unknown network id is rejected.
 def test_unknown_network_id_is_rejected() -> None:
     service = NetworkDiscoveryService(FakeRedis(), _settings())
     try:
@@ -140,6 +152,7 @@ def test_unknown_network_id_is_rejected() -> None:
         raise AssertionError("unknown network id was accepted")
 
 
+# Regression case: nmap per host stages reuse cache and force refresh bypasses it.
 def test_nmap_per_host_stages_reuse_cache_and_force_refresh_bypasses_it() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -173,6 +186,7 @@ def test_nmap_per_host_stages_reuse_cache_and_force_refresh_bypasses_it() -> Non
     assert json.loads(redis.values[deep_key])["row"]["ip"] == "192.0.2.2"
 
 
+# Regression case: cached nmap table does not trigger fping or nmap.
 def test_cached_nmap_table_does_not_trigger_fping_or_nmap() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -195,6 +209,7 @@ def test_cached_nmap_table_does_not_trigger_fping_or_nmap() -> None:
     service._run_nmap.assert_not_awaited()
 
 
+# Regression case: fast stage returns without starting deep then deep runs separately.
 def test_fast_stage_returns_without_starting_deep_then_deep_runs_separately() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -227,6 +242,7 @@ def test_fast_stage_returns_without_starting_deep_then_deep_runs_separately() ->
     assert deep_result["networks"][0]["deep_scanned_host_count"] == 1
 
 
+# Regression case: deep stage skips host without fast record instead of failing network.
 def test_deep_stage_skips_host_without_fast_record_instead_of_failing_network() -> None:
     service = NetworkDiscoveryService(FakeRedis(), _settings())
     service._run_fping = AsyncMock(return_value=["192.0.2.2"])
@@ -241,6 +257,7 @@ def test_deep_stage_skips_host_without_fast_record_instead_of_failing_network() 
     assert network["scan_error_count"] == 0
 
 
+# Regression case: deep uses fast target snapshot when fping host set changes.
 def test_deep_uses_fast_target_snapshot_when_fping_host_set_changes() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -277,6 +294,7 @@ def test_deep_uses_fast_target_snapshot_when_fping_host_set_changes() -> None:
     )
 
 
+# Regression case: only expired fast host is rescanned before deep cache is reused.
 def test_only_expired_fast_host_is_rescanned_before_deep_cache_is_reused() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -307,6 +325,7 @@ def test_only_expired_fast_host_is_rescanned_before_deep_cache_is_reused() -> No
     assert network["deep_scanned_host_count"] == 0
 
 
+# Regression case: only expired deep host is scanned and fast stage is not repeated.
 def test_only_expired_deep_host_is_scanned_and_fast_stage_is_not_repeated() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -339,6 +358,7 @@ def test_only_expired_deep_host_is_scanned_and_fast_stage_is_not_repeated() -> N
     assert network["deep_scanned_host_count"] == 1
 
 
+# Regression case: failed host batch is reported and later batches continue.
 def test_failed_host_batch_is_reported_and_later_batches_continue() -> None:
     redis = FakeRedis()
     settings = _settings()
@@ -380,6 +400,7 @@ def test_failed_host_batch_is_reported_and_later_batches_continue() -> None:
     ]
 
 
+# Regression case: udp batch failure preserves deep tcp records.
 def test_udp_batch_failure_preserves_deep_tcp_records() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -406,6 +427,7 @@ def test_udp_batch_failure_preserves_deep_tcp_records() -> None:
     assert errors[0]["message"] == "udp timeout"
 
 
+# Regression case: fast batch failure skips only affected host and deep continues.
 def test_fast_batch_failure_skips_only_affected_host_and_deep_continues() -> None:
     redis = FakeRedis()
     settings = _settings()
@@ -437,6 +459,8 @@ def test_fast_batch_failure_skips_only_affected_host_and_deep_continues() -> Non
     ]
 
 
+# Regression case: fast tcp openness overrides stale deep tcp but keeps enrichment and
+# udp.
 def test_fast_tcp_openness_overrides_stale_deep_tcp_but_keeps_enrichment_and_udp() -> None:
     service = NetworkDiscoveryService(FakeRedis(), _settings())
     fast = service._empty_nmap_row("192.0.2.2")
@@ -467,6 +491,7 @@ def test_fast_tcp_openness_overrides_stale_deep_tcp_but_keeps_enrichment_and_udp
     assert merged["ports"][0]["service"]["product"] == "OpenSSH"
 
 
+# Regression case: nmap profiles use fast common ports then deep tcp and udp.
 def test_nmap_profiles_use_fast_common_ports_then_deep_tcp_and_udp() -> None:
     service = NetworkDiscoveryService(FakeRedis(), _settings())
 
@@ -525,6 +550,7 @@ def test_nmap_profiles_use_fast_common_ports_then_deep_tcp_and_udp() -> None:
 
 
 
+# Regression case: nmap reverse dns uses configured dns servers.
 def test_nmap_reverse_dns_uses_configured_dns_servers() -> None:
     settings = _settings()
     settings.nmap_dns_servers = ["192.0.2.53", "192.0.2.54"]
@@ -553,6 +579,7 @@ def test_nmap_reverse_dns_uses_configured_dns_servers() -> None:
     assert args[args.index("--dns-servers") + 1] == "192.0.2.53,192.0.2.54"
 
 
+# Regression case: nmap reverse dns can be overridden per network.
 def test_nmap_reverse_dns_can_be_overridden_per_network() -> None:
     settings = NetworkDiscoverySettings(
         nmap_dns_servers=["192.0.2.53"],
@@ -577,6 +604,7 @@ def test_nmap_reverse_dns_can_be_overridden_per_network() -> None:
     assert service._effective_nmap_dns_servers(service.networks["system"]) == []
 
 
+# Regression case: nmap cache is invalidated when effective dns servers change.
 def test_nmap_cache_is_invalidated_when_effective_dns_servers_change() -> None:
     redis = FakeRedis()
     first_settings = NetworkDiscoverySettings(
@@ -614,6 +642,7 @@ def test_nmap_cache_is_invalidated_when_effective_dns_servers_change() -> None:
     assert second._run_nmap.await_count == 3
     assert second._run_nmap.await_args_list[0].kwargs["dns_servers"] == ["192.0.2.54"]
 
+# Regression case: nmap xml is normalized into host attributes.
 def test_nmap_xml_is_normalized_into_host_attributes() -> None:
     xml = b'''<?xml version="1.0"?>
 <nmaprun>
@@ -665,6 +694,7 @@ def test_nmap_xml_is_normalized_into_host_attributes() -> None:
     assert port["scripts"]["ssh-hostkey"].startswith("2048")
 
 
+# Regression case: cached show never scans.
 def test_cached_show_never_scans() -> None:
     redis = FakeRedis()
     service = NetworkDiscoveryService(redis, _settings())
@@ -680,6 +710,7 @@ def test_cached_show_never_scans() -> None:
     service._run_nmap.assert_not_awaited()
 
 
+# Regression case: cached host records are read in bounded parallel batches.
 def test_cached_host_records_are_read_in_bounded_parallel_batches() -> None:
     settings = _settings()
     settings.nmap_scan_batch_size = 2
@@ -688,6 +719,7 @@ def test_cached_host_records_are_read_in_bounded_parallel_batches() -> None:
     maximum = 0
     calls = 0
 
+    # Load record.
     async def load_record(network, *, stage, ip):
         nonlocal active, maximum, calls
         calls += 1

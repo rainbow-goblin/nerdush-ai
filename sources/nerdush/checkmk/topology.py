@@ -1,3 +1,5 @@
+# Project monitored hosts, services, and relations into discovery evidence.
+
 from __future__ import annotations
 
 import asyncio
@@ -54,6 +56,7 @@ HOST_CONTEXT_SERVICE_COLUMNS = [*SERVICE_PROBLEM_COLUMNS, "perf_data"]
 
 
 class TopologyService:
+    # Initialize TopologyService from the supplied settings and collaborators.
     def __init__(self, client: LivestatusClient) -> None:
         self.client = client
 
@@ -206,6 +209,7 @@ class TopologyService:
 
         grouped: dict[str, dict[str, Any]] = {}
 
+        # Add the requested value.
         def add(group: str, host: str, *, object_kind: str) -> None:
             bucket = grouped.setdefault(
                 group,
@@ -256,6 +260,7 @@ class TopologyService:
             "coverage": {"complete": True, "source": "checkmk_livestatus"},
         }
 
+    # Produce problem hosts for monitoring evidence.
     async def problem_hosts(
         self,
         host: str = "",
@@ -283,6 +288,7 @@ class TopologyService:
         )
         return self._decorate(rows, kind="host")
 
+    # Produce critical services for monitoring evidence.
     async def critical_services(
         self,
         host: str = "",
@@ -310,6 +316,7 @@ class TopologyService:
         )
         return self._decorate(rows, kind="service")
 
+    # Produce problem services for monitoring evidence.
     async def problem_services(
         self,
         host: str = "",
@@ -351,6 +358,7 @@ class TopologyService:
             rows = [row for row in rows if int(row.get("state", -1)) in selected]
         return self._decorate(rows, kind="service")
 
+    # Produce recent state changes for monitoring evidence.
     async def recent_state_changes(
         self,
         minutes: int = 60,
@@ -396,6 +404,7 @@ class TopologyService:
             "services": self._decorate(service_rows, kind="service"),
         }
 
+    # Produce downtime problems for monitoring evidence.
     async def downtime_problems(
         self,
         host: str = "",
@@ -430,6 +439,7 @@ class TopologyService:
             "services": self._decorate(service_rows, kind="service"),
         }
 
+    # Group problems.
     async def group_problems(
         self,
         group: str,
@@ -448,6 +458,7 @@ class TopologyService:
         )
         return self._decorate(rows, kind="service")
 
+    # Find monitored objects.
     async def find_monitored_objects(
         self,
         query: str,
@@ -495,6 +506,7 @@ class TopologyService:
             },
         }
 
+    # Produce host context for monitoring evidence.
     async def host_context(self, host: str) -> dict[str, Any]:
         safe_host = self.client.safe_value(host)
         hosts = await self.client.query(
@@ -527,6 +539,7 @@ class TopologyService:
             "children": self._decorate(children, kind="host"),
         }
 
+    # Produce service context for monitoring evidence.
     async def service_context(self, host: str, service: str) -> dict[str, Any]:
         safe_host = self.client.safe_value(host)
         safe_service = self.client.safe_value(service)
@@ -559,10 +572,12 @@ class TopologyService:
             "service": (self._decorate(rows, kind="service")[0] if rows else None),
         }
 
+    # Produce bounded limit for monitoring evidence.
     @staticmethod
     def _bounded_limit(limit: int) -> int:
         return max(1, min(int(limit), 250))
 
+    # Produce decorate for monitoring evidence.
     @staticmethod
     def _decorate(
         rows: list[dict[str, Any]],

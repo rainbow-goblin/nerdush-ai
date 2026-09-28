@@ -28,6 +28,7 @@ _SECRET_PATTERNS = (
 )
 
 
+# Produce llm request context for request diagnostics.
 @contextmanager
 def llm_request_context(request_id: str) -> Iterator[None]:
     token = _request_id.set(request_id)
@@ -39,6 +40,7 @@ def llm_request_context(request_id: str) -> Iterator[None]:
         _request_id.reset(token)
 
 
+# Build the current request id from the available state.
 def current_request_id() -> str:
     return _request_id.get()
 
@@ -67,6 +69,7 @@ class LLMTokenUsage:
     last_understanding_source: str = ""
     delegation_usage: dict[str, dict[str, int | str]] = field(default_factory=dict)
 
+    # Add the requested value.
     def add(
         self,
         usage: object,
@@ -126,6 +129,7 @@ class LLMTokenUsage:
             bucket["completion_tokens"] = int(bucket["completion_tokens"]) + completion
             bucket["total_tokens"] = int(bucket["total_tokens"]) + total
 
+    # Produce as dict for request diagnostics.
     def as_dict(self) -> dict[str, object]:
         return {
             "calls": self.calls,
@@ -163,6 +167,7 @@ class LLMTokenUsage:
         self.last_understanding_source = normalized
 
 
+# Produce number for request diagnostics.
 def _number(value: object) -> int:
     try:
         return max(0, int(value or 0))
@@ -170,6 +175,7 @@ def _number(value: object) -> int:
         return 0
 
 
+# Normalize usage.
 def _normalize_usage(usage: object) -> dict[str, int] | None:
     if not isinstance(usage, dict):
         return None
@@ -197,6 +203,7 @@ def _normalize_usage(usage: object) -> dict[str, int] | None:
     }
 
 
+# Record llm usage.
 def record_llm_usage(
     usage: object,
     *,
@@ -217,15 +224,18 @@ def record_understanding_usage(source: str) -> None:
         current.record_understanding(source)
 
 
+# Produce current llm usage for request diagnostics.
 def current_llm_usage() -> dict[str, object]:
     current = _usage.get()
     return current.as_dict() if current is not None else LLMTokenUsage().as_dict()
 
 
+# Redact log content.
 def redact_log_content(value: str, limit: int) -> str:
     return _redact(value, limit)
 
 
+# Redact the requested value.
 def _redact(value: str, limit: int) -> str:
     text = value
     for pattern in _SECRET_PATTERNS:
@@ -240,6 +250,7 @@ def _redact(value: str, limit: int) -> str:
     return text
 
 
+# Format the message text from message.
 def _message_text(message: object) -> str:
     content = getattr(message, "content", "")
     if isinstance(content, str):
@@ -292,6 +303,7 @@ def _prompt_sizes(messages: list[list[object]], profile: str) -> tuple[int, int]
 class LLMLoggingCallback(BaseCallbackHandler):
     """Structured logging for every chat-model call created by ModelRegistry."""
 
+    # Initialize LLMLoggingCallback from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -307,6 +319,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
         self._started: dict[str, float] = {}
         self._prompt_sizes: dict[str, tuple[int, int]] = {}
 
+    # Emit the requested value.
     def _emit(self, level: int, event: str, **fields: object) -> None:
         if not self.settings.enabled:
             return
@@ -326,6 +339,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
             ),
         )
 
+    # Respond to on chat model start using serialized and messages.
     def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs) -> None:
         run_key = str(run_id)
         self._started[run_key] = time.monotonic()
@@ -351,6 +365,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
             ]
         self._emit(logging.INFO, "llm_start", **fields)
 
+    # Respond to on llm end using response and run_id.
     def on_llm_end(self, response, *, run_id, **kwargs) -> None:
         run_key = str(run_id)
         started = self._started.pop(run_key, None)
@@ -395,6 +410,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
             )
         self._emit(logging.INFO, "llm_end", **fields)
 
+    # Respond to on llm error using error and run_id.
     def on_llm_error(self, error, *, run_id, **kwargs) -> None:
         run_key = str(run_id)
         started = self._started.pop(run_key, None)

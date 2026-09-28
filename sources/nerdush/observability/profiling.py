@@ -44,6 +44,7 @@ class ProfilerService:
     conflicting states.
     """
 
+    # Initialize ProfilerService from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -65,6 +66,7 @@ class ProfilerService:
         self._started_monotonic: float | None = None
         self._last_report: ProfileReport | None = None
 
+    # Produce yappi for request diagnostics.
     def _yappi(self) -> Any:
         if self._backend is None:
             try:
@@ -75,6 +77,7 @@ class ProfilerService:
                 ) from exc
         return self._backend
 
+    # Start the requested value.
     def start(self, clock_type: ClockType | None = None) -> ProfileStatus:
         with self._lock:
             if not self.enabled:
@@ -96,6 +99,7 @@ class ProfilerService:
             self._started_monotonic = time.monotonic()
             return self.status()
 
+    # Stop the requested value.
     def stop(self) -> ProfileReport | None:
         with self._lock:
             if not self._active:
@@ -154,6 +158,7 @@ class ProfilerService:
             yappi.clear_stats()
             return report
 
+    # Produce status for request diagnostics.
     def status(self) -> ProfileStatus:
         with self._lock:
             elapsed = 0.0
@@ -173,6 +178,7 @@ class ProfilerService:
                 ),
             )
 
+    # Produce top for request diagnostics.
     def top(
         self,
         limit: int | None = None,
@@ -197,6 +203,7 @@ class ProfilerService:
                 return self._last_report.rows[:selected]
             return self._last_report.app_rows[:selected]
 
+    # Format rows for display.
     @staticmethod
     def _format_rows(
         stats: Any,
@@ -224,6 +231,7 @@ class ProfilerService:
                 break
         return rows
 
+    # Check module is application for request diagnostics.
     @staticmethod
     def _module_is_application(module: str) -> bool:
         normalized = module.replace("\\", "/")
@@ -233,11 +241,13 @@ class ProfilerService:
             or normalized.endswith("/sources/nerdush")
         )
 
+    # Check row is application for request diagnostics.
     @staticmethod
     def _row_is_application(row: str) -> bool:
         normalized = row.replace("\\", "/")
         return " nerdush/" in normalized or "/sources/nerdush/" in normalized
 
+    # Render text report for the response surface.
     @staticmethod
     def _render_text_report(
         *,

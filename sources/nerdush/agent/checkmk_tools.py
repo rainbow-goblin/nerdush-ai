@@ -29,6 +29,9 @@ from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool
 
 
+# Register checkmk tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_checkmk_tools(
     topology: TopologyService,
     incidents: IncidentMemory,
@@ -38,6 +41,7 @@ def register_checkmk_tools(
     tool_cache: ToolCacheSettings,
     topology_repository: TopologyRepository | None = None,
 ) -> list:
+    # Produce problem service result for the agent's evidence workflow.
     def _problem_service_result(
         rows: list[dict[str, Any]], *, limit: int
     ) -> dict[str, Any]:
@@ -62,6 +66,7 @@ def register_checkmk_tools(
             },
         }
 
+    # Produce problem host result for the agent's evidence workflow.
     def _problem_host_result(
         rows: list[dict[str, Any]], *, limit: int
     ) -> dict[str, Any]:
@@ -129,6 +134,7 @@ def register_checkmk_tools(
         }
         arguments, identity_error = await _canonical_checkmk_arguments(arguments)
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             if identity_error is not None:
                 return identity_error
@@ -165,6 +171,7 @@ def register_checkmk_tools(
         }
         arguments, identity_error = await _canonical_checkmk_arguments(arguments)
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             if identity_error is not None:
                 return identity_error
@@ -203,6 +210,7 @@ def register_checkmk_tools(
         }
         arguments, identity_error = await _canonical_checkmk_arguments(arguments)
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             if identity_error is not None:
                 return identity_error
@@ -358,6 +366,7 @@ def register_checkmk_tools(
             "limit": bounded_limit,
         }
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             matches = await incidents.search(
                 query_text=query,

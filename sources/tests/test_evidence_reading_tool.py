@@ -14,6 +14,7 @@ from nerdush.agent.evidence_reading_tool import register_evidence_reading_tools
 from nerdush.config import ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools():
     return {
         tool.name: tool
@@ -24,10 +25,12 @@ def _tools():
     }
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Set up the test scenario for entry.
 def _entry(**overrides):
     base = {
         "evidence_id": "E1",
@@ -46,11 +49,13 @@ def _entry(**overrides):
     return SimpleNamespace(**base)
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools = _tools()
     assert set(tools) == {"read_evidence_parts"}
 
 
+# Regression case: reports unavailable registry outside a request.
 def test_reports_unavailable_registry_outside_a_request() -> None:
     tools = _tools()
     with patch(
@@ -61,6 +66,7 @@ def test_reports_unavailable_registry_outside_a_request() -> None:
     assert result == {"error": "evidence_registry_unavailable"}
 
 
+# Regression case: requires at least one reference.
 def test_requires_at_least_one_reference() -> None:
     tools = _tools()
     state = SimpleNamespace(entries={})
@@ -72,6 +78,7 @@ def test_requires_at_least_one_reference() -> None:
     assert result == {"error": "evidence_refs_required"}
 
 
+# Regression case: loads a known reference and marks it loaded.
 def test_loads_a_known_reference_and_marks_it_loaded() -> None:
     entry = _entry()
     state = SimpleNamespace(entries={"req1:E1": entry})
@@ -93,6 +100,7 @@ def test_loads_a_known_reference_and_marks_it_loaded() -> None:
     marked.assert_called_once()
 
 
+# Regression case: unknown reference is reported not loaded.
 def test_unknown_reference_is_reported_not_loaded() -> None:
     state = SimpleNamespace(entries={})
     tools = _tools()
@@ -107,6 +115,7 @@ def test_unknown_reference_is_reported_not_loaded() -> None:
     assert result["coverage"]["complete"] is False
 
 
+# Regression case: excludes consult model and itself from candidate entries.
 def test_excludes_consult_model_and_itself_from_candidate_entries() -> None:
     hidden = _entry(
         evidence_id="E2",

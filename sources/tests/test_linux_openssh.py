@@ -14,6 +14,7 @@ from nerdush.discovery.linux_openssh import (
 )
 
 
+# Regression case: direct ssh uses key and never embeds password.
 def test_direct_ssh_uses_key_and_never_embeds_password(tmp_path: Path) -> None:
     key = tmp_path / "id_rsa"
     key.write_text("private", encoding="utf-8")
@@ -26,6 +27,7 @@ def test_direct_ssh_uses_key_and_never_embeds_password(tmp_path: Path) -> None:
     )
     captured = {}
 
+    # Run the requested value.
     def run(command, **kwargs):
         captured["command"] = command
         captured["environment"] = kwargs["environment"]
@@ -43,6 +45,7 @@ def test_direct_ssh_uses_key_and_never_embeds_password(tmp_path: Path) -> None:
     assert "do-not-leak" not in str(captured["environment"])
 
 
+# Regression case: verified topology alias resolves only to allowlisted linux target.
 def test_verified_topology_alias_resolves_only_to_allowlisted_linux_target(
     tmp_path: Path,
 ) -> None:
@@ -64,6 +67,7 @@ def test_verified_topology_alias_resolves_only_to_allowlisted_linux_target(
     assert target.host == "192.168.21.4"
 
 
+# Regression case: verified aliases fail closed when linux inventory is ambiguous.
 def test_verified_aliases_fail_closed_when_linux_inventory_is_ambiguous(
     tmp_path: Path,
 ) -> None:
@@ -113,6 +117,7 @@ def test_child_group_declaration_resolves_to_member_hosts(tmp_path):
     ]
 
 
+# Regression case: cyclic child declaration terminates.
 def test_cyclic_child_declaration_terminates(tmp_path):
     inventory = tmp_path / "ansible-hosts"
     inventory.write_text(
@@ -138,6 +143,7 @@ def test_relative_private_key_resolves_against_the_ansible_config(tmp_path):
     assert defaults["remote_user"] == "root"
 
 
+# Regression case: absolute private key is left untouched.
 def test_absolute_private_key_is_left_untouched(tmp_path):
     key = tmp_path / "id_rsa"
     key.write_text("private", encoding="utf-8")
@@ -146,6 +152,7 @@ def test_absolute_private_key_is_left_untouched(tmp_path):
     assert _ansible_config_defaults(str(config))["private_key_file"] == str(key)
 
 
+# Regression case: missing private key names the actual cause.
 def test_missing_private_key_names_the_actual_cause(tmp_path):
     target = LinuxTarget(
         "worker1-hpc",

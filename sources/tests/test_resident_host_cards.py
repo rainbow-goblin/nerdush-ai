@@ -18,21 +18,25 @@ from nerdush.topology.repository import TopologyRepository
 
 
 class RedisStub:
+    # Initialize RedisStub from the supplied settings and collaborators.
     def __init__(self, values):
         self.values = values
         self.reads = 0
         self.bulk_reads = 0
 
+    # Retrieve the requested value.
     async def get(self, key):
         self.reads += 1
         return self.values.get(key)
 
+    # Set up the test scenario for mget.
     async def mget(self, keys):
         self.reads += 1
         self.bulk_reads += 1
         return [self.values.get(key) for key in keys]
 
 
+# Regression case: resident trace explains partial device sizes without values.
 def test_resident_trace_explains_partial_device_sizes_without_values():
     snapshot = SimpleNamespace(
         cards={"node": {"id": "host:node", "facts": {
@@ -65,6 +69,7 @@ def test_resident_trace_explains_partial_device_sizes_without_values():
     assert absent["reason"] == "host_card_missing"
 
 
+# Regression case: resident answer trace locates value lost after prompt delivery.
 def test_resident_answer_trace_locates_value_lost_after_prompt_delivery():
     observation = {"host": "storage-a", "field": "host.hardware.model",
                    "values": [{"path": "facts.ansible_product_name", "value": "Model Q"}]}
@@ -88,6 +93,7 @@ def test_resident_answer_trace_locates_value_lost_after_prompt_delivery():
     assert "Model Q" not in json.dumps(details[0], ensure_ascii=False)
 
 
+# Regression case: resident answer trace accounts for evidence read after initial prompt.
 def test_resident_answer_trace_accounts_for_evidence_read_after_initial_prompt():
     observation = {"host": "storage-b", "field": "host.memory.total",
                    "values": [{"path": "facts.ansible_memtotal_mb", "value": 191517}]}
@@ -108,7 +114,9 @@ def test_resident_answer_trace_accounts_for_evidence_read_after_initial_prompt()
     assert details[0]["values"][0]["literal_in_tool_messages"] is True
 
 
+# Regression case: bulk canonical hosts use one graph without per host resolution.
 def test_bulk_canonical_hosts_use_one_graph_without_per_host_resolution():
+    # Run the requested value.
     async def run():
         repository = TopologyRepository.__new__(TopologyRepository)
         repository.settings = TopologySettings()
@@ -135,7 +143,9 @@ def test_bulk_canonical_hosts_use_one_graph_without_per_host_resolution():
     asyncio.run(run())
 
 
+# Regression case: bulk selector with colliding alias uses general resolver.
 def test_bulk_selector_with_colliding_alias_uses_general_resolver():
+    # Run the requested value.
     async def run():
         repository = TopologyRepository.__new__(TopologyRepository)
         repository.settings = TopologySettings()
@@ -159,7 +169,10 @@ def test_bulk_selector_with_colliding_alias_uses_general_resolver():
     asyncio.run(run())
 
 
+# Regression case: startup cards serve planning and hardware without per host redis
+# reads.
 def test_startup_cards_serve_planning_and_hardware_without_per_host_redis_reads():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(host_card_refresh_seconds=60)
         prefix = settings.redis_prefix
@@ -213,7 +226,10 @@ def test_startup_cards_serve_planning_and_hardware_without_per_host_redis_reads(
     asyncio.run(run())
 
 
+# Regression case: semantic planner reads resident values before redis and escalates only
+# gaps.
 def test_semantic_planner_reads_resident_values_before_redis_and_escalates_only_gaps():
+    # Run the requested value.
     async def run():
         settings = TopologySettings()
         prefix = settings.redis_prefix
@@ -241,6 +257,7 @@ def test_semantic_planner_reads_resident_values_before_redis_and_escalates_only_
         await repository.initialize()
         baseline_reads = redis.reads
 
+        # Set up the test scenario for network.
         async def network(arguments):
             payload = json.dumps({"hosts": [{"canonical_host": "b-vm", "memory_mb": 4096}]})
             remember_entry(name="get_network_inventory", arguments=arguments,
@@ -295,7 +312,9 @@ def test_semantic_planner_reads_resident_values_before_redis_and_escalates_only_
     asyncio.run(run())
 
 
+# Regression case: inventory filter reads redis only for hosts with unknown enumeration.
 def test_inventory_filter_reads_redis_only_for_hosts_with_unknown_enumeration():
+    # Run the requested value.
     async def run():
         settings = TopologySettings()
         prefix = settings.redis_prefix
@@ -324,6 +343,7 @@ def test_inventory_filter_reads_redis_only_for_hosts_with_unknown_enumeration():
         repository = TopologyRepository(redis, settings)
         await repository.initialize()
 
+        # Set up the test scenario for inventory.
         async def inventory(arguments):
             assert arguments["hosts"] == "unknown-host"
             payload = json.dumps({"results": [{
@@ -382,7 +402,9 @@ def test_inventory_filter_reads_redis_only_for_hosts_with_unknown_enumeration():
     asyncio.run(run())
 
 
+# Regression case: resident projection preserves filesystem and device dimensions.
 def test_resident_projection_preserves_filesystem_and_device_dimensions():
+    # Run the requested value.
     async def run():
         settings = TopologySettings()
         prefix = settings.redis_prefix
@@ -437,7 +459,9 @@ def test_resident_projection_preserves_filesystem_and_device_dimensions():
     asyncio.run(run())
 
 
+# Regression case: legacy snapshot without revision reloads once per refresh window.
 def test_legacy_snapshot_without_revision_reloads_once_per_refresh_window():
+    # Run the requested value.
     async def run():
         settings = TopologySettings(host_card_refresh_seconds=60)
         prefix = settings.redis_prefix
@@ -462,7 +486,9 @@ def test_legacy_snapshot_without_revision_reloads_once_per_refresh_window():
     asyncio.run(run())
 
 
+# Regression case: repeated single host identity uses one resident index.
 def test_repeated_single_host_identity_uses_one_resident_index():
+    # Run the requested value.
     async def run():
         settings = TopologySettings()
         prefix = settings.redis_prefix

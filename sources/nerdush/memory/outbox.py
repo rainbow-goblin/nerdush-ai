@@ -34,14 +34,17 @@ class PersistenceOutbox:
     ATTEMPTS_KEY = "nerdush:persistence:outbox:attempts"
     GROUP = "nerdush-persistence-v1"
 
+    # Initialize PersistenceOutbox from the supplied settings and collaborators.
     def __init__(self, redis: Redis, *, done_ttl_seconds: int) -> None:
         self.redis = redis
         self.done_ttl_seconds = done_ttl_seconds
 
+    # Build the done key from job_id.
     @staticmethod
     def _done_key(job_id: str) -> str:
         return f"nerdush:persistence:outbox:done:{job_id}"
 
+    # Produce fields for conversation persistence.
     @staticmethod
     def fields(job: OutboxJob) -> dict[str, str]:
         return {
@@ -56,9 +59,11 @@ class PersistenceOutbox:
             "created_at": str(time.time()),
         }
 
+    # Produce enqueue for conversation persistence.
     def enqueue(self, pipeline, job: OutboxJob) -> None:
         pipeline.xadd(self.STREAM_KEY, self.fields(job))
 
+    # Ensure group.
     async def ensure_group(self) -> None:
         try:
             await self.redis.xgroup_create(
@@ -71,9 +76,11 @@ class PersistenceOutbox:
             if "BUSYGROUP" not in str(exc):
                 raise
 
+    # Check already completed for conversation persistence.
     async def already_completed(self, job_id: str) -> bool:
         return bool(await self.redis.exists(self._done_key(job_id)))
 
+    # Produce complete for conversation persistence.
     async def complete(self, stream_id: str, job_id: str) -> None:
         async with self.redis.pipeline(transaction=True) as pipeline:
             pipeline.set(self._done_key(job_id), "1", ex=self.done_ttl_seconds)
@@ -82,6 +89,7 @@ class PersistenceOutbox:
             pipeline.hdel(self.ATTEMPTS_KEY, job_id)
             await pipeline.execute()
 
+    # Produce fail for conversation persistence.
     async def fail(
         self,
         stream_id: str,
@@ -109,6 +117,7 @@ class PersistenceOutbox:
             await pipeline.execute()
         return attempts
 
+    # Produce claim for conversation persistence.
     async def claim(
         self,
         consumer: str,
@@ -137,6 +146,7 @@ class PersistenceOutbox:
             return []
         return list(streams[0][1])
 
+    # Decode the requested value.
     @staticmethod
     def decode(stream_id: str, fields: dict[str, str]) -> OutboxJob:
         payload = json.loads(fields.get("payload", "{}"))
@@ -153,6 +163,7 @@ JobHandler = Callable[[dict[str, object]], Awaitable[None]]
 
 
 class PersistenceWorker:
+    # Initialize PersistenceWorker from the supplied settings and collaborators.
     def __init__(
         self,
         outbox: PersistenceOutbox,
@@ -169,9 +180,11 @@ class PersistenceWorker:
         self.max_attempts = max_attempts
         self.consumer = f"{socket.gethostname()}-{os.getpid()}"
 
+    # Initialize the requested value.
     async def initialize(self) -> None:
         await self.outbox.ensure_group()
 
+    # Run once.
     async def run_once(self) -> dict[str, int]:
         rows = await self.outbox.claim(
             self.consumer,

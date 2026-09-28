@@ -20,6 +20,7 @@ from nerdush.topology import TopologyRepository
 logger = logging.getLogger(__name__)
 
 
+# Produce parser for discovery observations.
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m nerdush.discovery")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -66,6 +67,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Produce runtime for discovery observations.
 def _runtime():
     settings = load_settings()
     runtime = redis.from_url(
@@ -134,6 +136,7 @@ def _cleanup_patterns(repository: TopologyRepository) -> dict[str, tuple[str, ..
     }
 
 
+# Produce matching cleanup keys for discovery observations.
 async def _matching_cleanup_keys(
     runtime: Any,
     repository: TopologyRepository,
@@ -148,6 +151,7 @@ async def _matching_cleanup_keys(
     return groups
 
 
+# Delete cleanup keys.
 async def _delete_cleanup_keys(runtime: Any, groups: dict[str, list[str]]) -> int:
     removed = 0
     for keys in groups.values():
@@ -156,6 +160,7 @@ async def _delete_cleanup_keys(runtime: Any, groups: dict[str, list[str]]) -> in
     return removed
 
 
+# Produce main for discovery observations.
 async def _main(args: argparse.Namespace) -> int:
     runtime, repository, orchestrator = _runtime()
     try:
@@ -305,6 +310,7 @@ async def _main(args: argparse.Namespace) -> int:
         await runtime.aclose()
 
 
+# Run the command-line entry point for this module.
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,

@@ -1,3 +1,5 @@
+# Record route, evidence, and graph-node events for request diagnostics.
+
 from __future__ import annotations
 
 import json
@@ -44,6 +46,7 @@ _trace: ContextVar[OrchestrationTrace | None] = ContextVar(
 )
 
 
+# Produce orchestration trace context for request diagnostics.
 @contextmanager
 def orchestration_trace_context(request_id: str) -> Iterator[OrchestrationTrace]:
     trace = OrchestrationTrace(request_id=request_id)
@@ -54,10 +57,12 @@ def orchestration_trace_context(request_id: str) -> Iterator[OrchestrationTrace]
         _trace.reset(token)
 
 
+# Produce current orchestration trace for request diagnostics.
 def current_orchestration_trace() -> OrchestrationTrace | None:
     return _trace.get()
 
 
+# Record node outcome.
 def record_node_outcome(
     *,
     name: str,
@@ -78,6 +83,7 @@ def record_node_outcome(
     )
 
 
+# Record model attempt.
 def record_model_attempt(
     *,
     label: str,
@@ -114,6 +120,7 @@ def begin_model_call() -> int:
     return trace.model_call_sequence
 
 
+# Record tool call.
 def record_tool_call(
     *,
     name: str,
@@ -130,6 +137,7 @@ def record_tool_call(
     trace.tool_reference_returns += int(returned_reference)
 
 
+# Record evidence.
 def record_evidence(*, evidence_id: str, tool: str, visible: bool) -> None:
     trace = _trace.get()
     if trace is None:
@@ -165,6 +173,7 @@ def record_evidence_manifest(records: list[dict[str, object]]) -> None:
     ]
 
 
+# Record prefix.
 def record_prefix(*, prefix_hash: str, message_count: int) -> None:
     trace = _trace.get()
     if trace is None:
@@ -189,6 +198,7 @@ def record_understanding_provenance(**fields: object) -> None:
         trace.understanding = dict(fields)
 
 
+# Record final response.
 def record_final_response(**fields: object) -> None:
     trace = _trace.get()
     if trace is not None:
@@ -221,6 +231,9 @@ def record_resilience_event(
     )
 
 
+# Assemble a structured trace of the route, collector calls, and response path.
+# The baseline supports latency and coverage diagnosis without using log text as
+# evidence.
 def build_orchestration_baseline(
     *,
     trace: OrchestrationTrace,
@@ -326,6 +339,7 @@ def build_orchestration_baseline(
     }
 
 
+# Emit orchestration baseline.
 def emit_orchestration_baseline(
     *,
     timing: RequestTiming | None,

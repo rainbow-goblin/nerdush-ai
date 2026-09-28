@@ -208,6 +208,7 @@ def log_domain_anchor_terms() -> frozenset[str]:
     return frozenset(terms)
 
 
+# Produce frame for deterministic request routing.
 def _frame(language: str, lemmas: tuple[str, ...]) -> dict[str, Any]:
     nodes: list[dict[str, Any]] = []
     for index, lemma in enumerate(lemmas):

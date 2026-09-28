@@ -29,10 +29,12 @@ from nerdush.routing.nlp_compile import (
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 
+# Set up the test scenario for token.
 def _token(text: str, lemma: str, upos: str = "NOUN") -> AnalyzedToken:
     return AnalyzedToken(text=text, lemma=lemma, upos=upos)
 
 
+# Load backend.
 def _load_backend(
     language: str, settings: NlpRoutingSettings | None = None
 ) -> StanzaBackend:
@@ -64,6 +66,7 @@ def _protected_source_phrase(
     markers: dict[str, str] = {}
     position = 0
 
+    # Set up the test scenario for replace slot.
     def replace_slot(match: re.Match[str]) -> str:
         nonlocal position
         name = match.group(1)
@@ -102,6 +105,7 @@ def _fixed_slots(
     return result
 
 
+# Set up the test scenario for compiled catalog.
 def _compiled_catalog(settings: NlpRoutingSettings | None = None) -> dict:
     settings = settings or NlpRoutingSettings()
     candidates = [
@@ -289,6 +293,7 @@ class _StaticBackend:
     model_name = "test"
     processors = "tokenize,lemma,pos,depparse"
 
+    # Set up the test scenario for analyze.
     def analyze(self, text: str) -> AnalysisDocument:
         return AnalysisDocument(
             language="en",
@@ -309,6 +314,7 @@ class _StaticBackend:
         )
 
 
+# Regression case: v5 short slotless phrase requires explicit full utterance scope.
 def test_v5_short_slotless_phrase_requires_explicit_full_utterance_scope() -> None:
     settings = NlpRoutingSettings(
         supported_languages={"en"}, matcher_mode="grammar_v5"
@@ -346,6 +352,7 @@ def test_v5_short_slotless_phrase_requires_explicit_full_utterance_scope() -> No
     assert frame["match_scope"] == "full_utterance"
 
 
+# Regression case: catalog has no implicit short rules or exact duplicates.
 def test_catalog_has_no_implicit_short_rules_or_exact_duplicates() -> None:
     datasets = REPOSITORY_ROOT / "routing/nlp/datasets"
     duplicates: list[tuple[str, str]] = []
@@ -373,6 +380,7 @@ def test_catalog_has_no_implicit_short_rules_or_exact_duplicates() -> None:
     assert implicit_short == []
 
 
+# Regression case: v5 full catalog compiles with strict schema and provenance.
 def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
     tmp_path: Path,
 ) -> None:

@@ -18,11 +18,13 @@ class ConversationContext:
     # are append-only so providers can reuse the common prompt prefix.
     understanding_history: list[dict] = field(default_factory=list)
 
+    # Produce from dict for the agent's evidence workflow.
     @classmethod
     def from_dict(cls, value: dict) -> "ConversationContext":
         fields = cls.__dataclass_fields__
         return cls(**{key: item for key, item in value.items() if key in fields})
 
+    # Update the requested value.
     def update(self, text: str) -> None:
         previous_topic = self.active_topic
         current = text[:120].strip() or "general conversation"
@@ -35,9 +37,11 @@ class ConversationContext:
             self.open_threads = self.open_threads[-8:]
         self.turns_since_guiding_question += 1
 
+    # Produce as dict for the agent's evidence workflow.
     def as_dict(self) -> dict:
         return asdict(self)
 
+    # Produce prompt context for the agent's evidence workflow.
     def prompt_context(self) -> str:
         may_ask = self.turns_since_guiding_question >= 3 and not self.guiding_question_in_last_reply
         paused = [

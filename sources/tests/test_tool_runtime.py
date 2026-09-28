@@ -17,6 +17,7 @@ from nerdush.tool_runtime import (
 )
 
 
+# Regression case: request scope preserves original user text.
 def test_request_scope_preserves_original_user_text() -> None:
     with tool_request_scope("r-language", user_text="Проведи анализ node3"):
         state = current_tool_state()
@@ -24,12 +25,14 @@ def test_request_scope_preserves_original_user_text() -> None:
         assert state.user_text == "Проведи анализ node3"
 
 
+# Regression case: canonical arguments are order independent.
 def test_canonical_arguments_are_order_independent() -> None:
     left = canonical_arguments({"b": 2, "a": {"y": 2, "x": 1}})
     right = canonical_arguments({"a": {"x": 1, "y": 2}, "b": 2})
     assert left == right
 
 
+# Regression case: request cache visibility and snapshot.
 def test_request_cache_visibility_and_snapshot() -> None:
     args = {"host": "", "limit": 100}
     with tool_request_scope("r1"):
@@ -72,6 +75,7 @@ def test_request_cache_visibility_and_snapshot() -> None:
         assert snapshot["entries"][1]["evidence_kind"] == "model_view"
 
 
+# Regression case: bulk inventory preserves hosts as evidence target.
 def test_bulk_inventory_preserves_hosts_as_evidence_target() -> None:
     with tool_request_scope("bulk-inventory"):
         entry = remember_entry(
@@ -87,6 +91,8 @@ def test_bulk_inventory_preserves_hosts_as_evidence_target() -> None:
         assert entry.target == "a-vm,b-vm"
 
 
+# Regression case: loggable arguments keep operational values but redact freeform
+# content.
 def test_loggable_arguments_keep_operational_values_but_redact_freeform_content() -> None:
     args = {
         "host": "gpu-dm3",
@@ -107,6 +113,7 @@ def test_loggable_arguments_keep_operational_values_but_redact_freeform_content(
     assert logged["evidence"] == "<redacted>"
 
 
+# Regression case: request cache freshness and refresh replacement.
 def test_request_cache_freshness_and_refresh_replacement() -> None:
     from nerdush.tool_runtime import entry_is_fresh
 
@@ -149,6 +156,7 @@ def test_request_cache_freshness_and_refresh_replacement() -> None:
         assert lookup_entry("get_problem_services", args) is refreshed
 
 
+# Regression case: evidence part reservation preserves slots for reader.
 def test_evidence_part_reservation_preserves_slots_for_reader() -> None:
     with tool_request_scope(
         "reserved-reader",
@@ -177,6 +185,7 @@ def test_evidence_part_reservation_preserves_slots_for_reader() -> None:
             assert reason == ""
 
 
+# Regression case: completed broker plan blocks collection but keeps evidence reader.
 def test_completed_broker_plan_blocks_collection_but_keeps_evidence_reader() -> None:
     with tool_request_scope("planned", max_model_tool_calls=6):
         disable_model_collection()
@@ -195,6 +204,7 @@ def test_completed_broker_plan_blocks_collection_but_keeps_evidence_reader() -> 
         assert reason == ""
 
 
+# Regression case: route evidence requirements are available to tools.
 def test_route_evidence_requirements_are_available_to_tools() -> None:
     with tool_request_scope("r-evidence"):
         set_tool_request_evidence_requirements(
@@ -208,6 +218,7 @@ def test_route_evidence_requirements_are_available_to_tools() -> None:
         assert state.evidence_data_paths == ("logs.system.lines",)
         assert state.evidence_sections == ("logs",)
 
+# Regression case: compatible lookup reconciles tool schema defaults.
 def test_compatible_lookup_reconciles_tool_schema_defaults() -> None:
     planned = {"host": "ex4550-01", "operation": "interfaces"}
     executed = {**planned, "selector": "", "detail": "terse"}

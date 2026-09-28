@@ -16,9 +16,11 @@ MAX_HOSTS_PER_GROUP = 1
 MAX_TOTAL_SAMPLES = 25
 
 
+# Count states.
 def _count_states(card: dict) -> dict[str, int]:
     counts = {"value": 0, "fetch": 0, "not_applicable": 0, "not_implemented": 0}
 
+    # Produce walk for this module's workflow.
     def walk(node: object) -> None:
         if isinstance(node, dict):
             state = node.get("state")
@@ -35,6 +37,7 @@ def _count_states(card: dict) -> dict[str, int]:
     return counts
 
 
+# Run the command-line entry point for this module.
 async def main() -> None:
     settings = load_settings(CONFIG_PATH)
     redis = RedisClients.build(settings.redis)

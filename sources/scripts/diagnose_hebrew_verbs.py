@@ -43,6 +43,7 @@ CANDIDATE_PHRASES = [
 ]
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     settings = load_nlp_routing_settings("config.yml")
     backend = StanzaBackend(

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from nerdush.agent.evidence_correlation import correlate_switch_ports
 
 
+# Set up the test scenario for entry.
 def _entry(name, evidence_id, arguments, payload):
     return SimpleNamespace(
         name=name,
@@ -14,10 +15,12 @@ def _entry(name, evidence_id, arguments, payload):
     )
 
 
+# Set up the test scenario for table.
 def _table(columns, rows):
     return {"format": "table-v1", "columns": columns, "rows": rows}
 
 
+# Regression case: switch port correlation joins exact ifindex and vlan membership.
 def test_switch_port_correlation_joins_exact_ifindex_and_vlan_membership() -> None:
     host = "ex4550-01"
     physical = [
@@ -163,5 +166,6 @@ def test_switch_port_correlation_joins_exact_ifindex_and_vlan_membership() -> No
     }
 
 
+# Regression case: switch port correlation requires all four sources.
 def test_switch_port_correlation_requires_all_four_sources() -> None:
     assert correlate_switch_ports([], host="ex4550-01") == {}

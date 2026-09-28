@@ -27,6 +27,7 @@ from nerdush.routing.nlp_compile import (
 from nerdush.routing.nlp_router import CompiledRule, _RouteCandidate
 
 
+# Write rules.
 def _write_rules(path: Path, rules: list[dict]) -> None:
     path.write_text(
         yaml.safe_dump(
@@ -44,6 +45,7 @@ def _write_rules(path: Path, rules: list[dict]) -> None:
     )
 
 
+# Set up the test scenario for grammar frame.
 def _grammar_frame(
     *nodes: dict,
     semantic_anchor_count: int,
@@ -68,6 +70,7 @@ def _grammar_frame(
     }
 
 
+# Write guarded host rule.
 def _write_guarded_host_rule(path: Path) -> None:
     _write_rules(
         path,
@@ -125,6 +128,7 @@ class _DependencyToken:
     morph: str = ""
 
 
+# Set up the test scenario for dependency document.
 def _dependency_document(rows: list[tuple[str, str, str, str, int]]) -> list[_DependencyToken]:
     tokens = [
         _DependencyToken(index, text, lemma, upos, deprel)
@@ -138,11 +142,13 @@ def _dependency_document(rows: list[tuple[str, str, str, str, int]]) -> list[_De
 class _FakeStanzaBackend:
     backend_name = "stanza"
 
+    # Initialize _FakeStanzaBackend from the supplied settings and collaborators.
     def __init__(self, language: str, **_kwargs) -> None:
         self.language = language
         self.model_name = "test"
         self.processors = "tokenize,mwt,pos,lemma,depparse"
 
+    # Set up the test scenario for analyze.
     def analyze(self, text: str) -> AnalysisDocument:
         words = re.findall(r"[\w.-]+", text, flags=re.UNICODE)
         tokens = tuple(
@@ -166,10 +172,12 @@ class _FakeStanzaBackend:
         )
 
 
+# Regression case: hebrew normalization removes niqqud but keeps punctuation.
 def test_hebrew_normalization_removes_niqqud_but_keeps_punctuation() -> None:
     assert normalize_hebrew("שָׁלוֹם׃") == "שלום׃"
 
 
+# Regression case: phrase sets keep manual source absolutely highest.
 def test_phrase_sets_keep_manual_source_absolutely_highest(tmp_path: Path) -> None:
     settings = NlpRoutingSettings()
     entries = _dataset_phrase_entries(
@@ -194,6 +202,7 @@ def test_phrase_sets_keep_manual_source_absolutely_highest(tmp_path: Path) -> No
     assert entries[1][:4] == ("dictionary", "external", 100, 9999)
 
 
+# Regression case: router selects highest priority compiled rule.
 def test_router_selects_highest_priority_compiled_rule(
     tmp_path: Path, caplog, monkeypatch
 ) -> None:
@@ -377,6 +386,7 @@ def test_router_prefers_specific_grammar_frame_over_broad_asset_template(
         ]
     )
 
+    # Set up the test scenario for document for.
     async def document_for(*_args):
         return document
 
@@ -438,6 +448,7 @@ def test_router_rejects_unverified_asset_before_selecting_action(
         ]
     )
 
+    # Set up the test scenario for document for.
     async def document_for(*_args):
         return document
 
@@ -451,6 +462,7 @@ def test_router_rejects_unverified_asset_before_selecting_action(
     asset_validator.assert_not_awaited()
 
 
+# Regression case: router accepts exact known asset slot.
 def test_router_accepts_exact_known_asset_slot(tmp_path: Path, monkeypatch) -> None:
     compiled = tmp_path / "routes.yml"
     host_frame = _grammar_frame(
@@ -519,6 +531,7 @@ def test_router_accepts_exact_known_asset_slot(tmp_path: Path, monkeypatch) -> N
         ]
     )
 
+    # Set up the test scenario for document for.
     async def document_for(*_args):
         return document
 
@@ -531,6 +544,7 @@ def test_router_accepts_exact_known_asset_slot(tmp_path: Path, monkeypatch) -> N
     asset_validator.assert_not_awaited()
 
 
+# Regression case: v5 router normalizes pre resolved asset before ud matching.
 def test_v5_router_normalizes_pre_resolved_asset_before_ud_matching(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -609,6 +623,7 @@ def test_v5_router_normalizes_pre_resolved_asset_before_ud_matching(
         ]
     )
 
+    # Set up the test scenario for document for.
     async def document_for(_language, text):
         assert text == "Покажи srv001"
         return document
@@ -623,6 +638,7 @@ def test_v5_router_normalizes_pre_resolved_asset_before_ud_matching(
     asset_validator.assert_not_awaited()
 
 
+# Regression case: v5 router does not treat arbitrary noun as asset.
 def test_v5_router_does_not_treat_arbitrary_noun_as_asset(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -688,6 +704,7 @@ def test_v5_router_does_not_treat_arbitrary_noun_as_asset(
         ]
     )
 
+    # Set up the test scenario for document for.
     async def document_for(*_args):
         return document
 
@@ -702,6 +719,7 @@ def test_v5_router_does_not_treat_arbitrary_noun_as_asset(
     asset_validator.assert_not_awaited()
 
 
+# Regression case: v5 identity index outage is explicit in route reason.
 def test_v5_identity_index_outage_is_explicit_in_route_reason(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -733,6 +751,7 @@ def test_v5_identity_index_outage_is_explicit_in_route_reason(
     assert decision.reason == "identity_index_unavailable"
 
 
+# Regression case: initialize degrades without guarded slot validator.
 def test_initialize_degrades_without_guarded_slot_validator(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -754,6 +773,7 @@ def test_initialize_degrades_without_guarded_slot_validator(
     router._grammar_matcher_for.assert_called_once_with("ru")
 
 
+# Regression case: initialize keeps running when identity index is empty.
 def test_initialize_keeps_running_when_identity_index_is_empty(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -781,6 +801,7 @@ def test_initialize_keeps_running_when_identity_index_is_empty(
     router._grammar_matcher_for.assert_called_once_with("ru")
 
 
+# Regression case: grammar v5 has no legacy matcher path.
 def test_grammar_v5_has_no_legacy_matcher_path(tmp_path: Path) -> None:
     compiled = tmp_path / "routes.yml"
     _write_guarded_host_rule(compiled)
@@ -795,6 +816,7 @@ def test_grammar_v5_has_no_legacy_matcher_path(tmp_path: Path) -> None:
     assert not hasattr(router, "_matcher_for")
 
 
+# Regression case: v5 selector guard normalizes and allows only canonical fields.
 def test_v5_selector_guard_normalizes_and_allows_only_canonical_fields() -> None:
     rule = CompiledRule(
         rule_id="host_group_report:ru:test",
@@ -834,6 +856,7 @@ def test_v5_selector_guard_normalizes_and_allows_only_canonical_fields() -> None
     assert asyncio.run(router._candidate_slots_are_valid(rejected, {})) is False
 
 
+# Regression case: v5 protects allowlisted selectors before stanza parsing.
 def test_v5_protects_allowlisted_selectors_before_stanza_parsing() -> None:
     router = NlpRouter(NlpRoutingSettings(matcher_mode="grammar_v5"))
 
@@ -850,6 +873,7 @@ def test_v5_protects_allowlisted_selectors_before_stanza_parsing() -> None:
     assert untouched_values == []
 
 
+# Regression case: v5 refuses to reinterpret a v3 catalog.
 def test_v5_refuses_to_reinterpret_a_v3_catalog(tmp_path: Path) -> None:
     compiled = tmp_path / "actions.v3.yml"
     _write_guarded_host_rule(compiled)
@@ -866,6 +890,7 @@ def test_v5_refuses_to_reinterpret_a_v3_catalog(tmp_path: Path) -> None:
         router._load_rules()
 
 
+# Regression case: parser and matcher do not block the event loop.
 def test_parser_and_matcher_do_not_block_the_event_loop(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -903,6 +928,7 @@ def test_parser_and_matcher_do_not_block_the_event_loop(
     )
 
     class SlowBackend:
+        # Set up the test scenario for analyze.
         def analyze(self, text: str):
             from nerdush.routing.linguistic_backend import (
                 AnalysisDocument,
@@ -928,11 +954,13 @@ def test_parser_and_matcher_do_not_block_the_event_loop(
                 ),
             )
 
+    # Set up the test scenario for backend for.
     async def backend_for(_language: str):
         return SlowBackend()
 
     monkeypatch.setattr(router, "_backend_for", backend_for)
 
+    # Set up the test scenario for scenario.
     async def scenario() -> int:
         task = asyncio.create_task(
             router.route("status", language="en", language_confidence=1.0)
@@ -947,6 +975,7 @@ def test_parser_and_matcher_do_not_block_the_event_loop(
     assert asyncio.run(scenario()) >= 10
 
 
+# Regression case: removed legacy matcher modes fail configuration.
 def test_removed_legacy_matcher_modes_fail_configuration() -> None:
     with pytest.raises(ValueError, match="grammar_v5"):
         NlpRoutingSettings(matcher_mode="linear")
@@ -972,9 +1001,11 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         settings=settings,
     )
 
+    # Set up the test scenario for known asset.
     async def known_asset(value: str) -> bool:
         return value.casefold() == "intkvm1"
 
+    # Set up the test scenario for known asset references.
     async def known_asset_references(text: str) -> dict:
         references = [
             {
@@ -1043,6 +1074,7 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
         "Покажи intkvm1. Перезагрузи его",
     )
 
+    # Set up the test scenario for scenario.
     async def scenario() -> tuple[
         list, object, list, object, object, object, list[float]
     ]:
@@ -1134,6 +1166,7 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     assert sorted(durations)[p95_index] < 0.35
 
 
+# Regression case: v5 english host report recall precision and latency.
 def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> None:
     pytest.importorskip("stanza")
     source_root = Path(__file__).resolve().parents[1]
@@ -1151,9 +1184,11 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
         settings=settings,
     )
 
+    # Set up the test scenario for known asset.
     async def known_asset(value: str) -> bool:
         return value.casefold() == "node1"
 
+    # Set up the test scenario for known asset references.
     async def known_asset_references(text: str) -> dict:
         references = [
             {
@@ -1202,6 +1237,7 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
         "Show node1. Reboot it",
     )
 
+    # Set up the test scenario for scenario.
     async def scenario() -> tuple[list, list, list[float]]:
         # Production provisions models, builds every language's grammar
         # matcher, then creates every Stanza pipeline -- all before
@@ -1250,6 +1286,7 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
     assert sorted(durations)[p95_index] < 0.35
 
 
+# Regression case: router keeps generic fallback when no pattern matches.
 def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -> None:
     compiled = tmp_path / "routes.yml"
     _write_rules(compiled, [])
@@ -1262,6 +1299,7 @@ def test_router_keeps_generic_fallback_when_no_pattern_matches(tmp_path: Path) -
     assert decision.reason == "no_rules_for_language"
 
 
+# Regression case: compiler emits reviewable stanza analysis.
 def test_compiler_emits_reviewable_stanza_analysis(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1301,6 +1339,7 @@ examples:
     assert {"text", "lemma", "upos", "feats", "head", "deprel"} <= set(analysis[0])
 
 
+# Regression case: compiler preserves route policy metadata.
 def test_compiler_preserves_route_policy_metadata(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1339,6 +1378,7 @@ examples:
     }
 
 
+# Regression case: hebrew rules consume tokens from stanza backend.
 def test_hebrew_rules_consume_tokens_from_stanza_backend(tmp_path: Path) -> None:
     frame = _grammar_frame(
         {
@@ -1396,6 +1436,7 @@ def test_hebrew_rules_consume_tokens_from_stanza_backend(tmp_path: Path) -> None
     router._document_for.assert_awaited_once_with("he", "הצג סטטוס")
 
 
+# Regression case: compiler settings are loaded from config.
 def test_compiler_settings_are_loaded_from_config(tmp_path: Path) -> None:
     config = tmp_path / "config.yml"
     config.write_text(
@@ -1430,13 +1471,16 @@ agent:
     assert settings.stanza_use_gpu is False
 
 
+# Regression case: initialize prepares backends before startup compilation.
 def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) -> None:
     router = NlpRouter(NlpRoutingSettings(compile_on_startup=True))
     events: list[str] = []
 
+    # Prepare the requested value.
     async def prepare() -> None:
         events.append("prepare")
 
+    # Ensure catalog.
     def ensure_catalog(**_kwargs):
         assert events == ["prepare"]
         events.append("ensure")
@@ -1455,6 +1499,7 @@ def test_initialize_prepares_backends_before_startup_compilation(monkeypatch) ->
 
     assert events == ["prepare", "ensure"]
 
+# Regression case: manual source has absolute priority over external.
 def test_manual_source_has_absolute_priority_over_external(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1521,6 +1566,7 @@ def test_manual_source_has_absolute_priority_over_external(
     assert decision.path_id == "manual"
 
 
+# Regression case: language detector identifies supported latin languages.
 def test_language_detector_identifies_supported_latin_languages() -> None:
     router = NlpRouter(NlpRoutingSettings())
 
@@ -1537,6 +1583,7 @@ def test_language_detector_identifies_supported_latin_languages() -> None:
     assert portuguese_confidence is not None
 
 
+# Regression case: fallback route does not claim topic evidence ownership.
 def test_fallback_route_does_not_claim_topic_evidence_ownership(
     tmp_path: Path,
 ) -> None:

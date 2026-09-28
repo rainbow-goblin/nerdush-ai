@@ -45,6 +45,7 @@ class NetconfRequest:
 class NetconfRpcError(RuntimeError):
     """A device returned a standards-based ``rpc-error`` reply."""
 
+    # Initialize NetconfRpcError from the supplied settings and collaborators.
     def __init__(self, details: dict[str, Any]) -> None:
         self.details = details
         message = str(details.get("message") or details.get("tag") or "unknown error")
@@ -107,6 +108,7 @@ def inventory_netconf_targets(path: str | Path) -> list[NetconfTarget]:
     return targets
 
 
+# Produce target from inventory for discovery observations.
 def target_from_inventory(path: str | Path, host: str) -> NetconfTarget | None:
     needle = str(host).strip().lower()
     matches = [
@@ -236,6 +238,7 @@ def collect_juniper_facts(
     return facts
 
 
+# Collect inventory juniper facts.
 def collect_inventory_juniper_facts(
     inventory_path: str | Path,
     *,
@@ -292,6 +295,7 @@ def xml_reply_data(reply: ET.Element) -> Any:
     return result
 
 
+# Handle the Telegram /_ssh command.
 def _ssh_command(
     target: NetconfTarget,
     *,
@@ -318,6 +322,7 @@ def _ssh_command(
     ]
 
 
+# Produce required reply for discovery observations.
 def _required_reply(replies: Mapping[str, ET.Element], message_id: str) -> ET.Element:
     reply = replies.get(message_id)
     if reply is None:
@@ -328,6 +333,7 @@ def _required_reply(replies: Mapping[str, ET.Element], message_id: str) -> ET.El
     return reply
 
 
+# Produce optional reply for discovery observations.
 def _optional_reply(
     replies: Mapping[str, ET.Element],
     message_id: str,
@@ -344,9 +350,11 @@ def _optional_reply(
     return reply
 
 
+# Parse chassis inventory.
 def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
     result: list[dict[str, str]] = []
 
+    # Produce visit for discovery observations.
     def visit(item: ET.Element, parents: tuple[str, ...]) -> None:
         tag = _root_name(item)
         component = tag == "chassis" or re.fullmatch(
@@ -377,6 +385,7 @@ def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
     return result
 
 
+# Parse interfaces.
 def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
     names: list[str] = []
     facts: dict[str, Any] = {}
@@ -389,6 +398,7 @@ def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
     return facts
 
 
+# Add interface fact.
 def _add_interface_fact(
     names: list[str],
     facts: dict[str, Any],
@@ -444,6 +454,7 @@ def _add_interface_fact(
     }
 
 
+# Parse lldp neighbors.
 def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
     result: list[dict[str, str]] = []
     for item in _elements(reply, "lldp-neighbor-information"):
@@ -468,6 +479,7 @@ def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
     return result
 
 
+# Produce netconf messages for discovery observations.
 def _netconf_messages(output: str) -> list[ET.Element]:
     messages: list[ET.Element] = []
     for frame in output.split(NETCONF_DELIMITER):
@@ -486,6 +498,7 @@ def _netconf_messages(output: str) -> list[ET.Element]:
     return messages
 
 
+# Produce element data for discovery observations.
 def _element_data(element: ET.Element, *, depth: int) -> Any:
     children = list(element)
     text = (element.text or "").strip()
@@ -505,6 +518,7 @@ def _element_data(element: ET.Element, *, depth: int) -> Any:
     return result
 
 
+# Produce rpc error for discovery observations.
 def _rpc_error(reply: ET.Element) -> str | None:
     details = _rpc_error_details(reply)
     if details is None:
@@ -512,6 +526,7 @@ def _rpc_error(reply: ET.Element) -> str | None:
     return str(details.get("message") or details.get("tag") or "unknown error")
 
 
+# Produce rpc error details for discovery observations.
 def _rpc_error_details(reply: ET.Element) -> dict[str, Any] | None:
     error = next(_elements(reply, "rpc-error"), None)
     if error is None:
@@ -536,19 +551,23 @@ def _rpc_error_details(reply: ET.Element) -> dict[str, Any] | None:
     return details or {"message": "unspecified NETCONF RPC error"}
 
 
+# Produce root name for discovery observations.
 def _root_name(element: ET.Element) -> str:
     return element.tag.rsplit("}", 1)[-1]
 
 
+# Produce elements for discovery observations.
 def _elements(element: ET.Element, *local_names: str) -> Iterable[ET.Element]:
     allowed = set(local_names)
     return (item for item in element.iter() if _root_name(item) in allowed)
 
 
+# Produce direct children for discovery observations.
 def _direct_children(element: ET.Element, local_name: str) -> list[ET.Element]:
     return [child for child in element if _root_name(child) == local_name]
 
 
+# Format the direct text from element and local_name.
 def _direct_text(element: ET.Element | None, local_name: str) -> str | None:
     if element is None:
         return None
@@ -560,6 +579,7 @@ def _direct_text(element: ET.Element | None, local_name: str) -> str | None:
     return None
 
 
+# Format the first text from element and local_name.
 def _first_text(element: ET.Element, local_name: str) -> str | None:
     for candidate in element.iter():
         if _root_name(candidate) == local_name and candidate.text:
@@ -569,6 +589,7 @@ def _first_text(element: ET.Element, local_name: str) -> str | None:
     return None
 
 
+# Produce integer for discovery observations.
 def _integer(value: str | None) -> int | None:
     try:
         return int(value) if value is not None else None
@@ -576,6 +597,7 @@ def _integer(value: str | None) -> int | None:
         return None
 
 
+# Format the xml text from value.
 def _xml_text(value: str) -> str:
     return (
         str(value)

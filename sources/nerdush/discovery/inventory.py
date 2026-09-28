@@ -53,6 +53,7 @@ def _apply_connection_overrides(
     return variables
 
 
+# Check whether safe variable.
 def _is_safe_variable(key: str, value: Any) -> bool:
     if key not in SAFE_VARIABLES:
         return False
@@ -110,15 +111,18 @@ def parse_inventory_baseline(
     return hosts, disabled
 
 
+# Produce safe host name for discovery observations.
 def _safe_host_name(value: str) -> str:
     result = re.sub(r"[^A-Za-z0-9_.-]+", "-", value.strip()).strip("-")
     return result or "unknown-host"
 
 
+# Check whether connectable target.
 def _is_connectable_target(value: str) -> bool:
     return str(value).strip() not in {"", "0.0.0.0", "::"}
 
 
+# Check contains linux for discovery observations.
 def _contains_linux(value: Any) -> bool:
     normalized = str(value or "").strip().lower()
     return bool(re.search(r"(^|[^a-z0-9])linux([^a-z0-9]|$)", normalized))
@@ -205,6 +209,7 @@ def is_juniper_host(node: Mapping[str, Any]) -> bool:
     )
 
 
+# Produce netconf host ids for discovery observations.
 def _netconf_host_ids(graph: Mapping[str, Any], port: int) -> set[str]:
     endpoint_ids = {
         str(node.get("id"))
@@ -340,6 +345,7 @@ def unclassified_hosts_from_graph(
     ]
 
 
+# Produce juniper netconf hosts from graph for discovery observations.
 def juniper_netconf_hosts_from_graph(
     graph: Mapping[str, Any],
     baseline: Mapping[str, Mapping[str, str]],
@@ -393,6 +399,7 @@ def juniper_netconf_hosts_from_graph(
 _DEDICATED_SECTIONS = ("pfsense",)
 
 
+# Render inventory.
 def render_inventory(
     graph: Mapping[str, Any],
     baseline: Mapping[str, Mapping[str, str]],
@@ -424,6 +431,7 @@ def render_inventory(
         and _is_connectable_target(variables.get("ansible_host") or name)
     }
 
+    # Format the rendered line from name and variables.
     def rendered_line(name: str, variables: Mapping[str, str]) -> str:
         rendered = " ".join(
             f"{key}={shlex.quote(str(value))}"
@@ -480,6 +488,7 @@ def render_inventory(
     return "\n".join(lines)
 
 
+# Produce inventory lock for discovery observations.
 @contextmanager
 def inventory_lock(path: str | Path) -> Iterator[None]:
     lock_path = Path(path)
@@ -492,6 +501,7 @@ def inventory_lock(path: str | Path) -> Iterator[None]:
         os.close(descriptor)
 
 
+# Write validated inventory.
 def write_validated_inventory(
     content: str,
     *,
@@ -532,6 +542,7 @@ def write_validated_inventory(
     return target
 
 
+# Check inventory is current for discovery observations.
 def inventory_is_current(path: str | Path, generation: str) -> bool:
     target = Path(path)
     if not target.is_file():

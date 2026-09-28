@@ -11,6 +11,7 @@ from nerdush.topology.normalizer import TopologyNormalizer
 from nerdush.topology.repository import TopologyRepository
 
 
+# Set up the test scenario for facts.
 def _facts(name: str, *, mac: str | None = "00:11:22:33:44:55") -> dict:
     interface = {"ipv4": {"address": f"192.0.2.{1 if name == 'host-a' else 2}"}}
     if mac:
@@ -24,6 +25,7 @@ def _facts(name: str, *, mac: str | None = "00:11:22:33:44:55") -> dict:
     }
 
 
+# Regression case: fingerprint is order independent and prefers default route mac.
 def test_fingerprint_is_order_independent_and_prefers_default_route_mac() -> None:
     first = host_fingerprint(
         physical_macs=["00:11:22:33:44:66", "00:11:22:33:44:55"],
@@ -43,6 +45,7 @@ def test_fingerprint_is_order_independent_and_prefers_default_route_mac() -> Non
     assert first["serials"] == ["serial-1"]
 
 
+# Regression case: normalizer promotes fingerprint and deduplicates host aliases.
 def test_normalizer_promotes_fingerprint_and_deduplicates_host_aliases() -> None:
     graph = build_canonical_graph(
         checkmk={
@@ -67,6 +70,7 @@ def test_normalizer_promotes_fingerprint_and_deduplicates_host_aliases() -> None
     )
 
 
+# Regression case: host without physical mac is retained with explicit identity gap.
 def test_host_without_physical_mac_is_retained_with_explicit_identity_gap() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": [{"name": "nicless", "address": "192.0.2.3"}]},
@@ -79,6 +83,7 @@ def test_host_without_physical_mac_is_retained_with_explicit_identity_gap() -> N
     assert fingerprint["reason"] == "no_physical_mac"
 
 
+# Regression case: raw nmap address never becomes a canonical host.
 def test_raw_nmap_address_never_becomes_a_canonical_host() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": []},
@@ -105,6 +110,7 @@ def test_raw_nmap_address_never_becomes_a_canonical_host() -> None:
     assert graph["normalization"]["unresolved_observations"]["nmap"] == 1
 
 
+# Regression case: inventory host is declared even when not active in checkmk.
 def test_inventory_host_is_declared_even_when_not_active_in_checkmk() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": []},
@@ -118,6 +124,7 @@ def test_inventory_host_is_declared_even_when_not_active_in_checkmk() -> None:
     assert host["attributes"]["unaccounted"] is False
 
 
+# Regression case: completed livestatus marks absent declared host inactive.
 def test_completed_livestatus_marks_absent_declared_host_inactive() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": []},
@@ -132,6 +139,7 @@ def test_completed_livestatus_marks_absent_declared_host_inactive() -> None:
     }
 
 
+# Regression case: disabled checkmk host is declared without promoting stale ip aliases.
 def test_disabled_checkmk_host_is_declared_without_promoting_stale_ip_aliases() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": []},
@@ -158,6 +166,7 @@ def test_disabled_checkmk_host_is_declared_without_promoting_stale_ip_aliases() 
     ]
 
 
+# Regression case: configured networks are topology assets with host membership.
 def test_configured_networks_are_topology_assets_with_host_membership() -> None:
     facts = _facts("node2", mac="d8:5e:d3:6d:64:8b")
     facts["ansible_default_ipv4"] = {
@@ -205,6 +214,7 @@ def test_configured_networks_are_topology_assets_with_host_membership() -> None:
     ]
 
 
+# Regression case: configured dns server links only to one known host.
 def test_configured_dns_server_links_only_to_one_known_host() -> None:
     graph = build_canonical_graph(
         checkmk={
@@ -230,6 +240,7 @@ def test_configured_dns_server_links_only_to_one_known_host() -> None:
     assert edge["attributes"]["address"] == "192.168.75.230"
 
 
+# Regression case: multihomed node2 is one asset across three networks.
 def test_multihomed_node2_is_one_asset_across_three_networks() -> None:
     interfaces = {
         "enp216s0f0": {
@@ -331,6 +342,7 @@ def test_multihomed_node2_is_one_asset_across_three_networks() -> None:
     assert graph["normalization"]["unresolved_observations"]["nmap"] == 0
 
 
+# Regression case: pfsense evidence overrides generic freebsd family.
 def test_pfsense_evidence_overrides_generic_freebsd_family() -> None:
     node = {
         "id": "host:pf01",
@@ -353,20 +365,25 @@ def test_pfsense_evidence_overrides_generic_freebsd_family() -> None:
 
 
 class _Redis:
+    # Initialize _Redis from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
         self.get_calls = 0
 
+    # Set the requested value.
     async def set(self, key, value, **_kwargs):
         self.values[str(key)] = str(value)
         return True
 
+    # Retrieve the requested value.
     async def get(self, key):
         self.get_calls += 1
         return self.values.get(str(key))
 
 
+# Regression case: normalizer rebuilds graph only from persisted observations.
 def test_normalizer_rebuilds_graph_only_from_persisted_observations() -> None:
+    # Set up the test scenario for scenario.
     async def scenario() -> dict:
         redis = _Redis()
         repository = TopologyRepository(redis, TopologySettings())
@@ -388,7 +405,9 @@ def test_normalizer_rebuilds_graph_only_from_persisted_observations() -> None:
     assert graph["sources"]["checkmk"]["state"] == "completed"
 
 
+# Regression case: repository snapshot refresh is atomic and returns copies.
 def test_repository_snapshot_refresh_is_atomic_and_returns_copies() -> None:
+    # Set up the test scenario for scenario.
     async def scenario() -> tuple[dict, dict, dict, int]:
         redis = _Redis()
         settings = TopologySettings(graph_snapshot_refresh_seconds=300)

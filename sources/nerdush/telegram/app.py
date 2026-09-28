@@ -1,3 +1,5 @@
+# Register Telegram commands, message handlers, and update concurrency.
+
 from __future__ import annotations
 
 import asyncio
@@ -29,12 +31,17 @@ from .runtime import TelegramRuntime
 logger = logging.getLogger(__name__)
 
 
+# Create the Telegram application and attach its commands and message handlers.
+# Concurrency, access checks, and update handling are configured here before polling
+# begins.
 def build_telegram_application(container: Container) -> Application:
     authorized = AuthorizedMessageFilter(
         container.settings.telegram.allowed_user_ids,
         container.settings.telegram.allowed_chat_ids,
     )
 
+    # Initialize application services after the Telegram client is ready.
+    # Warm shared dependencies and register the operator-facing command list.
     async def post_init(application: Application) -> None:
         await container.redis.ping()
         await container.topology_repository.initialize()
@@ -179,12 +186,15 @@ def build_telegram_application(container: Container) -> Application:
                 discovery_schedule.discovery_schedule_timezone,
             )
 
+    # Produce post shutdown for Telegram presentation and delivery.
     async def post_shutdown(application: Application) -> None:
         await container.redis.close()
 
+    # Produce error handler for Telegram presentation and delivery.
     async def error_handler(update: object, context) -> None:
         logger.error("Unhandled Telegram update error", exc_info=context.error)
 
+    # Produce chat warmup job for Telegram presentation and delivery.
     async def chat_warmup_job(context) -> None:
         warmup = container.settings.llm.chat_warmup
         started = time.perf_counter()
@@ -224,12 +234,14 @@ def build_telegram_application(container: Container) -> Application:
                 str(exc),
             )
 
+    # Produce host card refresh job for Telegram presentation and delivery.
     async def host_card_refresh_job(context) -> None:
         try:
             await container.topology_repository.refresh_host_cards()
         except Exception:
             logger.exception("Host card reconciliation failed")
 
+    # Produce embedding warmup job for Telegram presentation and delivery.
     async def embedding_warmup_job(context) -> None:
         warmup = container.settings.llm.embedding_warmup
         started = time.perf_counter()
@@ -254,6 +266,7 @@ def build_telegram_application(container: Container) -> Application:
                 str(exc),
             )
 
+    # Produce session janitor job for Telegram presentation and delivery.
     async def session_janitor_job(context) -> None:
         try:
             inactivity = await container.segment_manager.close_inactive_sessions()
@@ -266,6 +279,7 @@ def build_telegram_application(container: Container) -> Application:
         except Exception:
             logger.exception("Session janitor failed")
 
+    # Produce understanding cache validation job for Telegram presentation and delivery.
     async def understanding_cache_validation_job(context) -> None:
         try:
             stats = await container.understanding_cache.validate_pending()
@@ -274,6 +288,7 @@ def build_telegram_application(container: Container) -> Application:
         except Exception:
             logger.exception("Understand cache validation failed")
 
+    # Produce persistence worker job for Telegram presentation and delivery.
     async def persistence_worker_job(context) -> None:
         try:
             stats = await container.persistence_worker.run_once()
@@ -292,6 +307,7 @@ def build_telegram_application(container: Container) -> Application:
                     name="persistence-outbox",
                 )
 
+    # Produce weekly network discovery job for Telegram presentation and delivery.
     async def weekly_network_discovery_job(context) -> None:
         started = time.perf_counter()
         try:

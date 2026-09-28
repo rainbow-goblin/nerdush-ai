@@ -21,10 +21,12 @@ class EmbeddingDescriptor:
     index_version: int
     embedding_space_id: str | None = None
 
+    # Produce identity for model selection and invocation.
     @property
     def identity(self) -> str:
         return f"{self.provider}:{self.model}:{self.dimensions}:v{self.index_version}"
 
+    # Produce index suffix for model selection and invocation.
     @property
     def index_suffix(self) -> str:
         raw = f"{self.provider}_{self.model}_{self.dimensions}_v{self.index_version}"
@@ -45,6 +47,7 @@ class EmbeddingRegistry:
     same embedding_space_id and dimensions in configuration.
     """
 
+    # Initialize EmbeddingRegistry from the supplied settings and collaborators.
     def __init__(
         self,
         connections: dict[str, ConnectionSettings],
@@ -58,6 +61,7 @@ class EmbeddingRegistry:
         self.routing = routing
         self.default_route = default_route
 
+    # Route the requested value.
     def _route(self, route_name: str | None = None) -> EmbeddingRouteSettings:
         name = route_name or self.default_route
         try:
@@ -65,13 +69,16 @@ class EmbeddingRegistry:
         except KeyError as exc:
             raise RuntimeError(f"Unknown embedding route: {name}") from exc
 
+    # Produce primary model name for model selection and invocation.
     def _primary_model_name(self, route_name: str | None = None) -> str:
         return self._route(route_name).primary
 
+    # Produce query model names for model selection and invocation.
     def _query_model_names(self, route_name: str | None = None) -> list[str]:
         route = self._route(route_name)
         return [route.primary, *route.query_fallbacks]
 
+    # Produce connection name for model selection and invocation.
     def _connection_name(self, model: ModelDefinition) -> str:
         configured = [
             name
@@ -85,6 +92,7 @@ class EmbeddingRegistry:
             raise RuntimeError(f"No configured connection for embedding model {model.model}")
         return configured[0]
 
+    # Produce descriptor for model selection and invocation.
     def descriptor(
         self,
         model_name: str | None = None,
@@ -103,6 +111,7 @@ class EmbeddingRegistry:
             embedding_space_id=model.options.get("embedding_space_id"),
         )
 
+    # Produce model for model selection and invocation.
     @lru_cache(maxsize=None)
     def model(self, model_name: str) -> Any:
         model = self.models[model_name]
@@ -111,6 +120,7 @@ class EmbeddingRegistry:
         connection = self.connections[self._connection_name(model)]
         return self._build(model, connection)
 
+    # Check configured for model selection and invocation.
     @staticmethod
     def _configured(connection: ConnectionSettings) -> bool:
         if connection.driver == "ollama":
@@ -125,6 +135,7 @@ class EmbeddingRegistry:
         ) or configured
         return bool(key)
 
+    # Produce key for model selection and invocation.
     @staticmethod
     def _key(connection: ConnectionSettings) -> str | None:
         configured = (
@@ -142,6 +153,7 @@ class EmbeddingRegistry:
             )
         return key
 
+    # Build the requested value.
     def _build(
         self,
         model: ModelDefinition,
@@ -177,6 +189,7 @@ class EmbeddingRegistry:
             f"Unsupported embedding connection: {connection.driver}"
         )
 
+    # Produce embed result with model for model selection and invocation.
     async def _embed_result_with_model(
         self,
         text: str,
@@ -191,6 +204,7 @@ class EmbeddingRegistry:
             )
         return EmbeddingResult(vector=vector, descriptor=descriptor)
 
+    # Produce embed with model for model selection and invocation.
     async def _embed_with_model(self, text: str, model_name: str) -> list[float]:
         return (await self._embed_result_with_model(text, model_name)).vector
 
@@ -207,6 +221,7 @@ class EmbeddingRegistry:
             self._primary_model_name(route_name),
         )
 
+    # Produce embed document for model selection and invocation.
     async def embed_document(
         self,
         text: str,
@@ -244,6 +259,7 @@ class EmbeddingRegistry:
             "All embedding query candidates failed: " + " | ".join(failures)
         )
 
+    # Produce embed query for model selection and invocation.
     async def embed_query(
         self,
         text: str,

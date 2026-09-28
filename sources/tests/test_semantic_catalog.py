@@ -16,6 +16,7 @@ from nerdush.semantic_catalog import (
 )
 
 
+# Regression case: catalog resolves alias to one canonical contract.
 def test_catalog_resolves_alias_to_one_canonical_contract() -> None:
     catalog = SemanticFieldCatalog.load_default()
 
@@ -32,6 +33,7 @@ def test_catalog_resolves_alias_to_one_canonical_contract() -> None:
     )
 
 
+# Regression case: catalog owns live status contract not target selection.
 def test_catalog_owns_live_status_contract_not_target_selection() -> None:
     catalog = SemanticFieldCatalog.load_default()
 
@@ -46,6 +48,7 @@ def test_catalog_owns_live_status_contract_not_target_selection() -> None:
     assert status.bindings["checkmk"].target_mode == "global"
 
 
+# Regression case: catalog declares batch collection as data not planner code.
 def test_catalog_declares_batch_collection_as_data_not_planner_code() -> None:
     catalog = SemanticFieldCatalog.load_default()
 
@@ -60,6 +63,7 @@ def test_catalog_declares_batch_collection_as_data_not_planner_code() -> None:
     )
 
 
+# Regression case: coverage is target aware and decodes lossless tables.
 def test_coverage_is_target_aware_and_decodes_lossless_tables() -> None:
     catalog = SemanticFieldCatalog.load_default()
     payload = {
@@ -78,6 +82,7 @@ def test_coverage_is_target_aware_and_decodes_lossless_tables() -> None:
     ) == {"a-vm"}
 
 
+# Regression case: grouped monitoring result covers each returned host.
 def test_grouped_monitoring_result_covers_each_returned_host() -> None:
     catalog = SemanticFieldCatalog.load_default()
     payload = {
@@ -92,6 +97,7 @@ def test_grouped_monitoring_result_covers_each_returned_host() -> None:
     ) == {"a-vm", "b-vm", "c-vm"}
 
 
+# Regression case: catalog hash changes when semantic contract changes.
 def test_catalog_hash_changes_when_semantic_contract_changes() -> None:
     original = SemanticFieldCatalog.load_default()
     document = original.document.model_copy(deep=True)
@@ -103,6 +109,7 @@ def test_catalog_hash_changes_when_semantic_contract_changes() -> None:
     assert changed.sha256 != original.sha256
 
 
+# Regression case: catalog rejects alias owned by two fields.
 def test_catalog_rejects_alias_owned_by_two_fields() -> None:
     catalog = SemanticFieldCatalog.load_default()
     document = catalog.document.model_copy(deep=True)
@@ -113,6 +120,7 @@ def test_catalog_rejects_alias_owned_by_two_fields() -> None:
         SemanticFieldCatalog(document)
 
 
+# Regression case: bootstrap matches reviewed structural paths without scope leaks.
 def test_bootstrap_matches_reviewed_structural_paths_without_scope_leaks() -> None:
     catalog = SemanticFieldCatalog.load_default()
     census = {
@@ -170,6 +178,7 @@ def test_bootstrap_matches_reviewed_structural_paths_without_scope_leaks() -> No
     )
 
 
+# Regression case: flatten paths keeps physical and virtual interfaces as dimensions.
 def test_flatten_paths_keeps_physical_and_virtual_interfaces_as_dimensions() -> None:
     paths = {
         path
@@ -203,6 +212,7 @@ def test_flatten_paths_keeps_physical_and_virtual_interfaces_as_dimensions() -> 
     assert not any("eno1" in path or "veth123" in path for path in paths)
 
 
+# Regression case: unmapped ambiguous leaf is reported for review.
 def test_unmapped_ambiguous_leaf_is_reported_for_review() -> None:
     catalog = SemanticFieldCatalog.load_default()
     census = {
@@ -232,6 +242,7 @@ def test_unmapped_ambiguous_leaf_is_reported_for_review() -> None:
     ]
 
 
+# Regression case: generated catalog omits schema defaults.
 def test_generated_catalog_omits_schema_defaults(tmp_path) -> None:
     catalog = SemanticFieldCatalog.load_default()
     output = tmp_path / "semantic-fields.generated.yml"
@@ -244,6 +255,7 @@ def test_generated_catalog_omits_schema_defaults(tmp_path) -> None:
     assert SemanticFieldCatalog.load(output).sha256 == catalog.sha256
 
 
+# Regression case: bootstrap accepts explicit export path.
 def test_bootstrap_accepts_explicit_export_path() -> None:
     args = _parser().parse_args(
         ["bootstrap", "--write", "--output", "/tmp/semantic-fields.yml"]
@@ -253,6 +265,7 @@ def test_bootstrap_accepts_explicit_export_path() -> None:
     assert args.output == "/tmp/semantic-fields.yml"
 
 
+# Regression case: bootstrap exports without modifying configured catalog.
 @pytest.mark.asyncio
 async def test_bootstrap_exports_without_modifying_configured_catalog(
     tmp_path, monkeypatch, capsys
@@ -270,6 +283,7 @@ async def test_bootstrap_exports_without_modifying_configured_catalog(
     )
     exported = tmp_path / "export" / "semantic-fields.yml"
 
+    # Set up the test scenario for census environment.
     async def census_environment(*args, **kwargs):
         return {
             "schema": "nerdush-semantic-census/v1",
@@ -299,6 +313,7 @@ async def test_bootstrap_exports_without_modifying_configured_catalog(
     assert SemanticFieldCatalog.load(exported).sha256 == report["catalog_sha256"]
 
 
+# Regression case: semantic name normalization.
 @pytest.mark.parametrize(
     ("raw", "normalized"),
     [

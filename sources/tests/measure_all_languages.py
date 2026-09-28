@@ -13,10 +13,12 @@ SOURCE_ROOT = Path("/opt/nerdush/bot/code/sources")
 LANGUAGES = ("en", "ru", "he", "es", "pt")
 
 
+# Set up the test scenario for known asset.
 async def known_asset(value: str) -> bool:
     return value.casefold() == "intkvm1"
 
 
+# Set up the test scenario for known asset references.
 async def known_asset_references(text: str) -> dict:
     references = [
         {
@@ -38,6 +40,7 @@ async def known_asset_references(text: str) -> dict:
     }
 
 
+# Measure the requested value.
 async def measure(language: str) -> tuple[str, int, float, float, float]:
     settings = NlpRoutingSettings(
         supported_languages={language},
@@ -92,6 +95,7 @@ async def measure(language: str) -> tuple[str, int, float, float, float]:
     return language, len(ordered), ordered[len(ordered) // 2], ordered[p95_index], ordered[-1]
 
 
+# Run the command-line entry point for this module.
 async def main() -> None:
     print(f"{'lang':<5} {'n':>4} {'p50':>8} {'p95':>8} {'max':>8}")
     for language in LANGUAGES:

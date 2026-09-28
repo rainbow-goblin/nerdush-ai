@@ -1,3 +1,7 @@
+# Typed schema and loader for the single human-edited config.yml.
+# Settings classes validate operator choices; load_settings resolves runtime paths and
+# prompt references before components are constructed.
+
 from __future__ import annotations
 
 import os
@@ -33,6 +37,7 @@ class RuntimePathsSettings(BaseModel):
 
     base_dir: str = "/opt/nerdush"
 
+    # Produce base dir is safe for operator settings validation.
     @model_validator(mode="after")
     def base_dir_is_safe(self) -> RuntimePathsSettings:
         path = Path(self.base_dir).expanduser()
@@ -81,6 +86,7 @@ class RedisSettings(BaseModel):
     checkpoint_db: int = 0
     session_ttl_seconds: int = 2_592_000
 
+    # Search for databases are valid.
     @model_validator(mode="after")
     def search_databases_are_valid(self) -> RedisSettings:
         if self.vector_db != 0:
@@ -128,6 +134,7 @@ class CheckmkSettings(BaseModel):
     semantic_census_limit: int = Field(default=100_000, ge=1, le=1_000_000)
 
 
+# Normalize ipv4 dns servers.
 def _normalize_ipv4_dns_servers(values: list[str], *, field_name: str) -> list[str]:
     import ipaddress
 
@@ -159,6 +166,7 @@ class NetworkDiscoveryNetworkSettings(BaseModel):
     # nmap/system resolver configuration for this network.
     dns_servers: list[str] | None = None
 
+    # Produce network is valid for operator settings validation.
     @model_validator(mode="after")
     def network_is_valid(self) -> NetworkDiscoveryNetworkSettings:
         import ipaddress
@@ -220,6 +228,7 @@ class NetworkDiscoverySettings(BaseModel):
     nmap_udp_top_ports: int = Field(default=50, ge=0, le=1000)
     networks: list[NetworkDiscoveryNetworkSettings] = Field(default_factory=list)
 
+    # Produce discovery is valid for operator settings validation.
     @model_validator(mode="after")
     def discovery_is_valid(self) -> NetworkDiscoverySettings:
         ids = [item.id for item in self.networks]
@@ -383,6 +392,7 @@ class TopologySettings(BaseModel):
     max_query_edges: int = Field(default=500, ge=1, le=5000)
     max_query_depth: int = Field(default=3, ge=1, le=10)
 
+    # Validate topology and discovery limits as one coherent settings group.
     @model_validator(mode="after")
     def topology_is_valid(self) -> TopologySettings:
         if not self.redis_prefix.strip():
@@ -535,6 +545,7 @@ class ModelDefinition(BaseModel):
     max_output_tokens: int | None = Field(default=None, ge=256, le=65_536)
     options: dict[str, Any] = Field(default_factory=dict)
 
+    # Produce definition is valid for operator settings validation.
     @model_validator(mode="after")
     def definition_is_valid(self) -> ModelDefinition:
         if not self.connections:
@@ -571,6 +582,7 @@ class ModelCandidate(BaseModel):
     model: str
     connection: str | None = None
 
+    # Produce accept short form for operator settings validation.
     @model_validator(mode="before")
     @classmethod
     def accept_short_form(cls, value: Any) -> Any:
@@ -609,6 +621,7 @@ class DelegationSettings(BaseModel):
     primary_max_output_tokens: int = Field(default=16_384, ge=256, le=65_536)
     levels: dict[str, DelegationLevelSettings] = Field(default_factory=dict)
 
+    # Produce delegation is valid for operator settings validation.
     @model_validator(mode="after")
     def delegation_is_valid(self) -> DelegationSettings:
         for level in self.levels:
@@ -627,6 +640,7 @@ class EmbeddingRouteSettings(BaseModel):
     primary: str
     query_fallbacks: list[str] = Field(default_factory=list)
 
+    # Produce accept short form for operator settings validation.
     @model_validator(mode="before")
     @classmethod
     def accept_short_form(cls, value: Any) -> Any:
@@ -634,6 +648,7 @@ class EmbeddingRouteSettings(BaseModel):
             return {"primary": value}
         return value
 
+    # Route is valid.
     @model_validator(mode="after")
     def route_is_valid(self) -> EmbeddingRouteSettings:
         if self.primary in self.query_fallbacks:
@@ -729,18 +744,24 @@ class NlpRoutingSettings(BaseModel):
     # from the topology repository on later requests.
     identity_index_startup_policy: Literal["warn", "fail"] = "warn"
 
+    # Produce selected compiled rules file for operator settings validation.
     @property
     def selected_compiled_rules_file(self) -> str:
         return self.compiled_rules_file_v5
 
+    # Produce selected compilation report file for operator settings validation.
     @property
     def selected_compilation_report_file(self) -> str:
         return self.compilation_report_file_v5
 
+    # Produce selected compilation manifest file for operator settings validation.
     @property
     def selected_compilation_manifest_file(self) -> str:
         return self.compilation_manifest_file_v5
 
+    # Produce nlp routing is valid for operator settings validation.
+    # Cross-field checks run while loading config.yml, before any runtime service uses
+    # these settings.
     @model_validator(mode="after")
     def nlp_routing_is_valid(self) -> NlpRoutingSettings:
         if not self.rules_version.strip():
@@ -887,6 +908,7 @@ class RetrievalScoreWeights(BaseModel):
     text: float = Field(default=0.20, ge=0.0, le=1.0)
     recency: float = Field(default=0.10, ge=0.0, le=1.0)
 
+    # Produce weights are normalized for operator settings validation.
     @model_validator(mode="after")
     def weights_are_normalized(self) -> RetrievalScoreWeights:
         total = self.vector + self.text + self.recency
@@ -932,6 +954,7 @@ class SegmentSummarySettings(BaseModel):
         "authoritative conversation context."
     )
 
+    # Retry budget is valid.
     @model_validator(mode="after")
     def retry_budget_is_valid(self) -> SegmentSummarySettings:
         if self.summary_retry_max_tokens < self.summary_max_tokens:
@@ -994,6 +1017,7 @@ class SessionPassportSettings(BaseModel):
         "authoritative session context."
     )
 
+    # Retry budget is valid.
     @model_validator(mode="after")
     def retry_budget_is_valid(self) -> SessionPassportSettings:
         if self.summary_retry_max_tokens < self.summary_max_tokens:
@@ -1056,6 +1080,7 @@ class ConversationSegmentSettings(BaseModel):
         default_factory=SessionPassportSettings
     )
 
+    # Produce segment memory is valid for operator settings validation.
     @model_validator(mode="after")
     def segment_memory_is_valid(self) -> ConversationSegmentSettings:
         reserved = (
@@ -1111,11 +1136,13 @@ class DeadlineSettings(BaseModel):
     )
     persistence_warning_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
 
+    # Produce for node for operator settings validation.
     def for_node(self, name: str) -> float:
         return float(
             self.node_timeout_seconds.get(name, self.default_node_timeout_seconds)
         )
 
+    # Produce node timeouts are valid for operator settings validation.
     @model_validator(mode="after")
     def node_timeouts_are_valid(self) -> DeadlineSettings:
         invalid = sorted(
@@ -1173,6 +1200,7 @@ class RetrySettings(BaseModel):
         "get_pfsense_config",
     )
 
+    # Retry backoff is valid.
     @model_validator(mode="after")
     def retry_backoff_is_valid(self) -> RetrySettings:
         if self.max_delay_seconds < self.initial_delay_seconds:
@@ -1311,6 +1339,7 @@ class ContextBrokerSettings(BaseModel):
     )
     deep_min_context_tokens: int = Field(default=131_072, ge=2_048, le=1_000_000)
 
+    # Produce context profiles are valid for operator settings validation.
     @model_validator(mode="after")
     def context_profiles_are_valid(self) -> ContextBrokerSettings:
         if len(self.evidence_source_priority) != 4 or set(self.evidence_source_priority) != {
@@ -1413,6 +1442,8 @@ class Settings(BaseModel):
     profiling: ProfilingSettings = Field(default_factory=ProfilingSettings)
     bot_token: SecretStr
 
+    # Validate model, embedding, and provider references across the loaded settings.
+    # Reject broken cross-references before any runtime clients are constructed.
     @model_validator(mode="after")
     def llm_references_are_valid(self) -> Settings:
         if self.feedback.turn_receipt.redis_db != self.redis.session_db:
@@ -1589,6 +1620,7 @@ class Settings(BaseModel):
             )
         return self
 
+    # Validate candidates.
     def _validate_candidates(
         self,
         candidates: list[ModelCandidate],
@@ -1610,6 +1642,7 @@ class Settings(BaseModel):
                 )
 
 
+# Read prompt file.
 def _read_prompt_file(path_value: str, *, relative_to: Path, description: str) -> str:
     path = Path(path_value)
     if not path.is_absolute():
@@ -1657,6 +1690,7 @@ _OPTIONAL_RUNTIME_PATHS: tuple[tuple[str, ...], ...] = (
 )
 
 
+# Produce config mapping for operator settings validation.
 def _config_mapping(
     data: dict[str, Any], path: tuple[str, ...]
 ) -> dict[str, Any]:
@@ -1671,6 +1705,7 @@ def _config_mapping(
     return current
 
 
+# Resolve under runtime base.
 def _resolve_under_runtime_base(value: object, *, base_dir: Path, field: str) -> str:
     selected = Path(str(value)).expanduser()
     if selected.is_absolute():
@@ -1738,6 +1773,9 @@ def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
     return NlpRoutingSettings.model_validate(nlp_routing)
 
 
+# Load and validate the single human-edited YAML configuration for the runtime.
+# Resolve paths and referenced prompt content after parsing so all consumers share one
+# settings object.
 def load_settings(path: str | Path | None = None) -> Settings:
     config_path = Path(
         path

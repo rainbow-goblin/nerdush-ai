@@ -29,6 +29,9 @@ from nerdush.topology import TopologyRepository
 from .tool_execution import execute_tool
 
 
+# Register topology tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_topology_tools(
     topology_repository: TopologyRepository,
     *,
@@ -91,6 +94,7 @@ def register_topology_tools(
         bounded_depth = max(1, min(int(depth), 3))
         arguments = {"asset": asset, "depth": bounded_depth, "relations": relations}
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             node = await topology_repository.resolve_asset(asset)
             if not node:
@@ -114,6 +118,7 @@ def register_topology_tools(
         bounded_depth = max(1, min(int(depth), 3))
         arguments = {"asset": asset, "depth": bounded_depth}
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             node = await topology_repository.resolve_asset(asset)
             if not node:
@@ -293,6 +298,7 @@ def register_topology_tools(
         """Reserved read-only detail provider for Linux, Windows, FreeBSD and otherwise unsupported hosts. This is intentionally a typed placeholder: it returns a not_implemented reminder until a cached platform collector is added. Junos compact summaries point to the existing get_junos_* tools instead."""
         arguments = {"host": host, "section": section}
 
+        # Produce operation for the agent's evidence workflow.
         async def operation() -> object:
             node = await topology_repository.resolve_asset_compact(host)
             if not node or node.get("type") != "host":

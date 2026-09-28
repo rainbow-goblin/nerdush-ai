@@ -12,6 +12,7 @@ import yaml
 from nerdush.routing.compiled_catalog import ensure_compiled_catalog
 
 
+# Set up the test scenario for settings.
 def _settings() -> SimpleNamespace:
     return SimpleNamespace(
         stanza_resources_version="1.14.0",
@@ -30,6 +31,7 @@ def _settings() -> SimpleNamespace:
     )
 
 
+# Set up the test scenario for inputs.
 def _inputs(tmp_path: Path) -> dict[str, Path]:
     datasets = tmp_path / "datasets"
     actions = tmp_path / "actions"
@@ -57,7 +59,9 @@ def _inputs(tmp_path: Path) -> dict[str, Path]:
     }
 
 
+# Set up the test scenario for compiler.
 def _compiler(calls: list[int]):
+    # Set up the test scenario for compile catalog.
     def compile_catalog(
         _source_dir: Path,
         _actions_dir: Path,
@@ -96,6 +100,7 @@ def _compiler(calls: list[int]):
     return compile_catalog
 
 
+# Regression case: compiled catalog is reused when every input matches.
 def test_compiled_catalog_is_reused_when_every_input_matches(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -129,6 +134,7 @@ def test_compiled_catalog_is_reused_when_every_input_matches(
     assert len(calls) == 2
 
 
+# Regression case: compiled catalog rebuilds when an input or artifact changes.
 @pytest.mark.parametrize("change", ["dataset", "models", "corrupt"])
 def test_compiled_catalog_rebuilds_when_an_input_or_artifact_changes(
     tmp_path: Path, monkeypatch, change: str
@@ -161,6 +167,7 @@ def test_compiled_catalog_rebuilds_when_an_input_or_artifact_changes(
     assert len(calls) == 2
 
 
+# Regression case: failed recompile preserves previous catalog.
 def test_failed_recompile_preserves_previous_catalog(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -178,6 +185,7 @@ def test_failed_recompile_preserves_previous_catalog(
         "phrase: changed\n", encoding="utf-8"
     )
 
+    # Set up the test scenario for fail.
     def fail(*_args, **_kwargs):
         raise RuntimeError("compile failed")
 
@@ -187,6 +195,7 @@ def test_failed_recompile_preserves_previous_catalog(
     assert paths["output_file"].read_bytes() == previous
 
 
+# Regression case: compiled catalog lock prevents duplicate concurrent compilation.
 def test_compiled_catalog_lock_prevents_duplicate_concurrent_compilation(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -198,10 +207,12 @@ def test_compiled_catalog_lock_prevents_duplicate_concurrent_compilation(
     calls: list[int] = []
     base_compiler = _compiler(calls)
 
+    # Set up the test scenario for slow compiler.
     def slow_compiler(*args, **kwargs):
         time.sleep(0.05)
         return base_compiler(*args, **kwargs)
 
+    # Ensure the requested value.
     def ensure():
         return ensure_compiled_catalog(
             **paths,
@@ -216,6 +227,7 @@ def test_compiled_catalog_lock_prevents_duplicate_concurrent_compilation(
     assert sorted(status.refreshed for status in statuses) == [False, True]
 
 
+# Regression case: compiled catalog removes abandoned temporary builds.
 def test_compiled_catalog_removes_abandoned_temporary_builds(
     tmp_path: Path, monkeypatch
 ) -> None:

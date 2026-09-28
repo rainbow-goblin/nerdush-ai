@@ -17,12 +17,14 @@ from nerdush.models import ModelRegistry
 from nerdush.models.registry import GeminiInteractionStatusError
 
 
+# Set up the test scenario for config path.
 def _config_path() -> Path:
     root = Path(__file__).parents[1]
     runtime = root / "config.yml"
     return runtime if runtime.exists() else root / "config.example.yml"
 
 
+# Set up the test scenario for registry.
 def _registry(monkeypatch) -> ModelRegistry:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
@@ -37,6 +39,7 @@ def _registry(monkeypatch) -> ModelRegistry:
     )
 
 
+# Set up the test scenario for google registry.
 def _google_registry() -> ModelRegistry:
     return ModelRegistry(
         {
@@ -59,6 +62,7 @@ def _google_registry() -> ModelRegistry:
     )
 
 
+# Set up the test scenario for ollama registry.
 def _ollama_registry() -> ModelRegistry:
     return ModelRegistry(
         {
@@ -81,6 +85,7 @@ def _ollama_registry() -> ModelRegistry:
     )
 
 
+# Regression case: explicit default candidates preserve configured order.
 def test_explicit_default_candidates_preserve_configured_order(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
@@ -91,6 +96,7 @@ def test_explicit_default_candidates_preserve_configured_order(monkeypatch) -> N
     ]
 
 
+# Regression case: implicit default candidates use model priority.
 def test_implicit_default_candidates_use_model_priority() -> None:
     registry = ModelRegistry(
         {
@@ -127,11 +133,13 @@ def test_implicit_default_candidates_use_model_priority() -> None:
     ]
 
 
+# Regression case: deepseek chat passes fireworks reasoning options.
 def test_deepseek_chat_passes_fireworks_reasoning_options(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     captured = {}
 
     class FakeChatOpenAI:
+        # Initialize FakeChatOpenAI from the supplied settings and collaborators.
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
@@ -150,6 +158,7 @@ def test_deepseek_chat_passes_fireworks_reasoning_options(monkeypatch) -> None:
     }
 
 
+# Regression case: legacy consultation profiles require an explicit policy.
 def test_legacy_consultation_profiles_require_an_explicit_policy(monkeypatch) -> None:
     registry = _registry(monkeypatch)
     assert registry.consultation_profiles() == []
@@ -165,16 +174,19 @@ def test_legacy_consultation_profiles_require_an_explicit_policy(monkeypatch) ->
     ]
 
 
+# Regression case: local ollama connection requires no api key.
 def test_local_ollama_connection_requires_no_api_key(monkeypatch) -> None:
     registry = _ollama_registry()
     assert registry.configured_connection("ollama_local") is True
 
 
+# Regression case: chat ollama translates provider neutral options.
 def test_chat_ollama_translates_provider_neutral_options(monkeypatch) -> None:
     registry = _ollama_registry()
     captured = {}
 
     class FakeChatOllama:
+        # Initialize FakeChatOllama from the supplied settings and collaborators.
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
@@ -196,11 +208,13 @@ def test_chat_ollama_translates_provider_neutral_options(monkeypatch) -> None:
     assert "max_retries" not in captured
 
 
+# Regression case: google interactions json uses native interactions.
 def test_google_interactions_json_uses_native_interactions(monkeypatch) -> None:
     registry = _google_registry()
     captured = {}
 
     class FakeInteractions:
+        # Create the requested value.
         def create(self, **kwargs):
             captured["request"] = kwargs
             return SimpleNamespace(
@@ -215,11 +229,13 @@ def test_google_interactions_json_uses_native_interactions(monkeypatch) -> None:
             )
 
     class FakeClient:
+        # Initialize FakeClient from the supplied settings and collaborators.
         def __init__(self, *, api_key, http_options):
             captured["api_key"] = api_key
             captured["http_options"] = http_options
             self.interactions = FakeInteractions()
 
+        # Close the requested value.
         def close(self):
             captured["closed"] = True
 
@@ -265,10 +281,12 @@ def test_google_interactions_json_uses_native_interactions(monkeypatch) -> None:
     assert captured["closed"] is True
 
 
+# Regression case: google interactions json rejects incomplete output.
 def test_google_interactions_json_rejects_incomplete_output(monkeypatch, caplog) -> None:
     registry = _google_registry()
 
     class FakeInteractions:
+        # Create the requested value.
         def create(self, **kwargs):
             return SimpleNamespace(
                 status="incomplete",
@@ -282,9 +300,11 @@ def test_google_interactions_json_rejects_incomplete_output(monkeypatch, caplog)
             )
 
     class FakeClient:
+        # Initialize FakeClient from the supplied settings and collaborators.
         def __init__(self, *, api_key, http_options):
             self.interactions = FakeInteractions()
 
+        # Close the requested value.
         def close(self):
             pass
 

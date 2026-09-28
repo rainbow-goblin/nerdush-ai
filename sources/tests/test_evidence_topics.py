@@ -14,6 +14,7 @@ from nerdush.routing.grammar_frames import (
 from nerdush.routing.linguistic_backend import AnalyzedToken
 
 
+# Set up the test scenario for tokens.
 def _tokens(*rows: tuple[str, str, str]) -> tuple[AnalyzedToken, ...]:
     return tuple(
         AnalyzedToken(text, lemma, upos, head=0, deprel="root")
@@ -21,6 +22,7 @@ def _tokens(*rows: tuple[str, str, str]) -> tuple[AnalyzedToken, ...]:
     )
 
 
+# Set up the test scenario for detect.
 def _detect(language: str, *rows: tuple[str, str, str]) -> EvidenceTopicMatch:
     rules = compile_evidence_requirement_rules()
     by_id = {str(rule["rule_id"]): rule for rule in rules}
@@ -35,6 +37,7 @@ def _detect(language: str, *rows: tuple[str, str, str]) -> EvidenceTopicMatch:
     return evidence_topics_from_matches(matches, by_id)
 
 
+# Regression case: compiled evidence rules are grammar v5 frames.
 def test_compiled_evidence_rules_are_grammar_v5_frames() -> None:
     rules = compile_evidence_requirement_rules()
     assert rules
@@ -45,6 +48,7 @@ def test_compiled_evidence_rules_are_grammar_v5_frames() -> None:
     )
 
 
+# Regression case: zfs is detected in every supported language.
 @pytest.mark.parametrize("language", ["en", "ru", "he", "es", "pt"])
 def test_zfs_is_detected_in_every_supported_language(language: str) -> None:
     match = _detect(language, ("ZFS", "zfs", "PROPN"))
@@ -52,6 +56,7 @@ def test_zfs_is_detected_in_every_supported_language(language: str) -> None:
     assert match.sections == ("zfs",)
 
 
+# Regression case: lemma matching selects zfs view without summary.
 def test_lemma_matching_selects_zfs_view_without_summary() -> None:
     match = _detect(
         "en",
@@ -62,6 +67,7 @@ def test_lemma_matching_selects_zfs_view_without_summary() -> None:
     assert match.sections == ("zfs",)
 
 
+# Regression case: packet loss requires both anchors in the ud frame.
 def test_packet_loss_requires_both_anchors_in_the_ud_frame() -> None:
     alone = _detect("en", ("loss", "loss", "NOUN"))
     assert alone == EvidenceTopicMatch()
@@ -75,6 +81,7 @@ def test_packet_loss_requires_both_anchors_in_the_ud_frame() -> None:
     assert match.sections == ("interfaces",)
 
 
+# Regression case: packet loss works in supported languages.
 @pytest.mark.parametrize(
     ("language", "packet", "loss"),
     [
@@ -94,6 +101,7 @@ def test_packet_loss_works_in_supported_languages(
     assert "network.path_probe" in match.data_paths
 
 
+# Regression case: log lines override log anomaly summary.
 def test_log_lines_override_log_anomaly_summary() -> None:
     match = _detect(
         "ru",
@@ -104,6 +112,7 @@ def test_log_lines_override_log_anomaly_summary() -> None:
     assert match.sections == ("logs",)
 
 
+# Regression case: ambiguous legacy foreign lemmas no longer force zfs.
 @pytest.mark.parametrize(
     ("language", "lemma"),
     [

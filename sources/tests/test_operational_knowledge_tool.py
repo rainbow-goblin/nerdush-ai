@@ -19,6 +19,7 @@ from nerdush.agent.operational_knowledge_tool import (
 from nerdush.config import ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools(*, search_confirmed_incidents=None):
     internal_tools = {}
     if search_confirmed_incidents is not None:
@@ -31,15 +32,18 @@ def _tools(*, search_confirmed_incidents=None):
     return {tool.name: tool for tool in tools}, internal_tools
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools, _ = _tools(search_confirmed_incidents=AsyncMock())
     assert set(tools) == {"search_operational_knowledge"}
 
 
+# Regression case: delegates to search confirmed incidents by name.
 def test_delegates_to_search_confirmed_incidents_by_name() -> None:
     incidents_tool = AsyncMock()
     incidents_tool.ainvoke = AsyncMock(return_value='{"ok": true}')
@@ -62,6 +66,7 @@ def test_delegates_to_search_confirmed_incidents_by_name() -> None:
     )
 
 
+# Regression case: bounds the limit to ten.
 def test_bounds_the_limit_to_ten() -> None:
     incidents_tool = AsyncMock()
     incidents_tool.ainvoke = AsyncMock(return_value="[]")
@@ -73,6 +78,7 @@ def test_bounds_the_limit_to_ten() -> None:
     assert call_args["limit"] == 10
 
 
+# Regression case: missing source tool reports source not available.
 def test_missing_source_tool_reports_source_not_available() -> None:
     tools, _ = _tools(search_confirmed_incidents=None)
 

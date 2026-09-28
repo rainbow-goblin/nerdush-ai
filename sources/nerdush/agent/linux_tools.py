@@ -26,6 +26,9 @@ from nerdush.topology import TopologyRepository
 from .tool_execution import execute_tool
 
 
+# Register linux tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_linux_tools(
     linux_proc: LinuxProcService,
     *,

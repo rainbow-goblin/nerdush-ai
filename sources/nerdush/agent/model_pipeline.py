@@ -142,6 +142,7 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
     return result
 
 
+# Produce response ai message for the agent's evidence workflow.
 def _response_ai_message(response: ModelResponse) -> AIMessage | None:
     return next(
         (
@@ -153,6 +154,7 @@ def _response_ai_message(response: ModelResponse) -> AIMessage | None:
     )
 
 
+# Ensure response present.
 def _ensure_response_present(response: ModelResponse) -> None:
     message = _response_ai_message(response)
     if message is None:
@@ -164,6 +166,7 @@ def _ensure_response_present(response: ModelResponse) -> None:
         raise ModelOutputMissing("model returned no final assistant text")
 
 
+# Produce stamp response for the agent's evidence workflow.
 def _stamp_response(
     response: ModelResponse,
     candidate: ModelCallCandidate,
@@ -209,6 +212,8 @@ def _retry_same_provider(exc: BaseException) -> bool:
 class ModelCallPipelineMiddleware(AgentMiddleware):
     """Run ordered model fallback inside one accumulated agent/tool loop."""
 
+    # Initialize ModelCallPipelineMiddleware from the supplied settings and
+    # collaborators.
     def __init__(
         self,
         candidates: list[ModelCallCandidate],
@@ -233,6 +238,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             for candidate in candidates
         }
 
+    # Produce awrap model call for the agent's evidence workflow.
     async def awrap_model_call(
         self,
         request: ModelRequest,
@@ -277,6 +283,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                     sort_keys=True,
                 ),
             )
+            # Invoke candidate.
             async def invoke_candidate(
                 bound_request: ModelRequest = candidate_request,
             ) -> ModelResponse:

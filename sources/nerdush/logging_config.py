@@ -13,6 +13,7 @@ _SECRET_PATTERNS = (
 class SecretRedactionFilter(logging.Filter):
     """Redact transport credentials before any configured handler emits them."""
 
+    # Filter the requested value.
     def filter(self, record: logging.LogRecord) -> bool:
         rendered = record.getMessage()
         for pattern in _SECRET_PATTERNS:
@@ -22,6 +23,7 @@ class SecretRedactionFilter(logging.Filter):
         return True
 
 
+# Configure logging.
 def configure_logging(level: str) -> None:
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),

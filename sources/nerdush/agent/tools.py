@@ -106,6 +106,7 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
 
 
 
+# Build agent tools.
 def build_agent_tools(
     topology: TopologyService,
     incidents: IncidentMemory,

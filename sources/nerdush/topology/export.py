@@ -11,19 +11,23 @@ from pathlib import Path
 from typing import Any
 
 
+# Produce escape for versioned topology queries.
 def _escape(value: Any) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
+# Produce items for versioned topology queries.
 def _items(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else []
 
 
+# Produce attrs for versioned topology queries.
 def _attrs(value: Mapping[str, Any]) -> Mapping[str, Any]:
     attributes = value.get("attributes")
     return attributes if isinstance(attributes, Mapping) else {}
 
 
+# Produce owner map for versioned topology queries.
 def _owner_map(edges: Iterable[Mapping[str, Any]]) -> dict[str, str]:
     return {
         str(edge.get("from")): str(edge.get("to"))
@@ -32,6 +36,7 @@ def _owner_map(edges: Iterable[Mapping[str, Any]]) -> dict[str, str]:
     }
 
 
+# Produce visual node for versioned topology queries.
 def _visual_node(
     node: Mapping[str, Any], *, group: str | None = None, root: bool = False
 ) -> dict[str, Any]:
@@ -68,6 +73,7 @@ def _visual_node(
     }
 
 
+# Produce network group for versioned topology queries.
 def _network_group(
     node: Mapping[str, Any], networks: Iterable[Mapping[str, Any]]
 ) -> str:
@@ -89,6 +95,7 @@ def _network_group(
     return "Other"
 
 
+# Produce projected for versioned topology queries.
 def _projected(
     graph: Mapping[str, Any],
     *,
@@ -120,6 +127,7 @@ def _projected(
     return result
 
 
+# Produce overview edges for versioned topology queries.
 def _overview_edges(
     graph: Mapping[str, Any], *, include_external: bool
 ) -> list[dict[str, Any]]:
@@ -376,6 +384,7 @@ def project_host_detail(
     )
 
 
+# Select view.
 def select_view(
     graph: Mapping[str, Any],
     view: str,
@@ -420,6 +429,7 @@ def select_view(
         nodes = [node for node in nodes if str(node.get("id")) in used]
     return _projected(graph, nodes=nodes, edges=edges, view=view)
 
+# Write json.
 def write_json(graph: Mapping[str, Any], output: str | Path) -> Path:
     target = Path(output)
     temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
@@ -431,6 +441,7 @@ def write_json(graph: Mapping[str, Any], output: str | Path) -> Path:
     return target
 
 
+# Produce dot attributes for versioned topology queries.
 def _dot_attributes(values: Mapping[str, Any]) -> str:
     return ", ".join(
         f'{key}="{_escape(value)}"'
@@ -439,6 +450,7 @@ def _dot_attributes(values: Mapping[str, Any]) -> str:
     )
 
 
+# Produce edge color for versioned topology queries.
 def _edge_color(edge: Mapping[str, Any]) -> str:
     sources = set(map(str, _items(edge.get("sources"))))
     if len(sources) > 1:
@@ -507,6 +519,7 @@ def render_dot(graph: Mapping[str, Any]) -> str:
         else:
             ungrouped.append(node)
 
+    # Produce append node for versioned topology queries.
     def append_node(node: Mapping[str, Any], indent: str = "  ") -> None:
         attributes = _attrs(node)
         fill = colors.get(str(node.get("type")), "#ffffff")
@@ -600,6 +613,7 @@ def render_dot(graph: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Write svg.
 def write_svg(graph: Mapping[str, Any], output: str | Path) -> Path:
     dot = shutil.which("dot")
     if not dot:

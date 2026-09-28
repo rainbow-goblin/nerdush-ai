@@ -33,6 +33,7 @@ from nerdush.telegram.handlers import (
 from nerdush.telegram.runtime import TelegramRuntime
 
 
+# Set up the test scenario for context.
 def _context(container):
     return SimpleNamespace(
         application=SimpleNamespace(
@@ -45,6 +46,7 @@ def _context(container):
     )
 
 
+# Update the requested value.
 def _update(message=None):
     message = message or SimpleNamespace(
         text="hello",
@@ -62,6 +64,7 @@ def _update(message=None):
     )
 
 
+# Regression case: hello command reports product version and health.
 def test_hello_command_reports_product_version_and_health() -> None:
     redis = SimpleNamespace(runtime=SimpleNamespace(ping=AsyncMock()))
     message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
@@ -77,6 +80,7 @@ def test_hello_command_reports_product_version_and_health() -> None:
     assert "/profiling" in response
 
 
+# Regression case: status command reports active session without routing fields.
 def test_status_command_reports_active_session_without_routing_fields() -> None:
     now = time.time()
     sessions = SimpleNamespace(
@@ -130,6 +134,7 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
     assert "Style" not in response
 
 
+# Regression case: command menu contains only the public operator commands.
 def test_command_menu_contains_only_the_public_operator_commands() -> None:
     bot = SimpleNamespace(set_my_commands=AsyncMock())
     asyncio.run(set_commands(SimpleNamespace(bot=bot)))
@@ -146,6 +151,7 @@ def test_command_menu_contains_only_the_public_operator_commands() -> None:
     ]
 
 
+# Set up the test scenario for pending action.
 def _pending_action() -> ActionProposal:
     now = time.time()
     return ActionProposal(
@@ -167,6 +173,7 @@ def _pending_action() -> ActionProposal:
     )
 
 
+# Regression case: action status is visible only to matching user and chat.
 def test_action_status_is_visible_only_to_matching_user_and_chat() -> None:
     proposal = _pending_action()
     hitl = SimpleNamespace(get=AsyncMock(return_value=proposal))
@@ -188,6 +195,7 @@ def test_action_status_is_visible_only_to_matching_user_and_chat() -> None:
     )
 
 
+# Regression case: action approval passes verified telegram identity and chat.
 def test_action_approval_passes_verified_telegram_identity_and_chat() -> None:
     proposal = replace(_pending_action(), status="completed", result_code="applied")
     hitl = SimpleNamespace(decide=AsyncMock(return_value=proposal))
@@ -206,6 +214,7 @@ def test_action_approval_passes_verified_telegram_identity_and_chat() -> None:
     assert "Status: completed" in update.effective_message.reply_text.await_args.args[0]
 
 
+# Regression case: status does not create context when none is active.
 def test_status_does_not_create_context_when_none_is_active() -> None:
     sessions = SimpleNamespace(current_thread=AsyncMock(return_value=None))
     message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
@@ -221,6 +230,7 @@ def test_status_does_not_create_context_when_none_is_active() -> None:
     )
 
 
+# Regression case: new command starts session.
 def test_new_command_starts_session() -> None:
     sessions = SimpleNamespace(
         new_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
@@ -235,6 +245,7 @@ def test_new_command_starts_session() -> None:
     assert "session-123" in message.reply_text.await_args.args[0]
 
 
+# Regression case: end command closes context without creating another.
 def test_end_command_closes_context_without_creating_another() -> None:
     sessions = SimpleNamespace(
         end_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
@@ -251,6 +262,7 @@ def test_end_command_closes_context_without_creating_another() -> None:
     assert "next message will start a new context" in response
 
 
+# Regression case: telegram table pages render mobile sized code blocks.
 def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
     pages = _telegram_table_pages(
         "\n".join(
@@ -276,6 +288,7 @@ def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
     assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
 
 
+# Regression case: telegram table pages render single column host list.
 def test_telegram_table_pages_render_single_column_host_list() -> None:
     pages = _telegram_table_pages(
         "| Host |\n|---|\n| node1 |\n| node2 |\n| node3 |",
@@ -287,6 +300,7 @@ def test_telegram_table_pages_render_single_column_host_list() -> None:
     assert "```text\nHost" in pages[0]
     assert "node3" in pages[1]
 
+# Regression case: agent reply uses telegram html.
 def test_agent_reply_uses_telegram_html() -> None:
     message = SimpleNamespace(
         reply_text=AsyncMock(return_value=SimpleNamespace(message_id=901))
@@ -302,6 +316,7 @@ def test_agent_reply_uses_telegram_html() -> None:
     assert delivered == (901,)
 
 
+# Regression case: agent reply falls back to plain text.
 def test_agent_reply_falls_back_to_plain_text() -> None:
     message = SimpleNamespace(
         reply_text=AsyncMock(side_effect=[BadRequest("bad entities"), None])
@@ -314,6 +329,7 @@ def test_agent_reply_falls_back_to_plain_text() -> None:
     message.reply_text.assert_awaited_with("• Important")
 
 
+# Regression case: agent reply retries after telegram flood control.
 def test_agent_reply_retries_after_telegram_flood_control() -> None:
     message = SimpleNamespace(reply_text=AsyncMock(side_effect=[RetryAfter(2), None]))
     update = SimpleNamespace(effective_message=message)
@@ -328,6 +344,7 @@ def test_agent_reply_retries_after_telegram_flood_control() -> None:
     sleep_mock.assert_awaited_once_with(2.25)
 
 
+# Regression case: deterministic reply uses extended timeouts and retries timed out send.
 def test_deterministic_reply_uses_extended_timeouts_and_retries_timed_out_send() -> (
     None
 ):
@@ -358,6 +375,7 @@ def test_deterministic_reply_uses_extended_timeouts_and_retries_timed_out_send()
     sleep_mock.assert_awaited_once_with(0.5)
 
 
+# Regression case: live summary is deterministic and does not call llm.
 def test_live_summary_is_deterministic_and_does_not_call_llm() -> None:
     topology = SimpleNamespace(
         monitoring_summary=AsyncMock(
@@ -383,6 +401,7 @@ def test_live_summary_is_deterministic_and_does_not_call_llm() -> None:
     assert "Services: OK 40 | WARN 2 | CRIT 1" in response
 
 
+# Regression case: live discovery force refreshes without calling llm.
 def test_live_discovery_force_refreshes_without_calling_llm() -> None:
     discovery = SimpleNamespace(
         discover=AsyncMock(
@@ -424,6 +443,7 @@ def test_live_discovery_force_refreshes_without_calling_llm() -> None:
     assert "192.0.2.2" in response
 
 
+# Regression case: live discovery nmap refreshes only expired host stages.
 def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
     result = {
         "network_count": 1,
@@ -496,6 +516,8 @@ def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
     assert "deep: cached" in second_response
 
 
+# Regression case: live discovery does not start deep when fast reply cannot be
+# delivered.
 def test_live_discovery_does_not_start_deep_when_fast_reply_cannot_be_delivered() -> (
     None
 ):
@@ -541,6 +563,7 @@ def test_live_discovery_does_not_start_deep_when_fast_reply_cannot_be_delivered(
     assert message.reply_text.await_count == 4
 
 
+# Regression case: nmap partial failures are rendered with skipped hosts and reason.
 def test_nmap_partial_failures_are_rendered_with_skipped_hosts_and_reason() -> None:
     lines = _format_nmap_networks(
         [
@@ -568,6 +591,7 @@ def test_nmap_partial_failures_are_rendered_with_skipped_hosts_and_reason() -> N
     assert "fast/fast failed for 192.0.2.3: RuntimeError: nmap timeout" in rendered
 
 
+# Regression case: tools command lists runtime tools.
 def test_tools_command_lists_runtime_tools() -> None:
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     update = SimpleNamespace(effective_message=message)
@@ -608,6 +632,7 @@ def test_tools_command_lists_runtime_tools() -> None:
     message.reply_document.assert_not_awaited()
 
 
+# Regression case: handle message goes directly to agent without classifier.
 def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
     sessions = SimpleNamespace(
         active_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
@@ -656,6 +681,7 @@ def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
     }
 
 
+# Regression case: handle reply preserves replied message as context.
 def test_handle_reply_preserves_replied_message_as_context() -> None:
     sessions = SimpleNamespace(
         active_thread=AsyncMock(return_value="telegram:123:0:456:session-123")
@@ -691,6 +717,7 @@ def test_handle_reply_preserves_replied_message_as_context() -> None:
     assert agent.respond.await_args.kwargs["routing_text"] == "Analyze this"
 
 
+# Regression case: oversized agent reply is delivered as document.
 def test_oversized_agent_reply_is_delivered_as_document() -> None:
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     update = SimpleNamespace(effective_message=message)
@@ -716,6 +743,7 @@ def test_oversized_agent_reply_is_delivered_as_document() -> None:
     assert len(kwargs["caption"]) < 800
 
 
+# Regression case: document delivery falls back to plain caption on bad html.
 def test_document_delivery_falls_back_to_plain_caption_on_bad_html() -> None:
     message = SimpleNamespace(
         reply_document=AsyncMock(
@@ -742,6 +770,7 @@ def test_document_delivery_falls_back_to_plain_caption_on_bad_html() -> None:
     assert second["caption"].startswith("Full result attached")
 
 
+# Regression case: large result caption preserves readable structure.
 def test_large_result_caption_preserves_readable_structure() -> None:
     caption = _large_result_caption(
         "# Incident summary\n\n"
@@ -759,6 +788,7 @@ def test_large_result_caption_preserves_readable_structure() -> None:
     assert caption.endswith("Full result attached · 100 characters")
 
 
+# Regression case: large result caption converts markdown table to formatted list.
 def test_large_result_caption_converts_markdown_table_to_formatted_list() -> None:
     caption = _large_result_caption(
         "# Live status\n\n"
@@ -773,6 +803,7 @@ def test_large_result_caption_converts_markdown_table_to_formatted_list() -> Non
     assert "• <b>Downtime:</b> None" in caption
 
 
+# Regression case: oversized deterministic reply is delivered as document.
 def test_oversized_deterministic_reply_is_delivered_as_document() -> None:
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     update = SimpleNamespace(effective_message=message)
@@ -796,6 +827,7 @@ def test_oversized_deterministic_reply_is_delivered_as_document() -> None:
     assert kwargs["filename"].endswith(".txt")
 
 
+# Regression case: conversation id ignores thread id outside forum topics.
 def test_conversation_id_ignores_thread_id_outside_forum_topics() -> None:
     message = SimpleNamespace(message_thread_id=1457, is_topic_message=False)
     update = _update(message)
@@ -803,6 +835,7 @@ def test_conversation_id_ignores_thread_id_outside_forum_topics() -> None:
     assert _conversation_id(update) == "telegram:123:0:456"
 
 
+# Regression case: conversation id preserves real forum topic.
 def test_conversation_id_preserves_real_forum_topic() -> None:
     message = SimpleNamespace(message_thread_id=1457, is_topic_message=True)
     update = _update(message)
@@ -810,6 +843,7 @@ def test_conversation_id_preserves_real_forum_topic() -> None:
     assert _conversation_id(update) == "telegram:123:1457:456"
 
 
+# Regression case: telegram update claim deduplicates by chat and message id.
 def test_telegram_update_claim_deduplicates_by_chat_and_message_id() -> None:
     redis = SimpleNamespace(set=AsyncMock(side_effect=[True, False]))
     container = SimpleNamespace(

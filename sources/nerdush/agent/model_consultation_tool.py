@@ -52,6 +52,9 @@ from .tool_execution import (
 logger = logging.getLogger(__name__)
 
 
+# Register model consultation tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_model_consultation_tools(
     models: ModelRegistry,
     *,
@@ -107,6 +110,9 @@ def register_model_consultation_tools(
             "action_evidence": action_evidence,
         }
 
+        # Produce operation for the agent's evidence workflow.
+        # The tool translates validated arguments into read-only collector calls and
+        # returns a structured evidence result.
         async def operation() -> object:
             if (
                 not normalized_level.startswith("E")
@@ -160,6 +166,7 @@ def register_model_consultation_tools(
                     }
                 baseline = delegation_baseline_arguments(baseline_host)
 
+                # Check whether the value has current host evidence.
                 def has_current_host_evidence(
                     name: str,
                     required_arguments: dict,

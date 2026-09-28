@@ -27,6 +27,7 @@ class _QueryTool:
     name = "query_infrastructure"
     args_schema = _QueryArguments
 
+    # Set up the test scenario for ainvoke.
     async def ainvoke(self, arguments: dict) -> str:
         assert arguments == {"operation": "monitoring_overview", "view": "summary"}
         return json.dumps(
@@ -46,6 +47,7 @@ class _QueryTool:
         )
 
 
+# Set up the test scenario for monitoring action.
 def _monitoring_action() -> dict:
     return {
         "schema": "nerdush-action/v2",
@@ -75,6 +77,7 @@ def _monitoring_action() -> dict:
     }
 
 
+# Regression case: action executor calls declared tool and renders without llm.
 def test_action_executor_calls_declared_tool_and_renders_without_llm() -> None:
     executor = ActionExecutor(
         {"monitoring_summary": _monitoring_action()},
@@ -97,6 +100,7 @@ def test_action_executor_calls_declared_tool_and_renders_without_llm() -> None:
     assert result.trace[0]["argument_keys"] == ["operation", "view"]
 
 
+# Provide a test double for analysis.
 def _fake_analysis(text: str) -> AnalysisDocument:
     words = text.split()
     return AnalysisDocument(
@@ -119,6 +123,7 @@ def _fake_analysis(text: str) -> AnalysisDocument:
     )
 
 
+# Write catalog fixture.
 def _write_catalog_fixture(
     root: Path, *, languages: set[str]
 ) -> tuple[Path, Path, Path]:
@@ -187,11 +192,13 @@ def _write_catalog_fixture(
     return actions, datasets, root / "tool-catalog.yml"
 
 
+# Regression case: action compiler preserves typed slot alignment.
 def test_action_compiler_preserves_typed_slot_alignment(
     tmp_path: Path, monkeypatch
 ) -> None:
     actions, datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
 
+    # Provide a test double for doc.
     def fake_doc(_language, _backends, text: str, **_kwargs):
         return _fake_analysis(text)
 
@@ -225,6 +232,7 @@ def test_action_compiler_preserves_typed_slot_alignment(
     assert json.loads(report.read_text(encoding="utf-8"))["rules"] == 1
 
 
+# Regression case: action compiler requires same action file for every language.
 def test_action_compiler_requires_same_action_file_for_every_language(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -246,6 +254,7 @@ def test_action_compiler_requires_same_action_file_for_every_language(
         )
 
 
+# Regression case: action definition rejects unknown constant tool enum.
 def test_action_definition_rejects_unknown_constant_tool_enum(tmp_path: Path) -> None:
     actions, _datasets, tools = _write_catalog_fixture(tmp_path, languages={"en"})
     catalog = yaml.safe_load(tools.read_text(encoding="utf-8"))
@@ -268,6 +277,7 @@ def test_action_definition_rejects_unknown_constant_tool_enum(tmp_path: Path) ->
         )
 
 
+# Regression case: router extracts slot from stanza ud frame.
 def test_router_extracts_slot_from_stanza_ud_frame(tmp_path: Path, monkeypatch) -> None:
     compiled = tmp_path / "actions.yml"
     compiled.write_text(
@@ -375,6 +385,7 @@ def test_router_extracts_slot_from_stanza_ud_frame(tmp_path: Path, monkeypatch) 
     assert decision.route_plan[0]["slots"] == {"host": "node3"}
 
 
+# Regression case: langgraph routes action results to sanitizer or explanation.
 def test_langgraph_routes_action_results_to_sanitizer_or_explanation() -> None:
     service = AgentService.__new__(AgentService)
     service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=True))
@@ -405,6 +416,7 @@ def test_langgraph_routes_action_results_to_sanitizer_or_explanation() -> None:
     )
 
 
+# Regression case: monitoring status report renders summary and critical alert table.
 def test_monitoring_status_report_renders_summary_and_critical_alert_table() -> None:
     output = _render(
         "monitoring_status_report_v1",
@@ -451,6 +463,7 @@ class _TableTool:
     name = "get_critical_services"
     args_schema = type("TableArgs", (), {"model_fields": {}})
 
+    # Set up the test scenario for ainvoke.
     async def ainvoke(self, arguments: dict) -> str:
         assert arguments == {}
         return json.dumps(
@@ -466,6 +479,7 @@ class _LlmTool:
     name = "consult_model"
     args_schema = _LlmArguments
 
+    # Set up the test scenario for ainvoke.
     async def ainvoke(self, arguments: dict) -> str:
         assert arguments["action_evidence"] == {
             "critical_services": [
@@ -479,6 +493,7 @@ class _LlmTool:
         return json.dumps({"delegated_final": True, "answer": "Risk may be elevated."})
 
 
+# Regression case: llm step receives explicit normalized action evidence.
 def test_llm_step_receives_explicit_normalized_action_evidence() -> None:
     action = {
         "schema": "nerdush-action/v2",
@@ -515,6 +530,7 @@ def test_llm_step_receives_explicit_normalized_action_evidence() -> None:
     assert result.answer == "Risk may be elevated."
 
 
+# Regression case: monitoring status report uses bounded llm digest.
 def test_monitoring_status_report_uses_bounded_llm_digest() -> None:
     output = _render(
         "monitoring_status_report_v1",
@@ -537,6 +553,7 @@ def test_monitoring_status_report_uses_bounded_llm_digest() -> None:
     assert "```" not in output
 
 
+# Regression case: host status renderer uses the decorated state name.
 @pytest.mark.parametrize(
     ("state_name", "expected_label", "expected_emoji"),
     [
@@ -578,6 +595,7 @@ def test_host_status_renderer_uses_the_decorated_state_name(
     assert f"{expected_emoji} **{expected_label}**" in output
 
 
+# Regression case: host status renderer reports problems unavailable when check failed.
 def test_host_status_renderer_reports_problems_unavailable_when_check_failed() -> None:
     # "problems" missing from sections entirely -- the underlying check did
     # not run, as opposed to running and finding nothing. Silently omitting
@@ -607,6 +625,7 @@ def test_host_status_renderer_reports_problems_unavailable_when_check_failed() -
     assert "**Проблемы:**\nнедоступно" in output
 
 
+# Regression case: host status renderer reports unavailable load without projection.
 def test_host_status_renderer_reports_unavailable_load_without_projection() -> None:
     # No "evidence" key at all: the project_resources step's output is
     # missing entirely. The old behaviour scanned perf_data/plugin_output
@@ -663,6 +682,7 @@ def test_host_status_renderer_reports_unavailable_load_without_projection() -> N
     assert "Текущих проблем нет." in output
 
 
+# Regression case: host status renderer shows resource load from projection.
 def test_host_status_renderer_shows_resource_load_from_projection() -> None:
     output = _render(
         "host_status_v1",
@@ -724,6 +744,7 @@ def test_host_status_renderer_shows_resource_load_from_projection() -> None:
     ) in output
 
 
+# Regression case: host status renderer prefers registered memory projection.
 def test_host_status_renderer_prefers_registered_memory_projection() -> None:
     path = "checkmk.services[Memory].metrics[mem_used_percent].value"
     output = _render(
@@ -772,6 +793,7 @@ def test_host_status_renderer_prefers_registered_memory_projection() -> None:
     assert "99%" not in output
 
 
+# Regression case: compare hosts renderer preserves symmetric projected values.
 def test_compare_hosts_renderer_preserves_symmetric_projected_values() -> None:
     used = "checkmk.services[Memory].metrics[mem_used_percent].value"
     total = "checkmk.services[Memory].metrics[mem_total].value"
@@ -812,6 +834,7 @@ def test_compare_hosts_renderer_preserves_symmetric_projected_values() -> None:
     assert "source_failed (checkmk_failed)" in output
 
 
+# Regression case: fleet renderer is symmetric and preserves zero gpu count.
 def test_fleet_renderer_is_symmetric_and_preserves_zero_gpu_count() -> None:
     output = _render(
         "fleet_resources_v1",
@@ -856,6 +879,7 @@ def test_fleet_renderer_is_symmetric_and_preserves_zero_gpu_count() -> None:
     assert "GPU" in output and " 0" in output
 
 
+# Regression case: host logs renderer reports source error truthfully.
 def test_host_logs_renderer_reports_source_error_truthfully() -> None:
     output = _render(
         "host_logs_v1",
@@ -879,6 +903,7 @@ def test_host_logs_renderer_reports_source_error_truthfully() -> None:
     assert "не смог однозначно найти" not in output
 
 
+# Regression case: host logs renderer lists today events without llm.
 def test_host_logs_renderer_lists_today_events_without_llm() -> None:
     output = _render(
         "host_logs_v1",
@@ -918,6 +943,7 @@ def test_host_logs_renderer_lists_today_events_without_llm() -> None:
     assert "systemd: Started worker" in output
 
 
+# Regression case: host status renderer emphasizes nonzero problem counts.
 def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
     output = _render(
         "host_status_v1",
@@ -960,6 +986,7 @@ def test_host_status_renderer_emphasizes_nonzero_problem_counts() -> None:
     assert "**Related assets:** 2" in output
 
 
+# Regression case: host group report renders typed monitoring groups.
 def test_host_group_report_renders_typed_monitoring_groups() -> None:
     output = _render(
         "host_group_report_v1",

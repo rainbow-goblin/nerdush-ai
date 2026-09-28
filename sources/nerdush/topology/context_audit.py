@@ -16,6 +16,7 @@ AUDIT_SCHEMA = "fleet-context-audit/v1"
 DEDUP_SCHEMA = "lossless-passport-bundle/v1"
 
 
+# Produce json for versioned topology queries.
 def _json(value: Any) -> str:
     return json.dumps(
         value,
@@ -26,10 +27,12 @@ def _json(value: Any) -> str:
     )
 
 
+# Produce digest for versioned topology queries.
 def _digest(value: Any) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
 
+# Collect subtrees.
 def _collect_subtrees(value: Any, counts: Counter[str], sizes: dict[str, int]) -> None:
     if not isinstance(value, (Mapping, list)):
         return
@@ -59,6 +62,7 @@ def deduplicate_passports(
     }
     pool: dict[str, Any] = {}
 
+    # Encode the requested value.
     def encode(value: Any) -> Any:
         if not isinstance(value, (Mapping, list)):
             return value
@@ -87,6 +91,7 @@ def restore_deduplicated_passports(bundle: Mapping[str, Any]) -> list[dict[str, 
     pool = bundle.get("pool")
     pool = pool if isinstance(pool, Mapping) else {}
 
+    # Decode the requested value.
     def decode(value: Any) -> Any:
         if isinstance(value, Mapping):
             if set(value) == {"__topology_ref__"}:
@@ -105,6 +110,7 @@ def restore_deduplicated_passports(bundle: Mapping[str, Any]) -> list[dict[str, 
     return [decode(item) for item in roots]
 
 
+# Produce variant metrics for versioned topology queries.
 def _variant_metrics(
     value: Mapping[str, Any], chars_per_token: float
 ) -> dict[str, Any]:

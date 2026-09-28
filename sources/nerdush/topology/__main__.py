@@ -17,6 +17,7 @@ from nerdush.topology.export import (
 from nerdush.topology.repository import TopologyRepository
 
 
+# Run the requested value.
 async def _run(args: argparse.Namespace) -> int:
     settings = load_settings()
     runtime = redis.from_url(
@@ -121,6 +122,7 @@ async def _run(args: argparse.Namespace) -> int:
         await runtime.aclose()
 
 
+# Run the command-line entry point for this module.
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m nerdush.topology")
     sub = parser.add_subparsers(dest="command", required=True)

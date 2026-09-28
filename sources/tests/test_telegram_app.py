@@ -24,6 +24,7 @@ from nerdush.telegram.app import build_telegram_application
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yml"
 
 
+# Set up the test scenario for application.
 @pytest.fixture(scope="module")
 def application() -> Application:
     token_env = "NERDUSH_TELEGRAM_BOT_TOKEN"
@@ -40,12 +41,14 @@ def application() -> Application:
             os.environ[token_env] = previous_token
 
 
+# Regression case: build telegram application returns a real application.
 def test_build_telegram_application_returns_a_real_application(
     application: Application,
 ) -> None:
     assert isinstance(application, Application)
 
 
+# Regression case: bot data carries the container and a fresh runtime.
 def test_bot_data_carries_the_container_and_a_fresh_runtime(
     application: Application,
 ) -> None:
@@ -53,6 +56,7 @@ def test_bot_data_carries_the_container_and_a_fresh_runtime(
     assert application.bot_data["telegram_runtime"] is not None
 
 
+# Regression case: core commands are registered.
 def test_core_commands_are_registered(application: Application) -> None:
     from telegram.ext import CommandHandler
 
@@ -72,5 +76,6 @@ def test_core_commands_are_registered(application: Application) -> None:
     }
 
 
+# Regression case: application uses the configured bot token.
 def test_application_uses_the_configured_bot_token(application: Application) -> None:
     assert application.bot.token == "123456:test-token"

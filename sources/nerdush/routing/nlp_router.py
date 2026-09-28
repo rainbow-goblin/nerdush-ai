@@ -1,3 +1,7 @@
+# Deterministic multilingual route matching and model fallback decisions.
+# Compiled grammar rules provide action and evidence profiles; unmatched requests
+# remain available to the model planner.
+
 from __future__ import annotations
 
 import asyncio
@@ -104,6 +108,7 @@ class RouteDecision:
     route_plan: tuple[dict[str, object], ...] = ()
     policy: dict[str, object] | None = None
 
+    # Produce as dict for deterministic request routing.
     def as_dict(self) -> dict[str, object]:
         return {
             "path_id": self.path_id,
@@ -133,6 +138,7 @@ class RouteDecision:
 class NlpRouter:
     """Versioned, dataset-compiled multilingual routing without RedisSearch."""
 
+    # Initialize NlpRouter from the supplied settings and collaborators.
     def __init__(
         self,
         settings: NlpRoutingSettings,
@@ -158,10 +164,13 @@ class NlpRouter:
         self._asset_reference_resolver = asset_reference_resolver
         self._asset_index_unavailable_logged = False
 
+    # Produce text for deterministic request routing.
     @staticmethod
     def _text(value: object) -> str:
         return str(value).strip()
 
+    # Load and validate compiled grammar rules and action references.
+    # The route catalog is prepared once and reused for deterministic matching.
     def _load_rules(self) -> dict[str, CompiledRule]:
         if self._rules is not None:
             return self._rules
@@ -303,6 +312,7 @@ class NlpRouter:
             for action_id, action in (self._actions or {}).items()
         }
 
+    # Produce language detector for deterministic request routing.
     def _language_detector(self):
         if self._detector is not None:
             return self._detector
@@ -319,6 +329,7 @@ class NlpRouter:
         self._detector = detector
         return detector
 
+    # Produce detect language for deterministic request routing.
     def detect_language(self, text: str) -> tuple[str, float | None]:
         # Script gates make short Hebrew and Cyrillic operational requests
         # deterministic even when a statistical detector has low confidence.
@@ -346,6 +357,7 @@ class NlpRouter:
                     return language, confidence
         return "en" if text.strip() else "xx", None
 
+    # Produce backend for for deterministic request routing.
     async def _backend_for(self, language: str) -> StanzaBackend:
         existing = self._backends.get(language)
         if existing is not None:
@@ -398,6 +410,7 @@ class NlpRouter:
 
         return await self._document_for(language, text)
 
+    # Produce document for for deterministic request routing.
     async def _document_for(self, language: str, text: str) -> AnalysisDocument:
         started = time.perf_counter()
         try:
@@ -433,6 +446,7 @@ class NlpRouter:
         )
         return analysis
 
+    # Produce grammar matcher for for deterministic request routing.
     def _grammar_matcher_for(self, language: str) -> GrammarFrameMatcher:
         existing = self._grammar_matchers.get(language)
         if existing is not None:
@@ -455,6 +469,7 @@ class NlpRouter:
         self._grammar_matchers[language] = matcher
         return matcher
 
+    # Produce slot types for deterministic request routing.
     @staticmethod
     def _slot_types(rule: CompiledRule) -> dict[str, str]:
         slot_types = {
@@ -482,6 +497,7 @@ class NlpRouter:
 
         return _GUARDED_SLOT_TYPES | {"asset_selector"}
 
+    # Normalize asset selector.
     @staticmethod
     def _normalize_asset_selector(value: str) -> str:
         return re.sub(r"\s*\.\s*", ".", value.strip().casefold())
@@ -536,6 +552,7 @@ class NlpRouter:
                 return False
         return True
 
+    # Prepare asset text.
     @staticmethod
     def _prepare_asset_text(
         user_text: str,
@@ -592,6 +609,7 @@ class NlpRouter:
             re.IGNORECASE,
         )
 
+        # Produce replace for deterministic request routing.
         def replace(match: re.Match[str]) -> str:
             values.append(match.group(0))
             return marker
@@ -599,6 +617,7 @@ class NlpRouter:
         normalized = pattern.sub(replace, normalized)
         return normalized, values
 
+    # Produce fixed asset slots for deterministic request routing.
     @staticmethod
     def _fixed_asset_slots(
         doc: object,
@@ -620,6 +639,7 @@ class NlpRouter:
             frozenset(value.rstrip(".").casefold() for value in values if value),
         )
 
+    # Produce fixed selector slots for deterministic request routing.
     @staticmethod
     def _fixed_selector_slots(
         doc: object,
@@ -640,6 +660,7 @@ class NlpRouter:
         }
         return {name: dict(positions) for name in slot_names}
 
+    # Check catalog requires guarded slot for deterministic request routing.
     def _catalog_requires_guarded_slot(self, slot_type: str) -> bool:
         return any(
             slot_type in self._slot_types(rule).values()
@@ -663,6 +684,7 @@ class NlpRouter:
             )
             root = Path(__file__).resolve().parents[2]
 
+            # Produce configured for deterministic request routing.
             def configured(value: str) -> Path:
                 path = Path(value)
                 return path if path.is_absolute() else root / path
@@ -783,6 +805,9 @@ class NlpRouter:
             allow_download=self.settings.stanza_auto_download,
         )
 
+    # Match a request against compiled multilingual grammar and route definitions.
+    # The resulting decision selects an execution path and evidence profile, not an
+    # infrastructure fact.
     async def route(
         self,
         user_text: str,

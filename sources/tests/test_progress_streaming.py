@@ -20,6 +20,7 @@ from nerdush.config import AgentSettings, ToolLoggingSettings
 from nerdush.tool_runtime import tool_request_scope
 
 
+# Regression case: progress event round trip is bounded and content free.
 def test_progress_event_round_trip_is_bounded_and_content_free() -> None:
     event = ProgressEvent.create(
         request_id="request-1",
@@ -53,6 +54,7 @@ def test_progress_event_round_trip_is_bounded_and_content_free() -> None:
     }
 
 
+# Regression case: progress event rejects unknown or invalid payloads.
 def test_progress_event_rejects_unknown_or_invalid_payloads() -> None:
     assert ProgressEvent.from_payload({"schema": "other"}) is None
     assert (
@@ -77,6 +79,7 @@ def test_progress_event_rejects_unknown_or_invalid_payloads() -> None:
     assert ProgressEvent.from_payload(invalid_counter) is None
 
 
+# Regression case: graph progress uses custom stream writer.
 def test_graph_progress_uses_custom_stream_writer(monkeypatch) -> None:
     emitted = []
     monkeypatch.setattr(progress, "get_stream_writer", lambda: emitted.append)
@@ -87,6 +90,7 @@ def test_graph_progress_uses_custom_stream_writer(monkeypatch) -> None:
     assert emitted == [event.as_dict()]
 
 
+# Regression case: progress callback scope bridges nested runtime.
 def test_progress_callback_scope_bridges_nested_runtime(monkeypatch) -> None:
     emitted = []
     writer_calls = []
@@ -100,6 +104,7 @@ def test_progress_callback_scope_bridges_nested_runtime(monkeypatch) -> None:
     assert writer_calls == []
 
 
+# Regression case: stream parser supports langgraph v1 and v2 shapes.
 def test_stream_parser_supports_langgraph_v1_and_v2_shapes() -> None:
     assert split_stream_part(("custom", {"value": 1})) == (
         "custom",
@@ -111,6 +116,7 @@ def test_stream_parser_supports_langgraph_v1_and_v2_shapes() -> None:
     )
 
 
+# Regression case: every executed outer node has a safe phase.
 def test_every_executed_outer_node_has_a_safe_phase() -> None:
     # A hand-typed subset of node names goes stale exactly the way this
     # dict itself did: five nodes were added to the graph across three
@@ -118,6 +124,7 @@ def test_every_executed_outer_node_has_a_safe_phase() -> None:
     # this list to track the graph. Build a real (I/O-free) AgentService and
     # ask its compiled graph for the actual node names instead.
     class _Models:
+        # Initialize _Models from the supplied settings and collaborators.
         def __init__(self) -> None:
             self.defaults = SimpleNamespace(
                 system_prompt="STATIC", options={}, temperature=None, mode="tool_agent"
@@ -141,8 +148,10 @@ def test_every_executed_outer_node_has_a_safe_phase() -> None:
     )
 
 
+# Regression case: agent drains updates and custom progress without streaming tokens.
 def test_agent_drains_updates_and_custom_progress_without_streaming_tokens() -> None:
     class FakeGraph:
+        # Set up the test scenario for astream.
         async def astream(self, inputs, *, config, stream_mode):
             assert config == {"configurable": {"thread_id": "thread-1"}}
             assert stream_mode == ["updates", "custom"]
@@ -177,10 +186,12 @@ def test_agent_drains_updates_and_custom_progress_without_streaming_tokens() -> 
     assert [event.phase for event in events] == ["loading_context"]
 
 
+# Regression case: inner tool runtime publishes evidence and resume phases.
 def test_inner_tool_runtime_publishes_evidence_and_resume_phases(monkeypatch) -> None:
     emitted: list[ProgressEvent] = []
     monkeypatch.setattr(agent_tool_execution, "emit_graph_progress", emitted.append)
 
+    # Set up the test scenario for operation.
     async def operation() -> object:
         return {"status": "ok"}
 
@@ -205,10 +216,12 @@ def test_inner_tool_runtime_publishes_evidence_and_resume_phases(monkeypatch) ->
     assert all("node2" not in event.detail for event in emitted)
 
 
+# Regression case: inner delegation progress exposes only allowlisted level.
 def test_inner_delegation_progress_exposes_only_allowlisted_level(monkeypatch) -> None:
     emitted: list[ProgressEvent] = []
     monkeypatch.setattr(agent_tool_execution, "emit_graph_progress", emitted.append)
 
+    # Set up the test scenario for operation.
     async def operation() -> object:
         return {"delegated_final": True, "answer": "ok"}
 
@@ -229,10 +242,13 @@ def test_inner_delegation_progress_exposes_only_allowlisted_level(monkeypatch) -
     assert all("secret" not in event.detail for event in emitted)
 
 
+# Regression case: nested agent tool progress reaches outer consumer.
 def test_nested_agent_tool_progress_reaches_outer_consumer() -> None:
+    # Set up the test scenario for operation.
     async def operation() -> object:
         return {"status": "ok"}
 
+    # Set up the test scenario for inner tool node.
     async def inner_tool_node(state: dict) -> dict:
         await agent_tools._execute_tool(
             "get_problem_services",
@@ -249,6 +265,7 @@ def test_nested_agent_tool_progress_reaches_outer_consumer() -> None:
     inner_builder.add_edge("tool", END)
     inner_graph = inner_builder.compile()
 
+    # Set up the test scenario for outer respond node.
     async def outer_respond_node(state: dict) -> dict:
         await inner_graph.ainvoke(state)
         return {"answer": "final answer"}

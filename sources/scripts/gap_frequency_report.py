@@ -21,6 +21,7 @@ def _named_gaps(card: dict) -> dict[str, list[str]]:
     """Full dotted path of every not_implemented/not_applicable branch."""
     gaps: dict[str, list[str]] = {"not_implemented": [], "not_applicable": []}
 
+    # Produce walk for this module's workflow.
     def walk(node: object, path: str) -> None:
         if isinstance(node, dict):
             state = node.get("state")
@@ -43,6 +44,7 @@ def _named_gaps(card: dict) -> dict[str, list[str]]:
     return gaps
 
 
+# Run the command-line entry point for this module.
 async def main() -> None:
     settings = load_settings(CONFIG_PATH)
     redis = RedisClients.build(settings.redis)
@@ -86,6 +88,7 @@ async def main() -> None:
         for line in errors[:20]:
             print(f"  {line}")
 
+    # Produce report for this module's workflow.
     def report(title: str, table: dict[str, dict[str, int]]) -> None:
         print(f"\n=== {title} -- branch path -> {{platform: host count}} ===")
         rows = sorted(

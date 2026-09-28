@@ -16,6 +16,7 @@ from nerdush.observability.llm_logging import (
 )
 
 
+# Regression case: observability public api preserves llm logging and profiling exports.
 def test_observability_public_api_preserves_llm_logging_and_profiling_exports() -> None:
     init_path = Path(__file__).parents[1] / "nerdush" / "observability" / "__init__.py"
     tree = ast.parse(init_path.read_text(encoding="utf-8"))
@@ -54,6 +55,7 @@ def test_observability_public_api_preserves_llm_logging_and_profiling_exports() 
     assert required <= exported
 
 
+# Regression case: llm usage attributes delegate tokens by level and model.
 def test_llm_usage_attributes_delegate_tokens_by_level_and_model() -> None:
     usage = LLMTokenUsage()
     usage.add(
@@ -74,6 +76,7 @@ def test_llm_usage_attributes_delegate_tokens_by_level_and_model() -> None:
     assert bucket["total_tokens"] == 125
 
 
+# Regression case: understanding cache usage is accumulated per request.
 def test_understanding_cache_usage_is_accumulated_per_request() -> None:
     with llm_request_context("request-1"):
         record_understanding_usage("semantic_cache")
@@ -86,6 +89,7 @@ def test_understanding_cache_usage_is_accumulated_per_request() -> None:
     assert payload["last_understanding_source"] == "llm"
 
 
+# Regression case: prompt volume counts utf8 content by prefix and dynamic tail.
 def test_prompt_volume_counts_utf8_content_by_prefix_and_dynamic_tail() -> None:
     callback = LLMLoggingCallback(
         profile="combined:test",
@@ -124,6 +128,7 @@ def test_prompt_volume_counts_utf8_content_by_prefix_and_dynamic_tail() -> None:
     )
 
 
+# Regression case: understanding generated catalog is dynamic.
 def test_understanding_generated_catalog_is_dynamic() -> None:
     callback = LLMLoggingCallback(
         profile="request-understanding:test",

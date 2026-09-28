@@ -90,6 +90,7 @@ RUBRIC = {
 }
 
 
+# Format the visible text from content.
 def visible_text(content):
     if isinstance(content, str):
         return content
@@ -99,6 +100,7 @@ def visible_text(content):
     return ""
 
 
+# Produce retrieve examples for this module's workflow.
 def retrieve_examples(question, suffix):
     import re
     words = set(re.findall(r"[\w-]{3,}", suffix.casefold()))
@@ -109,6 +111,7 @@ def retrieve_examples(question, suffix):
     return [item[-1] for item in sorted(scored, reverse=True)[:2]]
 
 
+# Add examples.
 def add_examples(suffix, examples):
     marker = "Current user request:\n"
     if marker not in suffix:
@@ -119,6 +122,7 @@ def add_examples(suffix, examples):
     return before + training + marker + after
 
 
+# Produce checks for for this module's workflow.
 def checks_for(case, plan):
     spec = RUBRIC[case["request_id"][:8]]
     needs = [x.model_dump() for x in plan.information_needed]
@@ -148,10 +152,12 @@ def checks_for(case, plan):
     return checks
 
 
+# Produce median for this module's workflow.
 def median(values):
     return round(statistics.median(values), 3) if values else None
 
 
+# Run the command-line entry point for this module.
 async def main(args):
     settings = load_settings(Path(args.config))
     selected_models = tuple(x.strip() for x in args.models.split(",") if x.strip()) if args.models else MODEL_NAMES
@@ -231,6 +237,7 @@ async def main(args):
         results = []
         errors_by_model = {name: 0 for name in selected_models}
         with out.open("w") as log:
+            # Emit the requested value.
             def emit(row):
                 log.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
                 log.flush()
@@ -247,6 +254,7 @@ async def main(args):
                 selected = retrieve_examples(case["question"], case["suffix"]) if mode == "examples" else []
                 suffix = add_examples(case["suffix"], selected) if selected else case["suffix"]
                 if connection == "openai_primary":
+                    # Produce cached for this module's workflow.
                     def cached(text, cls):
                         return cls(content=[{"type": "text", "text": text,
                           "prompt_cache_breakpoint": {"mode": "explicit"}}])

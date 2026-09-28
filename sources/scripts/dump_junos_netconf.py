@@ -57,6 +57,7 @@ EXTRA_RPCS = {
 }
 
 
+# Produce requests for this module's workflow.
 def _requests(include_config: bool, extra_information_rpcs: list[str] | None = None) -> dict[str, NetconfRequest]:
     from nerdush.discovery.netconf_openssh import NetconfRequest
     from nerdush.discovery.netconf_tools import build_diagnostic_request
@@ -76,6 +77,7 @@ def _requests(include_config: bool, extra_information_rpcs: list[str] | None = N
     return requests
 
 
+# Produce topology for this module's workflow.
 def _topology(config_path: Path) -> TopologySettings:
     import yaml
 
@@ -85,6 +87,7 @@ def _topology(config_path: Path) -> TopologySettings:
     return TopologySettings.model_validate(data.get("topology", {}))
 
 
+# Run the command-line entry point for this module.
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", help="exact hostname or address in juniper_netconf inventory")

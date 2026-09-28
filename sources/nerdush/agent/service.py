@@ -1,3 +1,8 @@
+# Bounded conversation graph and orchestration of one infrastructure question.
+# Understanding and routing select a path; planning and collectors obtain evidence;
+# response nodes verify and deliver an answer. The runtime, rather than the model, owns
+# locks, state, budgets, and persistence.
+
 from __future__ import annotations
 
 import asyncio
@@ -327,6 +332,7 @@ async def _reserve_host_probe(
     return await redis.get(key) == request_id
 
 
+# Extract the stable message fields used to recognize an already-seen turn.
 def _message_fingerprint(message) -> dict:
     return {
         "type": type(message).__name__,
@@ -337,6 +343,7 @@ def _message_fingerprint(message) -> dict:
     }
 
 
+# Hash the serialized prompt prefix for cache and provenance comparisons.
 def _prefix_hash(messages: list) -> str:
     payload = json.dumps(
         [_message_fingerprint(message) for message in messages],
@@ -423,6 +430,7 @@ def _delegated_final_payload(messages: list) -> dict | None:
     return None
 
 
+# Recognize messages produced by the delegated consultation path.
 def _is_delegation_message(message) -> bool:
     if isinstance(message, ToolMessage):
         if getattr(message, "name", None) == "consult_model":
@@ -478,6 +486,7 @@ class AgentService:
     to the current request while retaining direct access to the configured tools.
     """
 
+    # Initialize AgentService from the supplied settings and collaborators.
     def __init__(
         self,
         *,
@@ -669,11 +678,13 @@ class AgentService:
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
 
+    # Wrap a graph node so progress and timing are recorded around its execution.
     def _observed_node(
         self,
         name: str,
         handler: Callable[[AgentState], Awaitable[dict]],
     ) -> Callable[[AgentState], Awaitable[dict]]:
+        # Execute the wrapped graph node and record its progress and outcome.
         async def observed(state: AgentState) -> dict:
             started = time.perf_counter()
             phase = progress_phase_for_node(name)
@@ -766,6 +777,8 @@ class AgentService:
 
         return observed
 
+    # Prepare route definitions, action executors, and the runtime tools before serving
+    # turns.
     async def initialize(self) -> None:
         if self.checkpointer is not None:
             await self.checkpointer.asetup()
@@ -1476,6 +1489,7 @@ class AgentService:
             "investigation_workspace": workspace_payload,
         }
 
+    # Choose the next agent graph node after understanding.
     @staticmethod
     def _route_after_understanding(state: AgentState) -> str:
         destination = str(state.get("route_decision", {}).get("destination", ""))
@@ -1601,6 +1615,8 @@ class AgentService:
         cards: dict[str, dict[str, Any]] = {}
         collector_limit = self.context_broker.max_concurrent_collectors
         card_semaphore = asyncio.Semaphore(collector_limit)
+        # Load resident host cards for the requested entities within the collection
+        # limit.
         async def load_cards(entities: Sequence[str], *, planning_only: bool = False) -> None:
             if self.topology_repository is None:
                 return
@@ -1618,6 +1634,7 @@ class AgentService:
                     )
                     return
 
+            # Fetch one host card and merge its verified fields into the request plan.
             async def load_card(entity: str) -> None:
                 try:
                     async with card_semaphore:
@@ -1794,6 +1811,7 @@ class AgentService:
                 projection.enumerations,
             )
 
+        # List field and target pairs that the current evidence has not covered.
         def outstanding() -> set[tuple[str, str]]:
             return {
                 (target, field)
@@ -1812,6 +1830,7 @@ class AgentService:
             for field_id in (resolved[0],)
         }
 
+        # Check whether a planned collector can add missing coverage at this stage.
         def candidate_needed(plan_index: int, candidate) -> bool:
             fields = candidate.semantic_fields
             if not fields:
@@ -1851,6 +1870,7 @@ class AgentService:
                     return candidate
             return replace(candidate, arguments=arguments, targets=pending)
 
+        # Select the collector lane used to limit concurrent probes by source.
         def lane_for(candidate) -> str:
             if candidate.name == "run_network_probe":
                 return f"probe:{candidate.arguments.get('source', 'monitoring')}"
@@ -1897,6 +1917,7 @@ class AgentService:
                     return False
             return True
 
+        # Run one planned collector with cache reuse and host probe admission.
         async def invoke_candidate(plan_index: int, candidate):
             invocation_key = (
                 f"{candidate.name}:"
@@ -1946,6 +1967,8 @@ class AgentService:
             invocation_results[invocation_key] = (result, entry)
             return plan_index, candidate, result, entry
 
+        # Run one tier of the evidence plan, grouping calls by their collector lanes.
+        # Coverage is reconsidered between waves to avoid unnecessary probes.
         async def execute_wave(tier: str) -> None:
             selected = [
                 (plan_index, narrow_candidate(candidate))
@@ -1964,6 +1987,7 @@ class AgentService:
 
             semaphore = asyncio.Semaphore(collector_limit)
 
+            # Run the candidates in one source lane under its concurrency boundary.
             async def invoke_lane(items):
                 async with semaphore:
                     needed = [
@@ -2318,6 +2342,7 @@ class AgentService:
             for item in unavailable
         )
 
+        # Produce collection target for the agent's evidence workflow.
         def collection_target(arguments: Mapping[str, Any]) -> str:
             return str(next(
                 (
@@ -2481,6 +2506,7 @@ class AgentService:
             raise RuntimeError("request_routing_envelope_mismatch")
         return routing_text
 
+    # Check routing is active for the agent's evidence workflow.
     def _routing_is_active(self) -> bool:
         settings = getattr(self.settings, "nlp_routing", None)
         return bool(settings is not None and settings.enabled)
@@ -2513,6 +2539,7 @@ class AgentService:
         "fallback_clarification": "clarification",
     }
 
+    # Choose the next agent graph node after decision.
     def _route_after_decision(self, state: AgentState) -> str:
         decision = state.get("route_decision", {})
         path_id = str(decision.get("path_id", ""))
@@ -2595,6 +2622,7 @@ class AgentService:
             "action_execution": execution,
         }
 
+    # Choose the next agent graph node after action execution.
     @staticmethod
     def _route_after_action_execution(state: AgentState) -> str:
         return (
@@ -2711,12 +2739,14 @@ class AgentService:
             metadata={"execution_provenance": True},
         )
 
+    # Choose the next agent graph node after target resolution.
     def _route_after_target_resolution(self, state: AgentState) -> str:
         resolved = state.get("resolved_target", {})
         if resolved.get("status") != "verified":
             return "clarification"
         return "context" if resolved.get("scope") == "set" else "evidence"
 
+    # Choose the next agent graph node after evidence collection.
     def _route_after_evidence_collection(self, state: AgentState) -> str:
         decision = state.get("route_decision", {})
         policy = decision.get("policy", {})
@@ -2943,6 +2973,7 @@ class AgentService:
         patterns: list[str] = []
         selector_clauses: list[str] = []
 
+        # Produce values for the agent's evidence workflow.
         def values(raw: object) -> list[str]:
             if isinstance(raw, str):
                 return [item.strip() for item in raw.split(",") if item.strip()]
@@ -2950,10 +2981,12 @@ class AgentService:
                 return [str(item).strip() for item in raw if str(item).strip()]
             return []
 
+        # Produce append hosts for the agent's evidence workflow.
         def append_hosts(raw: object) -> None:
             for item in values(raw):
                 (patterns if any(mark in item for mark in "*?[") else exact).append(item)
 
+        # Produce append selector for the agent's evidence workflow.
         def append_selector(clause: str) -> None:
             kind, separator, value = clause.partition(":")
             placement = value.casefold().replace("-", " ").strip()
@@ -3070,6 +3103,7 @@ class AgentService:
         canonical_arguments = cache_arguments or arguments
         attempt_number = 0
 
+        # Invoke the requested value.
         async def invoke():
             nonlocal attempt_number
             invoke_arguments = dict(arguments)
@@ -3209,6 +3243,7 @@ class AgentService:
             "evidence_records": records,
         }
 
+    # Produce runtime answer update for the agent's evidence workflow.
     def _runtime_answer_update(
         self,
         state: AgentState,
@@ -3237,6 +3272,7 @@ class AgentService:
             "evidence_records": records,
         }
 
+    # Produce checkpoint turn update for the agent's evidence workflow.
     @staticmethod
     def _checkpoint_turn_update(
         state: AgentState,
@@ -3342,6 +3378,7 @@ class AgentService:
             return {"ok": False, "error": "no_available_delegation_model", "level": normalized}
         return {"ok": True, "level": normalized, "models": candidates}
 
+    # Produce agent for the agent's evidence workflow.
     def _agent(
         self,
         candidates: list[ResolvedChatCandidate],
@@ -3427,6 +3464,7 @@ class AgentService:
             )
         return self._agents[cache_key]
 
+    # Load context.
     async def _load_context(self, state: AgentState) -> dict:
         started = time.perf_counter()
         current_messages = list(state.get("messages", []))
@@ -3478,6 +3516,7 @@ class AgentService:
             update["messages"] = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history]
         return update
 
+    # Produce delegation contract block for the agent's evidence workflow.
     @staticmethod
     def _delegation_contract_block(level: str, host: str | None) -> str:
         target = host or "the exact host named by the user"
@@ -3511,6 +3550,7 @@ class AgentService:
         )
         return package.text if package.manifest.items else ""
 
+    # Produce host from visible evidence for the agent's evidence workflow.
     @staticmethod
     def _host_from_visible_evidence() -> str | None:
         state = current_tool_state()
@@ -3546,6 +3586,7 @@ class AgentService:
 
         baseline = delegation_baseline_arguments(host)
 
+        # Produce missing tools for the agent's evidence workflow.
         def missing_tools() -> list[str]:
             runtime_state = current_tool_state()
             return [
@@ -3573,6 +3614,7 @@ class AgentService:
         ]
         failures: list[dict[str, str]] = []
 
+        # Invoke one.
         async def invoke_one(name: str) -> None:
             try:
                 await self._invoke_retryable_tool(
@@ -3672,6 +3714,7 @@ class AgentService:
                 "error": f"delegation_runtime_error:{type(exc).__name__}",
             }
 
+    # Produce candidate records for the agent's evidence workflow.
     @staticmethod
     def _candidate_records(
         candidates: list[ResolvedChatCandidate],
@@ -3684,6 +3727,7 @@ class AgentService:
             for candidate in candidates
         ]
 
+    # Produce resolved candidates for the agent's evidence workflow.
     @staticmethod
     def _resolved_candidates(plan: dict) -> list[ResolvedChatCandidate]:
         return [
@@ -3713,6 +3757,7 @@ class AgentService:
         if broker.enabled and broker.auto_select_larger_context and required_context_tokens:
             indexed = list(enumerate(candidates))
 
+            # Produce context length for the agent's evidence workflow.
             def context_length(item: tuple[int, ResolvedChatCandidate]) -> int:
                 profile = self.models.model(item[1].model_name)
                 configured = getattr(profile, "context_length", None)
@@ -4172,6 +4217,9 @@ class AgentService:
             "investigation_workspace": workspace_payload,
         }
 
+    # Generate the user-facing answer from the evidence prepared by earlier graph nodes.
+    # Model output passes the response and numeric verification boundaries before
+    # delivery.
     async def _respond_node(self, state: AgentState) -> dict:
         if not state.get("response_plan"):
             state = {**state, **await self._plan_response_node(state)}
@@ -4586,6 +4634,7 @@ class AgentService:
             "All configured chat model candidates failed: " + ", ".join(failures)
         )
 
+    # Persist the requested value.
     async def _persist(self, state: AgentState) -> dict:
         started = time.perf_counter()
         context = ConversationContext.from_dict(state["context"])
@@ -4704,6 +4753,7 @@ class AgentService:
 
         return hashlib.sha256(f"nerdushbridge:{thread_id}".encode()).hexdigest()
 
+    # Produce static system message for the agent's evidence workflow.
     def _static_system_message(
         self, candidate: ResolvedChatCandidate, *, static_prefix: str = ""
     ) -> SystemMessage:
@@ -4774,6 +4824,7 @@ class AgentService:
                 messages.append(HumanMessage(content=content))
         return messages
 
+    # Invoke the requested value.
     async def _invoke(
         self,
         candidate: ResolvedChatCandidate,
@@ -4910,6 +4961,7 @@ class AgentService:
 
         return prompt_messages
 
+    # Produce dynamic tail message for the agent's evidence workflow.
     @staticmethod
     def _dynamic_tail_message(
         *,
@@ -4928,6 +4980,7 @@ class AgentService:
             return None
         return SystemMessage(content="\n\n".join(blocks))
 
+    # Publish progress.
     @staticmethod
     def _publish_progress(
         callback: ProgressCallback | None,
@@ -4975,6 +5028,10 @@ class AgentService:
             raise RuntimeError("graph stream completed without a final answer")
         return {"answer": answer}
 
+    # Own one user turn, from session admission through graph execution and final
+    # delivery.
+    # The runtime owns the thread lock, evidence scope, progress events, and turn receipt
+    # around model calls.
     async def respond(
         self,
         thread_id: str,
@@ -5146,6 +5203,9 @@ class AgentService:
                     failure_type=failure_type,
                 )
 
+    # Run the prepared request inside its bounded graph and return the verified answer.
+    # The graph controls routing, evidence collection, response generation, and
+    # recoverable failures.
     async def _execute_request(
         self,
         *,
@@ -5236,6 +5296,7 @@ class AgentService:
             ]
             return str(result["answer"])
 
+    # Clear thread.
     async def clear_thread(self, thread_id: str) -> None:
         await self.sessions.clear(thread_id)
         if self.investigation_workspaces is not None:
@@ -5244,6 +5305,7 @@ class AgentService:
                 workspace.status = "complete"
                 await self.investigation_workspaces.save(thread_id, workspace)
 
+    # Produce last answer for the agent's evidence workflow.
     @staticmethod
     def _last_answer(messages: list) -> str:
         for message in reversed(messages):

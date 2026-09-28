@@ -19,17 +19,20 @@ class _Arguments(BaseModel):
 class _Tool:
     args_schema = _Arguments
 
+    # Initialize _Tool from the supplied settings and collaborators.
     def __init__(self, name: str, description: str, result: object) -> None:
         self.name = name
         self.description = description
         self.result = result
         self.calls: list[dict] = []
 
+    # Set up the test scenario for ainvoke.
     async def ainvoke(self, arguments: dict) -> object:
         self.calls.append(arguments)
         return self.result
 
 
+# Set up the test scenario for agent.
 def _agent() -> tuple[SimpleNamespace, _Tool]:
     visible = _Tool(
         "query_infrastructure",
@@ -55,6 +58,7 @@ def _agent() -> tuple[SimpleNamespace, _Tool]:
     )
 
 
+# Regression case: cli describes runtime tools and llm visibility.
 def test_cli_describes_runtime_tools_and_llm_visibility() -> None:
     agent, _ = _agent()
 
@@ -72,6 +76,7 @@ def test_cli_describes_runtime_tools_and_llm_visibility() -> None:
     ] == "string"
 
 
+# Regression case: cli invokes named tool with json object arguments.
 def test_cli_invokes_named_tool_with_json_object_arguments() -> None:
     agent, tool = _agent()
 
@@ -82,6 +87,7 @@ def test_cli_invokes_named_tool_with_json_object_arguments() -> None:
     assert describe_tool(agent, "query_infrastructure")["name"] == "query_infrastructure"
 
 
+# Regression case: cli rejects model consultation and unknown tool.
 def test_cli_rejects_model_consultation_and_unknown_tool() -> None:
     agent, _ = _agent()
 
@@ -91,6 +97,7 @@ def test_cli_rejects_model_consultation_and_unknown_tool() -> None:
         asyncio.run(invoke_tool(agent, "not_a_tool", {}))
 
 
+# Regression case: telegram rejects direct tool execution command.
 def test_telegram_rejects_direct_tool_execution_command() -> None:
     reply_text = AsyncMock()
     update = SimpleNamespace(effective_message=SimpleNamespace(reply_text=reply_text))

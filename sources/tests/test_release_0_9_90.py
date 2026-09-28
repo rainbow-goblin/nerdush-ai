@@ -9,6 +9,7 @@ from nerdush.discovery.inventory import render_inventory
 from nerdush.discovery.probes import probe_targets_from_graph
 
 
+# Regression case: reachable status does not hide derived linux access method.
 def test_reachable_status_does_not_hide_derived_linux_access_method() -> None:
     graph = {
         "generation": "generation-hotfix",
@@ -47,6 +48,7 @@ def test_reachable_status_does_not_hide_derived_linux_access_method() -> None:
     assert "[linux]\nnode2 ansible_host=192.168.22.162" in output
 
 
+# Regression case: successful runner with missing target facts is partial.
 def test_successful_runner_with_missing_target_facts_is_partial(
     tmp_path: Path,
     monkeypatch,
@@ -88,6 +90,7 @@ def test_successful_runner_with_missing_target_facts_is_partial(
     assert status["failures"][-1]["event"] == "facts_missing"
 
 
+# Regression case: active baseline host is a probe target without checkmk.
 def test_active_baseline_host_is_a_probe_target_without_checkmk() -> None:
     graph = {
         "nodes": [

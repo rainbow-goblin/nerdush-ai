@@ -15,6 +15,7 @@ from nerdush.tool_runtime import remember_entry
 
 
 class _Models:
+    # Initialize _Models from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.defaults = SimpleNamespace(
             system_prompt="STATIC",
@@ -23,16 +24,20 @@ class _Models:
             mode="tool_agent",
         )
 
+    # Set up the test scenario for connection.
     def connection(self, _name):
         return SimpleNamespace(driver="fireworks")
 
+    # Set up the test scenario for model.
     def model(self, _name):
         return SimpleNamespace(mode="tool_agent", options={})
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return [ResolvedChatCandidate("primary", "fireworks_primary")]
 
 
+# Set up the test scenario for sessions.
 def _sessions():
     return SimpleNamespace(
         load=AsyncMock(return_value=[]),
@@ -44,11 +49,13 @@ def _sessions():
 
 
 class _RuntimeTool:
+    # Initialize _RuntimeTool from the supplied settings and collaborators.
     def __init__(self, name: str, payload: dict[str, object]) -> None:
         self.name = name
         self.payload = payload
         self.calls: list[dict] = []
 
+    # Set up the test scenario for ainvoke.
     async def ainvoke(self, arguments: dict) -> str:
         canonical_arguments = {
             key: value for key, value in arguments.items() if key != "force_refresh"
@@ -71,9 +78,11 @@ class _RuntimeTool:
 class _ConsultTool:
     name = "consult_model"
 
+    # Initialize _ConsultTool from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
+    # Set up the test scenario for ainvoke.
     async def ainvoke(self, arguments: dict) -> str:
         self.calls.append(arguments)
         return json.dumps(
@@ -87,6 +96,7 @@ class _ConsultTool:
         )
 
 
+# Set up the test scenario for tools.
 def _tools(
     *,
     problem_payload: dict[str, object] | None = None,
@@ -103,6 +113,7 @@ def _tools(
     ]
 
 
+# Set up the test scenario for service.
 def _service(decision: RouteDecision, tools: list) -> AgentService:
     router = SimpleNamespace(
         detect_language=lambda _text: ("ru", 1.0),
@@ -117,6 +128,7 @@ def _service(decision: RouteDecision, tools: list) -> AgentService:
     )
 
 
+# Regression case: explicit e2 collects evidence before delegation without primary.
 def test_explicit_e2_collects_evidence_before_delegation_without_primary() -> None:
     tools = _tools()
     consult = _ConsultTool()
@@ -153,6 +165,7 @@ def test_explicit_e2_collects_evidence_before_delegation_without_primary() -> No
     service._invoke.assert_not_awaited()
 
 
+# Regression case: partial baseline is explained by requested delegation model.
 def test_partial_baseline_is_explained_by_requested_delegation_model() -> None:
     tools = _tools(problem_payload={"error": "source_unavailable"})
     consult = _ConsultTool()
@@ -183,6 +196,7 @@ def test_partial_baseline_is_explained_by_requested_delegation_model() -> None:
     service._invoke.assert_not_awaited()
 
 
+# Regression case: infra route passes verified evidence to existing agent loop.
 def test_infra_route_passes_verified_evidence_to_existing_agent_loop() -> None:
     service = _service(
         RouteDecision(
@@ -210,6 +224,7 @@ def test_infra_route_passes_verified_evidence_to_existing_agent_loop() -> None:
     ]
 
 
+# Regression case: selected conversation does not collect evidence.
 def test_selected_conversation_does_not_collect_evidence() -> None:
     service = _service(
         RouteDecision(
@@ -231,6 +246,7 @@ def test_selected_conversation_does_not_collect_evidence() -> None:
     assert "node.collect_evidence" not in service.request_timings.recent(1)[0].phases
 
 
+# Regression case: no match infra candidate keeps legacy conversation answer.
 def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:
     service = _service(
         RouteDecision(
@@ -265,6 +281,7 @@ def test_no_match_infra_candidate_keeps_legacy_conversation_answer() -> None:
     assert service._invoke.await_count == 2
 
 
+# Regression case: selected nlp live evidence route uses target resolution.
 def test_selected_nlp_live_evidence_route_uses_target_resolution() -> None:
     service = _service(
         RouteDecision(
@@ -291,6 +308,7 @@ def test_selected_nlp_live_evidence_route_uses_target_resolution() -> None:
     service._invoke.assert_not_awaited()
 
 
+# Regression case: understood seed is resolved without reparsing generic monitoring word.
 def test_understood_seed_is_resolved_without_reparsing_generic_monitoring_word() -> None:
     resolver = _RuntimeTool(
         "resolve_host_identity",
@@ -342,6 +360,7 @@ def test_understood_seed_is_resolved_without_reparsing_generic_monitoring_word()
     assert service._invoke.await_count == 2
 
 
+# Regression case: language mismatch is not rejected or rewritten.
 def test_language_mismatch_is_not_rejected_or_rewritten() -> None:
     service = _service(
         RouteDecision(
@@ -367,6 +386,7 @@ def test_language_mismatch_is_not_rejected_or_rewritten() -> None:
     assert service._invoke.await_count == 1
 
 
+# Regression case: unsatisfactory language does not trigger a second model call.
 def test_unsatisfactory_language_does_not_trigger_a_second_model_call() -> None:
     service = _service(
         RouteDecision(

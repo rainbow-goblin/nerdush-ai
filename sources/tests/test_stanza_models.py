@@ -13,7 +13,9 @@ from nerdush.routing.stanza_models import (
 )
 
 
+# Provide a test double for download.
 def _fake_download(calls: list[dict], model_dir: Path):
+    # Set up the test scenario for download.
     def download(language: str, **kwargs) -> None:
         calls.append({"language": language, **kwargs})
         model_dir.mkdir(parents=True, exist_ok=True)
@@ -23,6 +25,7 @@ def _fake_download(calls: list[dict], model_dir: Path):
     return download
 
 
+# Regression case: stanza cache skips download when exact manifest matches.
 def test_stanza_cache_skips_download_when_exact_manifest_matches(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -62,6 +65,7 @@ def test_stanza_cache_skips_download_when_exact_manifest_matches(
     assert calls[1]["processors"] == "tokenize,pos,lemma,depparse"
 
 
+# Regression case: stanza cache refreshes when resources version changes.
 def test_stanza_cache_refreshes_when_resources_version_changes(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -89,6 +93,7 @@ def test_stanza_cache_refreshes_when_resources_version_changes(
     assert len(calls) == 2
 
 
+# Regression case: stanza cache refreshes when processor profile changes.
 def test_stanza_cache_refreshes_when_processor_profile_changes(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -120,6 +125,7 @@ def test_stanza_cache_refreshes_when_processor_profile_changes(
     assert len(calls) == 2
 
 
+# Regression case: stanza cache fails closed when refresh is disabled.
 def test_stanza_cache_fails_closed_when_refresh_is_disabled(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -138,9 +144,11 @@ def test_stanza_cache_fails_closed_when_refresh_is_disabled(
         )
 
 
+# Regression case: generic stanza backend preserves ud heads across sentences.
 def test_generic_stanza_backend_preserves_ud_heads_across_sentences(
     tmp_path: Path, monkeypatch
 ) -> None:
+    # Set up the test scenario for word.
     def word(text: str, head: int, relation: str):
         return SimpleNamespace(
             text=text,
@@ -153,6 +161,7 @@ def test_generic_stanza_backend_preserves_ud_heads_across_sentences(
             end_char=None,
         )
 
+    # Set up the test scenario for token.
     def token(item, start: int, end: int):
         return SimpleNamespace(
             words=[item], start_char=start, end_char=end
@@ -171,6 +180,7 @@ def test_generic_stanza_backend_preserves_ud_heads_across_sentences(
             ),
         ]
     )
+    # Provide a test double for pipeline.
     def fake_pipeline(**_kwargs):
         return lambda _text: document
     monkeypatch.setitem(

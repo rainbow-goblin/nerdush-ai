@@ -142,6 +142,7 @@ _REDIRECT_ZONE_RE = re.compile(
 )
 
 
+# Produce text for discovery observations.
 def _text(element: ET.Element | None, path: str, default: str = "") -> str:
     if element is None:
         return default
@@ -149,10 +150,12 @@ def _text(element: ET.Element | None, path: str, default: str = "") -> str:
     return str(value or default).strip()
 
 
+# Check enabled for discovery observations.
 def _enabled(value: str) -> bool:
     return str(value).strip().lower() not in {"", "0", "false", "off", "disabled"}
 
 
+# Produce safe ip for discovery observations.
 def _safe_ip(value: str) -> str | None:
     try:
         return str(ipaddress.ip_address(str(value).strip()))
@@ -160,6 +163,7 @@ def _safe_ip(value: str) -> str | None:
         return None
 
 
+# Decode custom options.
 def _decode_custom_options(value: str) -> str:
     selected = str(value or "").strip()
     if not selected:
@@ -173,6 +177,7 @@ def _decode_custom_options(value: str) -> str:
     return decoded
 
 
+# Produce endpoint for discovery observations.
 def _endpoint(address: str, port: str) -> dict[str, Any]:
     try:
         number: int | None = int(port)
@@ -507,6 +512,7 @@ def parse_pfsense_config(
     }
 
 
+# Produce dependencies for discovery observations.
 def _dependencies(
     *,
     source_host: str,
@@ -518,6 +524,7 @@ def _dependencies(
     result: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
 
+    # Add the requested value.
     def add(relation: str, source: str, target: str, **attributes: Any) -> None:
         if not source or not target:
             return
@@ -578,12 +585,14 @@ def _dependencies(
 class PfSenseConfigService:
     """Digest-aware pfSense config collector and section query service."""
 
+    # Initialize PfSenseConfigService from the supplied settings and collaborators.
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
         self.settings = settings
         self.prefix = f"{settings.redis_prefix.rstrip(':')}:pfsense-config:v1"
         self._semaphore = asyncio.Semaphore(settings.pfsense_config_concurrency)
 
+    # Produce inventory hosts for discovery observations.
     def inventory_hosts(self) -> list[str]:
         try:
             return [
@@ -595,6 +604,7 @@ class PfSenseConfigService:
         except OSError:
             return []
 
+    # Collect all.
     async def collect_all(
         self, *, force_refresh: bool = False
     ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
@@ -632,6 +642,9 @@ class PfSenseConfigService:
             "failures": failures,
         }
 
+    # Refresh the requested value.
+    # Collector output is parsed into allow-listed observations before it can enter
+    # topology normalization.
     async def refresh(
         self, host: str, *, force_refresh: bool = False, discovery: bool = False
     ) -> dict[str, Any]:
@@ -751,6 +764,7 @@ class PfSenseConfigService:
             "config": config,
         }
 
+    # Produce query for discovery observations.
     async def query(
         self,
         host: str,
@@ -796,6 +810,7 @@ class PfSenseConfigService:
             "data": data,
         }
 
+    # Produce current for discovery observations.
     async def _current(self, host: str) -> dict[str, Any] | None:
         raw = await self.redis.get(f"{self.prefix}:current:{host}")
         return json.loads(raw) if raw else None

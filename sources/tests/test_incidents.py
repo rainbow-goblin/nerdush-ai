@@ -18,6 +18,7 @@ from nerdush.memory.incidents import IncidentMemory, IncidentSearchResult
 from nerdush.models.embeddings import EmbeddingDescriptor
 
 
+# Set up the test scenario for descriptor.
 def _descriptor() -> EmbeddingDescriptor:
     return EmbeddingDescriptor(
         profile_name="default",
@@ -28,6 +29,7 @@ def _descriptor() -> EmbeddingDescriptor:
     )
 
 
+# Set up the test scenario for memory.
 def _memory() -> tuple[IncidentMemory, MagicMock, MagicMock]:
     metadata_redis = MagicMock()
     metadata_redis.set = AsyncMock()
@@ -52,6 +54,7 @@ def _memory() -> tuple[IncidentMemory, MagicMock, MagicMock]:
 # --- Pure helpers -----------------------------------------------------------
 
 
+# Regression case: index name and prefix are derived from the descriptor.
 def test_index_name_and_prefix_are_derived_from_the_descriptor() -> None:
     descriptor = _descriptor()
     assert IncidentMemory._index_name(descriptor) == (
@@ -62,11 +65,13 @@ def test_index_name_and_prefix_are_derived_from_the_descriptor() -> None:
     )
 
 
+# Regression case: vector bytes round trip as little endian float32.
 def test_vector_bytes_round_trip_as_little_endian_float32() -> None:
     packed = IncidentMemory._vector_bytes([1.0, -2.5, 0.0])
     assert packed == struct.pack("<3f", 1.0, -2.5, 0.0)
 
 
+# Regression case: vector bytes byteswaps on a big endian host.
 def test_vector_bytes_byteswaps_on_a_big_endian_host(monkeypatch: pytest.MonkeyPatch) -> None:
     # RediSearch always expects little-endian FLOAT32 bytes on the wire. The
     # code's guard is "if this host is not little-endian, swap once before
@@ -79,6 +84,7 @@ def test_vector_bytes_byteswaps_on_a_big_endian_host(monkeypatch: pytest.MonkeyP
     assert packed == struct.pack(">2f", 1.0, -2.5)
 
 
+# Regression case: escape tag escapes redisearch special characters.
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -98,6 +104,7 @@ def test_escape_tag_escapes_redisearch_special_characters(
     assert IncidentMemory._escape_tag(value) == expected
 
 
+# Regression case: text decodes bytes and stringifies other values.
 def test_text_decodes_bytes_and_stringifies_other_values() -> None:
     assert IncidentMemory._text(b"node2") == "node2"
     assert IncidentMemory._text("node2") == "node2"
@@ -107,6 +114,7 @@ def test_text_decodes_bytes_and_stringifies_other_values() -> None:
 # --- Index lifecycle ---------------------------------------------------
 
 
+# Regression case: ensure index creates once when absent and caches after.
 @pytest.mark.asyncio
 async def test_ensure_index_creates_once_when_absent_and_caches_after() -> None:
     memory, _metadata, vector_redis = _memory()
@@ -118,6 +126,7 @@ async def test_ensure_index_creates_once_when_absent_and_caches_after() -> None:
     assert ft.create_index.await_count == 1
 
 
+# Regression case: ensure index does not recreate an existing index.
 @pytest.mark.asyncio
 async def test_ensure_index_does_not_recreate_an_existing_index() -> None:
     memory, _metadata, vector_redis = _memory()
@@ -133,6 +142,7 @@ async def test_ensure_index_does_not_recreate_an_existing_index() -> None:
 # --- Writing and searching ----------------------------------------------
 
 
+# Regression case: remember confirmed writes canonical record and vector hash.
 @pytest.mark.asyncio
 async def test_remember_confirmed_writes_canonical_record_and_vector_hash() -> None:
     memory, metadata_redis, vector_redis = _memory()
@@ -156,6 +166,7 @@ async def test_remember_confirmed_writes_canonical_record_and_vector_hash() -> N
     assert hash_kwargs["mapping"]["problem"] == "disk full"
 
 
+# Regression case: search scopes the query to host and service when given.
 @pytest.mark.asyncio
 async def test_search_scopes_the_query_to_host_and_service_when_given() -> None:
     memory, _metadata, vector_redis = _memory()
@@ -171,6 +182,7 @@ async def test_search_scopes_the_query_to_host_and_service_when_given() -> None:
     assert "@service:{storage}" in query.query_string()
 
 
+# Regression case: search uses match all when no scope given.
 @pytest.mark.asyncio
 async def test_search_uses_match_all_when_no_scope_given() -> None:
     memory, _metadata, vector_redis = _memory()
@@ -185,6 +197,7 @@ async def test_search_uses_match_all_when_no_scope_given() -> None:
     assert query.query_string().startswith("(*)")
 
 
+# Regression case: search maps redisearch documents into results.
 @pytest.mark.asyncio
 async def test_search_maps_redisearch_documents_into_results() -> None:
     memory, _metadata, vector_redis = _memory()

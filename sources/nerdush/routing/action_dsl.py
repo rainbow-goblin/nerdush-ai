@@ -1,3 +1,7 @@
+# Validation and execution of deterministic actions declared in the routing catalog.
+# Definitions reference existing tools and renderers; this module validates references
+# and assembles user-facing results.
+
 from __future__ import annotations
 
 import asyncio
@@ -57,18 +61,21 @@ class ActionExecutionResult:
     error: str = ""
 
 
+# Produce mapping for deterministic request routing.
 def _mapping(value: object, *, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ActionDefinitionError(f"{label} must be a mapping")
     return dict(value)
 
 
+# Produce sequence for deterministic request routing.
 def _sequence(value: object, *, label: str) -> list[Any]:
     if not isinstance(value, list):
         raise ActionDefinitionError(f"{label} must be a list")
     return list(value)
 
 
+# Load tool catalog.
 def load_tool_catalog(path: Path) -> dict[str, dict[str, Any]]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     root = _mapping(raw, label=f"tool catalog {path}")
@@ -81,6 +88,7 @@ def load_tool_catalog(path: Path) -> dict[str, dict[str, Any]]:
     }
 
 
+# Produce references for deterministic request routing.
 def _references(value: object) -> list[str]:
     if isinstance(value, str) and value.startswith("$"):
         return [value]
@@ -91,6 +99,7 @@ def _references(value: object) -> list[str]:
     return []
 
 
+# Validate reference.
 def _validate_reference(
     reference: str,
     *,
@@ -110,6 +119,7 @@ def _validate_reference(
         raise ActionDefinitionError(f"unknown foreach variable: {reference}")
 
 
+# Validate tool arguments.
 def _validate_tool_arguments(
     step: dict[str, Any],
     *,
@@ -152,6 +162,7 @@ def _validate_tool_arguments(
             )
 
 
+# Validate steps.
 def _validate_steps(
     steps: list[Any],
     *,
@@ -235,6 +246,7 @@ def _validate_steps(
     return available
 
 
+# Check contains step type for deterministic request routing.
 def _contains_step_type(steps: object, expected: str) -> bool:
     for raw_step in _sequence(steps, label="action steps"):
         step = _mapping(raw_step, label="action step")
@@ -248,6 +260,7 @@ def _contains_step_type(steps: object, expected: str) -> bool:
     return False
 
 
+# Validate action definition.
 def validate_action_definition(
     raw: object,
     *,
@@ -302,6 +315,7 @@ def validate_action_definition(
     return action
 
 
+# Load action definitions.
 def load_action_definitions(
     actions_dir: Path,
     *,
@@ -318,6 +332,7 @@ def load_action_definitions(
     return actions
 
 
+# Format the content text from value.
 def _content_text(value: object) -> str:
     if isinstance(value, str):
         return value
@@ -353,6 +368,7 @@ def _normalize_tool_result(value: object) -> object:
     return {str(key): _normalize_tool_result(item) for key, item in value.items()}
 
 
+# Produce decoded for deterministic request routing.
 def _decoded(value: object) -> object:
     text = _content_text(value).strip()
     try:
@@ -361,6 +377,7 @@ def _decoded(value: object) -> object:
         return text
 
 
+# Produce path parts for deterministic request routing.
 def _path_parts(path: str) -> list[str]:
     parts: list[str] = []
     for name, wildcard in _PATH_PART.findall(path):
@@ -368,6 +385,7 @@ def _path_parts(path: str) -> list[str]:
     return parts
 
 
+# Select the requested value.
 def _select(value: object, parts: list[str]) -> object:
     if not parts:
         return value
@@ -381,6 +399,7 @@ def _select(value: object, parts: list[str]) -> object:
     return None
 
 
+# Resolve value.
 def resolve_value(value: object, environment: Mapping[str, object]) -> object:
     if isinstance(value, str) and value.startswith("$"):
         match = _REFERENCE.fullmatch(value)
@@ -397,6 +416,7 @@ def resolve_value(value: object, environment: Mapping[str, object]) -> object:
     return value
 
 
+# Check condition for deterministic request routing.
 def _condition(raw: object, environment: Mapping[str, object]) -> bool:
     condition = _mapping(raw, label="condition")
     left = resolve_value(condition.get("left"), environment)
@@ -419,6 +439,7 @@ def _condition(raw: object, environment: Mapping[str, object]) -> bool:
     raise ActionExecutionError(f"unsupported condition operator: {operator}")
 
 
+# Produce rows for deterministic request routing.
 def _rows(value: object) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [dict(item) for item in value if isinstance(item, dict)]
@@ -429,6 +450,7 @@ def _rows(value: object) -> list[dict[str, Any]]:
     return []
 
 
+# Transform the requested value.
 def _transform(operation: str, value: object, arguments: dict[str, Any]) -> object:
     rows = _rows(value)
     if operation == "filter":
@@ -493,7 +515,9 @@ def _format_duration(seconds: float, language: str) -> str:
     return f"{secs} {sec}"
 
 
+# Produce markdown table for deterministic request routing.
 def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
+    # Produce cell for deterministic request routing.
     def cell(value: object) -> str:
         return str(value if value is not None else "").replace("\n", " ")
 
@@ -503,6 +527,7 @@ def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
     ]
     widths = [max(len(row[index]) for row in matrix) for index in range(len(headers))]
 
+    # Produce line for deterministic request routing.
     def line(row: list[str]) -> str:
         return "  ".join(
             value.ljust(widths[index]) for index, value in enumerate(row)
@@ -513,11 +538,13 @@ def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
     return "```text\n" + "\n".join(output) + "\n```"
 
 
+# Compact text.
 def _compact_text(value: object, *, limit: int) -> str:
     text = " ".join(str(value or "").split())
     return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
 
 
+# Format the state age label from value.
 def _state_age_label(value: object) -> str:
     try:
         seconds = max(0, int(float(value)))
@@ -533,6 +560,7 @@ def _state_age_label(value: object) -> str:
     return f"{minutes}m"
 
 
+# Produce critical alerts for deterministic request routing.
 def _critical_alerts(value: object) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         value = value.get("result", value.get("services", value.get("items", [])))
@@ -543,6 +571,7 @@ def _critical_alerts(value: object) -> list[dict[str, Any]]:
     )
 
 
+# Format the analysis text from value.
 def _analysis_text(value: object) -> str:
     if isinstance(value, dict):
         value = value.get("answer", "") if value.get("delegated_final") else ""
@@ -551,6 +580,7 @@ def _analysis_text(value: object) -> str:
     return "\n".join(lines[:50])[:3_000]
 
 
+# Render json pretty for the response surface.
 def _render_json_pretty(arguments: dict[str, Any]) -> str:
     return (
         "```json\n"
@@ -572,6 +602,7 @@ def _monitoring_summary_fields(arguments: dict[str, Any]) -> tuple[dict, dict, s
     return hosts, services, language
 
 
+# Format the monitoring summary line from hosts and services.
 def _monitoring_summary_line(hosts: dict, services: dict) -> str:
     return (
         f"Hosts: UP {hosts.get('up', 0)} | DOWN {hosts.get('down', 0)} | "
@@ -614,6 +645,7 @@ def _alert_line(
     return f"> {emoji} **{host}** — {description}: {output}; **{label} {age}**."
 
 
+# Produce service alert lines for deterministic request routing.
 def _service_alert_lines(
     rows: list[dict[str, Any]], language: str, now: float | None = None
 ) -> list[str]:
@@ -636,6 +668,7 @@ def _service_alert_lines(
     return lines
 
 
+# Produce host alert lines for deterministic request routing.
 def _host_alert_lines(
     rows: list[dict[str, Any]], language: str, now: float | None = None
 ) -> list[str]:
@@ -658,6 +691,7 @@ def _host_alert_lines(
     return lines
 
 
+# Render monitoring status report v1 for the response surface.
 def _render_monitoring_status_report_v1(arguments: dict[str, Any]) -> str:
     hosts, services, language = _monitoring_summary_fields(arguments)
     labels = {
@@ -679,6 +713,7 @@ def _render_monitoring_status_report_v1(arguments: dict[str, Any]) -> str:
     return "\n\n".join([summary_text, f"**{title}:**", analysis or empty_text])
 
 
+# Render monitoring critical list v1 for the response surface.
 def _render_monitoring_critical_list_v1(arguments: dict[str, Any]) -> str:
     # Fully deterministic replacement for monitoring_status_report_v1's
     # LLM-generated bullet list: the "assess_critical" task only ever
@@ -707,6 +742,7 @@ def _render_monitoring_critical_list_v1(arguments: dict[str, Any]) -> str:
     return "\n\n".join([summary_text, f"**{title}:**", body])
 
 
+# Render monitoring summary table v1 for the response surface.
 def _render_monitoring_summary_table_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
     data = data if isinstance(data, dict) else {}
@@ -752,6 +788,7 @@ def _render_monitoring_summary_table_v1(arguments: dict[str, Any]) -> str:
     )
 
 
+# Render markdown table v1 for the response surface.
 def _render_markdown_table_v1(arguments: dict[str, Any]) -> str:
     rows = _rows(arguments.get("rows"))
     columns = _sequence(arguments.get("columns", []), label="renderer columns")
@@ -867,6 +904,7 @@ _MAX_LISTED_MACS = 4
 _MEMORY_USED_PATH = "checkmk.services[Memory].metrics[mem_used_percent].value"
 
 
+# Format percent for display.
 def _format_percent(value: float, language: str) -> str:
     rendered = f"{value:.2f}".rstrip("0").rstrip(".")
     if language in {"ru", "es", "pt"}:
@@ -961,6 +999,7 @@ def _projected_memory(value: object, host: str) -> tuple[bool, float | None]:
     return True, result if 0 <= result <= 100 else None
 
 
+# Produce projected resources for deterministic request routing.
 def _projected_resources(value: object, host: str) -> tuple[bool, dict[str, Any]]:
     if (
         not isinstance(value, dict)
@@ -997,6 +1036,7 @@ _COMPARE_MEMORY_LABELS: dict[str, tuple[str, str, str]] = {
 }
 
 
+# Render projected metric for the response surface.
 def _render_projected_metric(leaf: object, language: str, unavailable: str) -> str:
     if not isinstance(leaf, dict) or leaf.get("status") != "present":
         if isinstance(leaf, dict):
@@ -1016,6 +1056,7 @@ def _render_projected_metric(leaf: object, language: str, unavailable: str) -> s
     return f"{value:g}" + (f" {unit}" if unit else "")
 
 
+# Render compare hosts v1 for the response surface.
 def _render_compare_hosts_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
     data = data if isinstance(data, dict) else {}
@@ -1108,6 +1149,7 @@ def _hardware_line(node: dict[str, Any], labels: dict[str, str]) -> str:
     return " · ".join(parts)
 
 
+# Format the os line from node.
 def _os_line(node: dict[str, Any]) -> str:
     platform = node.get("platform") if isinstance(node.get("platform"), dict) else {}
     name = str(platform.get("os_name") or "").strip()
@@ -1164,6 +1206,8 @@ def _section_result(sections: dict[str, Any], name: str) -> tuple[object | None,
     return section["result"], True
 
 
+# Turn a host's collected state and hardware fields into a readable status report.
+# The renderer owns presentation; it does not fetch evidence or invent missing fields.
 def _render_host_status_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
     data = data if isinstance(data, dict) else {}
@@ -1364,6 +1408,7 @@ _FLEET_LABELS = {
 }
 
 
+# Produce resource cell for deterministic request routing.
 def _resource_cell(value: object, key: str, language: str, unavailable: str) -> str:
     if not isinstance(value, dict):
         return unavailable
@@ -1388,6 +1433,9 @@ def _resource_cell(value: object, key: str, language: str, unavailable: str) -> 
     return str(len(devices)) if isinstance(devices, list) else unavailable
 
 
+# Render fleet resources v1 for the response surface.
+# This presentation step consumes existing action values; collection and evidence
+# freshness are handled earlier.
 def _render_fleet_resources_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
     data = data if isinstance(data, dict) else {}
@@ -1484,6 +1532,7 @@ _LOG_LABELS = {
 }
 
 
+# Render host logs v1 for the response surface.
 def _render_host_logs_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
     data = data if isinstance(data, dict) else {}
@@ -1589,6 +1638,7 @@ _GROUP_LABELS: dict[str, tuple[str, str, str, str]] = {
 }
 
 
+# Render host group report v1 for the response surface.
 def _render_host_group_report_v1(arguments: dict[str, Any]) -> str:
     data = arguments.get("data")
     data = data if isinstance(data, dict) else {}
@@ -1645,6 +1695,7 @@ _RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
 SUPPORTED_RENDERERS = frozenset(_RENDERERS)
 
 
+# Render the requested value.
 def _render(name: str, arguments: dict[str, Any]) -> str:
     renderer = _RENDERERS.get(name)
     if renderer is None:
@@ -1655,16 +1706,19 @@ def _render(name: str, arguments: dict[str, Any]) -> str:
 class ActionExecutor:
     """Execute reviewed Action DSL without arbitrary code evaluation."""
 
+    # Initialize ActionExecutor from the supplied settings and collaborators.
     def __init__(
         self, actions: Mapping[str, dict[str, Any]], tools: Mapping[str, object]
     ):
         self.actions = {str(name): dict(action) for name, action in actions.items()}
         self.tools = dict(tools)
 
+    # Validate runtime tools.
     def validate_runtime_tools(self) -> None:
         for action in self.actions.values():
             self._validate_runtime_steps(action.get("steps", []))
 
+    # Validate runtime steps.
     def _validate_runtime_steps(self, steps: object) -> None:
         for raw in _sequence(steps, label="runtime action steps"):
             step = _mapping(raw, label="runtime action step")
@@ -1707,6 +1761,8 @@ class ActionExecutor:
                 if key in step:
                     self._validate_runtime_steps(step[key])
 
+    # Execute a validated deterministic action definition and render its result.
+    # Tool arguments and references are resolved from the action environment before use.
     async def execute(
         self,
         route_plan: list[dict[str, Any]],
@@ -1784,6 +1840,7 @@ class ActionExecutor:
             tuple(trace),
         )
 
+    # Execute action.
     async def _execute_action(
         self,
         action: dict[str, Any],
@@ -1820,6 +1877,7 @@ class ActionExecutor:
             answer = json.dumps(answer, ensure_ascii=False, indent=2, default=str)
         return answer, trace
 
+    # Execute steps.
     async def _execute_steps(
         self,
         raw_steps: object,
@@ -1862,6 +1920,9 @@ class ActionExecutor:
                 trace.append(event)
                 logger.info("ACTION_STEP %s", json.dumps(event, sort_keys=True))
 
+    # Interpret one validated action step against the current result environment.
+    # Tool calls, selection, transformation, and rendering share the same reference
+    # rules.
     async def _execute_step(
         self,
         step: dict[str, Any],
@@ -1936,6 +1997,7 @@ class ActionExecutor:
             return {"steps": nested["steps"]}
         if step_type == "parallel":
 
+            # Run the requested value.
             async def run(raw: object) -> dict[str, object]:
                 nested = {**environment, "steps": dict(environment["steps"])}
                 await self._execute_steps(
@@ -1984,6 +2046,7 @@ class ActionExecutor:
             raise ActionExecutionError(str(step.get("error", "action_failed")))
         raise ActionExecutionError(f"unsupported action step: {step_type}")
 
+    # Invoke tool.
     async def _invoke_tool(
         self,
         step: Mapping[str, object],

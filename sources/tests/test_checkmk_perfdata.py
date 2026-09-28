@@ -7,6 +7,7 @@ import pytest
 from nerdush.checkmk.perfdata import PerfMetric, parse_perf_data
 
 
+# Regression case: parses memory metrics and preserves zero.
 def test_parses_memory_metrics_and_preserves_zero() -> None:
     metrics = parse_perf_data(
         "mem_used_percent=6.215185;;;; "
@@ -19,6 +20,7 @@ def test_parses_memory_metrics_and_preserves_zero() -> None:
     assert metrics["swap_total"].value is not None
 
 
+# Regression case: parses thresholds and quoted labels.
 def test_parses_thresholds_and_quoted_labels() -> None:
     metrics = parse_perf_data(
         "'Filesystem /'=31.72%;80;90;0;100 'Bob''s metric'=1.5s;;;;"
@@ -38,6 +40,7 @@ def test_parses_thresholds_and_quoted_labels() -> None:
     assert metrics["Bob's metric"].value == 1.5
 
 
+# Regression case: unknown value is explicit not dropped.
 def test_unknown_value_is_explicit_not_dropped() -> None:
     metric = parse_perf_data("latency=U;;;;")["latency"]
 
@@ -45,6 +48,7 @@ def test_unknown_value_is_explicit_not_dropped() -> None:
     assert metric.raw_value == "U"
 
 
+# Regression case: malformed input fails explicitly.
 @pytest.mark.parametrize(
     "value",
     [
@@ -58,5 +62,6 @@ def test_malformed_input_fails_explicitly(value: str) -> None:
         parse_perf_data(value)
 
 
+# Regression case: empty input is empty mapping.
 def test_empty_input_is_empty_mapping() -> None:
     assert parse_perf_data("") == {}

@@ -27,12 +27,14 @@ from nerdush.config import ResilienceSettings, RetrySettings
 from nerdush.tool_runtime import remember_entry, tool_request_scope
 
 
+# Set up the test scenario for service.
 def _service() -> AgentService:
     service = AgentService.__new__(AgentService)
     service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=True))
     return service
 
 
+# Dispatch the requested value.
 def _dispatch(decision: dict) -> str:
     return _service()._route_after_decision({"route_decision": decision})
 
@@ -40,6 +42,7 @@ def _dispatch(decision: dict) -> str:
 # --- dispatch matrix ------------------------------------------------------
 
 
+# Regression case: fallback conversation reaches understand not plain response.
 def test_fallback_conversation_reaches_understand_not_plain_response() -> None:
     # The exact decision shape recorded for every turn of the incident.
     assert (
@@ -54,6 +57,7 @@ def test_fallback_conversation_reaches_understand_not_plain_response() -> None:
     )
 
 
+# Regression case: fallback clarification keeps its own destination.
 def test_fallback_clarification_keeps_its_own_destination() -> None:
     assert (
         _dispatch(
@@ -67,6 +71,7 @@ def test_fallback_clarification_keeps_its_own_destination() -> None:
     )
 
 
+# Regression case: unknown fallback path falls to understanding not conversation.
 def test_unknown_fallback_path_falls_to_understanding_not_conversation() -> None:
     assert (
         _dispatch(
@@ -80,10 +85,12 @@ def test_unknown_fallback_path_falls_to_understanding_not_conversation() -> None
     )
 
 
+# Regression case: malformed decision falls to understanding.
 def test_malformed_decision_falls_to_understanding() -> None:
     assert _dispatch({}) == "understand"
 
 
+# Regression case: selected routes still dispatch by destination.
 def test_selected_routes_still_dispatch_by_destination() -> None:
     cases = {
         "deterministic_action": "action",
@@ -107,6 +114,7 @@ def test_selected_routes_still_dispatch_by_destination() -> None:
         ), destination
 
 
+# Regression case: disabled routing still takes the legacy path.
 def test_disabled_routing_still_takes_the_legacy_path() -> None:
     service = AgentService.__new__(AgentService)
     service.settings = SimpleNamespace(nlp_routing=SimpleNamespace(enabled=False))
@@ -127,6 +135,7 @@ def test_disabled_routing_still_takes_the_legacy_path() -> None:
 # --- the classifier cannot discard a UD obligation ------------------------
 
 
+# Regression case: conversation reading cannot drop a mandatory data path.
 def test_conversation_reading_cannot_drop_a_mandatory_data_path() -> None:
     conversation = RequestUnderstanding(
         request_type="conversation",
@@ -146,6 +155,7 @@ def test_conversation_reading_cannot_drop_a_mandatory_data_path() -> None:
     )
 
 
+# Regression case: blank data paths are not an obligation.
 def test_blank_data_paths_are_not_an_obligation() -> None:
     conversation = RequestUnderstanding(
         request_type="conversation", objective="thanks"
@@ -157,6 +167,7 @@ def test_blank_data_paths_are_not_an_obligation() -> None:
     )
 
 
+# Regression case: unknown request type always requests clarification.
 def test_unknown_request_type_always_requests_clarification() -> None:
     unknown = RequestUnderstanding(request_type="unknown", objective="check it")
 
@@ -167,6 +178,7 @@ def test_unknown_request_type_always_requests_clarification() -> None:
     )
 
 
+# Regression case: single entity infrastructure query still resolves one target.
 def test_single_entity_infrastructure_query_still_resolves_one_target() -> None:
     query = RequestUnderstanding(
         request_type="infrastructure_query",
@@ -201,6 +213,7 @@ def test_untargeted_ud_requirement_fans_out_over_every_seed_entity() -> None:
         ["storage.summary"],
     )
 
+    # Set up the test scenario for card.
     def card(host: str) -> dict:
         return {
             "volatile": {
@@ -364,7 +377,9 @@ def test_classifier_rebuild_preserves_the_explicit_delegation_contract() -> None
 # --- get_host_context's compressed envelope must not defeat resolve_target ---
 
 
+# Resolve target service.
 def _resolve_target_service(host_context_result: str) -> AgentService:
+    # Set up the test scenario for host context.
     async def host_context(arguments):
         remember_entry(
             name="get_host_context",
@@ -394,9 +409,11 @@ def _resolve_target_service(host_context_result: str) -> AgentService:
     return service
 
 
+# Regression case: resolve target reads complete response.
 def test_resolve_target_reads_complete_response() -> None:
     service = _resolve_target_service('{"found":true,"host":{"name":"node3"}}')
 
+    # Set up the test scenario for exercise.
     async def exercise() -> dict:
         with tool_request_scope("request-1"):
             return await service._resolve_target_node(
@@ -409,9 +426,11 @@ def test_resolve_target_reads_complete_response() -> None:
     assert result["resolved_target"]["target"] == "node3"
 
 
+# Regression case: resolve target reports not found from complete result.
 def test_resolve_target_reports_not_found_from_complete_result() -> None:
     service = _resolve_target_service('{"found":false}')
 
+    # Set up the test scenario for exercise.
     async def exercise() -> dict:
         with tool_request_scope("request-1"):
             return await service._resolve_target_node(
@@ -424,6 +443,7 @@ def test_resolve_target_reports_not_found_from_complete_result() -> None:
     assert result["resolved_target"]["reason"] == "target_not_identified"
 
 
+# Regression case: resolve target expands one host set before context planning.
 def test_resolve_target_expands_one_host_set_before_context_planning() -> None:
     resolved = {
         "status": "verified",

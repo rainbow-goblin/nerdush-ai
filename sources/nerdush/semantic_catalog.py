@@ -57,6 +57,7 @@ class SourceBinding(BaseModel):
     batch_size: int = Field(default=1, ge=1, le=10_000)
     merge_arguments: list[str] = Field(default_factory=list)
 
+    # Produce binding is usable for this module's workflow.
     @model_validator(mode="after")
     def binding_is_usable(self) -> SourceBinding:
         self.collector = self.collector.strip()
@@ -88,6 +89,7 @@ class CoverageContract(BaseModel):
         default_factory=lambda: ["", "unknown", "unavailable", "none", "null"]
     )
 
+    # Produce coverage is normalized for this module's workflow.
     @model_validator(mode="after")
     def coverage_is_normalized(self) -> CoverageContract:
         self.accepted_keys = list(
@@ -118,6 +120,7 @@ class SemanticFieldDefinition(BaseModel):
     bindings: dict[SourceTier, SourceBinding] = Field(min_length=1)
     coverage: CoverageContract
 
+    # Produce field is normalized for this module's workflow.
     @model_validator(mode="after")
     def field_is_normalized(self) -> SemanticFieldDefinition:
         self.aliases = list(dict.fromkeys(_nonempty(self.aliases)))
@@ -135,6 +138,7 @@ class SemanticCatalogDocument(BaseModel):
     catalog_version: int = Field(ge=1)
     fields: dict[str, SemanticFieldDefinition] = Field(min_length=1)
 
+    # Produce field ids are valid for this module's workflow.
     @model_validator(mode="after")
     def field_ids_are_valid(self) -> SemanticCatalogDocument:
         invalid = sorted(field_id for field_id in self.fields if not _FIELD_ID.fullmatch(field_id))
@@ -143,6 +147,7 @@ class SemanticCatalogDocument(BaseModel):
         return self
 
 
+# Produce nonempty for this module's workflow.
 def _nonempty(values: Sequence[object]) -> list[str]:
     return [text for value in values if (text := str(value).strip())]
 
@@ -150,6 +155,7 @@ def _nonempty(values: Sequence[object]) -> list[str]:
 class SemanticFieldCatalog:
     """Compiled, immutable lookup view of ``semantic-fields.yml``."""
 
+    # Initialize SemanticFieldCatalog from the supplied settings and collaborators.
     def __init__(self, document: SemanticCatalogDocument, *, path: Path | None = None):
         self.document = document
         self.path = path
@@ -175,18 +181,22 @@ class SemanticFieldCatalog:
         ).encode("utf-8")
         self.sha256 = hashlib.sha256(canonical).hexdigest()
 
+    # Produce catalog version for this module's workflow.
     @property
     def catalog_version(self) -> str:
         return f"v{self.document.catalog_version}:{self.sha256[:16]}"
 
+    # Produce default path for this module's workflow.
     @classmethod
     def default_path(cls) -> Path:
         return Path(__file__).resolve().parents[1] / "semantic-fields.yml"
 
+    # Load default.
     @classmethod
     def load_default(cls) -> SemanticFieldCatalog:
         return cls.load(cls.default_path())
 
+    # Load the requested value.
     @classmethod
     def load(cls, path: str | Path) -> SemanticFieldCatalog:
         selected = Path(path).expanduser().resolve()
@@ -196,12 +206,14 @@ class SemanticFieldCatalog:
             raise TypeError(f"Semantic field catalog must be a mapping: {selected}")
         return cls(SemanticCatalogDocument.model_validate(payload), path=selected)
 
+    # Resolve the requested value.
     def resolve(self, name: object) -> tuple[str, SemanticFieldDefinition] | None:
         field_id = self._aliases.get(normalize_semantic_name(name))
         if field_id is None:
             return None
         return field_id, self.document.fields[field_id]
 
+    # Resolve many.
     def resolve_many(self, names: Sequence[object]) -> dict[str, SemanticFieldDefinition]:
         resolved: dict[str, SemanticFieldDefinition] = {}
         for name in names:
@@ -210,10 +222,12 @@ class SemanticFieldCatalog:
                 resolved[item[0]] = item[1]
         return resolved
 
+    # Produce binding for this module's workflow.
     def binding(self, field_id: str, source: str) -> SourceBinding | None:
         definition = self.document.fields.get(field_id)
         return definition.bindings.get(source) if definition is not None else None
 
+    # Decode payload.
     @staticmethod
     def _decode_payload(
         payload: str | bytes | Mapping[str, Any] | Sequence[Any],
@@ -228,6 +242,7 @@ class SemanticFieldCatalog:
             except (TypeError, ValueError, json.JSONDecodeError):
                 return None
 
+        # Expand the requested value.
         def expand(value: Any) -> Any:
             if isinstance(value, list):
                 return [expand(item) for item in value]
@@ -257,6 +272,7 @@ class SemanticFieldCatalog:
 
         return expand(decoded)
 
+    # Produce payload matcher for this module's workflow.
     def _payload_matcher(self, field_id: str):
         definition = self.document.fields.get(field_id)
         if definition is None:
@@ -264,6 +280,7 @@ class SemanticFieldCatalog:
         aliases = set(definition.coverage.accepted_keys)
         rejected = set(definition.coverage.reject_values)
 
+        # Check meaningful for this module's workflow.
         def meaningful(value: Any) -> bool:
             if value is None or value is False:
                 return False
@@ -273,6 +290,7 @@ class SemanticFieldCatalog:
                 return bool(value)
             return True
 
+        # Check walk for this module's workflow.
         def walk(value: Any) -> bool:
             if isinstance(value, Mapping):
                 for key, child in value.items():
@@ -323,6 +341,7 @@ class SemanticFieldCatalog:
 
         covered: set[str] = set()
 
+        # Produce identity for this module's workflow.
         def identity(value: Any) -> str:
             if isinstance(value, Mapping):
                 for key in ("canonical_host", "hostname", "host_name", "name"):
@@ -332,12 +351,14 @@ class SemanticFieldCatalog:
                 return ""
             return str(value or "").strip()
 
+        # Add the requested value.
         def add(raw: Any) -> None:
             candidate = identity(raw)
             canonical = requested.get(candidate.casefold())
             if canonical:
                 covered.add(canonical)
 
+        # Produce visit for this module's workflow.
         def visit(value: Any) -> None:
             if isinstance(value, Mapping):
                 if walk(value):
@@ -364,6 +385,7 @@ class SemanticFieldCatalog:
             covered.update(requested.values())
         return covered
 
+    # Produce explain for this module's workflow.
     def explain(self, name: object) -> dict[str, Any] | None:
         resolved = self.resolve(name)
         if resolved is None:
@@ -424,6 +446,7 @@ def _is_ansible_interface_fact(name: str, value: Any, prefix: str) -> bool:
     )
 
 
+# Produce flatten paths for this module's workflow.
 def _flatten_paths(value: Any, prefix: str = "") -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
     if isinstance(value, Mapping):
@@ -451,6 +474,7 @@ def _flatten_paths(value: Any, prefix: str = "") -> list[tuple[str, str]]:
     return rows
 
 
+# Produce redis census for this module's workflow.
 async def _redis_census(config: Mapping[str, Any]) -> dict[str, Any]:
     import redis.asyncio as redis
 
@@ -508,6 +532,7 @@ async def _redis_census(config: Mapping[str, Any]) -> dict[str, Any]:
         await client.aclose()
 
 
+# Produce checkmk census for this module's workflow.
 async def _checkmk_census(config: Mapping[str, Any]) -> dict[str, Any]:
     from nerdush.checkmk import LivestatusClient, parse_perf_data
 
@@ -565,6 +590,7 @@ async def _passport_capability_census(
     )
     contracts: dict[tuple[str, str], set[str]] = defaultdict(set)
 
+    # Produce tier for this module's workflow.
     def tier(candidate_source: object) -> str:
         value = str(candidate_source or "").casefold()
         if value in {"redis", "graph"}:
@@ -577,6 +603,7 @@ async def _passport_capability_census(
             return "ssh"
         return ""
 
+    # Produce walk for this module's workflow.
     def walk(node: Any, host: str) -> None:
         if not isinstance(node, Mapping):
             return
@@ -613,6 +640,7 @@ async def _passport_capability_census(
         await client.aclose()
 
 
+# Load raw config.
 def _load_raw_config(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as stream:
         payload = yaml.safe_load(stream) or {}
@@ -621,6 +649,7 @@ def _load_raw_config(path: Path) -> dict[str, Any]:
     return payload
 
 
+# Produce catalog path for this module's workflow.
 def _catalog_path(config_path: Path, config: Mapping[str, Any]) -> Path:
     agent = config.get("agent") or {}
     broker = agent.get("context_broker") or {} if isinstance(agent, Mapping) else {}
@@ -630,6 +659,7 @@ def _catalog_path(config_path: Path, config: Mapping[str, Any]) -> Path:
     return path.resolve() if path.is_absolute() else (config_path.parent / path).resolve()
 
 
+# Produce source order for this module's workflow.
 def _source_order(config: Mapping[str, Any], requested: str) -> list[SourceTier]:
     if requested:
         values = [item.strip() for item in requested.split(",") if item.strip()]
@@ -672,6 +702,7 @@ async def census_environment(
     }
 
 
+# Produce observed paths for this module's workflow.
 def _observed_paths(census: Mapping[str, Any]) -> list[str]:
     redis_result = (census.get("sources") or {}).get("redis") or {}
     return [
@@ -739,6 +770,7 @@ def _unmapped_candidates(
     return candidates
 
 
+# Produce atomic yaml write for this module's workflow.
 def _atomic_yaml_write(path: Path, document: SemanticCatalogDocument) -> Path | None:
     path.parent.mkdir(parents=True, exist_ok=True)
     backup: Path | None = None
@@ -771,6 +803,7 @@ class _CatalogYamlDumper(yaml.SafeDumper):
     """Readable YAML dumper that keeps scalar lists compact."""
 
 
+# Produce represent catalog list for this module's workflow.
 def _represent_catalog_list(
     dumper: yaml.SafeDumper, values: list[Any]
 ) -> yaml.nodes.SequenceNode:
@@ -789,6 +822,7 @@ def _represent_catalog_list(
 _CatalogYamlDumper.add_representer(list, _represent_catalog_list)
 
 
+# Merge bootstrap paths.
 def _merge_bootstrap_paths(
     catalog: SemanticFieldCatalog, matches: Mapping[str, Sequence[str]]
 ) -> SemanticCatalogDocument:
@@ -801,6 +835,7 @@ def _merge_bootstrap_paths(
     return document
 
 
+# Produce parser for this module's workflow.
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m nerdush.semantic_catalog")
     parser.add_argument(
@@ -831,6 +866,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Run the requested value.
 async def _run(args: argparse.Namespace) -> int:
     config_path = Path(args.config).expanduser().resolve()
     config = _load_raw_config(config_path)
@@ -927,6 +963,7 @@ async def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+# Run the command-line entry point for this module.
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         return asyncio.run(_run(_parser().parse_args(argv)))

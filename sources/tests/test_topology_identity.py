@@ -3,6 +3,7 @@
 from nerdush.topology.graph import build_canonical_graph
 
 
+# Set up the test scenario for host.
 def _host(graph, name):
     return next(
         node
@@ -11,10 +12,12 @@ def _host(graph, name):
     )
 
 
+# Set up the test scenario for hosts.
 def _hosts(graph):
     return [node for node in graph["nodes"] if node["type"] == "host"]
 
 
+# Set up the test scenario for checkmk.
 def _checkmk(name, address, **labels):
     return {
         "name": name,
@@ -25,6 +28,7 @@ def _checkmk(name, address, **labels):
     }
 
 
+# Set up the test scenario for linux facts.
 def _linux_facts(uuid, mac, address, *, secondaries=()):
     return {
         "ansible_system": "Linux",
@@ -98,6 +102,7 @@ def test_shared_virtual_bridge_mac_does_not_merge_distinct_machines():
     assert graph["normalization"]["unresolved_observations"]["nmap"] == 1
 
 
+# Regression case: secondary addresses reach the host identity.
 def test_secondary_addresses_reach_the_host_identity():
     graph = build_canonical_graph(
         checkmk={"hosts": [_checkmk("worker1-hpc", "192.168.72.1")], "services": []},
@@ -133,6 +138,7 @@ def test_fully_qualified_fact_name_attaches_to_a_bare_host_name():
     assert host["attributes"]["facts"]["system"] == "Linux"
 
 
+# Regression case: checkmk objects without a routable address are not hosts.
 def test_checkmk_objects_without_a_routable_address_are_not_hosts():
     graph = build_canonical_graph(
         checkmk={
@@ -148,6 +154,7 @@ def test_checkmk_objects_without_a_routable_address_are_not_hosts():
     assert [node["name"] for node in logical] == ["central-backup"]
 
 
+# Regression case: junos internal fabric addresses are excluded from canonical graph.
 def test_junos_internal_fabric_addresses_are_excluded_from_canonical_graph() -> None:
     graph = build_canonical_graph(
         checkmk={"hosts": [_checkmk("junos-nan-old", "192.168.22.243")], "services": []},

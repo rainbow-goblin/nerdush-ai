@@ -16,10 +16,12 @@ from nerdush.hitl import (
 
 
 class MemoryActionStore:
+    # Initialize MemoryActionStore from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.proposals: dict[str, ActionProposal] = {}
         self.events: dict[str, list[ActionAuditEvent]] = {}
 
+    # Create the requested value.
     async def create(self, proposal: ActionProposal) -> None:
         if proposal.proposal_id in self.proposals:
             raise ActionPolicyDenied("duplicate_action_proposal")
@@ -34,9 +36,11 @@ class MemoryActionStore:
             )
         ]
 
+    # Retrieve the requested value.
     async def get(self, proposal_id: str) -> ActionProposal | None:
         return self.proposals.get(proposal_id)
 
+    # Set up the test scenario for transition.
     async def transition(
         self,
         proposal_id: str,
@@ -78,10 +82,12 @@ class MemoryActionStore:
         )
         return updated
 
+    # Set up the test scenario for audit.
     async def audit(self, proposal_id: str) -> tuple[ActionAuditEvent, ...]:
         return tuple(self.events.get(proposal_id, []))
 
 
+# Set up the test scenario for gateway.
 def _gateway(
     *,
     requires_fresh_evidence: bool = True,
@@ -91,11 +97,13 @@ def _gateway(
     executions: list[tuple[str, str]] = []
     validations: list[str] = []
 
+    # Validate the requested value.
     async def validate(proposal: ActionProposal) -> None:
         validations.append(proposal.proposal_id)
         if proposal.target != "node2":
             raise ActionPolicyDenied("target_not_allowed")
 
+    # Execute the requested value.
     async def execute(proposal: ActionProposal, idempotency_key: str):
         executions.append((proposal.proposal_id, idempotency_key))
         if executor_error:
@@ -121,6 +129,7 @@ def _gateway(
     return gateway, store, executions, validations
 
 
+# Set up the test scenario for propose.
 def _propose(gateway: ActionGateway, *, evidence_expires_at: float):
     return asyncio.run(
         gateway.propose(
@@ -137,6 +146,7 @@ def _propose(gateway: ActionGateway, *, evidence_expires_at: float):
     )
 
 
+# Regression case: action interrupts then executes once after matching human approval.
 def test_action_interrupts_then_executes_once_after_matching_human_approval() -> None:
     gateway, store, executions, validations = _gateway()
     proposal = _propose(gateway, evidence_expires_at=time.time() + 60)
@@ -176,6 +186,7 @@ def test_action_interrupts_then_executes_once_after_matching_human_approval() ->
     ]
 
 
+# Regression case: rejection never executes action.
 def test_rejection_never_executes_action() -> None:
     gateway, store, executions, _validations = _gateway()
     proposal = _propose(gateway, evidence_expires_at=time.time() + 60)
@@ -197,6 +208,7 @@ def test_rejection_never_executes_action() -> None:
     ]
 
 
+# Regression case: executor failure is recorded and never retried.
 def test_executor_failure_is_recorded_and_never_retried() -> None:
     gateway, store, executions, _validations = _gateway(executor_error=True)
     proposal = _propose(gateway, evidence_expires_at=time.time() + 60)
@@ -230,6 +242,7 @@ def test_executor_failure_is_recorded_and_never_retried() -> None:
     ]
 
 
+# Regression case: confirming identity and chat are rechecked before resume.
 def test_confirming_identity_and_chat_are_rechecked_before_resume() -> None:
     gateway, _store, executions, _validations = _gateway()
     proposal = _propose(gateway, evidence_expires_at=time.time() + 60)
@@ -256,6 +269,7 @@ def test_confirming_identity_and_chat_are_rechecked_before_resume() -> None:
     assert executions == []
 
 
+# Regression case: stale evidence fails closed before and after interrupt.
 def test_stale_evidence_fails_closed_before_and_after_interrupt() -> None:
     gateway, store, executions, _validations = _gateway()
     with pytest.raises(ActionPolicyDenied, match="fresh_evidence_required"):
@@ -278,6 +292,7 @@ def test_stale_evidence_fails_closed_before_and_after_interrupt() -> None:
     assert asyncio.run(store.get(proposal.proposal_id)).status == "expired"
 
 
+# Regression case: unregistered actions and unsafe parameters are unavailable.
 def test_unregistered_actions_and_unsafe_parameters_are_unavailable() -> None:
     gateway, _store, _executions, _validations = _gateway(
         requires_fresh_evidence=False
@@ -310,10 +325,13 @@ def test_unregistered_actions_and_unsafe_parameters_are_unavailable() -> None:
         )
 
 
+# Regression case: empty action permission allowlist is fail closed.
 def test_empty_action_permission_allowlist_is_fail_closed() -> None:
+    # Validate the requested value.
     async def validate(_proposal: ActionProposal) -> None:
         return None
 
+    # Execute the requested value.
     async def execute(_proposal: ActionProposal, _idempotency_key: str):
         return {"code": "unexpected"}
 

@@ -11,6 +11,7 @@ from nerdush.topology.card import (
 )
 
 
+# Set up the test scenario for node.
 def _node(name="node1", family="linux", **attributes):
     labels = {"cmk/os_family": family} if family else {}
     return {
@@ -39,6 +40,7 @@ def _node(name="node1", family="linux", **attributes):
     }
 
 
+# Set up the test scenario for facts.
 def _facts():
     return {
         "ansible_product_uuid": "db938000-fd74-11e7-8000-d85ed344ae8c",
@@ -50,6 +52,7 @@ def _facts():
     }
 
 
+# Set up the test scenario for services.
 def _services():
     return {
         "observed_at": "2026-09-09T18:22:44Z",
@@ -68,11 +71,13 @@ def _services():
     }
 
 
+# Regression case: the collector prefix is dropped from branch names.
 def test_the_collector_prefix_is_dropped_from_branch_names() -> None:
     assert fact_name("ansible_memtotal_mb") == "memtotal_mb"
     assert fact_name("gather_subset") == "gather_subset"
 
 
+# Regression case: stored facts become value branches with their provenance.
 def test_stored_facts_become_value_branches_with_their_provenance() -> None:
     card = build_host_card(_node(), facts=_facts())
     memory = card["facts"]["memtotal_mb"]
@@ -89,6 +94,7 @@ def test_nothing_is_summarised_away() -> None:
     assert card["facts"]["devices"]["value"] == {"sda": {"serial": "DISK-1"}}
 
 
+# Regression case: facts about the collecting account are kept out of the machine.
 def test_facts_about_the_collecting_account_are_kept_out_of_the_machine() -> None:
     card = build_host_card(_node(), facts=_facts())
     assert "user_id" not in card["facts"]
@@ -96,6 +102,7 @@ def test_facts_about_the_collecting_account_are_kept_out_of_the_machine() -> Non
     assert card["collection"]["about_the_collection"]["env"]["state"] == "value"
 
 
+# Regression case: volatile values name who can answer and how fresh.
 def test_volatile_values_name_who_can_answer_and_how_fresh() -> None:
     card = build_host_card(_node(), facts=_facts(), services=_services())
     pools = card["volatile"]["zfs_pools"]
@@ -112,6 +119,7 @@ def test_volatile_values_name_who_can_answer_and_how_fresh() -> None:
     )
 
 
+# Regression case: linux zfs datasets has a mandatory live collection contract.
 def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
     passport = build_host_passport(_node(), facts=_facts())
     datasets = passport["volatile"]["zfs_datasets"]
@@ -133,6 +141,7 @@ def test_linux_zfs_datasets_has_a_mandatory_live_collection_contract() -> None:
     assert lines["candidates"][0]["arguments"]["max_events"] == 100
 
 
+# Regression case: model interface projection contains paths not internal collectors.
 def test_model_interface_projection_contains_paths_not_internal_collectors() -> None:
     passport = build_host_passport(_node(), facts=_facts(), services=_services())
 
@@ -152,6 +161,7 @@ def test_model_interface_projection_contains_paths_not_internal_collectors() -> 
     assert "get_linux_" not in str(interfaces)
 
 
+# Regression case: a branch meaningless here says so.
 def test_a_branch_meaningless_here_says_so() -> None:
     card = build_host_card(_node(family="junos"), facts={})
     assert card["identity"]["product_uuid"]["state"] == "not_applicable"
@@ -206,12 +216,14 @@ def test_freebsd_passport_declares_five_live_zfs_views_and_flags_performance() -
     assert "sysctl" in performance["reason"]
 
 
+# Regression case: missing service document is a gap not a thinner card.
 def test_missing_service_document_is_a_gap_not_a_thinner_card() -> None:
     card = build_host_card(_node(), facts=_facts(), services=None)
     assert card["services"]["state"] == "not_implemented"
     assert "run discovery" in card["services"]["reason"]
 
 
+# Regression case: service states carry the check text when it was collected.
 def test_service_states_carry_the_check_text_when_it_was_collected() -> None:
     card = build_host_card(_node(), facts=_facts(), services=_services())
     services = card["services"]
@@ -238,12 +250,14 @@ def test_an_alias_from_a_retired_zone_is_marked_invalid() -> None:
     assert aliases["node1.evogrid.internal"]["valid"] is True
 
 
+# Regression case: ssh reachability is named as unprobed.
 def test_ssh_reachability_is_named_as_unprobed() -> None:
     card = build_host_card(_node(), facts=_facts())
     assert card["capabilities"]["ssh"]["state"] == "not_implemented"
     assert card["capabilities"]["snmp"]["state"] == "value"
 
 
+# Regression case: completeness counts every branch and names the gaps.
 def test_completeness_counts_every_branch_and_names_the_gaps() -> None:
     card = build_host_card(_node(), facts=_facts(), services=_services())
     counted = card["completeness"]
@@ -267,9 +281,11 @@ def test_completeness_counts_every_branch_and_names_the_gaps() -> None:
     )
 
 
+# Regression case: no branch carries an empty value without a state.
 def test_no_branch_carries_an_empty_value_without_a_state() -> None:
     card = build_host_card(_node(), facts=_facts(), services=_services())
 
+    # Check the requested value.
     def check(node, path=""):
         if isinstance(node, dict):
             if "state" in node:
@@ -289,6 +305,7 @@ def test_no_branch_carries_an_empty_value_without_a_state() -> None:
         check(card[section], section)
 
 
+# Regression case: the schema is named and the new passport api is compatible.
 def test_the_schema_is_named_and_the_new_passport_api_is_compatible() -> None:
     card = build_host_card(_node(), facts=_facts())
     passport = build_host_passport(_node(), facts=_facts())
@@ -297,10 +314,12 @@ def test_the_schema_is_named_and_the_new_passport_api_is_compatible() -> None:
     assert card["platform_family"] == "linux"
 
 
+# Regression case: every fetch branch is a mandatory named collection contract.
 def test_every_fetch_branch_is_a_mandatory_named_collection_contract() -> None:
     for family in ("linux", "junos", "pfsense"):
         passport = build_host_passport(_node(family=family), facts={})
 
+        # Check the requested value.
         def check(node, path=""):
             if not isinstance(node, dict):
                 return
@@ -315,6 +334,7 @@ def test_every_fetch_branch_is_a_mandatory_named_collection_contract() -> None:
         check(passport["volatile"], "volatile")
 
 
+# Regression case: linux passport declares all live zfs views.
 def test_linux_passport_declares_all_live_zfs_views() -> None:
     volatile = build_host_passport(_node(), facts={})["volatile"]
     expected = {
@@ -333,6 +353,7 @@ def test_linux_passport_declares_all_live_zfs_views() -> None:
     } == expected
 
 
+# Regression case: network platform passports declare runtime collectors.
 def test_network_platform_passports_declare_runtime_collectors() -> None:
     junos = build_host_passport(_node(family="junos"), facts={})["volatile"]
     assert junos["network_interfaces"]["candidates"][0]["tool"] == (

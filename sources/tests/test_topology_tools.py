@@ -16,6 +16,7 @@ from nerdush.agent.topology_tools import register_topology_tools
 from nerdush.config import ToolLoggingSettings
 
 
+# Set up the test scenario for repository.
 def _repository(**overrides):
     base = {
         "resolve_host_identity": AsyncMock(return_value={"ok": True}),
@@ -37,6 +38,7 @@ def _repository(**overrides):
     return SimpleNamespace(**base)
 
 
+# Set up the test scenario for tools.
 def _tools(repository=None):
     repository = repository or _repository()
     tools = register_topology_tools(
@@ -47,10 +49,12 @@ def _tools(repository=None):
     return {tool.name: tool for tool in tools}, repository
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers all thirteen tools.
 def test_registers_all_thirteen_tools() -> None:
     tools, _ = _tools()
     assert set(tools) == {
@@ -70,6 +74,7 @@ def test_registers_all_thirteen_tools() -> None:
     }
 
 
+# Regression case: resolve host identity picks the from text variant.
 def test_resolve_host_identity_picks_the_from_text_variant() -> None:
     tools, repository = _tools()
     _invoke(tools["resolve_host_identity"], query="node2 has an issue", from_text=True)
@@ -79,12 +84,14 @@ def test_resolve_host_identity_picks_the_from_text_variant() -> None:
     repository.resolve_host_identity.assert_not_awaited()
 
 
+# Regression case: resolve host identity default is the exact variant.
 def test_resolve_host_identity_default_is_the_exact_variant() -> None:
     tools, repository = _tools()
     _invoke(tools["resolve_host_identity"], query="node2")
     repository.resolve_host_identity.assert_awaited_once_with("node2")
 
 
+# Regression case: topology subgraph reports when the asset is not found.
 def test_topology_subgraph_reports_when_the_asset_is_not_found() -> None:
     repository = _repository(resolve_asset=AsyncMock(return_value=None))
     tools, _ = _tools(repository)
@@ -93,6 +100,7 @@ def test_topology_subgraph_reports_when_the_asset_is_not_found() -> None:
     repository.get_subgraph_compact.assert_not_awaited()
 
 
+# Regression case: topology subgraph splits relations into an allow list.
 def test_topology_subgraph_splits_relations_into_an_allow_list() -> None:
     tools, repository = _tools()
     _invoke(tools["get_topology_subgraph"], asset="node2", relations="lldp, causal")
@@ -101,6 +109,7 @@ def test_topology_subgraph_splits_relations_into_an_allow_list() -> None:
     )
 
 
+# Regression case: blast radius bounds depth to three.
 def test_blast_radius_bounds_depth_to_three() -> None:
     tools, repository = _tools()
     _invoke(tools["get_topology_blast_radius"], asset="node2", depth=50)
@@ -109,6 +118,7 @@ def test_blast_radius_bounds_depth_to_three() -> None:
     )
 
 
+# Regression case: host details is a not implemented placeholder for a known host.
 def test_host_details_is_a_not_implemented_placeholder_for_a_known_host() -> None:
     repository = _repository(
         resolve_asset_compact=AsyncMock(
@@ -125,6 +135,7 @@ def test_host_details_is_a_not_implemented_placeholder_for_a_known_host() -> Non
     assert result["platform_family"] == "windows"
 
 
+# Regression case: host details reports not found for a non host asset.
 def test_host_details_reports_not_found_for_a_non_host_asset() -> None:
     repository = _repository(
         resolve_asset_compact=AsyncMock(return_value={"type": "service"})
@@ -134,6 +145,7 @@ def test_host_details_reports_not_found_for_a_non_host_asset() -> None:
     assert result == {"status": "not_found", "host": "node2", "section": "system"}
 
 
+# Regression case: query hardware inventory bounds offset and limit.
 def test_query_hardware_inventory_bounds_offset_and_limit() -> None:
     tools, repository = _tools()
     _invoke(
@@ -147,6 +159,7 @@ def test_query_hardware_inventory_bounds_offset_and_limit() -> None:
     )
 
 
+# Regression case: get topology changes uses first page by default.
 def test_get_topology_changes_uses_first_page_by_default() -> None:
     tools, repository = _tools()
     result = _invoke(tools["get_topology_changes"])

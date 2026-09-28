@@ -11,6 +11,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from nerdush.config import ConversationSegmentSettings
 
 
+# Format the content text from content.
 def content_text(content: object) -> str:
     if isinstance(content, str):
         return content
@@ -22,12 +23,14 @@ def content_text(content: object) -> str:
     return str(content)
 
 
+# Estimate tokens.
 def estimate_tokens(text: str, *, chars_per_token: float = 3.0) -> int:
     if not text:
         return 0
     return max(1, math.ceil(len(text) / chars_per_token))
 
 
+# Produce messages tokens for this module's workflow.
 def messages_tokens(
     messages: Iterable[BaseMessage],
     *,
@@ -44,6 +47,7 @@ def messages_tokens(
     return total
 
 
+# Produce tool schema tokens for this module's workflow.
 def tool_schema_tokens(
     tools: Iterable[object], *, chars_per_token: float
 ) -> int:
@@ -72,6 +76,7 @@ class InputBudget:
     tool_result_reserve_tokens: int
     safety_margin_tokens: int
 
+    # Produce effective input budget for this module's workflow.
     @property
     def effective_input_budget(self) -> int:
         return max(
@@ -85,6 +90,7 @@ class InputBudget:
         )
 
 
+# Calculate input budget.
 def calculate_input_budget(
     settings: ConversationSegmentSettings,
     *,
@@ -110,6 +116,7 @@ def calculate_input_budget(
     )
 
 
+# Check prompt fits for this module's workflow.
 def prompt_fits(
     messages: Iterable[BaseMessage],
     extra_text: Iterable[str],
@@ -154,10 +161,12 @@ def complete_turn_overlap(
     return overlap
 
 
+# Check whether the value has unfinished tool exchange.
 def _has_unfinished_tool_exchange(messages: Sequence[BaseMessage]) -> bool:
     return _unfinished_tool_start(messages) is not None
 
 
+# Produce unfinished tool start for this module's workflow.
 def _unfinished_tool_start(messages: Sequence[BaseMessage]) -> int | None:
     pending: set[str] = set()
     start: int | None = None

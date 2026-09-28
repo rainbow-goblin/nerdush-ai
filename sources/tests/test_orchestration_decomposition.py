@@ -16,6 +16,7 @@ from nerdush.routing import RouteDecision
 
 
 class DecompositionModels:
+    # Initialize DecompositionModels from the supplied settings and collaborators.
     def __init__(self, *, candidates: list[ResolvedChatCandidate] | None = None):
         self.defaults = SimpleNamespace(
             system_prompt="STATIC",
@@ -27,16 +28,20 @@ class DecompositionModels:
             ResolvedChatCandidate("primary", "fireworks_primary")
         ]
 
+    # Set up the test scenario for connection.
     def connection(self, _name):
         return SimpleNamespace(driver="fireworks")
 
+    # Set up the test scenario for model.
     def model(self, _name):
         return SimpleNamespace(mode="tool_agent", options={})
 
+    # Resolve chat candidates.
     def resolve_chat_candidates(self, *_args, **_kwargs):
         return list(self.candidates)
 
 
+# Set up the test scenario for sessions.
 def _sessions():
     return SimpleNamespace(
         load=AsyncMock(return_value=[]),
@@ -47,6 +52,7 @@ def _sessions():
     )
 
 
+# Set up the test scenario for service.
 def _service(*, shadow_router=None) -> AgentService:
     return AgentService(
         settings=AgentSettings(),
@@ -57,6 +63,7 @@ def _service(*, shadow_router=None) -> AgentService:
     )
 
 
+# Set up the test scenario for baseline record.
 def _baseline_record(caplog) -> dict[str, object]:
     message = next(
         record.message
@@ -66,7 +73,9 @@ def _baseline_record(caplog) -> dict[str, object]:
     return json.loads(message.removeprefix("ORCHESTRATION_BASELINE "))
 
 
+# Set up the test scenario for conversation then.
 def _conversation_then(answer: str):
+    # Invoke the requested value.
     def invoke(*_args, **kwargs):
         if str(kwargs.get("log_profile", "")).startswith("request-understanding:"):
             return AIMessage(
@@ -82,6 +91,7 @@ def _conversation_then(answer: str):
     return invoke
 
 
+# Regression case: outer graph is linear and exposes response boundaries.
 def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     graph = _service().graph.get_graph()
 
@@ -138,6 +148,7 @@ def test_outer_graph_is_linear_and_exposes_response_boundaries() -> None:
     }
 
 
+# Regression case: decomposed graph preserves answer and reports each node.
 def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None:
     service = _service()
     service._invoke = AsyncMock(side_effect=_conversation_then("Короткий ответ."))
@@ -200,6 +211,7 @@ def test_decomposed_graph_preserves_answer_and_reports_each_node(caplog) -> None
     service.sessions.append_turn.assert_awaited_once()
 
 
+# Regression case: request plan and prompt preparation do not invoke model or tools.
 def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> None:
     service = _service()
     service._invoke = AsyncMock()
@@ -244,6 +256,7 @@ def test_request_plan_and_prompt_preparation_do_not_invoke_model_or_tools() -> N
     service._invoke.assert_not_awaited()
 
 
+# Regression case: persist clears transitional request local planning fields.
 def test_persist_clears_transitional_request_local_planning_fields() -> None:
     service = _service()
     service._invoke = AsyncMock(side_effect=_conversation_then("Ответ."))
@@ -281,6 +294,7 @@ def test_persist_clears_transitional_request_local_planning_fields() -> None:
     assert result["evidence_bundle"] == {}
 
 
+# Regression case: selected infra route asks for target without a resolver.
 def test_selected_infra_route_asks_for_target_without_a_resolver(caplog) -> None:
     router = SimpleNamespace(
         route=AsyncMock(
@@ -310,6 +324,7 @@ def test_selected_infra_route_asks_for_target_without_a_resolver(caplog) -> None
     router.route.assert_awaited_once()
 
 
+# Regression case: incomplete evidence is explained by model.
 def test_incomplete_evidence_is_explained_by_model() -> None:
     service = _service()
     state = {
@@ -323,6 +338,7 @@ def test_incomplete_evidence_is_explained_by_model() -> None:
     assert service._route_after_evidence_collection(state) == "tool_agent"
 
 
+# Regression case: failed node is identified without error content.
 def test_failed_node_is_identified_without_error_content(caplog) -> None:
     service = _service()
     service.models.candidates = []
@@ -352,6 +368,7 @@ def test_failed_node_is_identified_without_error_content(caplog) -> None:
     assert "No configured chat model" not in json.dumps(payload)
 
 
+# Regression case: explicit escalation text is enforced without nlp policy.
 def test_explicit_escalation_text_is_enforced_without_nlp_policy(caplog) -> None:
     router = SimpleNamespace(
         detect_language=Mock(return_value=("ru", 1.0)),

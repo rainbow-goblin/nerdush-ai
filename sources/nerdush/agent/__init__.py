@@ -6,6 +6,7 @@ if TYPE_CHECKING:
 __all__ = ["AgentService"]
 
 
+# Produce getattr for the agent's evidence workflow.
 def __getattr__(name: str):
     if name == "AgentService":
         from .service import AgentService

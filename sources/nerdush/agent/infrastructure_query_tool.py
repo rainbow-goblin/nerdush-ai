@@ -28,6 +28,9 @@ from .semantic_projection import project_fact_paths
 from .tool_execution import execute_tool, invoke_internal_tool
 
 
+# Register infrastructure query tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_infrastructure_query_tools(
     topology: TopologyService,
     internal_tools: dict[str, Any],
@@ -37,6 +40,7 @@ def register_infrastructure_query_tools(
 ) -> list:
     registry = PathRegistry()
 
+    # Fetch projection source.
     async def _fetch_projection_source(
         source: str,
         section: str,
@@ -144,6 +148,9 @@ def register_infrastructure_query_tools(
             "offset": bounded_offset,
         }
 
+        # Produce operation impl for the agent's evidence workflow.
+        # The tool translates validated arguments into read-only collector calls and
+        # returns a structured evidence result.
         async def operation_impl() -> object:
             if operation == "fleet_evidence":
                 requested_paths = [

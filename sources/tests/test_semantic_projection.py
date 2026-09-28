@@ -18,6 +18,7 @@ from nerdush.tool_runtime import (
 )
 
 
+# Set up the test scenario for facts.
 def _facts(host, *, remote_count=0):
     values = {
         "ansible_mounts.0.mount": "/",
@@ -44,6 +45,7 @@ def _facts(host, *, remote_count=0):
     return {"host": {"name": host, "aliases": [host, "192.0.2.1"]}, "values": values}
 
 
+# Regression case: fleet projection uses actual table row shape without remote fanout.
 def test_fleet_projection_uses_actual_table_row_shape_without_remote_fanout():
     hosts = [f"dev-{i}-vm" for i in range(14)]
     rows = [_facts(host, remote_count=80) for host in hosts]
@@ -67,6 +69,7 @@ def test_fleet_projection_uses_actual_table_row_shape_without_remote_fanout():
     assert len(view.payload) < len(raw) // 10
 
 
+# Regression case: exact remote mount is observed only when requested.
 def test_exact_remote_mount_is_observed_only_when_requested():
     row = _facts("dev-vm", remote_count=1)
     raw = {"results": [row]}
@@ -81,6 +84,7 @@ def test_exact_remote_mount_is_observed_only_when_requested():
     assert observation["summary"] == {"status": "exact", "aggregation": "none"}
 
 
+# Regression case: exact mount missing does not count another mount as coverage.
 def test_exact_mount_missing_does_not_count_another_mount_as_coverage():
     view = project_semantic_payload(
         {"results": [_facts("dev-vm")]},
@@ -92,6 +96,7 @@ def test_exact_mount_missing_does_not_count_another_mount_as_coverage():
     assert view.dimensional_gaps[0]["reason"] == "requested_filesystem_not_observed"
 
 
+# Regression case: explicit all filesystems lists each capacity without sum.
 def test_explicit_all_filesystems_lists_each_capacity_without_sum():
     view = project_semantic_payload(
         {"results": [_facts("dev-vm", remote_count=1)]},
@@ -105,6 +110,7 @@ def test_explicit_all_filesystems_lists_each_capacity_without_sum():
     assert "local_capacity_bytes" not in view.payload
 
 
+# Regression case: shared zfs datasets are not added as independent capacity.
 def test_shared_zfs_datasets_are_not_added_as_independent_capacity():
     row = {"host": "node2", "values": {
         "ansible_mounts.0.mount": "/data/a",
@@ -124,6 +130,7 @@ def test_shared_zfs_datasets_are_not_added_as_independent_capacity():
     assert "capacity_bytes" not in view.payload
 
 
+# Regression case: device capacity is separate from filesystem and partitions.
 def test_device_capacity_is_separate_from_filesystem_and_partitions():
     values = {
         "ansible_devices.nvme0n1.model": "Samsung NVMe",
@@ -147,6 +154,7 @@ def test_device_capacity_is_separate_from_filesystem_and_partitions():
     assert "900000" not in view.payload
 
 
+# Regression case: raw reference cannot be paged even after attempt to mark visible.
 def test_raw_reference_cannot_be_paged_even_after_attempt_to_mark_visible():
     tools = register_evidence_reading_tools(
         tool_logging=ToolLoggingSettings(enabled=False),
@@ -178,9 +186,11 @@ def test_raw_reference_cannot_be_paged_even_after_attempt_to_mark_visible():
         assert allowed["loaded"][0]["result"] == view.payload
 
 
+# Regression case: model cache replay uses linked view not cached raw payload.
 def test_model_cache_replay_uses_linked_view_not_cached_raw_payload():
     arguments = {"operation": "group", "query": "monitoring.host_state"}
 
+    # Set up the test scenario for must not collect again.
     async def must_not_collect_again():
         raise AssertionError("the projected view is already available")
 

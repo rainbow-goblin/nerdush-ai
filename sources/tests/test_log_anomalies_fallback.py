@@ -51,6 +51,7 @@ def _isolated_path(tmp_path: Path, *, journalctl: str | None) -> Path:
     return bin_dir
 
 
+# Run log anomalies script.
 def _run_log_anomalies_script(bin_dir: Path) -> str:
     script = _probe_script("log_anomalies", "", max_file_bytes=4096)
     result = subprocess.run(
@@ -63,6 +64,7 @@ def _run_log_anomalies_script(bin_dir: Path) -> str:
     return result.stdout
 
 
+# Regression case: fallback is skipped when journalctl returns real content.
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell only")
 def test_fallback_is_skipped_when_journalctl_returns_real_content(
     tmp_path: Path,
@@ -77,6 +79,7 @@ def test_fallback_is_skipped_when_journalctl_returns_real_content(
     assert "@@NERDUSH_COMMAND:fallback_dmesg@@" not in output
 
 
+# Regression case: fallback runs when journalctl exists but window is empty.
 def test_fallback_runs_when_journalctl_exists_but_window_is_empty(
     tmp_path: Path,
 ) -> None:
@@ -88,6 +91,7 @@ def test_fallback_runs_when_journalctl_exists_but_window_is_empty(
     assert "[fake dmesg output]" in output
 
 
+# Regression case: fallback runs when journalctl is entirely absent.
 def test_fallback_runs_when_journalctl_is_entirely_absent(tmp_path: Path) -> None:
     bin_dir = _isolated_path(tmp_path, journalctl=None)
     output = _run_log_anomalies_script(bin_dir)

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 
+# Produce as lines for this module's workflow.
 def _as_lines(value: Any) -> list[str]:
     if value is None:
         return []

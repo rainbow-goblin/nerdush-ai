@@ -1,3 +1,5 @@
+# Per-request evidence ledger, tool cache, and model-visible result tracking.
+
 from __future__ import annotations
 
 import hashlib
@@ -107,6 +109,7 @@ _internal_tool_call: ContextVar[bool] = ContextVar(
 )
 
 
+# Normalize the requested value.
 def _normalize(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _normalize(value[key]) for key in sorted(value, key=str)}
@@ -117,6 +120,7 @@ def _normalize(value: Any) -> Any:
     return value
 
 
+# Produce canonical arguments for tool caching and evidence tracking.
 def canonical_arguments(arguments: dict[str, Any]) -> str:
     return json.dumps(
         _normalize(arguments),
@@ -127,15 +131,18 @@ def canonical_arguments(arguments: dict[str, Any]) -> str:
     )
 
 
+# Build the tool cache key from name and arguments.
 def tool_cache_key(name: str, arguments: dict[str, Any]) -> str:
     return f"{name}:{canonical_arguments(arguments)}"
 
 
+# Produce argument fingerprint for tool caching and evidence tracking.
 def argument_fingerprint(name: str, arguments: dict[str, Any]) -> str:
     raw = tool_cache_key(name, arguments).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+# Produce tool request scope for tool caching and evidence tracking.
 @contextmanager
 def tool_request_scope(
     request_id: str,
@@ -167,6 +174,7 @@ def tool_request_scope(
         _current_state.reset(token)
 
 
+# Produce tool call origin for tool caching and evidence tracking.
 @contextmanager
 def tool_call_origin(origin: str) -> Iterator[None]:
     token = _current_origin.set(origin)
@@ -196,6 +204,7 @@ def internal_tool_scope() -> Iterator[None]:
         _internal_tool_call.reset(token)
 
 
+# Check whether internal tool call.
 def is_internal_tool_call() -> bool:
     return _internal_tool_call.get()
 
@@ -211,14 +220,17 @@ def mandatory_delegation_call() -> Iterator[None]:
         _mandatory_delegation.reset(token)
 
 
+# Check delegation is mandatory for tool caching and evidence tracking.
 def delegation_is_mandatory() -> bool:
     return _mandatory_delegation.get()
 
 
+# Produce current origin for tool caching and evidence tracking.
 def current_origin() -> str:
     return _current_origin.get()
 
 
+# Produce current tool state for tool caching and evidence tracking.
 def current_tool_state() -> ToolRequestState | None:
     return _current_state.get()
 
@@ -326,6 +338,7 @@ def disable_model_collection(reason: str = "planned_evidence_complete") -> None:
     state.model_collection_block_reason = str(reason).strip() or "planned_evidence_complete"
 
 
+# Look up entry.
 def lookup_entry(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
     state = current_tool_state()
     if state is None:
@@ -360,6 +373,7 @@ def lookup_compatible_entry(
     return exact
 
 
+# Produce entry age seconds for tool caching and evidence tracking.
 def entry_age_seconds(
     entry: ToolCacheEntry, *, now_monotonic: float | None = None
 ) -> float:
@@ -369,6 +383,7 @@ def entry_age_seconds(
     return max(0.0, now - entry.fetched_monotonic)
 
 
+# Check entry is fresh for tool caching and evidence tracking.
 def entry_is_fresh(
     entry: ToolCacheEntry,
     freshness_seconds: float | None,
@@ -418,6 +433,7 @@ def _normalized_evidence_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     return projection
 
 
+# Produce evidence source for tool caching and evidence tracking.
 def _evidence_source(name: str) -> str:
     lowered = name.lower()
     if name in {
@@ -450,6 +466,7 @@ def _evidence_source(name: str) -> str:
     return "tool"
 
 
+# Produce evidence target for tool caching and evidence tracking.
 def _evidence_target(arguments: dict[str, Any]) -> str:
     for key in (
         "host", "hosts", "asset", "device", "address", "network_id", "site"
@@ -460,6 +477,7 @@ def _evidence_target(arguments: dict[str, Any]) -> str:
     return ""
 
 
+# Produce evidence status for tool caching and evidence tracking.
 def _evidence_status(payload: str) -> str:
     try:
         decoded = json.loads(payload)
@@ -474,6 +492,7 @@ def _evidence_status(payload: str) -> str:
     )
 
 
+# Produce remember entry for tool caching and evidence tracking.
 def remember_entry(
     *,
     name: str,
@@ -538,6 +557,7 @@ def remember_entry(
     return entry
 
 
+# Mark visible.
 def mark_visible(name: str, arguments: dict[str, Any]) -> ToolCacheEntry | None:
     entry = lookup_entry(name, arguments)
     if entry is not None and entry.evidence_kind == "model_view":
@@ -597,12 +617,14 @@ def evidence_manifest() -> list[dict[str, Any]]:
     ]
 
 
+# Record current evidence manifest.
 def _record_current_evidence_manifest() -> None:
     record_evidence_manifest(
         [record for record in evidence_manifest() if record["tool"] != "consult_model"]
     )
 
 
+# Record call.
 def record_call(
     *,
     name: str,
@@ -639,6 +661,7 @@ def record_call(
     )
 
 
+# Produce request snapshot for tool caching and evidence tracking.
 def request_snapshot() -> dict[str, Any]:
     state = current_tool_state()
     if state is None:

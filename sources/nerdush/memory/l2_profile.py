@@ -19,14 +19,17 @@ class L2ProfileStore:
 
     SCHEMA_VERSION = 1
 
+    # Initialize L2ProfileStore from the supplied settings and collaborators.
     def __init__(self, redis: Redis, sessions: SessionRepository) -> None:
         self.redis = redis
         self.sessions = sessions
 
+    # Produce key for conversation persistence.
     @staticmethod
     def _key(conversation_id: str) -> str:
         return f"nerdush:l2-profile:{conversation_id}"
 
+    # Process update job.
     async def process_update_job(self, payload: dict[str, object]) -> None:
         thread_id = str(payload.get("thread_id", "")).strip()
         if not thread_id:

@@ -5,6 +5,7 @@ from nerdush.tool_runtime import (
 )
 
 
+# Regression case: compatible lookup reconciles tool schema defaults.
 def test_compatible_lookup_reconciles_tool_schema_defaults() -> None:
     planned = {"host": "ex4550-01", "operation": "interfaces"}
     executed = {**planned, "selector": "", "detail": "terse"}
@@ -23,6 +24,7 @@ def test_compatible_lookup_reconciles_tool_schema_defaults() -> None:
         assert lookup_compatible_entry("get_junos_interfaces", planned) is entry
 
 
+# Regression case: compatible lookup prefers successful retry over exact error.
 def test_compatible_lookup_prefers_successful_retry_over_exact_error() -> None:
     planned = {
         "host": "ex4550-01",

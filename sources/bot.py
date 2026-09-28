@@ -1,3 +1,5 @@
+# Runtime entry point. Load the application container and start the Telegram adapter.
+
 from __future__ import annotations
 
 import logging
@@ -8,6 +10,7 @@ from nerdush.logging_config import configure_logging
 from nerdush.telegram.app import build_telegram_application
 
 
+# Run the command-line entry point for this module.
 def main() -> None:
     settings = load_settings()
     configure_logging(settings.logging.level)

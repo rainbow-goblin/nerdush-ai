@@ -5,20 +5,25 @@ from nerdush.memory.investigations import InvestigationWorkspaceRepository
 
 
 class _Redis:
+    # Initialize _Redis from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.values = {}
         self.ttls = {}
 
+    # Retrieve the requested value.
     async def get(self, key):
         return self.values.get(key)
 
+    # Set the requested value.
     async def set(self, key, value, ex=None):
         self.values[key] = value
         self.ttls[key] = ex
         return True
 
 
+# Regression case: workspace survives context passes without storing raw payloads.
 def test_workspace_survives_context_passes_without_storing_raw_payloads() -> None:
+    # Set up the test scenario for scenario.
     async def scenario() -> None:
         redis = _Redis()
         repository = InvestigationWorkspaceRepository(redis, ttl_seconds=7_200)
@@ -57,7 +62,9 @@ def test_workspace_survives_context_passes_without_storing_raw_payloads() -> Non
     asyncio.run(scenario())
 
 
+# Regression case: a followup turn continues the active workspace.
 def test_a_followup_turn_continues_the_active_workspace() -> None:
+    # Set up the test scenario for scenario.
     async def scenario() -> None:
         repository = InvestigationWorkspaceRepository(_Redis())
         first = await repository.start_or_continue(

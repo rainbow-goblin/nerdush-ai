@@ -265,6 +265,9 @@ def _apply_selector_to_outcome(
     return outcome
 
 
+# Register infrastructure inspection tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_infrastructure_inspection_tools(
     internal_tools: dict[str, Any],
     *,
@@ -277,6 +280,7 @@ def register_infrastructure_inspection_tools(
 ) -> list:
     collector_registry = CollectorRegistry(source_priority=evidence_source_priority)
 
+    # Produce selected sections for the agent's evidence workflow.
     def _selected_sections(value: str) -> tuple[list[str], list[str]]:
         requested = [
             item.strip().lower()
@@ -381,6 +385,9 @@ def register_infrastructure_inspection_tools(
             "limit": max(1, min(int(limit), 500)),
         }
 
+        # Produce operation for the agent's evidence workflow.
+        # The tool translates validated arguments into read-only collector calls and
+        # returns a structured evidence result.
         async def operation() -> object:
             if unknown_sections:
                 return {
@@ -459,6 +466,9 @@ def register_infrastructure_inspection_tools(
                     },
                 }
 
+            # Produce inspect one for the agent's evidence workflow.
+            # The tool translates validated arguments into read-only collector calls and
+            # returns a structured evidence result.
             async def inspect_one(requested: str) -> dict[str, Any]:
                 topology = await invoke_internal_tool(
                     internal_tools, "get_topology_asset", {"query": requested}
@@ -526,6 +536,7 @@ def register_infrastructure_inspection_tools(
                 calls: list[tuple[str, CollectorCall, bool]] = []
                 gaps: dict[str, dict[str, Any]] = {}
 
+                # Add request.
                 def add_request(
                     output_section: str,
                     request: InformationRequest,
@@ -624,6 +635,7 @@ def register_infrastructure_inspection_tools(
                     else ()
                 )
 
+                # Produce live paths for the agent's evidence workflow.
                 def live_paths(section: str, preferred: str = "") -> list[str]:
                     capability = (
                         section_contracts.get(section, {})
@@ -728,6 +740,7 @@ def register_infrastructure_inspection_tools(
                         live=True,
                     )
 
+                # Invoke planned.
                 async def invoke_planned(call: CollectorCall) -> dict[str, Any]:
                     if call.name not in internal_tools:
                         return {
@@ -850,6 +863,7 @@ def register_infrastructure_inspection_tools(
             )
             semaphore = asyncio.Semaphore(max(1, int(concurrency)))
 
+            # Produce inspect bounded for the agent's evidence workflow.
             async def inspect_bounded(target: str) -> dict[str, Any]:
                 async with semaphore:
                     return await inspect_one(target)

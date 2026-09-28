@@ -29,6 +29,7 @@ class QueryResult:
     status: dict[str, str]
 
 
+# Produce bytes for the agent's evidence workflow.
 def _bytes(value: object, unit: str = "") -> float | None:
     text = f"{value} {unit}".strip()
     match = _NUMBER.fullmatch(text)
@@ -38,6 +39,7 @@ def _bytes(value: object, unit: str = "") -> float | None:
     return float(match.group(1)) * _SCALE.get(suffix, 1)
 
 
+# Produce matches for the agent's evidence workflow.
 def _matches(value: object, predicate: SemanticPredicate, *, path: str = "") -> bool | None:
     if predicate.operator == "exists":
         return value is not None and str(value).strip() != ""

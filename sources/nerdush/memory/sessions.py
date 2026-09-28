@@ -1,3 +1,5 @@
+# Persist conversation sessions and bounded turn history in Redis.
+
 from __future__ import annotations
 
 import json
@@ -22,6 +24,8 @@ from .turn_receipts import (
 class SessionRepository:
     JANITOR_LOCK_KEY = "nerdush:maintenance:session-janitor:lock"
 
+    # Bind the Redis session store and its namespace and retention policy.
+    # Conversation lifecycle methods below use these keys for bounded thread history.
     def __init__(
         self,
         redis: Redis,
@@ -35,38 +39,47 @@ class SessionRepository:
         self.lifecycle = lifecycle
         self.turn_receipts = turn_receipts
 
+    # Produce touch for conversation persistence.
     async def _touch(self, key: str, seconds: int | None = None) -> None:
         if getattr(self.lifecycle, "retention_cleanup_enabled", True):
             await self.redis.expire(key, seconds or self.ttl_seconds)
 
+    # Produce pipeline touch for conversation persistence.
     def _pipeline_touch(self, pipeline, key: str, seconds: int | None = None) -> None:
         if getattr(self.lifecycle, "retention_cleanup_enabled", True):
             pipeline.expire(key, seconds or self.ttl_seconds)
 
+    # Produce key for conversation persistence.
     @staticmethod
     def _key(thread_id: str) -> str:
         return f"nerdush:session:{thread_id}:messages"
 
+    # Build the meta key from thread_id.
     @staticmethod
     def _meta_key(thread_id: str) -> str:
         return f"nerdush:session:{thread_id}:meta"
 
+    # Build the active key from conversation_id.
     @staticmethod
     def _active_key(conversation_id: str) -> str:
         return f"nerdush:conversation:{conversation_id}:active"
 
+    # Build the catalog key from conversation_id.
     @staticmethod
     def _catalog_key(conversation_id: str) -> str:
         return f"nerdush:conversation:{conversation_id}:sessions"
 
+    # Build the lifecycle lock key from thread_id.
     @staticmethod
     def _lifecycle_lock_key(thread_id: str) -> str:
         return f"nerdush:session:{thread_id}:lifecycle-lock"
 
+    # Build the creation lock key from conversation_id.
     @staticmethod
     def _creation_lock_key(conversation_id: str) -> str:
         return f"nerdush:conversation:{conversation_id}:creation-lock"
 
+    # Load the requested value.
     async def load(self, thread_id: str) -> list[BaseMessage]:
         records = await self.load_records(thread_id)
         messages: list[BaseMessage] = []
@@ -77,6 +90,7 @@ class SessionRepository:
                 messages.append(HumanMessage(content=record.content, id=record.id))
         return messages
 
+    # Load records.
     async def load_records(
         self,
         thread_id: str,
@@ -105,6 +119,7 @@ class SessionRepository:
             )
         return records
 
+    # Produce append turn for conversation persistence.
     async def append_turn(
         self,
         thread_id: str,
@@ -297,6 +312,7 @@ class SessionRepository:
             await pipeline.execute()
         return payload
 
+    # Mark segment archive completed.
     async def mark_segment_archive_completed(
         self, thread_id: str, *, chunk_id: str
     ) -> None:
@@ -318,6 +334,7 @@ class SessionRepository:
             else 0,
         )
 
+    # Produce current thread for conversation persistence.
     async def current_thread(self, conversation_id: str) -> str | None:
         thread_id = await self.redis.get(self._active_key(conversation_id))
         if thread_id and await self.redis.exists(self._meta_key(thread_id)):
@@ -326,12 +343,14 @@ class SessionRepository:
             await self.redis.delete(self._active_key(conversation_id))
         return None
 
+    # Produce active thread for conversation persistence.
     async def active_thread(self, conversation_id: str) -> str:
         thread_id = await self.current_thread(conversation_id)
         if thread_id:
             return thread_id
         return await self.new_thread(conversation_id)
 
+    # Produce new thread for conversation persistence.
     async def new_thread(self, conversation_id: str) -> str:
         previous_thread = await self.current_thread(conversation_id)
         session_id = str(uuid.uuid4())
@@ -365,6 +384,7 @@ class SessionRepository:
             await pipeline.execute()
         return thread_id
 
+    # Produce end thread for conversation persistence.
     async def end_thread(self, conversation_id: str) -> str | None:
         thread_id = await self.current_thread(conversation_id)
         if thread_id is None:
@@ -414,6 +434,7 @@ class SessionRepository:
             )
         )
 
+    # Acquire lifecycle lock.
     async def acquire_lifecycle_lock(
         self, thread_id: str, token: str, *, seconds: int
     ) -> bool:
@@ -423,6 +444,7 @@ class SessionRepository:
             )
         )
 
+    # Acquire creation lock.
     async def acquire_creation_lock(
         self, conversation_id: str, token: str, *, seconds: int
     ) -> bool:
@@ -432,6 +454,7 @@ class SessionRepository:
             )
         )
 
+    # Release creation lock.
     async def release_creation_lock(self, conversation_id: str, token: str) -> None:
         script = """
         if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -443,6 +466,7 @@ class SessionRepository:
             script, 1, self._creation_lock_key(conversation_id), token
         )
 
+    # Release lifecycle lock.
     async def release_lifecycle_lock(self, thread_id: str, token: str) -> None:
         script = """
         if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -452,6 +476,7 @@ class SessionRepository:
         """
         await self.redis.eval(script, 1, self._lifecycle_lock_key(thread_id), token)
 
+    # Check renew lifecycle lock for conversation persistence.
     async def renew_lifecycle_lock(
         self, thread_id: str, token: str, *, seconds: int
     ) -> bool:
@@ -510,6 +535,7 @@ class SessionRepository:
             )
         )
 
+    # Produce inactive active threads for conversation persistence.
     async def inactive_active_threads(self, *, now: float | None = None) -> list[dict]:
         now = now or time.time()
         threshold = now - self.lifecycle.inactivity_timeout_seconds
@@ -536,6 +562,7 @@ class SessionRepository:
                 )
         return result
 
+    # List threads.
     async def list_threads(self, conversation_id: str, limit: int = 10) -> list[dict]:
         rows = await self.redis.zrevrange(
             self._catalog_key(conversation_id), 0, limit - 1
@@ -552,6 +579,7 @@ class SessionRepository:
             await self.redis.zrem(self._catalog_key(conversation_id), *orphaned)
         return result
 
+    # Check resume thread for conversation persistence.
     async def resume_thread(self, conversation_id: str, session_id: str) -> bool:
         matches = await self.redis.zrange(self._catalog_key(conversation_id), 0, -1)
         suffix = f":{session_id}"
@@ -585,6 +613,7 @@ class SessionRepository:
             await pipeline.execute()
         return True
 
+    # Produce last turn for conversation persistence.
     async def last_turn(self, thread_id: str) -> tuple[str, str] | None:
         rows = await self.redis.lrange(self._key(thread_id), -2, -1)
         if len(rows) != 2:
@@ -593,6 +622,7 @@ class SessionRepository:
         assistant = json.loads(rows[1]).get("content", "")
         return user, assistant
 
+    # Produce metadata for conversation persistence.
     async def metadata(self, thread_id: str) -> dict[str, str]:
         key = self._meta_key(thread_id)
         meta = await self.redis.hgetall(key)
@@ -615,6 +645,7 @@ class SessionRepository:
             self._pipeline_touch(pipeline, key)
             await pipeline.execute()
 
+    # Produce pipeline record llm usage for conversation persistence.
     @staticmethod
     def _pipeline_record_llm_usage(
         pipeline,
@@ -690,12 +721,14 @@ class SessionRepository:
             },
         )
 
+    # Clear the requested value.
     async def clear(self, thread_id: str) -> None:
         await self.redis.delete(
             self._key(thread_id),
             self._meta_key(thread_id),
         )
 
+    # Save context.
     async def save_context(self, thread_id: str, state: dict) -> None:
         key = self._meta_key(thread_id)
         await self.redis.hset(
@@ -703,10 +736,12 @@ class SessionRepository:
         )
         await self._touch(key)
 
+    # Load context.
     async def load_context(self, thread_id: str) -> dict:
         raw = await self.redis.hget(self._meta_key(thread_id), "conversation_state")
         return json.loads(raw) if raw else {}
 
+    # Produce retention seconds for conversation persistence.
     def _retention_seconds(self, turn_count: int) -> int:
         if turn_count == 0:
             return self.lifecycle.empty_ttl_seconds
@@ -714,6 +749,8 @@ class SessionRepository:
             return self.lifecycle.short_ttl_seconds
         return self.lifecycle.regular_ttl_seconds
 
+    # Expire inactive conversation records according to the configured retention policy.
+    # The janitor is session maintenance, separate from live monitoring evidence.
     async def run_janitor(self) -> dict[str, int | bool]:
         lock_token = str(uuid.uuid4())
         acquired = await self.redis.set(

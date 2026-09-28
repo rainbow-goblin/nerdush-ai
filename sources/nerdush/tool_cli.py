@@ -13,6 +13,7 @@ from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES
 CLI_DENIED_TOOL_NAMES = frozenset({"consult_model"})
 
 
+# Produce schema for this module's workflow.
 def _schema(tool: object) -> dict[str, Any]:
     # tool_call_schema is the schema LangChain actually sends to the LLM: it
     # excludes ToolRuntime/InjectedToolArg parameters (e.g. the injected
@@ -36,10 +37,12 @@ def _schema(tool: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+# Produce description for this module's workflow.
 def _description(tool: object) -> str:
     return str(getattr(tool, "description", "") or "").strip()
 
 
+# Produce tool map for this module's workflow.
 def _tool_map(agent: object) -> dict[str, object]:
     tools = getattr(agent, "_tools_by_name", {})
     if not isinstance(tools, Mapping):
@@ -67,6 +70,7 @@ def describe_tools(agent: object) -> list[dict[str, Any]]:
     return result
 
 
+# Produce describe tool for this module's workflow.
 def describe_tool(agent: object, name: str) -> dict[str, Any]:
     for item in describe_tools(agent):
         if item["name"] == name:
@@ -101,6 +105,7 @@ async def invoke_tool(
         return text
 
 
+# Format the content text from value.
 def _content_text(value: object) -> str:
     if isinstance(value, str):
         return value

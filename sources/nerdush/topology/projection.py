@@ -8,18 +8,22 @@ from .card import build_host_passport, passport_model_interfaces
 HOST_SUMMARY_SCHEMA_VERSION = 3
 
 
+# Produce mapping for versioned topology queries.
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+# Produce items for versioned topology queries.
 def _items(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else []
 
 
+# Produce present for versioned topology queries.
 def _present(value: Any) -> Any:
     return None if value in (None, "", [], {}) else value
 
 
+# Produce platform for versioned topology queries.
 def _platform(node: Mapping[str, Any]) -> dict[str, Any]:
     attributes = _mapping(node.get("attributes"))
     facts = _mapping(attributes.get("facts"))
@@ -71,6 +75,7 @@ def _platform(node: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# Produce capabilities for versioned topology queries.
 def _capabilities(node: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     probes = _mapping(_mapping(node.get("attributes")).get("probes"))
     result: dict[str, dict[str, Any]] = {}
@@ -172,6 +177,7 @@ def compact_host_node(node: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# Compact node.
 def compact_node(node: Mapping[str, Any]) -> dict[str, Any]:
     if node.get("type") == "host":
         return compact_host_node(node)

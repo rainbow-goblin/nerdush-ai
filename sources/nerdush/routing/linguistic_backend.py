@@ -105,6 +105,7 @@ class AnalyzedToken:
     end: int | None = None
     space_after: bool = True
 
+    # Produce as dict for deterministic request routing.
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
 
@@ -119,6 +120,7 @@ class AnalysisDocument:
     processors: str
     tokens: tuple[AnalyzedToken, ...]
 
+    # Produce token analysis for deterministic request routing.
     def token_analysis(self) -> list[dict[str, object]]:
         return [token.as_dict() for token in self.tokens]
 
@@ -148,12 +150,14 @@ class LinguisticBackend(Protocol):
     model_name: str
     processors: str
 
+    # Produce analyze for deterministic request routing.
     def analyze(self, text: str) -> AnalysisDocument: ...
 
 
 class StanzaBackend:
     backend_name = "stanza"
 
+    # Initialize StanzaBackend from the supplied settings and collaborators.
     def __init__(
         self,
         language: str,
@@ -196,6 +200,7 @@ class StanzaBackend:
                 f"Stanza models are unavailable for {language} in {self.model_dir}"
             ) from exc
 
+    # Produce analyze for deterministic request routing.
     def analyze(self, text: str) -> AnalysisDocument:
         normalized = strip_format_controls(text)
         if self.language == "he":

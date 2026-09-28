@@ -20,6 +20,7 @@ from nerdush.config import ConversationSegmentSettings
 from nerdush.models.registry import ResolvedChatCandidate
 
 
+# Set up the test scenario for records.
 def _records() -> list[SessionMessageRecord]:
     return [
         SessionMessageRecord(
@@ -31,6 +32,7 @@ def _records() -> list[SessionMessageRecord]:
     ]
 
 
+# Regression case: redis mapping value serializes bool and structured values.
 def test_redis_mapping_value_serializes_bool_and_structured_values() -> None:
     assert _redis_mapping_value(True) == "1"
     assert _redis_mapping_value(False) == "0"
@@ -39,6 +41,7 @@ def test_redis_mapping_value_serializes_bool_and_structured_values() -> None:
     assert _redis_mapping_value("text") == "text"
 
 
+# Regression case: session key is safe and deterministic.
 def test_session_key_is_safe_and_deterministic() -> None:
     session_id = (
         "telegram:-1002297313639:0:392865341:"
@@ -53,6 +56,7 @@ def test_session_key_is_safe_and_deterministic() -> None:
     assert all(char in "0123456789abcdef" for char in first)
 
 
+# Regression case: duplicate schema field is an idempotent migration result.
 def test_duplicate_schema_field_is_an_idempotent_migration_result() -> None:
     assert _schema_field_already_exists(
         ResponseError("Duplicate field in schema - session_key")
@@ -61,6 +65,7 @@ def test_duplicate_schema_field_is_an_idempotent_migration_result() -> None:
     assert not _schema_field_already_exists(ResponseError("index unavailable"))
 
 
+# Regression case: text search filter tokenizes numeric ids and uuid safely.
 def test_text_search_filter_tokenizes_numeric_ids_and_uuid_safely() -> None:
     query = _text_search_filter(
         "telegram 392865341 e892cb46-2bfe-42fa-98bb-6e13d44dc105"
@@ -71,6 +76,7 @@ def test_text_search_filter_tokenizes_numeric_ids_and_uuid_safely() -> None:
     assert "\\" not in query
 
 
+# Regression case: passport id and hash are stable without resolution claims.
 def test_passport_id_and_hash_are_stable_without_resolution_claims() -> None:
     kwargs = dict(
         records=_records(),
@@ -98,6 +104,7 @@ def test_passport_id_and_hash_are_stable_without_resolution_claims() -> None:
     assert first.transcript_ref.from_seq == 81
 
 
+# Regression case: passport hash changes if raw transcript changes.
 def test_passport_hash_changes_if_raw_transcript_changes() -> None:
     summary = SegmentSummary(title="t", summary="s")
     first = build_passport(
@@ -115,6 +122,7 @@ def test_passport_hash_changes_if_raw_transcript_changes() -> None:
     assert first.content_hash != second.content_hash
 
 
+# Regression case: text search filter scopes all or terms to each field.
 def test_text_search_filter_scopes_all_or_terms_to_each_field() -> None:
     query = _text_search_filter("ZFS latency")
 
@@ -125,48 +133,59 @@ def test_text_search_filter_scopes_all_or_terms_to_each_field() -> None:
     )
 
 
+# Regression case: text search filter uses match all for empty input.
 def test_text_search_filter_uses_match_all_for_empty_input() -> None:
     assert _text_search_filter("?! 392865341") == ""
 
 
+# Regression case: segment summary schema stays within llama grammar limit.
 def test_segment_summary_schema_stays_within_llama_grammar_limit() -> None:
     summary_schema = SegmentSummary.model_json_schema()["properties"]["summary"]
 
     assert summary_schema["maxLength"] <= 2000
 
 
+# Regression case: segment summarizer retries length limit with larger passport budget.
 def test_segment_summarizer_retries_length_limit_with_larger_passport_budget() -> None:
     class LengthFinishReasonError(Exception):
         pass
 
     class FakeStructuredModel:
+        # Initialize FakeStructuredModel from the supplied settings and collaborators.
         def __init__(self, max_tokens: int):
             self.max_tokens = max_tokens
 
+        # Set up the test scenario for ainvoke.
         async def ainvoke(self, _prompt: str) -> SegmentSummary:
             if self.max_tokens == 8192:
                 raise LengthFinishReasonError("length")
             return SegmentSummary(title="Recovered", summary="Complete passport")
 
     class FakeChatModel:
+        # Initialize FakeChatModel from the supplied settings and collaborators.
         def __init__(self, max_tokens: int):
             self.max_tokens = max_tokens
 
+        # Set up the test scenario for with structured output.
         def with_structured_output(self, _schema):
             return FakeStructuredModel(self.max_tokens)
 
     class FakeModels:
+        # Initialize FakeModels from the supplied settings and collaborators.
         def __init__(self):
             self.token_limits: list[int] = []
 
+        # Resolve chat candidates.
         def resolve_chat_candidates(self, *_args, **_kwargs):
             return [ResolvedChatCandidate("deepseek", "fireworks")]
 
+        # Set up the test scenario for chat.
         def chat(self, *_args, options, **_kwargs):
             max_tokens = int(options["max_tokens"])
             self.token_limits.append(max_tokens)
             return FakeChatModel(max_tokens)
 
+        # Set up the test scenario for connection.
         @staticmethod
         def connection(_name):
             return SimpleNamespace(driver="fireworks")
@@ -185,6 +204,7 @@ def test_segment_summarizer_retries_length_limit_with_larger_passport_budget() -
     assert status == "complete"
 
 
+# Regression case: get tool hides cross user chunk even with known chunk id.
 def test_get_tool_hides_cross_user_chunk_even_with_known_chunk_id() -> None:
     passport = build_passport(
         records=_records(), tenant_id="telegram", user_id="other-user",

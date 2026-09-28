@@ -8,6 +8,7 @@ from nerdush.discovery.snmp_tools import (
 )
 
 
+# Regression case: subtree rejects invalid or outside cursor.
 def test_subtree_rejects_invalid_or_outside_cursor() -> None:
     import pytest
 
@@ -23,13 +24,16 @@ def test_subtree_rejects_invalid_or_outside_cursor() -> None:
             _validated_subtree(root, cursor)
 
 
+# Regression case: subtree pages resume without skipping rows.
 def test_subtree_pages_resume_without_skipping_rows() -> None:
+    # Run the requested value.
     async def run() -> None:
         service = SnmpInterfaceService(TopologySettings())
         engine = MagicMock()
         root = '1.3.6.1.2.1.4'
         entries = [(f'{root}.{i}', str(i)) for i in range(1, 6)]
 
+        # Set up the test scenario for walk.
         async def walk(_engine, _target, _settings, _root, limit, *, start_oid):
             following = entries if start_oid == root else [
                 item for item in entries if int(item[0].split('.')[-1]) > int(start_oid.split('.')[-1])
@@ -54,7 +58,9 @@ def test_subtree_pages_resume_without_skipping_rows() -> None:
     asyncio.run(run())
 
 
+# Regression case: snmp interface fallback returns live counter shape without secret.
 def test_snmp_interface_fallback_returns_live_counter_shape_without_secret() -> None:
+    # Run the requested value.
     async def run() -> None:
         service = SnmpInterfaceService(TopologySettings(snmp_tool_timeout_seconds=3))
         engine = MagicMock()
@@ -95,19 +101,24 @@ def test_snmp_interface_fallback_returns_live_counter_shape_without_secret() -> 
     asyncio.run(run())
 
 
+# Regression case: outgoing errors use if mib interface entry.
 def test_outgoing_errors_use_if_mib_interface_entry() -> None:
     # Missing the .2 here returns the wrong subtree and silently loses errors.
     assert IF_OUT_ERRORS_OID == '1.3.6.1.2.1.2.2.1.20'
 
 
+# Regression case: snmp inventory preserves more than 128 components.
 def test_snmp_inventory_preserves_more_than_128_components() -> None:
+    # Run the requested value.
     async def run() -> None:
         service = SnmpInterfaceService(TopologySettings())
 
+        # Set up the test scenario for walk.
         async def walk(*_args):
             for index in range(1, 131):
                 yield f'1.3.6.1.2.1.47.1.1.1.1.2.{index}', f'Component {index}'
 
+        # Retrieve the requested value.
         async def get(_engine, _target, _settings, var_binds):
             if len(var_binds) == 4:
                 return ['Supermicro switch', '1.3.6.1.4.1.10876', '9', 'sm-55-310']
@@ -137,8 +148,11 @@ def test_snmp_inventory_preserves_more_than_128_components() -> None:
     asyncio.run(run())
 
 
+# Regression case: entity walk has no row limit.
 def test_entity_walk_has_no_row_limit() -> None:
+    # Run the requested value.
     async def run() -> None:
+        # Set up the test scenario for bulk.
         async def bulk(*_args, **kwargs):
             assert kwargs['maxRows'] == 0
             yield None, 0, 0, [(f'{ENTITY_DESCRIPTION_OID}.1', 'Chassis')]
@@ -157,12 +171,15 @@ def test_entity_walk_has_no_row_limit() -> None:
     asyncio.run(run())
 
 
+# Regression case: standard snmp tables preserve units and lldp port index.
 def test_standard_snmp_tables_preserve_units_and_lldp_port_index() -> None:
+    # Run the requested value.
     async def run() -> None:
         from nerdush.discovery.snmp_tools import LLDP_CHASSIS_OID, STORAGE_DESCRIPTION_OID
 
         service = SnmpInterfaceService(TopologySettings())
 
+        # Set up the test scenario for walk.
         async def walk(_engine, _target, _settings, root, _limit):
             if root.startswith(LLDP_CHASSIS_OID.rsplit('.', 1)[0]):
                 value = {
@@ -195,12 +212,15 @@ def test_standard_snmp_tables_preserve_units_and_lldp_port_index() -> None:
     asyncio.run(run())
 
 
+# Regression case: host resources storage handles observed pf01 table size.
 def test_host_resources_storage_handles_observed_pf01_table_size() -> None:
+    # Run the requested value.
     async def run() -> None:
         from nerdush.discovery.snmp_tools import STORAGE_DESCRIPTION_OID, STORAGE_FIELDS
 
         service = SnmpInterfaceService(TopologySettings())
 
+        # Set up the test scenario for walk.
         async def walk(_engine, _target, _settings, root, limit):
             for index in range(1, min(751, limit) + 1):
                 yield f'{root}.{index}', str(index)

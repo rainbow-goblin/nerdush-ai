@@ -3,6 +3,7 @@
 from nerdush.topology.hardware import sanitize_hardware_facts
 
 
+# Set up the test scenario for facts.
 def _facts() -> dict[str, dict[str, object]]:
     return {
         "worker1-hpc": {
@@ -37,6 +38,7 @@ def test_observation_retains_identity_facts_beyond_the_former_allow_list() -> No
     assert observed["ansible_eth0"]["ipv4_secondaries"] == [{"address": "192.168.21.1"}]
 
 
+# Regression case: observation redacts secret bearing keys.
 def test_observation_redacts_secret_bearing_keys() -> None:
     observed = sanitize_hardware_facts(_facts())["worker1-hpc"]
     assert observed["ansible_env"]["VAULT_TOKEN"] == "<redacted>"

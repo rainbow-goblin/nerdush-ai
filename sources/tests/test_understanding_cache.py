@@ -22,25 +22,30 @@ from nerdush.models.embeddings import EmbeddingDescriptor
 
 
 class _ValidationRedis:
+    # Initialize _ValidationRedis from the supplied settings and collaborators.
     def __init__(self, key: str, record: dict[str, object]) -> None:
         self.key = key
         self.record = record
 
+    # Scan iter.
     async def scan_iter(self, *, match: str, count: int):
         assert self.key.startswith(match.removesuffix("*"))
         assert count > 0
         yield self.key
 
+    # Set up the test scenario for hgetall.
     async def hgetall(self, key: str) -> dict[str, object]:
         assert key == self.key
         return dict(self.record)
 
+    # Set up the test scenario for hset.
     async def hset(self, key: str, *, mapping: dict[str, object]) -> None:
         assert key == self.key
         self.record.update({name: str(value) for name, value in mapping.items()})
 
 
 class _ValidationEmbeddings:
+    # Set up the test scenario for descriptor.
     def descriptor(self, *, route_name: str) -> EmbeddingDescriptor:
         assert route_name == "knowledge"
         return EmbeddingDescriptor(
@@ -52,6 +57,7 @@ class _ValidationEmbeddings:
         )
 
 
+# Set up the test scenario for understanding.
 def _understanding(host: str, *, kind: str = "service_health") -> RequestUnderstanding:
     return RequestUnderstanding(
         request_type="infrastructure_query",
@@ -71,6 +77,7 @@ def _understanding(host: str, *, kind: str = "service_health") -> RequestUnderst
     )
 
 
+# Regression case: vector is encoded as float32 bytes for redis hash.
 def test_vector_is_encoded_as_float32_bytes_for_redis_hash() -> None:
     payload = _vector_to_hash_value(
         [0.25, -0.5, 1.0], expected_dimensions=3
@@ -80,6 +87,7 @@ def test_vector_is_encoded_as_float32_bytes_for_redis_hash() -> None:
     assert len(payload) == 3 * 4
 
 
+# Regression case: semantic catalog hash versions understanding cache.
 def test_semantic_catalog_hash_versions_understanding_cache() -> None:
     settings = UnderstandingSemanticCacheSettings(catalog_version="tool-catalog-v1")
     first = UnderstandingSemanticCache(
@@ -93,6 +101,7 @@ def test_semantic_catalog_hash_versions_understanding_cache() -> None:
     assert first.catalog_version != second.catalog_version
 
 
+# Regression case: vector dimension mismatch is rejected before redis write.
 def test_vector_dimension_mismatch_is_rejected_before_redis_write() -> None:
     with pytest.raises(
         ValueError, match=r"expected 3, got 2"
@@ -100,6 +109,7 @@ def test_vector_dimension_mismatch_is_rejected_before_redis_write() -> None:
         _vector_to_hash_value([0.25, -0.5], expected_dimensions=3)
 
 
+# Regression case: embedding text replaces current host with asset placeholder.
 def test_embedding_text_replaces_current_host_with_asset_placeholder() -> None:
     first = normalized_embedding_text(
         "Покажи проблемы node1",
@@ -118,6 +128,7 @@ def test_embedding_text_replaces_current_host_with_asset_placeholder() -> None:
     assert "<asset>" in first
 
 
+# Regression case: embedding text includes compact understand context.
 def test_embedding_text_includes_compact_understand_context() -> None:
     value = normalized_embedding_text(
         "А на нём?",
@@ -136,6 +147,7 @@ def test_embedding_text_includes_compact_understand_context() -> None:
     assert "node3" in value
 
 
+# Regression case: context digest changes with understood entity.
 def test_context_digest_changes_with_understood_entity() -> None:
     first = conversation_context_digest(
         [{"seed_entities": ["node1"]}],
@@ -149,6 +161,7 @@ def test_context_digest_changes_with_understood_entity() -> None:
     assert first != second
 
 
+# Regression case: context prompt is append only and request suffix stays local.
 def test_context_prompt_is_append_only_and_request_suffix_stays_local() -> None:
     first = understanding_prompt_context([{"objective": "Show node1"}])
     second = understanding_prompt_context(
@@ -170,6 +183,7 @@ def test_context_prompt_is_append_only_and_request_suffix_stays_local() -> None:
     assert history[0]["content"] == request
 
 
+# Regression case: background validation tags valid contextual record.
 def test_background_validation_tags_valid_contextual_record() -> None:
     result = validate_understanding_record(
         _understanding("node1"),
@@ -183,6 +197,7 @@ def test_background_validation_tags_valid_contextual_record() -> None:
     assert "information_present" in result.tags
 
 
+# Regression case: background validation rejects context without digest.
 def test_background_validation_rejects_context_without_digest() -> None:
     result = validate_understanding_record(
         _understanding("node1"),
@@ -195,6 +210,7 @@ def test_background_validation_rejects_context_without_digest() -> None:
     assert "context_missing" in result.tags
 
 
+# Regression case: background validator promotes candidate and adds tags.
 @pytest.mark.asyncio
 async def test_background_validator_promotes_candidate_and_adds_tags() -> None:
     settings = UnderstandingSemanticCacheSettings(
@@ -230,6 +246,7 @@ async def test_background_validator_promotes_candidate_and_adds_tags() -> None:
     assert "background_checked" in redis.record["validation_tags"]
 
 
+# Regression case: background validator repairs cached correlation dependencies.
 @pytest.mark.asyncio
 async def test_background_validator_repairs_cached_correlation_dependencies() -> None:
     settings = UnderstandingSemanticCacheSettings(
@@ -275,6 +292,7 @@ async def test_background_validator_repairs_cached_correlation_dependencies() ->
     assert "network.snmp_neighbors" in repaired.information_needed[0].data_paths
 
 
+# Regression case: cached intent is rebound to another host.
 def test_cached_intent_is_rebound_to_another_host() -> None:
     rebound = rebind_understanding(
         _understanding("node1"),
@@ -291,6 +309,7 @@ def test_cached_intent_is_rebound_to_another_host() -> None:
     assert "node1" not in rebound.model_dump_json()
 
 
+# Regression case: cached junos port plan is enriched after rebinding.
 def test_cached_junos_port_plan_is_enriched_after_rebinding() -> None:
     cached = _understanding("ex4550-01", kind="interface_health")
     cached.information_needed[0].data_paths = [
@@ -312,6 +331,7 @@ def test_cached_junos_port_plan_is_enriched_after_rebinding() -> None:
     assert "network.snmp_interfaces" not in cached.information_needed[0].data_paths
 
 
+# Regression case: single host template expands to all current hosts.
 def test_single_host_template_expands_to_all_current_hosts() -> None:
     rebound = rebind_understanding(
         _understanding("node1"),
@@ -328,6 +348,7 @@ def test_single_host_template_expands_to_all_current_hosts() -> None:
     ]
 
 
+# Regression case: nearby templates for different hosts are not ambiguous.
 def test_nearby_templates_for_different_hosts_are_not_ambiguous() -> None:
     candidates = [
         UnderstandingCacheCandidate(
@@ -356,6 +377,7 @@ def test_nearby_templates_for_different_hosts_are_not_ambiguous() -> None:
     assert hit.cache_id == "one"
 
 
+# Regression case: nearby templates with different intents go to llm.
 def test_nearby_templates_with_different_intents_go_to_llm() -> None:
     candidates = [
         UnderstandingCacheCandidate(
@@ -384,6 +406,7 @@ def test_nearby_templates_with_different_intents_go_to_llm() -> None:
     )
 
 
+# Regression case: cached time window never leaks when current time is unresolved.
 def test_cached_time_window_never_leaks_when_current_time_is_unresolved() -> None:
     cached = _understanding("node1")
     cached.time_window = "today"
@@ -399,6 +422,7 @@ def test_cached_time_window_never_leaks_when_current_time_is_unresolved() -> Non
     )
 
 
+# Regression case: unknown understanding does not train the cache.
 def test_unknown_understanding_does_not_train_the_cache() -> None:
     assert not understanding_is_cacheable(
         RequestUnderstanding(

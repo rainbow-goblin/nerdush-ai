@@ -13,6 +13,7 @@ from nerdush.agent.network_probe_tool import register_network_probe_tools
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools():
     network_probes = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
     tools = register_network_probe_tools(
@@ -24,15 +25,18 @@ def _tools():
     return {tool.name: tool for tool in tools}, network_probes
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools, _ = _tools()
     assert set(tools) == {"run_network_probe"}
 
 
+# Regression case: forwards all probe parameters.
 def test_forwards_all_probe_parameters() -> None:
     tools, network_probes = _tools()
     result = _invoke(

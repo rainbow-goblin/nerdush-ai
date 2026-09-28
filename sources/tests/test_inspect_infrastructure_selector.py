@@ -13,6 +13,7 @@ from __future__ import annotations
 from nerdush.agent.infrastructure_inspection_tool import _apply_selector_to_outcome
 
 
+# Set up the test scenario for status outcome.
 def _status_outcome(rows: list[list[object]]) -> dict[str, object]:
     return {
         "source_tool": "get_host_context",
@@ -28,6 +29,7 @@ def _status_outcome(rows: list[list[object]]) -> dict[str, object]:
     }
 
 
+# Regression case: status filters to matching service by description.
 def test_status_filters_to_matching_service_by_description() -> None:
     outcome = _status_outcome(
         [
@@ -49,6 +51,7 @@ def test_status_filters_to_matching_service_by_description() -> None:
     }
 
 
+# Regression case: status selector match is case insensitive substring.
 def test_status_selector_match_is_case_insensitive_substring() -> None:
     outcome = _status_outcome(
         [["worker4-hpc", "Filesystem /var/lib/containerd", 0, "31.72% used"]]
@@ -59,6 +62,7 @@ def test_status_selector_match_is_case_insensitive_substring() -> None:
     assert filtered["selector_filter"]["matched"] == 1
 
 
+# Regression case: status no match reports zero not an error.
 def test_status_no_match_reports_zero_not_an_error() -> None:
     outcome = _status_outcome([["worker4-hpc", "Uptime", 0, "..."]])
 
@@ -72,6 +76,7 @@ def test_status_no_match_reports_zero_not_an_error() -> None:
     }
 
 
+# Regression case: status cache pointer gets an actionable hint instead of data.
 def test_status_cache_pointer_gets_an_actionable_hint_instead_of_data() -> None:
     outcome = {
         "source_tool": "get_host_context",
@@ -92,6 +97,7 @@ def test_status_cache_pointer_gets_an_actionable_hint_instead_of_data() -> None:
     assert "do not report it as unavailable" in filtered["result"]["message"]
 
 
+# Regression case: problems filters list by description.
 def test_problems_filters_list_by_description() -> None:
     outcome = {
         "source_tool": "get_problem_services",
@@ -114,6 +120,7 @@ def test_problems_filters_list_by_description() -> None:
     }
 
 
+# Regression case: problems empty list gets ok state hint not silence.
 def test_problems_empty_list_gets_ok_state_hint_not_silence() -> None:
     outcome = {"source_tool": "get_problem_services", "result": []}
 
@@ -127,6 +134,7 @@ def test_problems_empty_list_gets_ok_state_hint_not_silence() -> None:
     }
 
 
+# Regression case: sections without selector semantics pass through unchanged.
 def test_sections_without_selector_semantics_pass_through_unchanged() -> None:
     outcome = {"source_tool": "get_topology_subgraph", "result": {"nodes": []}}
 
@@ -135,6 +143,7 @@ def test_sections_without_selector_semantics_pass_through_unchanged() -> None:
     assert filtered == outcome
 
 
+# Regression case: empty selector is a no op.
 def test_empty_selector_is_a_no_op() -> None:
     outcome = _status_outcome([["worker4-hpc", "Memory", 0, "..."]])
 

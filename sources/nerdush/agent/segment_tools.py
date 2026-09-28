@@ -11,6 +11,7 @@ from nerdush.memory.conversation_segments import ConversationSegmentStore
 from .runtime_context import AgentRuntimeContext
 
 
+# Produce epoch for the agent's evidence workflow.
 def _epoch(value: str | int | float | None) -> int | None:
     if value is None:
         return None
@@ -19,6 +20,7 @@ def _epoch(value: str | int | float | None) -> int | None:
     return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
 
 
+# Build conversation segment tools.
 def build_conversation_segment_tools(store: ConversationSegmentStore) -> list:
     @tool
     async def search_conversation_segments(

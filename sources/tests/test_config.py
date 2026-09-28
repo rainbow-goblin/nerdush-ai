@@ -11,12 +11,14 @@ from nerdush.models import EmbeddingRegistry
 from nerdush.semantic_catalog import SemanticFieldCatalog
 
 
+# Set up the test scenario for config path.
 def _config_path() -> Path:
     root = Path(__file__).parents[1]
     runtime = root / "config.yml"
     return runtime if runtime.exists() else root / "config.example.yml"
 
 
+# Regression case: output sanitizer has one runtime deadline.
 def test_output_sanitizer_has_one_runtime_deadline() -> None:
     timeouts = DeadlineSettings().node_timeout_seconds
 
@@ -25,6 +27,7 @@ def test_output_sanitizer_has_one_runtime_deadline() -> None:
     assert "repair_final" not in timeouts
 
 
+# Regression case: evidence source priority accepts reordering but not duplicates.
 def test_evidence_source_priority_accepts_reordering_but_not_duplicates() -> None:
     settings = ContextBrokerSettings(
         evidence_source_priority=["redis", "snmp_netconf", "checkmk", "ssh"]
@@ -34,6 +37,7 @@ def test_evidence_source_priority_accepts_reordering_but_not_duplicates() -> Non
         ContextBrokerSettings(evidence_source_priority=["redis", "redis", "checkmk", "ssh"])
 
 
+# Regression case: resource field aliases reject ambiguous names.
 def test_resource_field_aliases_reject_ambiguous_names() -> None:
     catalog = SemanticFieldCatalog.load_default()
     document = catalog.document.model_copy(deep=True)
@@ -43,6 +47,7 @@ def test_resource_field_aliases_reject_ambiguous_names() -> None:
         SemanticFieldCatalog(document)
 
 
+# Regression case: load settings uses fireworks chat and embeddings.
 def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
@@ -206,6 +211,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.profiling.output_dir == "/opt/nerdush/profiles"
 
 
+# Regression case: runtime base dir expands only deployment paths.
 def test_runtime_base_dir_expands_only_deployment_paths() -> None:
     data = {
         "paths": {"base_dir": "/srv/nerdush"},
@@ -245,6 +251,7 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
     assert data["profiling"]["output_dir"] == "/srv/nerdush/profiles"
 
 
+# Regression case: runtime relative path cannot escape base dir.
 def test_runtime_relative_path_cannot_escape_base_dir() -> None:
     data = {
         "paths": {"base_dir": "/srv/nerdush"},
@@ -255,6 +262,7 @@ def test_runtime_relative_path_cannot_escape_base_dir() -> None:
         _resolve_runtime_paths(data)
 
 
+# Regression case: redis search backed databases must be zero.
 def test_redis_search_backed_databases_must_be_zero() -> None:
     from nerdush.config import RedisSettings
     from pydantic import ValidationError
@@ -268,6 +276,7 @@ def test_redis_search_backed_databases_must_be_zero() -> None:
             raise AssertionError(f"{field}=2 was accepted")
 
 
+# Regression case: inactive chat models are not loaded.
 def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     settings = load_settings(_config_path())
@@ -291,6 +300,7 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     )
 
 
+# Regression case: active llm config uses fireworks key environment reference.
 def test_active_llm_config_uses_fireworks_key_environment_reference(
     monkeypatch,
 ) -> None:
@@ -311,6 +321,8 @@ def test_active_llm_config_uses_fireworks_key_environment_reference(
     assert descriptor.model == "fireworks/qwen3-embedding-8b"
 
 
+# Regression case: config requires telegram token environment when inline token is
+# absent.
 def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
     monkeypatch,
 ) -> None:
@@ -330,6 +342,7 @@ def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
 # still worthwhile; it is just not mechanically gated here.
 
 
+# Regression case: nlp routing uses the versioned compiled rule catalog.
 def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
@@ -382,6 +395,7 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.require_linguistic_backend is True
 
 
+# Regression case: grammar v5 uses isolated artifacts and selector allowlist.
 def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
     from nerdush.config import NlpRoutingSettings
 
@@ -405,6 +419,7 @@ def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
     }
 
 
+# Regression case: asset selector allowlist accepts only canonical namespaces.
 def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
     from nerdush.config import NlpRoutingSettings
 
@@ -412,6 +427,7 @@ def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
         NlpRoutingSettings(asset_selector_allowlist={"Linux", "monitoring.host_state"})
 
 
+# Regression case: discovery data defaults to two week retention and weekly refresh.
 def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:
     from nerdush.config import TopologySettings
 
@@ -424,6 +440,7 @@ def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> N
     assert settings.discovery_schedule_minute == 0
 
 
+# Regression case: agent model tool budget defaults are bounded.
 def test_agent_model_tool_budget_defaults_are_bounded() -> None:
     from nerdush.config import AgentSettings
 
@@ -432,6 +449,7 @@ def test_agent_model_tool_budget_defaults_are_bounded() -> None:
     assert settings.max_identical_model_tool_calls == 1
 
 
+# Regression case: container build uses authoritative application requirements.
 def test_container_build_uses_authoritative_application_requirements() -> None:
     dockerfile = Path(__file__).parents[2] / "Dockerfile"
 
@@ -442,6 +460,7 @@ def test_container_build_uses_authoritative_application_requirements() -> None:
 
 
 
+# Regression case: zfs inventory settings are explicit in config.
 def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
@@ -452,6 +471,7 @@ def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     assert settings.topology.zfs_tool_max_snapshot_records == 200
     assert settings.topology.zfs_tool_max_property_datasets == 50
 
+# Regression case: semantic cache embedding route must exist.
 def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
     from nerdush.config import Settings
 
@@ -467,6 +487,7 @@ def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
         Settings.model_validate(payload)
 
 
+# Regression case: turn receipt database must match session database.
 def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
     from nerdush.config import Settings
 

@@ -17,6 +17,7 @@ from nerdush.agent.junos_tools import register_junos_tools
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools(*, snmp_interfaces=None, topology_repository=None):
     netconf = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
     tools = register_junos_tools(
@@ -30,10 +31,12 @@ def _tools(*, snmp_interfaces=None, topology_repository=None):
     return {tool.name: tool for tool in tools}, netconf
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers all five tools.
 def test_registers_all_five_tools() -> None:
     tools, _ = _tools()
     assert set(tools) == {
@@ -45,6 +48,7 @@ def test_registers_all_five_tools() -> None:
     }
 
 
+# Regression case: get junos system queries the netconf service.
 def test_get_junos_system_queries_the_netconf_service() -> None:
     tools, netconf = _tools()
     result = _invoke(tools["get_junos_system"], host="qfx01")
@@ -52,12 +56,14 @@ def test_get_junos_system_queries_the_netconf_service() -> None:
     netconf.query.assert_awaited_once_with("qfx01", "system", force_refresh=False)
 
 
+# Regression case: get junos chassis queries the netconf service.
 def test_get_junos_chassis_queries_the_netconf_service() -> None:
     tools, netconf = _tools()
     _invoke(tools["get_junos_chassis"], host="qfx01")
     netconf.query.assert_awaited_once_with("qfx01", "chassis", force_refresh=False)
 
 
+# Regression case: chassis does not replace netconf failure with empty entity mib.
 def test_chassis_does_not_replace_netconf_failure_with_empty_entity_mib() -> None:
     repository = SimpleNamespace(resolve_host_identity=AsyncMock(return_value={
         "status": "verified", "canonical_name": "qfx01",
@@ -74,6 +80,7 @@ def test_chassis_does_not_replace_netconf_failure_with_empty_entity_mib() -> Non
     snmp.query_inventory.assert_awaited_once()
 
 
+# Regression case: chassis uses snmp components when they exist.
 def test_chassis_uses_snmp_components_when_they_exist() -> None:
     repository = SimpleNamespace(resolve_host_identity=AsyncMock(return_value={
         "status": "verified", "canonical_name": "switch01",
@@ -90,6 +97,7 @@ def test_chassis_uses_snmp_components_when_they_exist() -> None:
     assert result["fallback_from"] == "netconf_transport_error"
 
 
+# Regression case: get junos committed config passes hierarchy as selector.
 def test_get_junos_committed_config_passes_hierarchy_as_selector() -> None:
     tools, netconf = _tools()
     _invoke(tools["get_junos_committed_config"], host="qfx01", hierarchy="vlans")
@@ -98,6 +106,7 @@ def test_get_junos_committed_config_passes_hierarchy_as_selector() -> None:
     )
 
 
+# Regression case: interfaces detail requires an exact interface.
 def test_interfaces_detail_requires_an_exact_interface() -> None:
     tools, netconf = _tools()
     result = _invoke(
@@ -107,6 +116,7 @@ def test_interfaces_detail_requires_an_exact_interface() -> None:
     netconf.query.assert_not_awaited()
 
 
+# Regression case: interfaces falls back to snmp when netconf is busy.
 def test_interfaces_falls_back_to_snmp_when_netconf_is_busy() -> None:
     netconf = SimpleNamespace(
         query=AsyncMock(return_value={"error": "netconf_host_busy"})
@@ -141,6 +151,7 @@ def test_interfaces_falls_back_to_snmp_when_netconf_is_busy() -> None:
     )
 
 
+# Regression case: interfaces does not fall back without snmp configured.
 def test_interfaces_does_not_fall_back_without_snmp_configured() -> None:
     tools, netconf = _tools()
     netconf.query = AsyncMock(return_value={"error": "netconf_host_busy"})

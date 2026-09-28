@@ -1,3 +1,5 @@
+# Network probe orchestration for explicitly configured discovery scopes.
+
 from __future__ import annotations
 
 import asyncio
@@ -38,6 +40,7 @@ class NetworkDiscoveryService:
         "http-ntlm-info",
     )
 
+    # Initialize NetworkDiscoveryService from the supplied settings and collaborators.
     def __init__(self, redis_client: Any, settings: NetworkDiscoverySettings) -> None:
         self.redis = redis_client
         self.settings = settings
@@ -49,6 +52,7 @@ class NetworkDiscoveryService:
             network_id: asyncio.Lock() for network_id in self.networks
         }
 
+    # Produce configured networks for network discovery.
     def configured_networks(self) -> list[dict[str, Any]]:
         return [
             {
@@ -61,6 +65,7 @@ class NetworkDiscoveryService:
             for item in self.settings.networks
         ]
 
+    # Select networks.
     def _select_networks(self, network_id: str = "") -> list[NetworkDiscoveryNetworkSettings]:
         if not self.settings.enabled:
             raise RuntimeError("network discovery is disabled")
@@ -79,6 +84,7 @@ class NetworkDiscoveryService:
             return [self.networks[requested]]
         return list(self.settings.networks)
 
+    # Produce effective nmap dns servers for network discovery.
     def _effective_nmap_dns_servers(
         self, network: NetworkDiscoveryNetworkSettings
     ) -> list[str]:
@@ -89,6 +95,7 @@ class NetworkDiscoveryService:
     # ------------------------------------------------------------------
     # Stage 1: fping reachability discovery
     # ------------------------------------------------------------------
+    # Discover the requested value.
     async def discover(
         self,
         network_id: str = "",
@@ -117,6 +124,7 @@ class NetworkDiscoveryService:
             "networks": results,
         }
 
+    # Discover fping network.
     async def _discover_fping_network(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -143,9 +151,11 @@ class NetworkDiscoveryService:
             )
             return await self._scan_and_cache_fping(network, forced=force_refresh)
 
+    # Build the fping cache key from network_id.
     def _fping_cache_key(self, network_id: str) -> str:
         return f"{self.FPING_CACHE_PREFIX}:{network_id}"
 
+    # Load fping cache.
     async def _load_fping_cache(
         self, network: NetworkDiscoveryNetworkSettings
     ) -> dict[str, Any] | None:
@@ -204,6 +214,7 @@ class NetworkDiscoveryService:
         result["forced"] = False
         return result
 
+    # Scan and cache fping.
     async def _scan_and_cache_fping(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -246,6 +257,7 @@ class NetworkDiscoveryService:
         )
         return result
 
+    # Run fping.
     async def _run_fping(self, cidr: str) -> list[str]:
         args = [
             self.settings.fping_binary,
@@ -303,6 +315,9 @@ class NetworkDiscoveryService:
     # ------------------------------------------------------------------
     # Stage 2: nmap enrichment
     # ------------------------------------------------------------------
+    # Discover nmap.
+    # Probe scope and timeouts come from discovery settings; the parsed result is kept
+    # separate from raw probe output.
     async def discover_nmap(
         self,
         network_id: str = "",
@@ -418,9 +433,11 @@ class NetworkDiscoveryService:
             "networks": results,
         }
 
+    # Build the nmap host cache key from network_id and stage.
     def _nmap_host_cache_key(self, network_id: str, stage: str, ip: str) -> str:
         return f"{self.NMAP_CACHE_PREFIX}:{network_id}:{stage}:{ip}"
 
+    # Produce missing nmap network for network discovery.
     def _missing_nmap_network(
         self, network: NetworkDiscoveryNetworkSettings
     ) -> dict[str, Any]:
@@ -439,6 +456,9 @@ class NetworkDiscoveryService:
             "deep_scanned_host_count": 0,
         }
 
+    # Discover nmap network.
+    # Probe scope and timeouts come from discovery settings; the parsed result is kept
+    # separate from raw probe output.
     async def _discover_nmap_network(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -552,6 +572,7 @@ class NetworkDiscoveryService:
             )
             return result
 
+    # Normalize target hosts.
     @staticmethod
     def _normalize_target_hosts(
         network: NetworkDiscoveryNetworkSettings, hosts: list[Any]
@@ -574,6 +595,9 @@ class NetworkDiscoveryService:
             normalized.add(str(address))
         return sorted(normalized, key=lambda value: int(ipaddress.ip_address(value)))
 
+    # Load nmap host cache.
+    # Probe scope and timeouts come from discovery settings; the parsed result is kept
+    # separate from raw probe output.
     async def _load_nmap_host_cache(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -636,6 +660,7 @@ class NetworkDiscoveryService:
         value["cache_ttl_remaining_seconds"] = int(ttl)
         return value
 
+    # Load nmap host records.
     async def _load_nmap_host_records(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -664,6 +689,8 @@ class NetworkDiscoveryService:
                     deep[ip] = deep_value
         return fast, deep
 
+    # Run one bounded Nmap stage over the configured target set.
+    # The next stage uses these observations rather than rescanning every host blindly.
     async def _scan_nmap_stage(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -798,6 +825,7 @@ class NetworkDiscoveryService:
             )
         return results, errors
 
+    # Produce nmap scan error for network discovery.
     @staticmethod
     def _nmap_scan_error(
         *, stage: str, protocol: str, hosts: list[str], exc: Exception
@@ -812,6 +840,7 @@ class NetworkDiscoveryService:
             "message": message,
         }
 
+    # Produce cache nmap host for network discovery.
     async def _cache_nmap_host(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -858,6 +887,7 @@ class NetworkDiscoveryService:
         value["cache_ttl_remaining_seconds"] = ttl
         return value
 
+    # Produce assemble nmap network for network discovery.
     def _assemble_nmap_network(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -909,6 +939,7 @@ class NetworkDiscoveryService:
             "deep_cache_ttl_seconds": self.settings.nmap_cache_ttl_seconds,
         }
 
+    # Produce nmap stage status for network discovery.
     @staticmethod
     def _nmap_stage_status(
         entry: dict[str, Any] | None, scanned: bool
@@ -923,6 +954,7 @@ class NetworkDiscoveryService:
             "ttl_remaining_seconds": int(entry.get("cache_ttl_remaining_seconds", 0)),
         }
 
+    # Produce nmap stage ttl for network discovery.
     def _nmap_stage_ttl(self, stage: str) -> int:
         if stage == "fast":
             return self.settings.nmap_fast_cache_ttl_seconds
@@ -930,6 +962,9 @@ class NetworkDiscoveryService:
             return self.settings.nmap_cache_ttl_seconds
         raise ValueError(f"unsupported nmap stage: {stage}")
 
+    # Run nmap.
+    # Probe scope and timeouts come from discovery settings; the parsed result is kept
+    # separate from raw probe output.
     async def _run_nmap(
         self,
         hosts: list[str],
@@ -1038,6 +1073,7 @@ class NetworkDiscoveryService:
             raise RuntimeError(f"nmap returned invalid XML for {protocol} scan") from exc
         return self._parse_nmap_xml(root)
 
+    # Produce empty nmap row for network discovery.
     @classmethod
     def _empty_nmap_row(cls, ip: str) -> dict[str, Any]:
         return {
@@ -1053,6 +1089,9 @@ class NetworkDiscoveryService:
             "trace": [],
         }
 
+    # Convert Nmap XML into the host and interface fields used by discovery.
+    # Parsing remains separate from probing so malformed output can be reported
+    # explicitly.
     @classmethod
     def _parse_nmap_xml(cls, root: ET.Element) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1186,6 +1225,7 @@ class NetworkDiscoveryService:
             )
         return sorted(rows, key=lambda row: int(ipaddress.ip_address(row["ip"])))
 
+    # Parse os.
     @staticmethod
     def _parse_os(os_element: ET.Element | None) -> dict[str, Any] | None:
         if os_element is None:
@@ -1194,6 +1234,7 @@ class NetworkDiscoveryService:
         if not matches:
             return None
 
+        # Produce accuracy for network discovery.
         def accuracy(element: ET.Element) -> int:
             try:
                 return int(element.get("accuracy", "0"))
@@ -1222,6 +1263,7 @@ class NetworkDiscoveryService:
             "classes": classes,
         }
 
+    # Produce float or none for network discovery.
     @staticmethod
     def _float_or_none(value: str | None) -> float | None:
         if value in (None, ""):
@@ -1284,6 +1326,7 @@ class NetworkDiscoveryService:
         )
         return result
 
+    # Merge ports.
     @staticmethod
     def _merge_ports(
         left: list[dict[str, Any]], right: list[dict[str, Any]]
@@ -1294,6 +1337,7 @@ class NetworkDiscoveryService:
         }
         return [merged[key] for key in sorted(merged)]
 
+    # Merge script maps.
     @staticmethod
     def _merge_script_maps(left: dict[str, str], right: dict[str, str]) -> dict[str, str]:
         result = dict(left)

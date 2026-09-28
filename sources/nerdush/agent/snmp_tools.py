@@ -13,6 +13,9 @@ from nerdush.topology import TopologyRepository
 from .tool_execution import execute_tool
 
 
+# Register snmp tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_snmp_tools(
     snmp: SnmpInterfaceService,
     *,
@@ -21,6 +24,7 @@ def register_snmp_tools(
     tool_cache: ToolCacheSettings,
     topology_repository: TopologyRepository | None,
 ) -> list:
+    # Produce resolved address for the agent's evidence workflow.
     async def resolved_address(host: str):
         if topology_repository is None:
             return "", "", {"error": "host_identity_unavailable", "host": host}
@@ -39,6 +43,7 @@ def register_snmp_tools(
     @tool
     async def get_snmp_inventory(host: str, force_refresh: bool = False) -> str:
         """Read standard SNMP system identity and ENTITY-MIB physical components for one verified inventory host."""
+        # Collect the requested value.
         async def collect():
             canonical, address, error = await resolved_address(host)
             if error:
@@ -58,6 +63,7 @@ def register_snmp_tools(
     @tool
     async def get_snmp_interfaces(host: str, force_refresh: bool = False) -> str:
         """Read standard SNMP IF-MIB interface names and counters for one verified inventory host."""
+        # Collect the requested value.
         async def collect():
             canonical, address, error = await resolved_address(host)
             if error:
@@ -81,6 +87,7 @@ def register_snmp_tools(
         force_refresh: bool = False,
     ) -> str:
         """Read system identity, sensors, storage, LLDP, VLAN names or bridge MAC entries via SNMP."""
+        # Collect the requested value.
         async def collect():
             canonical, address, error = await resolved_address(host)
             if error:
@@ -107,6 +114,7 @@ def register_snmp_tools(
         force_refresh: bool = False,
     ) -> str:
         """Page a read-only SNMP MIB subtree for a verified host. Use named standard or vendor profiles; next_cursor continues without omitting rows."""
+        # Collect the requested value.
         async def collect():
             canonical, address, error = await resolved_address(host)
             if error:

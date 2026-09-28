@@ -19,6 +19,7 @@ class ProviderUnavailableError(RuntimeError):
     pass
 
 
+# Regression case: failure classifier is strict.
 def test_failure_classifier_is_strict() -> None:
     assert classify_failure(ConnectionError(), component="tool").retryable is True
     assert classify_failure(TimeoutError(), component="provider").retryable is True
@@ -37,9 +38,11 @@ def test_failure_classifier_is_strict() -> None:
     assert classify_failure(ValueError(), component="tool").retryable is False
 
 
+# Regression case: retry async retries transient failure only.
 def test_retry_async_retries_transient_failure_only() -> None:
     calls = 0
 
+    # Set up the test scenario for operation.
     async def operation() -> str:
         nonlocal calls
         calls += 1
@@ -63,10 +66,12 @@ def test_retry_async_retries_transient_failure_only() -> None:
     assert calls == 2
 
 
+# Regression case: retry is suppressed after completion is observed.
 def test_retry_is_suppressed_after_completion_is_observed() -> None:
     calls = 0
     completed = False
 
+    # Set up the test scenario for operation.
     async def operation() -> None:
         nonlocal calls, completed
         calls += 1
@@ -90,10 +95,13 @@ def test_retry_is_suppressed_after_completion_is_observed() -> None:
     assert calls == 1
 
 
+# Regression case: request deadline caps retry backoff.
 def test_request_deadline_caps_retry_backoff() -> None:
+    # Set up the test scenario for operation.
     async def operation() -> None:
         raise ConnectionError("temporary")
 
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         with request_deadline_scope(0.01), pytest.raises(
             RequestDeadlineExceeded
@@ -111,6 +119,7 @@ def test_request_deadline_caps_retry_backoff() -> None:
     asyncio.run(exercise())
 
 
+# Set up the test scenario for observed service.
 def _observed_service(
     *,
     node_timeout: float,
@@ -139,10 +148,12 @@ def _observed_service(
     return service
 
 
+# Regression case: observed read node retries without restarting graph.
 def test_observed_read_node_retries_without_restarting_graph() -> None:
     service = _observed_service(node_timeout=1, node_attempts=2)
     calls = 0
 
+    # Set up the test scenario for handler.
     async def handler(_state):
         nonlocal calls
         calls += 1
@@ -157,10 +168,12 @@ def test_observed_read_node_retries_without_restarting_graph() -> None:
     assert calls == 2
 
 
+# Regression case: persistence is not cancelled by node timeout.
 def test_persistence_is_not_cancelled_by_node_timeout() -> None:
     service = _observed_service(node_timeout=0.001)
     completed = False
 
+    # Persist the requested value.
     async def persist(_state):
         nonlocal completed
         await asyncio.sleep(0.02)
@@ -174,9 +187,11 @@ def test_persistence_is_not_cancelled_by_node_timeout() -> None:
     assert result == {"context": {}}
 
 
+# Regression case: non persistence node timeout has controlled exception.
 def test_non_persistence_node_timeout_has_controlled_exception() -> None:
     service = _observed_service(node_timeout=0.01)
 
+    # Set up the test scenario for blocked.
     async def blocked(_state):
         await asyncio.sleep(1)
         return {}
@@ -186,12 +201,14 @@ def test_non_persistence_node_timeout_has_controlled_exception() -> None:
         asyncio.run(observed({"request_id": "request-1"}))
 
 
+# Regression case: deadline failure answer preserves script.
 def test_deadline_failure_answer_preserves_script() -> None:
     assert "request_deadline_exceeded" in deadline_failure_answer("hello")
     assert "Запрос превысил" in deadline_failure_answer("Проверь node3")
     assert "הבקשה" in deadline_failure_answer("בדוק את node3")
 
 
+# Regression case: resilience defaults are bounded and allow listed.
 def test_resilience_defaults_are_bounded_and_allow_listed() -> None:
     settings = ResilienceSettings()
 
@@ -202,9 +219,11 @@ def test_resilience_defaults_are_bounded_and_allow_listed() -> None:
     assert "consult_model" not in settings.retries.retryable_tools
 
 
+# Regression case: runtime tool retry does not repeat completed evidence.
 def test_runtime_tool_retry_does_not_repeat_completed_evidence() -> None:
     calls = 0
 
+    # Invoke the requested value.
     async def invoke(arguments):
         nonlocal calls
         calls += 1
@@ -234,6 +253,7 @@ def test_runtime_tool_retry_does_not_repeat_completed_evidence() -> None:
         )
     )
 
+    # Set up the test scenario for exercise.
     async def exercise() -> None:
         with tool_request_scope("request-1"), pytest.raises(ConnectionError):
             await service._invoke_retryable_tool(
@@ -247,9 +267,11 @@ def test_runtime_tool_retry_does_not_repeat_completed_evidence() -> None:
     assert calls == 1
 
 
+# Regression case: runtime tool retries retryable error envelope.
 def test_runtime_tool_retries_retryable_error_envelope() -> None:
     calls = 0
 
+    # Invoke the requested value.
     async def invoke(_arguments):
         nonlocal calls
         calls += 1
@@ -275,6 +297,7 @@ def test_runtime_tool_retries_retryable_error_envelope() -> None:
         )
     )
 
+    # Set up the test scenario for exercise.
     async def exercise() -> str:
         with tool_request_scope("request-1"):
             return await service._invoke_retryable_tool(
@@ -288,6 +311,7 @@ def test_runtime_tool_retries_retryable_error_envelope() -> None:
     assert calls == 2
 
 
+# Regression case: deadline wait is controlled and thread locks are reclaimed.
 def test_deadline_wait_is_controlled_and_thread_locks_are_reclaimed() -> None:
     service = AgentService.__new__(AgentService)
     service.resilience = SimpleNamespace(
@@ -302,10 +326,12 @@ def test_deadline_wait_is_controlled_and_thread_locks_are_reclaimed() -> None:
     service._lock_users = {}
     service._locks_guard = asyncio.Lock()
 
+    # Set up the test scenario for exercise.
     async def exercise() -> str:
         entered = asyncio.Event()
         release = asyncio.Event()
 
+        # Set up the test scenario for holder.
         async def holder() -> None:
             async with service._thread_execution_lock("thread-1"):
                 entered.set()

@@ -69,6 +69,7 @@ def decode_snmp_text(value: Any) -> str:
     return text
 
 
+# Build the method from object id from sys_object_id.
 def _method_from_object_id(sys_object_id: Any) -> str | None:
     oid = str(sys_object_id or "").strip()
     if not oid:
@@ -79,6 +80,7 @@ def _method_from_object_id(sys_object_id: Any) -> str | None:
     return None
 
 
+# Produce method from description for versioned topology queries.
 def _method_from_description(description: str, platform_hint: str) -> str | None:
     lowered = f"{description} {platform_hint}".lower()
     if "pfsense" in lowered:
@@ -176,6 +178,7 @@ def _nmap_os_text(attributes: Mapping[str, Any]) -> str:
     return " ".join(part for part in parts if part)
 
 
+# Produce result for versioned topology queries.
 def _result(method: str, source: str | None, considered: list[str]) -> dict[str, Any]:
     return {
         "method": method,

@@ -41,6 +41,7 @@ _SECRET_PATTERNS = (
 CloseReason = Literal["context_budget", "explicit_end", "inactivity", "new_session"]
 
 
+# Produce iso for conversation persistence.
 def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, tz=UTC).isoformat().replace("+00:00", "Z")
 
@@ -51,11 +52,13 @@ def _session_key(session_id: str) -> str:
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
+# Check schema field already exists for conversation persistence.
 def _schema_field_already_exists(exc: ResponseError) -> bool:
     message = str(exc).lower()
     return "already" in message or "duplicate field in schema" in message
 
 
+# Calculate the transcript content hash from records.
 def transcript_content_hash(records: list[SessionMessageRecord]) -> str:
     canonical = [
         {
@@ -109,6 +112,7 @@ class SegmentPassport(BaseModel):
     archive_status: Literal["complete", "summary_unavailable"] = "complete"
     embedding_status: Literal["ready", "unavailable"] = "unavailable"
 
+    # Compact prompt.
     def compact_prompt(self) -> str:
         details = {
             "chunk_id": self.chunk_id,
@@ -210,6 +214,7 @@ class SessionPassport(BaseModel):
     embedding_status: Literal["ready", "unavailable"] = "unavailable"
     derived_context: Literal[True] = True
 
+    # Compact prompt.
     def compact_prompt(self) -> str:
         details = {
             "session_id": self.session_id,
@@ -232,6 +237,7 @@ class SegmentSummarizer:
     comes from configuration rather than from constants in this module.
     """
 
+    # Initialize SegmentSummarizer from the supplied settings and collaborators.
     def __init__(
         self,
         models: ModelRegistry,
@@ -267,6 +273,7 @@ class SegmentSummarizer:
             append_defaults=not model_names,
         )
 
+    # Produce token limits for conversation persistence.
     @staticmethod
     def _token_limits(max_tokens: int, retry_max_tokens: int) -> list[int]:
         limits = [max_tokens]
@@ -274,6 +281,7 @@ class SegmentSummarizer:
             limits.append(retry_max_tokens)
         return limits
 
+    # Run the requested value.
     async def _run(
         self,
         records: list[SessionMessageRecord],
@@ -345,6 +353,7 @@ class SegmentSummarizer:
         )
         return summary, "deterministic_fallback", "summary_unavailable"
 
+    # Produce summarize for conversation persistence.
     async def summarize(
         self, records: list[SessionMessageRecord]
     ) -> tuple[SummaryBase, str, str]:
@@ -409,6 +418,7 @@ def _extract_literals(
     return values
 
 
+# Redact derived.
 def _redact_derived(value: str) -> str:
     result = value
     for pattern in _SECRET_PATTERNS:
@@ -434,6 +444,7 @@ class SegmentConflictError(RuntimeError):
 class ConversationSegmentStore:
     """Durable immutable segment passports and transcripts in RedisSearch."""
 
+    # Initialize ConversationSegmentStore from the supplied settings and collaborators.
     def __init__(
         self,
         redis: Redis,
@@ -445,24 +456,29 @@ class ConversationSegmentStore:
         self.settings = settings
         self._ready = False
 
+    # Produce descriptor for conversation persistence.
     def _descriptor(self):
         return self.embeddings.descriptor(route_name=self.settings.embedding_route)
 
+    # Produce index name for conversation persistence.
     def _index_name(self) -> str:
         return (
             f"idx:nerdush:{self.settings.index_namespace}:"
             f"{self.settings.schema_version}:{self._descriptor().index_suffix}"
         )
 
+    # Produce prefix for conversation persistence.
     def _prefix(self) -> str:
         return (
             f"nerdush:{self.settings.key_namespace}:"
             f"{self.settings.schema_version}:{self._descriptor().index_suffix}:"
         )
 
+    # Produce key for conversation persistence.
     def _key(self, chunk_id: str) -> str:
         return self._prefix() + hashlib.sha256(chunk_id.encode()).hexdigest()
 
+    # Produce bytes for conversation persistence.
     @staticmethod
     def _bytes(vector: list[float]) -> bytes:
         values = array("f", vector)
@@ -470,10 +486,12 @@ class ConversationSegmentStore:
             values.byteswap()
         return values.tobytes()
 
+    # Produce text for conversation persistence.
     @staticmethod
     def _text(value: object) -> str:
         return value.decode() if isinstance(value, bytes) else str(value)
 
+    # Ensure index.
     async def ensure_index(self) -> None:
         if self._ready:
             return
@@ -537,6 +555,7 @@ class ConversationSegmentStore:
                     )
         self._ready = True
 
+    # Produce upsert for conversation persistence.
     async def upsert(
         self,
         passport: SegmentPassport,
@@ -611,22 +630,26 @@ class ConversationSegmentStore:
         await self.redis.hset(key, mapping=mapping)
         return passport
 
+    # Retrieve the requested value.
     async def get(self, chunk_id: str) -> SegmentPassport | None:
         raw = await self.redis.hget(self._key(chunk_id), "passport_json")
         if not raw:
             return None
         return SegmentPassport.model_validate_json(self._text(raw))
 
+    # Produce transcript for conversation persistence.
     async def transcript(self, chunk_id: str) -> list[SessionMessageRecord]:
         raw = await self.redis.hget(self._key(chunk_id), "transcript_json")
         if not raw:
             return []
         return [SessionMessageRecord.model_validate(item) for item in json.loads(self._text(raw))]
 
+    # Produce transcript location for conversation persistence.
     async def transcript_location(self, chunk_id: str) -> str:
         raw = await self.redis.hget(self._key(chunk_id), "transcript_storage")
         return self._text(raw) if raw else "unknown"
 
+    # Produce session chunks for conversation persistence.
     async def session_chunks(
         self, tenant_id: str, user_id: str, session_id: str
     ) -> list[SegmentPassport]:
@@ -659,6 +682,7 @@ class ConversationSegmentStore:
             if item.session_id == session_id
         ]
 
+    # Produce latest for conversation persistence.
     async def latest(
         self, tenant_id: str, user_id: str, *, limit: int = 10
     ) -> list[SegmentPassport]:
@@ -694,6 +718,7 @@ class ConversationSegmentStore:
         keys = [doc.id for doc in result.docs]
         return int(await self.redis.delete(*keys)) if keys else 0
 
+    # Search for the requested value.
     async def search(
         self,
         query_text: str,
@@ -818,6 +843,7 @@ class SessionPassportStore:
     queried independently and never collide on keys.
     """
 
+    # Initialize SessionPassportStore from the supplied settings and collaborators.
     def __init__(
         self,
         redis: Redis,
@@ -830,24 +856,29 @@ class SessionPassportStore:
         self.options = settings.session_passport
         self._ready = False
 
+    # Produce descriptor for conversation persistence.
     def _descriptor(self):
         return self.embeddings.descriptor(route_name=self.settings.embedding_route)
 
+    # Produce index name for conversation persistence.
     def _index_name(self) -> str:
         return (
             f"idx:nerdush:{self.options.index_namespace}:"
             f"{self.options.schema_version}:{self._descriptor().index_suffix}"
         )
 
+    # Produce prefix for conversation persistence.
     def _prefix(self) -> str:
         return (
             f"nerdush:{self.options.key_namespace}:"
             f"{self.options.schema_version}:{self._descriptor().index_suffix}:"
         )
 
+    # Produce key for conversation persistence.
     def _key(self, session_id: str) -> str:
         return self._prefix() + hashlib.sha256(session_id.encode()).hexdigest()
 
+    # Produce bytes for conversation persistence.
     @staticmethod
     def _bytes(vector: list[float]) -> bytes:
         values = array("f", vector)
@@ -855,10 +886,12 @@ class SessionPassportStore:
             values.byteswap()
         return values.tobytes()
 
+    # Produce text for conversation persistence.
     @staticmethod
     def _text(value: object) -> str:
         return value.decode() if isinstance(value, bytes) else str(value)
 
+    # Ensure index.
     async def ensure_index(self) -> None:
         if self._ready:
             return
@@ -918,6 +951,7 @@ class SessionPassportStore:
                     )
         self._ready = True
 
+    # Produce upsert for conversation persistence.
     async def upsert(self, passport: SessionPassport) -> SessionPassport:
         await self.ensure_index()
         key = self._key(passport.session_id)
@@ -967,6 +1001,7 @@ class SessionPassportStore:
         await self.redis.hset(key, mapping=mapping)
         return passport
 
+    # Retrieve the requested value.
     async def get(self, session_id: str) -> SessionPassport | None:
         raw = await self.redis.hget(self._key(session_id), "passport_json")
         if not raw:
@@ -1073,6 +1108,7 @@ class SessionPassportStore:
         return [item for item, _ in ranked[:limit]]
 
 
+# Build session passport.
 def build_session_passport(
     *,
     records: list[SessionMessageRecord],
@@ -1112,6 +1148,7 @@ def build_session_passport(
     )
 
 
+# Build passport.
 def build_passport(
     *,
     records: list[SessionMessageRecord],
@@ -1162,10 +1199,12 @@ def build_passport(
     )
 
 
+# Produce tag for conversation persistence.
 def _tag(value: str) -> str:
     return re.sub(r"([\\,\.<>\{\}\[\]\"':;!@#$%^&*\(\)\-\+=~ ])", r"\\\1", value)
 
 
+# Produce text query for conversation persistence.
 def _text_query(value: str) -> str:
     # TEXT queries use plain lexical tokens. TAG escaping is deliberately not
     # reused here: punctuation-heavy escaping creates invalid RediSearch
@@ -1180,6 +1219,7 @@ def _text_query(value: str) -> str:
     return "|".join(words)
 
 
+# Produce text search filter for conversation persistence.
 def _text_search_filter(value: str) -> str:
     terms = _text_query(value)
     if not terms:

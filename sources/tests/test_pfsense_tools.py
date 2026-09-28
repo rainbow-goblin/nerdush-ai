@@ -15,6 +15,7 @@ from nerdush.agent.pfsense_tools import register_pfsense_tools
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings
 
 
+# Set up the test scenario for tools.
 def _tools(*, topology_repository=None):
     pfsense_config = SimpleNamespace(query=AsyncMock(return_value={"ok": True}))
     tools = register_pfsense_tools(
@@ -27,15 +28,18 @@ def _tools(*, topology_repository=None):
     return {tool.name: tool for tool in tools}, pfsense_config
 
 
+# Invoke the requested value.
 def _invoke(tool, **kwargs):
     return json.loads(asyncio.run(tool.ainvoke(kwargs)))
 
 
+# Regression case: registers the one tool.
 def test_registers_the_one_tool() -> None:
     tools, _ = _tools()
     assert set(tools) == {"get_pfsense_config"}
 
 
+# Regression case: queries the pfsense service for the requested section.
 def test_queries_the_pfsense_service_for_the_requested_section() -> None:
     tools, pfsense_config = _tools()
     result = _invoke(tools["get_pfsense_config"], host="fw01", section="firewall")
@@ -45,6 +49,7 @@ def test_queries_the_pfsense_service_for_the_requested_section() -> None:
     )
 
 
+# Regression case: unverified host reports the identity error without querying.
 def test_unverified_host_reports_the_identity_error_without_querying() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(

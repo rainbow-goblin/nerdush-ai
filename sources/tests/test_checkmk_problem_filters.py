@@ -6,13 +6,16 @@ from nerdush.checkmk.topology import TopologyService
 
 
 class _Client:
+    # Initialize _Client from the supplied settings and collaborators.
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
+    # Set up the test scenario for safe value.
     @staticmethod
     def safe_value(value: str) -> str:
         return value
 
+    # Set up the test scenario for query.
     async def query(
         self,
         table: str,
@@ -42,6 +45,7 @@ class _Client:
         return rows
 
 
+# Regression case: problem services filters one requested state at source.
 def test_problem_services_filters_one_requested_state_at_source() -> None:
     client = _Client()
     topology = TopologyService(client)
@@ -52,6 +56,7 @@ def test_problem_services_filters_one_requested_state_at_source() -> None:
     assert [item["state_name"] for item in result] == ["CRIT"]
 
 
+# Regression case: problem services keeps or semantics for multiple states.
 def test_problem_services_keeps_or_semantics_for_multiple_states() -> None:
     client = _Client()
     topology = TopologyService(client)

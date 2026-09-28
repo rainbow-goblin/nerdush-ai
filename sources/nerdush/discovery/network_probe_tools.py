@@ -36,6 +36,7 @@ return 0
 class NetworkProbeService:
     """Cached, bounded path diagnostics from the container or one Linux host."""
 
+    # Initialize NetworkProbeService from the supplied settings and collaborators.
     def __init__(
         self,
         redis_client: Any,
@@ -48,6 +49,9 @@ class NetworkProbeService:
         self.prefix = f"{topology.redis_prefix.rstrip(':')}:network-probes:v1"
         self._semaphore = asyncio.Semaphore(topology.network_probe_global_concurrency)
 
+    # Produce query for discovery observations.
+    # Collector output is parsed into allow-listed observations before it can enter
+    # topology normalization.
     async def query(
         self,
         target: str,
@@ -188,6 +192,7 @@ class NetworkProbeService:
                 await self.redis.eval(_RELEASE_LOCK, 1, route_lock, token)
             await self.redis.eval(_RELEASE_LOCK, 1, query_lock, token)
 
+    # Validate target.
     def _validate_target(self, target: str) -> str:
         selected = str(target).strip().lower().rstrip(".")
         if not _HOST_RE.fullmatch(selected) or selected.startswith("-"):
@@ -234,6 +239,7 @@ class NetworkProbeService:
                 raise ValueError("target address is outside discovered networks")
         return selected
 
+    # Validate port.
     def _validate_port(self, probe: str, port: int, scheme: str) -> int:
         selected = int(port or (443 if scheme == "https" else 80))
         if probe in {"ping", "mtr", "tracepath", "dns"}:
@@ -242,6 +248,7 @@ class NetworkProbeService:
             raise ValueError("port is outside topology.network_probe_allowed_ports")
         return selected
 
+    # Produce result for discovery observations.
     def _result(
         self, arguments: dict[str, Any], command: str, execution: SSHCommandResult
     ) -> dict[str, Any]:
@@ -263,6 +270,7 @@ class NetworkProbeService:
             "command_profile": command.split()[0],
         }
 
+    # Produce cached for discovery observations.
     async def _cached(self, key: str) -> dict[str, Any] | None:
         raw = await self.redis.get(key)
         if not raw:
@@ -274,6 +282,7 @@ class NetworkProbeService:
         )
         return result
 
+    # Wait for for cache.
     async def _wait_for_cache(self, key: str) -> dict[str, Any] | None:
         deadline = (
             time.monotonic() + self.settings.network_probe_singleflight_wait_seconds
@@ -285,6 +294,7 @@ class NetworkProbeService:
         return None
 
 
+# Resolve inventory targets.
 def resolve_inventory_targets(path: str):
     try:
         return inventory_all_targets(path)
@@ -292,6 +302,7 @@ def resolve_inventory_targets(path: str):
         return []
 
 
+# Handle the Telegram /build_network_probe command.
 def build_network_probe_command(
     probe: str,
     target: str,

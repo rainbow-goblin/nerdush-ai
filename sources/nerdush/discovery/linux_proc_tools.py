@@ -373,6 +373,7 @@ def identity_warning(expected: str, observed: str) -> str:
 class LinuxProcService:
     """Cached and rate-limited fixed Linux diagnostics over direct OpenSSH."""
 
+    # Initialize LinuxProcService from the supplied settings and collaborators.
     def __init__(self, redis_client: Any, settings: TopologySettings) -> None:
         self.redis = redis_client
         self.settings = settings
@@ -381,6 +382,9 @@ class LinuxProcService:
         self._pending: dict[str, list[tuple[str, str, bool, tuple[str, ...], str, LinuxTarget, asyncio.Future]]] = defaultdict(list)
         self._pending_lock = asyncio.Lock()
 
+    # Produce query for discovery observations.
+    # Collector output is parsed into allow-listed observations before it can enter
+    # topology normalization.
     async def query(
         self,
         host: str,
@@ -600,6 +604,7 @@ class LinuxProcService:
                 asyncio.create_task(self._flush_host(host))
         return await future
 
+    # Produce flush host for discovery observations.
     async def _flush_host(self, host: str) -> None:
         await asyncio.sleep(self.settings.linux_proc_tool_batch_window_seconds)
         async with self._pending_lock:
@@ -713,6 +718,7 @@ class LinuxProcService:
             if acquired:
                 await self.redis.eval(_RELEASE_LOCK, 1, host_lock, token)
 
+    # Produce cached for discovery observations.
     async def _cached(self, key: str) -> dict[str, Any] | None:
         raw = await self.redis.get(key)
         if not raw:
@@ -725,6 +731,7 @@ class LinuxProcService:
         )
         return result
 
+    # Wait for for cache.
     async def _wait_for_cache(self, key: str) -> dict[str, Any] | None:
         deadline = (
             time.monotonic() + self.settings.linux_proc_tool_singleflight_wait_seconds
@@ -763,6 +770,7 @@ def _probe_cache_ttl(
     )
 
 
+# Produce target from inventory for discovery observations.
 def target_from_inventory(path: str | Path, host: str) -> LinuxTarget | None:
     needle = str(host).strip().lower()
     matches = [
@@ -773,6 +781,7 @@ def target_from_inventory(path: str | Path, host: str) -> LinuxTarget | None:
     return matches[0] if len(matches) == 1 else None
 
 
+# Build linux probe.
 def build_linux_probe(
     operation: str,
     *,
@@ -817,6 +826,7 @@ def build_linux_probe(
     return LinuxProbe(selected_operation, selected, command)
 
 
+# Probe script.
 def _probe_script(
     operation: str,
     selector: str,
@@ -1082,11 +1092,13 @@ def execute_linux_probe(
     return result.stdout
 
 
+# Parse probe output.
 def parse_probe_output(stdout: str) -> dict[str, str | None]:
     files: dict[str, str | None] = {}
     current = ""
     content: list[str] = []
 
+    # Produce flush for discovery observations.
     def flush() -> None:
         if not current:
             return
@@ -1108,6 +1120,7 @@ def parse_probe_output(stdout: str) -> dict[str, str | None]:
     return files
 
 
+# Produce normalise probe data for discovery observations.
 def normalise_probe_data(
     operation: str,
     files: dict[str, str | None],
@@ -1303,6 +1316,7 @@ def _log_dedup_key(line: str) -> str:
     return " ".join(body.split()).casefold()
 
 
+# Parse log selector.
 def _parse_log_selector(selector: str) -> dict[str, Any]:
     options: Any = {}
     if str(selector).strip():
@@ -1342,6 +1356,7 @@ def _parse_log_selector(selector: str) -> dict[str, Any]:
     }
 
 
+# Produce normalise log anomalies for discovery observations.
 def _normalise_log_anomalies(
     available: dict[str, str], selector: str
 ) -> dict[str, Any]:
@@ -1507,6 +1522,7 @@ _ZFS_POOL_PROPERTY_NAMES = (
 )
 
 
+# Parse zfs selector.
 def _parse_zfs_selector(
     selector: str,
     *,
@@ -1554,6 +1570,7 @@ def _parse_zfs_selector(
     return {"view": view, "pool": pool, "offset": offset, "limit": limit}
 
 
+# Produce zfs probe script for discovery observations.
 def _zfs_probe_script(
     selector: str,
     *,
@@ -1629,6 +1646,7 @@ def _zfs_probe_script(
     return unavailable + "else " + body + "fi;"
 
 
+# Produce zfs rows for discovery observations.
 def _zfs_rows(value: str | None, columns: tuple[str, ...]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for line in str(value or "").splitlines():
@@ -1639,6 +1657,7 @@ def _zfs_rows(value: str | None, columns: tuple[str, ...]) -> list[dict[str, Any
     return rows
 
 
+# Produce normalise zfs for discovery observations.
 def _normalise_zfs(
     available: dict[str, str],
     selector: str,
@@ -1739,14 +1758,17 @@ def _normalise_zfs(
     return result
 
 
+# Produce words for discovery observations.
 def _words(value: str | None) -> list[str]:
     return str(value or "").split()
 
 
+# Produce lines for discovery observations.
 def _lines(value: str | None, limit: int) -> list[str]:
     return str(value or "").splitlines()[:limit]
 
 
+# Produce number for discovery observations.
 def _number(value: str) -> float | None:
     try:
         return float(value)
@@ -1754,6 +1776,7 @@ def _number(value: str) -> float | None:
         return None
 
 
+# Produce integer for discovery observations.
 def _integer(value: str) -> int | None:
     try:
         return int(value)
@@ -1761,6 +1784,7 @@ def _integer(value: str) -> int | None:
         return None
 
 
+# Produce scalar for discovery observations.
 def _scalar(value: str | None) -> str | int | float | None:
     selected = str(value or "").strip()
     integer = _integer(selected)
@@ -1770,6 +1794,7 @@ def _scalar(value: str | None) -> str | int | float | None:
     return number if number is not None else selected or None
 
 
+# Produce first field for discovery observations.
 def _first_field(content: str, names: tuple[str, ...]) -> str | None:
     for line in content.splitlines():
         if ":" not in line:
@@ -1780,6 +1805,7 @@ def _first_field(content: str, names: tuple[str, ...]) -> str | None:
     return None
 
 
+# Parse units.
 def _parse_units(value: str | None) -> dict[str, int | str]:
     result: dict[str, int | str] = {}
     for line in str(value or "").splitlines():
@@ -1797,6 +1823,7 @@ def _parse_units(value: str | None) -> dict[str, int | str]:
     return result
 
 
+# Parse integer pairs.
 def _parse_integer_pairs(value: str | None) -> dict[str, int]:
     result: dict[str, int] = {}
     for line in str(value or "").splitlines():
@@ -1806,10 +1833,12 @@ def _parse_integer_pairs(value: str | None) -> dict[str, int]:
     return result
 
 
+# Parse integer list.
 def _parse_integer_list(value: str | None) -> list[int]:
     return [number for item in _words(value) if (number := _integer(item)) is not None]
 
 
+# Parse mounts.
 def _parse_mounts(value: str | None) -> list[dict[str, str | list[str]]]:
     result: list[dict[str, str | list[str]]] = []
     secret_option = re.compile(
@@ -1834,6 +1863,7 @@ def _parse_mounts(value: str | None) -> list[dict[str, str | list[str]]]:
     return result
 
 
+# Parse pressure.
 def _parse_pressure(value: str) -> dict[str, dict[str, float]]:
     result: dict[str, dict[str, float]] = {}
     for line in str(value).splitlines():

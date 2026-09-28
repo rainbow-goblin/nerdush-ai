@@ -36,6 +36,7 @@ _READ_GLOBS = ("*.py", "*.yml")
 _SKIP_PARTS = ("__pycache__", ".git")
 
 
+# Check whether mapping.
 def _is_mapping(annotation: Any) -> bool:
     origin = get_origin(annotation)
     if origin in (dict, Mapping, MutableMapping):
@@ -43,6 +44,7 @@ def _is_mapping(annotation: Any) -> bool:
     return any(_is_mapping(arg) for arg in (get_args(annotation) or ()))
 
 
+# Produce model of for this module's workflow.
 def _model_of(annotation: Any) -> type[BaseModel] | None:
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return annotation
@@ -53,6 +55,7 @@ def _model_of(annotation: Any) -> type[BaseModel] | None:
     return None
 
 
+# Produce walk for this module's workflow.
 def _walk(data: Any, model: type[BaseModel], prefix: str, orphans: list[str],
           defaults: list[str]) -> None:
     if not isinstance(data, dict):
@@ -84,6 +87,7 @@ def _walk(data: Any, model: type[BaseModel], prefix: str, orphans: list[str],
             defaults.append(path)
 
 
+# Produce sources for this module's workflow.
 def _sources() -> str:
     chunks: list[str] = []
     for pattern in _READ_GLOBS:
@@ -98,6 +102,7 @@ def _sources() -> str:
     return "\n".join(chunks)
 
 
+# Produce declared for this module's workflow.
 def _declared(model: type[BaseModel], seen: set[type[BaseModel]]) -> set[str]:
     if model in seen:
         return set()
@@ -111,6 +116,7 @@ def _declared(model: type[BaseModel], seen: set[type[BaseModel]]) -> set[str]:
     return names
 
 
+# Produce declaration lines for this module's workflow.
 def _declaration_lines(name: str, config_py: str) -> set[int]:
     pattern = re.compile(rf"^\s*{re.escape(name)}\s*:")
     return {
@@ -120,6 +126,7 @@ def _declaration_lines(name: str, config_py: str) -> set[int]:
     }
 
 
+# Run the command-line entry point for this module.
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=str(REPO_ROOT / "config.yml"))

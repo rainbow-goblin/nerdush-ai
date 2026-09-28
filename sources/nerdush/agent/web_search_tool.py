@@ -27,6 +27,9 @@ from nerdush.websearch import (
 from .tool_execution import _json, execute_tool
 
 
+# Register web search tools.
+# The public tool closures are bound here; calls cross the shared execution boundary for
+# cache, evidence, and logging behavior.
 def register_web_search_tools(
     web_search: TavilySearchService | None,
     *,
@@ -57,6 +60,7 @@ def register_web_search_tools(
             return _json({"error": "web_search_unavailable"})
         bounded_results = max(1, min(int(max_results), 10))
 
+        # Produce operation impl for the agent's evidence workflow.
         async def operation_impl() -> object:
             try:
                 return await web_search.search(

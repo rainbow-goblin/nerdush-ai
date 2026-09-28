@@ -68,6 +68,7 @@ def project_fact_paths(payload: Mapping[str, Any], *, paths: str, provenance: Ma
     }
 
 
+# Produce rows for the agent's evidence workflow.
 def _rows(payload: Any, name: str) -> list[dict[str, Any]]:
     if not isinstance(payload, Mapping):
         return []
@@ -78,12 +79,14 @@ def _rows(payload: Any, name: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows] if isinstance(rows, list) else []
 
 
+# Produce host name for the agent's evidence workflow.
 def _host_name(value: Any) -> str:
     if isinstance(value, Mapping):
         return str(value.get("canonical_host") or value.get("name") or "")
     return str(value or "")
 
 
+# Produce flatten for the agent's evidence workflow.
 def _flatten(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
     if isinstance(value, Mapping):
         result: list[tuple[str, Any]] = []
@@ -96,10 +99,12 @@ def _flatten(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
     return [(prefix, value)] if prefix else []
 
 
+# Check usable for the agent's evidence workflow.
 def _usable(value: Any) -> bool:
     return isinstance(value, (str, int, float, bool)) and value is not False and value is not None and str(value).strip().casefold() not in {"", "unknown", "unavailable", "none", "null"}
 
 
+# Check value matches for the agent's evidence workflow.
 def _value_matches(path: str, *, keys: set[str], patterns: list[str]) -> bool:
     normalized = normalize_semantic_name(path.rsplit(".", 1)[-1])
     return normalized in keys or any(
@@ -108,6 +113,7 @@ def _value_matches(path: str, *, keys: set[str], patterns: list[str]) -> bool:
     )
 
 
+# Produce locality for the agent's evidence workflow.
 def _locality(fstype: str, device: str) -> str:
     kind = fstype.casefold().strip()
     if kind in _REMOTE_TYPES or device.startswith("//") or ":/" in device:
@@ -119,6 +125,7 @@ def _locality(fstype: str, device: str) -> str:
     return "unknown"
 
 
+# Produce mounts for the agent's evidence workflow.
 def _mounts(flat: list[tuple[str, Any]]) -> list[dict[str, Any]]:
     by_index: dict[str, dict[str, Any]] = defaultdict(dict)
     for path, value in flat:
