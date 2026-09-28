@@ -243,6 +243,66 @@ def _text_fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def _resident_answer_trace(
+    entries: Sequence[Any], *, dynamic_context: str, model_prompt: str, static_prefix: str,
+    answer: str, loaded_refs: Sequence[str], pending_refs: Sequence[str],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Trace resident semantic facts through the packed prompt and final text.
+
+    Exact string checks are diagnostic only: the model may convert units or
+    paraphrase a value. Never interpret a missing literal as a missing fact.
+    """
+    observations: list[tuple[Any, Mapping[str, Any]]] = []
+    for entry in entries:
+        if entry.source != "resident_host_card" or not model_readable(entry):
+            continue
+        try:
+            document = json.loads(entry.payload)
+        except (TypeError, ValueError):
+            continue
+        for observation in document.get("observations", ()):
+            if isinstance(observation, Mapping) and observation.get("values"):
+                observations.append((entry, observation))
+
+    lines = answer.splitlines()
+    details: list[dict[str, Any]] = []
+    for entry, observation in observations:
+        host, field = str(observation.get("host") or ""), str(observation.get("field") or "")
+        if not host or not field:
+            continue
+        host_pattern = re.compile(r"(?<![\w.\-])" + re.escape(host) + r"(?![\w.\-])", re.I)
+        answer_lines = [line for line in lines if host_pattern.search(line)]
+        if not answer_lines:
+            continue
+        serialized = json.dumps(observation, ensure_ascii=False, separators=(",", ":"), default=str)
+        values = [item for item in observation["values"] if isinstance(item, Mapping)]
+        details.append({
+            "host": host,
+            "field": field,
+            "evidence_id": entry.evidence_id,
+            "observation_in_dynamic_context": serialized in dynamic_context,
+            "observation_in_model_prompt": serialized in model_prompt,
+            "loaded_refs": [ref for ref in loaded_refs if ref.startswith(entry.evidence_ref + ":")],
+            "pending_parts": sum(ref.startswith(entry.evidence_ref + ":") for ref in pending_refs),
+            "values": [{
+                "path": str(item.get("path") or ""),
+                "sha256": hashlib.sha256(str(item.get("value")).encode("utf-8")).hexdigest()[:16],
+                "literal_in_dynamic_context": str(item.get("value")) in dynamic_context,
+                "literal_in_model_prompt": str(item.get("value")) in model_prompt,
+                "literal_in_static_prefix": str(item.get("value")) in static_prefix,
+                "literal_in_answer": str(item.get("value")) in answer,
+            } for item in values],
+            "answer_lines": answer_lines,
+        })
+    summary = {
+        "resident_observations": len(observations),
+        "answer_fields_traced": len(details),
+        "answer_hosts_traced": len({detail["host"] for detail in details}),
+        "observations_in_dynamic_context": sum(detail["observation_in_dynamic_context"] for detail in details),
+    }
+    return summary, details
+
+
 async def _reserve_host_probe(
     redis, *, prefix: str, host: str, request_id: str, interval_seconds: int
 ) -> bool:
@@ -4277,6 +4337,39 @@ class AgentService:
                     retrieval_context=retrieval_context,
                     static_prefix=static_prefix,
                 )
+                resident_trace = getattr(self.context_broker, "resident_trace", "off")
+                if resident_trace != "off":
+                    try:
+                        trace_state = current_tool_state()
+                        summary, details = _resident_answer_trace(
+                            tuple(trace_state.entries.values()) if trace_state else (),
+                            dynamic_context=dynamic_context,
+                            model_prompt="\n".join(
+                                _content_text(message.content) for message in prompt_for_log
+                            ),
+                            static_prefix=static_prefix,
+                            answer=answer,
+                            loaded_refs=state.get("loaded_context_refs", ()),
+                            pending_refs=state.get("pending_context_refs", ()),
+                        )
+                        logger.info("RESIDENT_ANSWER_SUMMARY %s", json.dumps({
+                            "request_id": state["request_id"], "mode": resident_trace,
+                            **summary,
+                        }, ensure_ascii=False, sort_keys=True))
+                        for detail in details:
+                            if (resident_trace == "gaps"
+                                    and detail["observation_in_model_prompt"]
+                                    and all(value["literal_in_answer"]
+                                            for value in detail["values"])):
+                                continue
+                            logger.info("RESIDENT_ANSWER_FIELD %s", json.dumps({
+                                "request_id": state["request_id"], **detail,
+                            }, ensure_ascii=False, sort_keys=True))
+                    except Exception as exc:  # diagnostics must never block the answer
+                        logger.warning(
+                            "RESIDENT_ANSWER_TRACE_FAILED request_id=%s error_type=%s",
+                            state["request_id"], type(exc).__name__,
+                        )
                 prefix_hash = _prefix_hash(prompt_for_log)
                 record_prefix(
                     prefix_hash=prefix_hash,
