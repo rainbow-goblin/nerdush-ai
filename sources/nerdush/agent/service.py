@@ -2797,8 +2797,23 @@ class AgentService:
             understanding = RequestUnderstanding.model_validate(understanding_payload)
         except (TypeError, ValueError):
             understanding = None
-        if understanding is not None and requires_target_set_resolution(understanding):
+        set_scope = understanding is not None and requires_target_set_resolution(understanding)
+        logger.info(
+            "TARGET_RESOLUTION_START request_id=%s scope=%s request_type=%s "
+            "seed_count=%s information_needs=%s",
+            state.get("request_id", ""),
+            "set" if set_scope else "single",
+            understanding.request_type if understanding is not None else "unparsed",
+            len(understanding.seed_entities) if understanding is not None else 0,
+            len(understanding.information_needed) if understanding is not None else 0,
+        )
+        if set_scope:
             if self.topology_repository is None:
+                logger.info(
+                    "TARGET_RESOLUTION_RESULT request_id=%s scope=set "
+                    "status=unavailable reason=target_set_resolution_unavailable",
+                    state.get("request_id", ""),
+                )
                 return {
                     "resolved_target": {
                         "status": "unavailable",
@@ -2815,6 +2830,7 @@ class AgentService:
                     {
                         "request_id": state.get("request_id", ""),
                         "status": resolved.get("status"),
+                        "reason": resolved.get("error", ""),
                         "target_count": resolved.get("target_count", 0),
                         "source": (
                             selection.get("source")
@@ -2862,6 +2878,13 @@ class AgentService:
                 if len(seeds) == 1
                 else {"query": state["user_text"], "from_text": True}
             )
+            logger.info(
+                "TARGET_RESOLUTION_LOOKUP request_id=%s source=topology "
+                "query_origin=%s seed_count=%s",
+                state.get("request_id", ""),
+                "single_seed" if len(seeds) == 1 else "user_text",
+                len(seeds),
+            )
             try:
                 await self._invoke_retryable_tool(
                     "resolve_host_identity",
@@ -2889,6 +2912,15 @@ class AgentService:
             # topology-enabled deployments always use the identity resolver.
             canonical_host = extract_host_candidate(state["user_text"]) or ""
         if not canonical_host:
+            logger.info(
+                "TARGET_RESOLUTION_RESULT request_id=%s scope=single "
+                "status=%s reason=%s source=%s candidate_count=%s",
+                state.get("request_id", ""),
+                identity.get("status") or "not_identified",
+                identity.get("error") or "target_not_identified",
+                "topology" if identity_resolver is not None else "legacy",
+                len(identity.get("candidates") or ()),
+            )
             if isinstance(identity, dict) and not identity.get("query"):
                 fallback_query = (
                     seeds[0]
@@ -2905,6 +2937,12 @@ class AgentService:
                 }
             }
         if identity_resolver is not None:
+            logger.info(
+                "TARGET_RESOLUTION_RESULT request_id=%s scope=single "
+                "status=verified source=topology target=%s",
+                state.get("request_id", ""),
+                canonical_host,
+            )
             return {
                 "resolved_target": {
                     "status": "verified",
@@ -2918,6 +2956,11 @@ class AgentService:
         # this legacy path still uses live Check_MK as its identity source.
         resolver = self._tools_by_name.get("get_host_context")
         if resolver is None:
+            logger.info(
+                "TARGET_RESOLUTION_RESULT request_id=%s scope=single "
+                "status=unavailable source=checkmk reason=target_resolution_tool_unavailable",
+                state.get("request_id", ""),
+            )
             return {
                 "resolved_target": {
                     "status": "unavailable",
@@ -2937,6 +2980,11 @@ class AgentService:
         except (TypeError, ValueError, json.JSONDecodeError):
             payload = {}
         if not isinstance(payload, dict) or payload.get("error"):
+            logger.info(
+                "TARGET_RESOLUTION_RESULT request_id=%s scope=single "
+                "status=unavailable source=checkmk reason=target_resolution_unavailable",
+                state.get("request_id", ""),
+            )
             return {
                 "resolved_target": {
                     "status": "unavailable",
@@ -2944,6 +2992,11 @@ class AgentService:
                 }
             }
         if payload.get("found") is not True:
+            logger.info(
+                "TARGET_RESOLUTION_RESULT request_id=%s scope=single "
+                "status=not_found source=checkmk reason=target_not_identified",
+                state.get("request_id", ""),
+            )
             return {
                 "resolved_target": {
                     "status": "not_found",
@@ -2956,6 +3009,12 @@ class AgentService:
             if isinstance(host_data, dict)
             else ""
         ) or canonical_host
+        logger.info(
+            "TARGET_RESOLUTION_RESULT request_id=%s scope=single "
+            "status=verified source=checkmk target=%s",
+            state.get("request_id", ""),
+            resolved_host,
+        )
         return {
             "resolved_target": {
                 "status": "verified",
