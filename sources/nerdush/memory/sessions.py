@@ -629,6 +629,9 @@ class SessionRepository:
             "cached_prompt_tokens",
             "completion_tokens",
             "total_tokens",
+            "stable_prompt_bytes",
+            "dynamic_prompt_bytes",
+            "prompt_size_measured_calls",
         )
         for name in counters:
             value = int(usage.get(name, 0) or 0)
@@ -667,6 +670,12 @@ class SessionRepository:
                 ),
                 "llm_last_total_tokens": str(
                     int(usage.get("last_total_tokens", 0) or 0)
+                ),
+                "llm_last_stable_prompt_bytes": str(
+                    int(usage.get("last_stable_prompt_bytes", 0) or 0)
+                ),
+                "llm_last_dynamic_prompt_bytes": str(
+                    int(usage.get("last_dynamic_prompt_bytes", 0) or 0)
                 ),
                 "llm_last_model": str(usage.get("last_model", "") or ""),
                 "understanding_last_source": str(

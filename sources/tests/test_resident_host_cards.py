@@ -5,7 +5,9 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from nerdush.agent.context_broker import CollectorRegistry, InformationRequest, RequestUnderstanding
+from nerdush.agent.context_broker import (
+    CollectorRegistry, InformationRequest, RequestUnderstanding, SemanticPredicate,
+)
 from nerdush.agent.semantic_projection import project_semantic_payload
 from nerdush.agent.service import AgentService
 from nerdush.config import TopologySettings
@@ -214,6 +216,93 @@ def test_semantic_planner_reads_resident_values_before_redis_and_escalates_only_
         assert "must_not_leave_snapshot" not in "".join(views)
         assert any('"source_tier":"memory"' in view for view in views)
         network_tool.ainvoke.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_inventory_filter_reads_redis_only_for_hosts_with_unknown_enumeration():
+    async def run():
+        settings = TopologySettings()
+        prefix = settings.redis_prefix
+        hosts = ("nvme-host", "sata-host", "unknown-host")
+        graph = {"nodes": [
+            {"id": f"host:{host}", "type": "host", "name": host,
+             "attributes": {"identity": {"status": "verified"}}}
+            for host in hosts
+        ], "edges": []}
+        documents = {
+            f"{prefix}:hardware:current:host:{host}": json.dumps({
+                "host": {"name": host}, "observed_at": "2026-09-28T00:00:00Z",
+                "facts": {"ansible_devices": {device: {"model": device}}},
+            })
+            for host, device in (("nvme-host", "nvme0n1"), ("sata-host", "sda"))
+        }
+        redis = RedisStub({
+            f"{prefix}:current": "gen1",
+            f"{prefix}:generation:gen1:graph": json.dumps(graph),
+            f"{prefix}:hardware:current:index": json.dumps([
+                {"id": f"host:{host}", "name": host} for host in hosts
+            ]),
+            f"{prefix}:host-card:revision": "revision-1",
+            **documents,
+        })
+        repository = TopologyRepository(redis, settings)
+        await repository.initialize()
+
+        async def inventory(arguments):
+            assert arguments["hosts"] == "unknown-host"
+            payload = json.dumps({"results": [{
+                "host": "unknown-host",
+                "values": {"ansible_devices.nvme1n1.model": "some model"},
+                "enumerations": {"ansible_devices": ["nvme1n1"]},
+            }]})
+            remember_entry(
+                name="query_hardware_inventory", arguments=arguments,
+                payload=payload, payload_chars=len(payload),
+                baseline_chars=len(payload), encoding="json",
+                visible_to_model=False,
+            )
+            return payload
+
+        inventory_tool = SimpleNamespace(
+            name="query_hardware_inventory", ainvoke=AsyncMock(side_effect=inventory)
+        )
+        service = AgentService.__new__(AgentService)
+        service.semantic_catalog = SemanticFieldCatalog.load_default()
+        service.collector_registry = CollectorRegistry(
+            semantic_catalog=service.semantic_catalog
+        )
+        service.context_broker = SimpleNamespace(max_concurrent_collectors=8)
+        service.resilience = ResilienceSettings()
+        service.topology_repository = repository
+        service._tools_by_name = {inventory_tool.name: inventory_tool}
+        understanding = RequestUnderstanding(
+            request_type="infrastructure_query",
+            information_needed=[InformationRequest(
+                information_kind="hardware", scope="fleet",
+                requested_fields=["host.storage.device.name"],
+                predicates=[SemanticPredicate(
+                    field="host.storage.device.name", operator="contains", value="nvme"
+                )],
+            )],
+        )
+        state = {
+            "request_id": "semantic-filter",
+            "request_understanding": understanding.model_dump(mode="json"),
+            "route_decision": {"evidence_requirements": {"data_paths": [], "sections": []}},
+            "resolved_target": {"targets": [
+                {"canonical_name": host} for host in hosts
+            ]},
+        }
+        with tool_request_scope("semantic-filter"):
+            result = await service._plan_context_node(state)
+            views = [entry.payload for entry in current_tool_state().entries.values()
+                     if entry.visible_to_model]
+        assert result["context_plan"]["status"] == "completed"
+        assert result["context_plan"]["coverage"]["unresolved"] == 0
+        assert "sda" not in "".join(views)
+        assert "nvme0n1" in "".join(views)
+        inventory_tool.ainvoke.assert_awaited_once()
 
     asyncio.run(run())
 

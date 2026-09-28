@@ -193,6 +193,11 @@ def test_record_llm_usage_persists_delegation_breakdown() -> None:
                 "cached_prompt_tokens": 20,
                 "completion_tokens": 30,
                 "total_tokens": 150,
+                "stable_prompt_bytes": 1024,
+                "dynamic_prompt_bytes": 512,
+                "prompt_size_measured_calls": 2,
+                "last_stable_prompt_bytes": 512,
+                "last_dynamic_prompt_bytes": 256,
                 "delegation_usage": {
                     "E3|nemotron-ultra": {
                         "level": "E3",
@@ -211,6 +216,11 @@ def test_record_llm_usage_persists_delegation_breakdown() -> None:
     meta = redis.hashes[repository._meta_key(thread_id)]
     assert meta["llm_delegation:E3:nemotron-ultra:calls"] == "1"
     assert meta["llm_delegation:E3:nemotron-ultra:total_tokens"] == "100"
+    assert meta["llm_stable_prompt_bytes"] == "1024"
+    assert meta["llm_dynamic_prompt_bytes"] == "512"
+    assert meta["llm_prompt_size_measured_calls"] == "2"
+    assert meta["llm_last_stable_prompt_bytes"] == "512"
+    assert meta["llm_last_dynamic_prompt_bytes"] == "256"
     assert "E3|nemotron-ultra" in meta["llm_last_delegation_usage"]
 
 

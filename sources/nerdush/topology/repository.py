@@ -424,11 +424,19 @@ class TopologyRepository:
                 }
                 if facts:
                     values["facts"] = select_fact_paths(facts, list(patterns))
+                enumerations = {
+                    root: sorted(str(key) for key in facts[root])
+                    for root in selected_roots
+                    if root in facts and isinstance(facts[root], Mapping)
+                }
+            else:
+                enumerations = {}
             document = snapshot.documents.get(str(card.get("id") or "")) or {}
             rows.append({
                 "host": host,
                 "observed_at": document.get("observed_at") or collection.get("observed_at"),
                 "values": values,
+                "enumerations": enumerations,
             })
         return {
             "generation": snapshot.generation,
@@ -895,6 +903,10 @@ class TopologyRepository:
             if not document:
                 continue
             facts = document.get("facts", {})
+            roots = {
+                pattern.split(".", 1)[0]
+                for pattern in patterns if ".*" in pattern
+            }
             rows.append(
                 {
                     "host": document.get("host"),
@@ -903,6 +915,12 @@ class TopologyRepository:
                     "values": select_fact_paths(
                         facts if isinstance(facts, Mapping) else {}, patterns
                     ),
+                    "enumerations": {
+                        root: sorted(str(key) for key in facts[root])
+                        for root in roots
+                        if isinstance(facts, Mapping)
+                        and isinstance(facts.get(root), Mapping)
+                    },
                 }
             )
         next_offset = bounded_offset + len(page)

@@ -704,6 +704,21 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     last_ratio = last_cached / last_prompt if last_prompt else 0.0
     last_model = metadata.get("llm_last_model") or "n/a"
+    measured_calls = int(metadata.get("llm_prompt_size_measured_calls", "0") or 0)
+    stable_bytes = int(metadata.get("llm_stable_prompt_bytes", "0") or 0)
+    dynamic_bytes = int(metadata.get("llm_dynamic_prompt_bytes", "0") or 0)
+    last_stable_bytes = int(metadata.get("llm_last_stable_prompt_bytes", "0") or 0)
+    last_dynamic_bytes = int(metadata.get("llm_last_dynamic_prompt_bytes", "0") or 0)
+    if measured_calls:
+        prompt_volume = (
+            f"Prompt text UTF-8 ({measured_calls}/{llm_calls} measured calls): "
+            f"stable {stable_bytes / 1024:,.1f} KiB; "
+            f"dynamic {dynamic_bytes / 1024:,.1f} KiB\n"
+            f"Last call text: stable {last_stable_bytes / 1024:,.1f} KiB; "
+            f"dynamic {last_dynamic_bytes / 1024:,.1f} KiB\n"
+        )
+    else:
+        prompt_volume = "Prompt text UTF-8: n/a (no measured calls yet)\n"
     recent_attempts = container.request_timings.thread_summary(thread_id)
 
     request_lines = ["Active requests: none"]
@@ -729,6 +744,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"{completion_tokens:,} completion\n"
         f"Prompt cache: {cached_tokens:,}/{prompt_tokens:,} "
         f"({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}\n"
+        f"{prompt_volume}"
         f"{_understanding_cache_status(metadata)}\n"
         f"Last model: {last_model}\n"
         f"Last request: {last_total:,} total; {last_prompt:,} prompt; "

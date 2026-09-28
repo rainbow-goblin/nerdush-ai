@@ -57,12 +57,24 @@ class LLMTokenUsage:
     last_completion_tokens: int = 0
     last_total_tokens: int = 0
     last_model: str = ""
+    stable_prompt_bytes: int = 0
+    dynamic_prompt_bytes: int = 0
+    last_stable_prompt_bytes: int = 0
+    last_dynamic_prompt_bytes: int = 0
+    prompt_size_measured_calls: int = 0
     understanding_requests: int = 0
     understanding_cache_hits: int = 0
     last_understanding_source: str = ""
     delegation_usage: dict[str, dict[str, int | str]] = field(default_factory=dict)
 
-    def add(self, usage: object, *, model: str = "", profile: str = "") -> None:
+    def add(
+        self,
+        usage: object,
+        *,
+        model: str = "",
+        profile: str = "",
+        prompt_sizes: tuple[int, int] | None = None,
+    ) -> None:
         normalized = _normalize_usage(usage)
         if not normalized:
             return
@@ -79,6 +91,16 @@ class LLMTokenUsage:
         self.last_cached_prompt_tokens = cached
         self.last_completion_tokens = completion
         self.last_total_tokens = total
+        if prompt_sizes is not None:
+            stable, dynamic = prompt_sizes
+            self.prompt_size_measured_calls += 1
+            self.stable_prompt_bytes += stable
+            self.dynamic_prompt_bytes += dynamic
+            self.last_stable_prompt_bytes = stable
+            self.last_dynamic_prompt_bytes = dynamic
+        else:
+            self.last_stable_prompt_bytes = 0
+            self.last_dynamic_prompt_bytes = 0
         if model:
             self.last_model = model
         if profile.startswith("delegated-final:"):
@@ -116,6 +138,11 @@ class LLMTokenUsage:
             "last_completion_tokens": self.last_completion_tokens,
             "last_total_tokens": self.last_total_tokens,
             "last_model": self.last_model,
+            "stable_prompt_bytes": self.stable_prompt_bytes,
+            "dynamic_prompt_bytes": self.dynamic_prompt_bytes,
+            "last_stable_prompt_bytes": self.last_stable_prompt_bytes,
+            "last_dynamic_prompt_bytes": self.last_dynamic_prompt_bytes,
+            "prompt_size_measured_calls": self.prompt_size_measured_calls,
             "understanding_requests": self.understanding_requests,
             "understanding_cache_hits": self.understanding_cache_hits,
             "last_understanding_source": self.last_understanding_source,
@@ -175,10 +202,11 @@ def record_llm_usage(
     *,
     model: str = "",
     profile: str = "",
+    prompt_sizes: tuple[int, int] | None = None,
 ) -> None:
     current = _usage.get()
     if current is not None:
-        current.add(usage, model=model, profile=profile)
+        current.add(usage, model=model, profile=profile, prompt_sizes=prompt_sizes)
 
 
 def record_understanding_usage(source: str) -> None:
@@ -219,6 +247,48 @@ def _message_text(message: object) -> str:
     return json.dumps(content, ensure_ascii=False, default=str)
 
 
+def _prompt_content_bytes(message: object) -> int:
+    """Measure UTF-8 content, excluding transport and message framing."""
+
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return len(content.encode("utf-8"))
+    if isinstance(content, list):
+        return sum(
+            len(block["text"].encode("utf-8"))
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+            else len(json.dumps(block, ensure_ascii=False, default=str).encode("utf-8"))
+            for block in content
+        )
+    return len(json.dumps(content, ensure_ascii=False, default=str).encode("utf-8"))
+
+
+def _prompt_sizes(messages: list[list[object]], profile: str) -> tuple[int, int]:
+    """The leading system prompt is stable; a frozen segment catalog is too.
+
+    The understand vocabulary and host catalog are generated for each request,
+    so only its leading system message qualifies as stable here. Provider cache
+    hits can also include the transcript; these bytes do not predict cache hits.
+    """
+
+    stable = dynamic = 0
+    for batch in messages:
+        in_prefix = True
+        for index, message in enumerate(batch):
+            is_static = (index == 0 and type(message).__name__ == "SystemMessage") or (
+                in_prefix
+                and not profile.startswith("request-understanding:")
+                and type(message).__name__ == "SystemMessage"
+            )
+            size = _prompt_content_bytes(message)
+            if is_static:
+                stable += size
+            else:
+                dynamic += size
+                in_prefix = False
+    return stable, dynamic
+
+
 class LLMLoggingCallback(BaseCallbackHandler):
     """Structured logging for every chat-model call created by ModelRegistry."""
 
@@ -235,6 +305,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
         self.model = model
         self.settings = settings
         self._started: dict[str, float] = {}
+        self._prompt_sizes: dict[str, tuple[int, int]] = {}
 
     def _emit(self, level: int, event: str, **fields: object) -> None:
         if not self.settings.enabled:
@@ -258,6 +329,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
     def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs) -> None:
         run_key = str(run_id)
         self._started[run_key] = time.monotonic()
+        self._prompt_sizes[run_key] = _prompt_sizes(messages, self.profile)
         fields: dict[str, object] = {
             "run_id": run_key,
             "batch_count": len(messages),
@@ -282,6 +354,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
     def on_llm_end(self, response, *, run_id, **kwargs) -> None:
         run_key = str(run_id)
         started = self._started.pop(run_key, None)
+        prompt_sizes = self._prompt_sizes.pop(run_key, None)
         fields: dict[str, object] = {
             "run_id": run_key,
             "duration_ms": (
@@ -305,7 +378,16 @@ class LLMLoggingCallback(BaseCallbackHandler):
             usage = getattr(first_message, "usage_metadata", None)
         if usage:
             fields["usage"] = usage
-            record_llm_usage(usage, model=self.model, profile=self.profile)
+            if prompt_sizes is not None:
+                fields["stable_prompt_bytes"], fields["dynamic_prompt_bytes"] = (
+                    prompt_sizes
+                )
+            record_llm_usage(
+                usage,
+                model=self.model,
+                profile=self.profile,
+                prompt_sizes=prompt_sizes,
+            )
         if self.settings.content and first_message is not None:
             fields["response"] = _redact(
                 _message_text(first_message),
@@ -316,6 +398,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
     def on_llm_error(self, error, *, run_id, **kwargs) -> None:
         run_key = str(run_id)
         started = self._started.pop(run_key, None)
+        self._prompt_sizes.pop(run_key, None)
         self._emit(
             logging.ERROR,
             "llm_error",

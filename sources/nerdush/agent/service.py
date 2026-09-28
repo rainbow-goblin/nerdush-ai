@@ -9,6 +9,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, ClassVar
 
 from langchain.agents import create_agent
@@ -143,7 +144,8 @@ from .resilience import (
     retry_async,
 )
 from .runtime_context import AgentRuntimeContext
-from .semantic_projection import project_explicit_path, project_semantic_payload
+from .semantic_projection import Projection, project_explicit_path, project_semantic_payload
+from .semantic_query import evaluate_semantic_query
 from .state import AgentState
 from .static_topology import StaticTopologyInvalid, build_static_topology
 from .tools import INTERNAL_RUNTIME_TOOL_NAMES, _content_text
@@ -1490,6 +1492,11 @@ class AgentService:
         if not defer_cards:
             await load_cards(card_entities)
 
+        for request in understanding.information_needed:
+            for predicate in request.predicates:
+                resolved = self.semantic_catalog.resolve(predicate.field)
+                if resolved is not None and resolved[0] not in request.requested_fields:
+                    request.requested_fields.append(resolved[0])
         planned = self.collector_registry.plan(
             understanding,
             host_cards=cards,
@@ -1511,6 +1518,16 @@ class AgentService:
         unavailable = [item for item in planned if item not in runnable]
 
         semantic_requirements: set[tuple[str, str]] = set()
+        query_predicates = [
+            predicate
+            for request in understanding.information_needed
+            for predicate in request.predicates
+        ]
+        predicate_fields = {
+            resolved[0]
+            for predicate in query_predicates
+            if (resolved := self.semantic_catalog.resolve(predicate.field)) is not None
+        }
         for request in understanding.information_needed:
             if request.parameters.get("deferred_until_targets") or request.data_paths:
                 continue
@@ -1531,6 +1548,77 @@ class AgentService:
             )
         covered_requirements: set[tuple[str, str]] = set()
         coverage_source: dict[tuple[str, str], str] = {}
+        selection_status: dict[str, str] = {}
+        query_observations: dict[tuple[str, str], dict[str, Any]] = {}
+        query_enumerations: dict[str, dict[str, list[str]]] = {}
+        conflicting_enumerations: set[tuple[str, str]] = set()
+
+        def assess_query(projection: Projection, targets: Sequence[str]) -> Projection:
+            """Join predicate facts by host and dimension across source waves."""
+
+            if not predicate_fields:
+                return projection
+            document = json.loads(projection.payload)
+            for row in document.get("observations", []):
+                host, field = str(row.get("host")), str(row.get("field"))
+                if field not in predicate_fields:
+                    continue
+                key = (host, field)
+                previous = query_observations.get(key)
+                if previous is None:
+                    query_observations[key] = dict(row)
+                elif isinstance(previous.get("devices"), list) and isinstance(row.get("devices"), list):
+                    seen = {str(item.get("device")) for item in previous["devices"]}
+                    previous["devices"].extend(
+                        item for item in row["devices"]
+                        if str(item.get("device")) not in seen
+                    )
+            for host, collections in (projection.enumerations or {}).items():
+                existing = query_enumerations.setdefault(host, {})
+                for collection, members in collections.items():
+                    key = (host, collection)
+                    if key in conflicting_enumerations:
+                        continue
+                    if collection in existing and existing[collection] != members:
+                        existing.pop(collection)
+                        conflicting_enumerations.add(key)
+                    else:
+                        existing[collection] = members
+            combined = Projection(
+                json.dumps({"observations": list(query_observations.values())},
+                           ensure_ascii=False, separators=(",", ":"), default=str),
+                projection.covered,
+                projection.dimensional_gaps,
+                query_enumerations,
+            )
+            assessed = evaluate_semantic_query(
+                combined, catalog=self.semantic_catalog,
+                predicates=query_predicates, targets=targets,
+            )
+            selection_status.update({
+                host: outcome for host, outcome in assessed.status.items()
+                if outcome != "unknown"
+            })
+            selected = json.loads(assessed.projection.payload)
+            document["observations"] = selected["observations"] + [
+                row for row in document.get("observations", [])
+                if row.get("field") not in predicate_fields
+                and selection_status.get(str(row.get("host"))) == "matched"
+            ]
+            document["selection"] = selected["selection"]
+            return Projection(
+                json.dumps(document, ensure_ascii=False, separators=(",", ":"), default=str),
+                assessed.projection.covered,
+                projection.dimensional_gaps,
+                projection.enumerations,
+            )
+
+        def outstanding() -> set[tuple[str, str]]:
+            return {
+                (target, field)
+                for target, field in semantic_requirements - covered_requirements
+                if selection_status.get(target) != "absent"
+            }
         completed_plans: set[int] = set()
         outcomes: list[dict[str, Any]] = []
         source_waves: list[dict[str, Any]] = []
@@ -1550,9 +1638,37 @@ class AgentService:
             targets = candidate.targets or ("",)
             return any(
                 (target, field) not in covered_requirements
+                and selection_status.get(target) != "absent"
                 for field in fields
                 for target in targets
             )
+
+        def narrow_candidate(candidate):
+            """Do not re-read a batch for hosts already settled by the plan."""
+
+            if not candidate.semantic_fields or not candidate.targets:
+                return candidate
+            pending = tuple(
+                target for target in candidate.targets
+                if selection_status.get(target) != "absent"
+                and any((target, field) not in covered_requirements
+                        for field in candidate.semantic_fields)
+            )
+            if len(pending) == len(candidate.targets) or not pending:
+                return candidate
+            arguments = dict(candidate.arguments)
+            if "hosts" in arguments and isinstance(arguments["hosts"], str):
+                arguments["hosts"] = ",".join(pending)
+            elif len(pending) != 1:
+                return candidate
+            else:
+                for key in ("host", "device", "asset", "target"):
+                    if key in arguments:
+                        arguments[key] = pending[0]
+                        break
+                else:
+                    return candidate
+            return replace(candidate, arguments=arguments, targets=pending)
 
         def lane_for(candidate) -> str:
             if candidate.name == "run_network_probe":
@@ -1651,7 +1767,7 @@ class AgentService:
 
         async def execute_wave(tier: str) -> None:
             selected = [
-                (plan_index, candidate)
+                (plan_index, narrow_candidate(candidate))
                 for plan_index, candidate in candidates
                 if (candidate.source_tier or "unranked") == tier
                 and candidate.name in self._tools_by_name
@@ -1722,12 +1838,7 @@ class AgentService:
                                 dimensions=dimensions,
                                 provenance=provenance,
                             )
-                            view = remember_model_view(
-                                entry, payload=projection.payload,
-                                fields=tuple(candidate.semantic_fields),
-                            )
-                            if view is not None:
-                                outcome["model_evidence_id"] = view.evidence_id
+                            projection = assess_query(projection, targets)
                             for field in candidate.semantic_fields:
                                 resolved = self.semantic_catalog.resolve(field)
                                 canonical = resolved[0] if resolved is not None else field
@@ -1740,6 +1851,11 @@ class AgentService:
                                         for target, observed_field in projection.covered
                                         if observed_field == canonical and target in targets
                                     )
+                            covered_now.update(
+                                (target, field) for target in targets
+                                if selection_status.get(target) in {"matched", "absent"}
+                                for field in predicate_fields
+                            )
                             fully_covered = (
                                 len(covered_now)
                                 == len(candidate.semantic_fields) * len(targets)
@@ -1756,6 +1872,13 @@ class AgentService:
                                     else "field_unavailable"
                                 )
                             )
+                            if covered_now - covered_requirements:
+                                view = remember_model_view(
+                                    entry, payload=projection.payload,
+                                    fields=tuple(candidate.semantic_fields),
+                                )
+                                if view is not None:
+                                    outcome["model_evidence_id"] = view.evidence_id
                         else:
                             explicit = project_explicit_path(
                                 entry.payload,
@@ -1779,7 +1902,7 @@ class AgentService:
                 "source_tier": tier,
                 "invoked": invoked,
                 "newly_covered": len(covered_requirements) - before,
-                "remaining": len(semantic_requirements - covered_requirements),
+                "remaining": len(outstanding()),
             }
             source_waves.append(wave)
             logger.info(
@@ -1846,12 +1969,15 @@ class AgentService:
                                     "source_hash": entry.payload_hash,
                                 },
                             )
+                            projection = assess_query(projection, memory_targets)
+                            newly_covered = (projection.covered & semantic_requirements) - covered_requirements
+                            if not newly_covered:
+                                continue
                             view = remember_model_view(
                                 entry, payload=projection.payload, fields=tuple(group_fields),
                             )
                             if view is None:
                                 continue
-                            newly_covered = (projection.covered & semantic_requirements) - covered_requirements
                             covered_requirements.update(newly_covered)
                             for requirement in newly_covered:
                                 coverage_source.setdefault(requirement, "memory")
@@ -1871,7 +1997,7 @@ class AgentService:
                         source_waves.append({
                             "source_tier": "memory", "invoked": 0,
                             "newly_covered": len(covered_requirements) - before_memory,
-                            "remaining": len(semantic_requirements - covered_requirements),
+                            "remaining": len(outstanding()),
                         })
             except Exception as exc:  # noqa: BLE001 - Redis remains the next tier
                 logger.warning(
@@ -1889,7 +2015,7 @@ class AgentService:
                 # Resolve passports only for hosts still missing data after
                 # the retained source wave; honor a custom source order too.
                 missing_hosts = sorted({
-                    target for target, _ in semantic_requirements - covered_requirements
+                    target for target, _ in outstanding()
                     if target
                 })
                 if missing_hosts:
@@ -1946,9 +2072,7 @@ class AgentService:
                 "",
             ))
 
-        uncovered_requirements = sorted(
-            semantic_requirements - covered_requirements
-        )
+        uncovered_requirements = sorted(outstanding())
         failed_required_targets = [
             {
                 "data_path": f"inventory.semantic.{field}",
@@ -2009,12 +2133,18 @@ class AgentService:
                 ],
                 "calls": outcomes,
                 "coverage": {
-                    "requested": len(semantic_requirements),
-                    "covered": len(covered_requirements),
+                    "requested": sum(selection_status.get(target) != "absent"
+                                     for target, _ in semantic_requirements),
+                    "covered": sum(
+                        (target, field) in covered_requirements
+                        for target, field in semantic_requirements
+                        if selection_status.get(target) != "absent"
+                    ),
                     "unresolved": len(uncovered_requirements),
                     "covered_by_source": {
                         tier: sum(
-                            source == tier for source in coverage_source.values()
+                            source == tier and selection_status.get(target) != "absent"
+                            for (target, _), source in coverage_source.items()
                         )
                         for tier in (
                             ("memory", *self.collector_registry.source_priority)
@@ -2024,6 +2154,24 @@ class AgentService:
                     },
                     "waves": source_waves,
                 },
+                "selection": (
+                    {
+                        "predicates": [item.model_dump(mode="json") for item in query_predicates],
+                        "matched_hosts": sorted(
+                            host for host, outcome in selection_status.items()
+                            if outcome == "matched"
+                        ),
+                        "excluded_count": sum(
+                            outcome == "absent" for outcome in selection_status.values()
+                        ),
+                        "unknown_hosts": sorted({
+                            target for target, field in semantic_requirements
+                            if field in predicate_fields
+                            and target not in selection_status
+                        }),
+                    }
+                    if query_predicates else {}
+                ),
                 "unresolved_data_paths": unresolved_paths,
                 "failed_required_data_paths": failed_required_paths,
                 "failed_required_targets": failed_required_targets,
@@ -3515,6 +3663,15 @@ class AgentService:
                 "BROKER CONTEXT PLAN\n"
                 + json.dumps(context_plan, ensure_ascii=False, default=str)
             )
+            if context_plan.get("selection", {}).get("predicates"):
+                dynamic_blocks.append(
+                    "DETERMINISTIC FIELD SELECTION\n"
+                    "The matched_hosts and unknown_hosts in the context plan are "
+                    "the runtime-evaluated query result. List only matched hosts "
+                    "as matches. State that unknown hosts are unverified; never "
+                    "turn unknown into confirmed absence or add a host from an "
+                    "unfiltered inventory row."
+                )
             if context_plan.get("mandatory_evidence_available"):
                 dynamic_blocks.append(
                     "COLLECTION BOUNDARY\n"

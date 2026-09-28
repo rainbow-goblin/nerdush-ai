@@ -98,6 +98,11 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
                 "llm_last_completion_tokens": "50",
                 "llm_last_total_tokens": "450",
                 "llm_last_model": "gpt-5.6-luna",
+                "llm_prompt_size_measured_calls": "2",
+                "llm_stable_prompt_bytes": "3072",
+                "llm_dynamic_prompt_bytes": "6144",
+                "llm_last_stable_prompt_bytes": "1024",
+                "llm_last_dynamic_prompt_bytes": "4096",
             }
         ),
     )
@@ -117,6 +122,8 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
     assert "Requests on this worker: 4 observed; 1 failed before turn persistence" in response
     assert "Tokens: 1,200 total" in response
     assert "Prompt cache: 800/1,000 (80.0%, good)" in response
+    assert "Prompt text UTF-8 (2/3 measured calls): stable 3.0 KiB; dynamic 6.0 KiB" in response
+    assert "Last call text: stable 1.0 KiB; dynamic 4.0 KiB" in response
     assert "Last model: gpt-5.6-luna" in response
     assert "Active requests: none" in response
     assert "Route" not in response

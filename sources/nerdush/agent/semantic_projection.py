@@ -27,6 +27,7 @@ class Projection:
     payload: str
     covered: frozenset[tuple[str, str]]
     dimensional_gaps: tuple[dict[str, str], ...] = ()
+    enumerations: dict[str, dict[str, list[str]]] | None = None
 
 
 def project_explicit_path(payload: str, *, data_path: str, provenance: Mapping[str, Any]) -> str | None:
@@ -167,6 +168,7 @@ def project_semantic_payload(
     observations: list[dict[str, Any]] = []
     covered: set[tuple[str, str]] = set()
     gaps: list[dict[str, str]] = []
+    enumerations: dict[str, dict[str, list[str]]] = {}
     qualifier = dimensions or {}
     exact_mount = str(qualifier.get("mount") or qualifier.get("mountpoint") or "")
     exact_device = str(qualifier.get("device") or "")
@@ -179,6 +181,13 @@ def project_semantic_payload(
         if requested and host.casefold() not in requested:
             continue
         host = requested.get(host.casefold(), host)
+        collections = row.get("enumerations")
+        if isinstance(collections, Mapping):
+            enumerations[host] = {
+                str(name): [str(member) for member in members]
+                for name, members in collections.items()
+                if isinstance(members, list)
+            }
         flat = _flatten(row.get("values", row))
         for field_id in field_ids:
             definition = catalog.document.fields[field_id]
@@ -223,16 +232,30 @@ def project_semantic_payload(
             if field_id.startswith("host.storage.device.") and source_tier == "redis":
                 attribute = field_id.rsplit(".", 1)[-1]
                 expected = "size" if attribute == "capacity" else attribute
-                devices = [
-                    {"device": match.group(1), "value": value}
-                    for path, value in flat
-                    if (match := _DEVICE_PATH.search(path)) is not None
-                    and match.group(2) == expected and _usable(value)
-                ]
+                devices = (
+                    [{"device": name, "value": name}
+                     for name in enumerations.get(host, {}).get("ansible_devices", [])]
+                    if attribute == "name"
+                    else [
+                        {"device": match.group(1), "value": value}
+                        for path, value in flat
+                        if (match := _DEVICE_PATH.search(path)) is not None
+                        and match.group(2) == expected and _usable(value)
+                    ]
+                )
+                known_devices = enumerations.get(host, {}).get("ansible_devices")
                 if devices:
                     observations.append({"host": host, "field": field_id,
                                          "observed_at": row.get("observed_at"),
                                          "devices": devices})
+                    if known_devices is None or {
+                        device["device"] for device in devices
+                    } >= set(known_devices):
+                        covered.add((host, field_id))
+                elif known_devices == []:
+                    observations.append({"host": host, "field": field_id,
+                                         "observed_at": row.get("observed_at"),
+                                         "status": "empty_inventory", "devices": []})
                     covered.add((host, field_id))
                 continue
             binding = definition.bindings.get(source_tier)
@@ -267,4 +290,4 @@ def project_semantic_payload(
         "coverage": {"covered": len(covered), "requested": len(requested) * len(field_ids), "dimensional_gaps": gaps},
         "provenance": dict(provenance or {}),
     }
-    return Projection(json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str), frozenset(covered), tuple(gaps))
+    return Projection(json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str), frozenset(covered), tuple(gaps), enumerations)

@@ -1,5 +1,5 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 3
+catalog_version: 4
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
@@ -339,6 +339,32 @@ fields:
         data_paths: [network.interfaces]
     coverage:
       accepted_keys: [interfaces, interface_name, nic_name]
+  host.storage.device.name:
+    description: Identifier of an individual block device in the host inventory.
+    aliases: [disk_name, drive_name, block_device_name, storage_device_name]
+    value_type: string
+    unit: name
+    scope: device
+    dimensions: [host, device]
+    information_kinds: [hardware]
+    bindings:
+      redis:
+        collector: query_hardware_inventory
+        target_mode: batch
+        batch_size: 500
+        merge_arguments: [paths]
+        arguments:
+          paths: ansible_devices.*.model
+          offset: 0
+          limit: 500
+        result_paths: [facts.ansible_devices.*.model]
+        bootstrap_paths: [facts.ansible_devices.*.model]
+      snmp_netconf:
+        data_paths: [storage.snmp, junos.diagnostics.storage]
+      ssh:
+        data_paths: [storage.summary]
+    coverage:
+      accepted_keys: [device_name, disk_name, drive_name]
   host.storage.device.model:
     description: Product model of an individual storage device.
     aliases: [disk_model, drive_model, storage_device_model]

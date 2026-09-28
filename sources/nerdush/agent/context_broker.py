@@ -105,6 +105,15 @@ InformationKind = Literal[
 ]
 
 
+class SemanticPredicate(BaseModel):
+    """A field condition, independent of where its values are collected."""
+
+    field: str = Field(min_length=1)
+    operator: Literal["exists", "eq", "contains", "gt", "gte", "lt", "lte"]
+    value: str | int | float | None = None
+    unit: str = ""
+
+
 class InformationRequest(BaseModel):
     """A model-owned information need, independent of concrete tool names."""
 
@@ -124,6 +133,11 @@ class InformationRequest(BaseModel):
         description="Exact host, service, interface, or asset identifier when known.",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
+    predicates: list[SemanticPredicate] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Source-independent field comparisons used to select matching targets.",
+    )
     requested_fields: list[str] = Field(
         default_factory=list,
         max_length=32,
@@ -232,6 +246,14 @@ def understanding_prompt_prefix(
         "information that would help, even when it may require several context passes. "
         "Describe only the semantic information contract: the target and scope, each atomic "
         "fact needed in requested_fields, the required freshness, and why the fact is needed. "
+        "For searches and thresholds, express each condition in information_needed.predicates "
+        "using a canonical field, operator (exists, eq, contains, gt, gte, lt, lte), "
+        "value and optional unit. requested_fields contains only facts needed to "
+        "evaluate these conditions or display the requested result; predicate fields "
+        "must also appear there. A search for a device by its identifier uses its "
+        "semantic name field. Do not request vendor, capacity or other details "
+        "unless the user asked for them. Do not put value comparisons into "
+        "unstructured parameters. "
         "Do not select or mention evidence sources, storage systems, checks, collectors, tools, "
         "protocols, commands, RPCs, or execution order. Leave data_paths empty; the runtime "
         "planner owns all source selection and collection mechanics. "

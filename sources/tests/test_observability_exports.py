@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from nerdush.config import LLMLoggingSettings
 from nerdush.observability.llm_logging import (
+    LLMLoggingCallback,
     LLMTokenUsage,
     current_llm_usage,
     llm_request_context,
@@ -79,3 +84,71 @@ def test_understanding_cache_usage_is_accumulated_per_request() -> None:
     assert payload["understanding_requests"] == 2
     assert payload["understanding_cache_hits"] == 1
     assert payload["last_understanding_source"] == "llm"
+
+
+def test_prompt_volume_counts_utf8_content_by_prefix_and_dynamic_tail() -> None:
+    callback = LLMLoggingCallback(
+        profile="combined:test",
+        provider="openai",
+        model="test-model",
+        settings=LLMLoggingSettings(enabled=False),
+    )
+    run_id = uuid4()
+    messages = [[
+        SystemMessage(
+            content=[{
+                "type": "text",
+                "text": "גרף",
+                "prompt_cache_breakpoint": {"mode": "explicit"},
+            }]
+        ),
+        SystemMessage(content="frozen catalog"),
+        HumanMessage(content="найди диски"),
+        ToolMessage(content='{"disk":"NVMe"}', tool_call_id="tool-1"),
+    ]]
+    with llm_request_context("request-1"):
+        callback.on_chat_model_start({}, messages, run_id=run_id)
+        callback.on_llm_end(
+            SimpleNamespace(
+                llm_output={"token_usage": {"input_tokens": 100, "output_tokens": 3}},
+                generations=[],
+            ),
+            run_id=run_id,
+        )
+        payload = current_llm_usage()
+
+    assert payload["prompt_size_measured_calls"] == 1
+    assert payload["stable_prompt_bytes"] == len("גרףfrozen catalog".encode())
+    assert payload["dynamic_prompt_bytes"] == len(
+        ('найди диски' + '{"disk":"NVMe"}').encode()
+    )
+
+
+def test_understanding_generated_catalog_is_dynamic() -> None:
+    callback = LLMLoggingCallback(
+        profile="request-understanding:test",
+        provider="google",
+        model="test-model",
+        settings=LLMLoggingSettings(enabled=False),
+    )
+    run_id = uuid4()
+    with llm_request_context("request-2"):
+        callback.on_chat_model_start(
+            {},
+            [[
+                SystemMessage(content="rules"),
+                HumanMessage(content="catalog"),
+                HumanMessage(content="request"),
+            ]],
+            run_id=run_id,
+        )
+        callback.on_llm_end(
+            SimpleNamespace(
+                llm_output={"token_usage": {"input_tokens": 50, "output_tokens": 1}},
+                generations=[],
+            ),
+            run_id=run_id,
+        )
+        payload = current_llm_usage()
+    assert payload["stable_prompt_bytes"] == len("rules")
+    assert payload["dynamic_prompt_bytes"] == len("catalogrequest")
