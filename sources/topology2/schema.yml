@@ -1,0 +1,318 @@
+version: 1
+
+scalars: [str, int, bool, mac, ipv4, cidr, path, url, iso8601]
+
+kinds:
+
+  Host:
+    key: {form: asset_id, pattern: '^asset:sha256:[0-9a-f]{64}$'}
+    fields:
+      name:             {type: str, required: true}
+      aliases:          {type: 'list[str]'}
+      identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true}
+      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense], required: true}
+      machine_type:     {type: enum, values: [physical, virtual], required: true}
+      device_type:      {type: enum, values: [server, vm, switch, firewall, storage]}
+      criticality:      {type: str, required: true}
+      checkmk_address:  {type: ipv4}
+      checkmk_group:    {type: str}
+      os:               {type: Os}
+      timezone:         {type: Timezone}
+      hosted_on:        {type: HostedOn}
+      hardware:         {type: Hardware}
+      storage:          {type: Storage}
+      network:          {type: NetworkSection}
+      services:         {type: 'map[str -> Service]'}
+
+  Os:
+    fields:
+      product:   {type: str, required: true}
+      version:   {type: str, required: true}
+      codename:  {type: str}
+      kernel:    {type: str}
+      base:      {type: str}
+
+  Timezone:
+    platforms: [linux, freebsd]
+    fields:
+      name:        {type: str, required: true}
+      utc_offset:  {type: str, required: true, pattern: '^[+-]\d{2}:\d{2}$'}
+
+  HostedOn:
+    fields:
+      host:      {type: str, required: true, ref: Host.name}
+      provider:  {type: str, required: true}
+
+  Hardware:
+    fields:
+      server:              {type: Server}
+      chassis:             {type: Chassis}
+      modules:             {type: 'map[str -> Module]'}
+      cpu:                 {type: Cpu}
+      memory:              {type: Memory}
+      controllers:         {type: 'map[str -> Controller]'}
+      disks:               {type: 'map[str -> Disk]', key: {form: device_name}}
+      ports:               {type: 'map[str -> Port]', key: {form: interface_name, pattern: '^[A-Za-z][\w./+-]*$'}}
+      power_supplies:      {type: 'list[str]'}
+      fans:                {type: 'list[str]'}
+      temperature_sensors: {type: 'list[str]'}
+
+  Server:
+    platforms: [linux, freebsd, windows]
+    fields:
+      vendor:        {type: str, required: true}
+      model:         {type: str, required: true, owner: ansible}
+      version:       {type: str}
+      form_factor:   {type: str}
+      product_uuid:  {type: str}
+      board:         {type: Board}
+      bios:          {type: Bios}
+
+  Board:
+    fields:
+      vendor:  {type: str}
+      model:   {type: str}
+      serial:  {type: str, placeholder_reject: true}
+
+  Bios:
+    fields:
+      vendor:   {type: str}
+      version:  {type: str, required: true}
+      date:     {type: str}
+
+  Chassis:
+    platforms: [junos, comware, supermicro]
+    fields:
+      vendor:  {type: str, required: true}
+      model:   {type: str, required: true}
+      serial:  {type: str, required: true, placeholder_reject: true}
+
+  Module:
+    platforms: [junos]
+    key: {form: free}
+    fields:
+      model:         {type: str, required: true}
+      model_number:  {type: str}
+      clei:          {type: str}
+      version:       {type: str}
+      part_number:   {type: str}
+      serial:        {type: str}
+
+  Cpu:
+    fields:
+      model:             {type: str, required: true}
+      sockets:           {type: int}
+      cores_per_socket:  {type: int}
+      threads_per_core:  {type: int}
+      vcpus:             {type: int}
+
+  Memory:
+    fields:
+      usable_bytes:      {type: int, unit: byte}
+      installed_bytes:   {type: int, unit: byte}
+      error_correction:  {type: str}
+      modules:           {type: 'map[str -> MemoryModule]', key: {form: dimm_slot}}
+
+  MemoryModule:
+    platforms: [linux, freebsd, windows]
+    fields:
+      size_bytes:    {type: int, required: true, unit: byte}
+      type:          {type: str, required: true}
+      form_factor:   {type: str, required: true}
+      manufacturer:  {type: str}
+      part_number:   {type: str}
+      serial:        {type: str}
+      bank:          {type: str}
+
+  Controller:
+    platforms: [linux]
+    key: {form: enum, values: [nvme, sata, sas, raid, scsi, storage, virtio]}
+    fields:
+      class:  {type: str, required: true}
+      model:  {type: str, required: true}
+
+  Disk:
+    platforms: [linux, freebsd, windows]
+    fields:
+      type:         {type: enum, values: [hdd, ssd, nvme, virtual, optical]}
+      size_bytes:   {type: int, unit: byte}
+      bus:          {type: enum, values: [sata, sas, nvme, virtio, raid, scsi, storage]}
+      vendor:       {type: str}
+      model:        {type: str}
+      serial:       {type: str}
+      wwn:          {type: str}
+      sas_address:  {type: str}
+      partitions:   {type: 'map[str -> int]', unit: byte, key: {form: device_name}}
+
+  Port:
+    fields:
+      mac:               {type: mac, required: true, repair: none}
+      snmp_index:        {type: int}
+      snmp_description:  {type: str}
+      description:       {type: str}
+      vendor:            {type: str}
+      model:             {type: str}
+      admin_status:      {type: enum, values: [up, down, unknown]}
+      oper_status:       {type: enum, values: [up, down, unknown]}
+      speed_mbps:        {type: int, unit: mbit_per_second}
+      mtu:               {type: int, unit: byte}
+      driver:            {type: str}
+      pci_address:       {type: str}
+      promiscuous:       {type: bool}
+      transceiver:       {type: Transceiver}
+      lldp_neighbor:     {type: LldpNeighbor}
+
+  Transceiver:
+    platforms: [junos]
+    fields:
+      model:   {type: str, required: true}
+      serial:  {type: str}
+      vendor:  {type: str}
+
+  LldpNeighbor:
+    require_one_of: [[system, chassis_id]]
+    fields:
+      system:              {type: str, ref: Host.name}
+      chassis_id:          {type: mac, repair: none}
+      port:                {type: str}
+      port_label:          {type: str}
+      management_address:  {type: ipv4}
+
+  Storage:
+    fields:
+      system_disk:  {type: SystemDisk}
+      raid:         {type: 'map[str -> RaidArray]'}
+      raid_disks:   {type: 'map[str -> RaidPhysicalDisk]'}
+      zfs:          {type: 'map[str -> ZfsPool]', key: {form: pool_name}}
+      mounts:       {type: 'map[str -> Mount]', key: {form: path}}
+
+  SystemDisk:
+    platforms: [linux, freebsd]
+    fields:
+      mount:       {type: path, required: true}
+      device:      {type: str, required: true}
+      filesystem:  {type: str, required: true}
+      size_bytes:  {type: int, unit: byte}
+
+  RaidArray:
+    platforms: [linux]
+    key: {form: free}
+    fields:
+      kind:     {type: enum, values: [mdraid, lsi], required: true}
+      level:    {type: str}
+      members:  {type: 'list[str]'}
+
+  RaidPhysicalDisk:
+    platforms: [linux]
+    key: {form: controller_slot, pattern: '^/c\d+/e\d+/s\d+$'}
+    fields:
+      model:   {type: str}
+      serial:  {type: str}
+      role:    {type: enum, values: [online, hotspare, failed, unconfigured]}
+
+  ZfsPool:
+    platforms: [linux, freebsd, pfsense]
+    fields:
+      filesystems:  {type: 'map[str -> Dataset]', key: {form: path_segment}}
+
+  Dataset:
+    fields:
+      nfs_export:   {type: bool}
+      filesystems:  {type: 'map[str -> Dataset]', key: {form: path_segment}}
+
+  Mount:
+    platforms: [linux, freebsd]
+    require_one_of: [[source, source_host]]
+    fields:
+      kind:         {type: enum, values: [nfs, cifs], required: true}
+      source:       {type: str}
+      source_path:  {type: path, required: true}
+      source_host:  {type: str, ref: Host.name}
+
+  NetworkSection:
+    fields:
+      interfaces:   {type: 'map[str -> Interface]', key: {form: interface_name}}
+      routes:       {type: 'list[Route]'}
+      dns_servers:  {type: 'list[ipv4]'}
+      dns_search:   {type: 'list[str]'}
+      vlans:        {type: 'map[str -> Vlan]', key: {form: vlan_tag, pattern: '^\d{1,4}$'}}
+      aggregates:   {type: 'map[str -> Aggregate]', key: {form: interface_name}}
+      routing:      {type: 'map[str -> RoutingInstance]'}
+
+  Interface:
+    fields:
+      addresses:   {type: 'map[str -> Address]', key: {form: ipv4}, required: true}
+      network_id:  {type: str, ref: Subnet}
+
+  Address:
+    fields:
+      prefix:     {type: int, required: true, range: [0, 32]}
+      dns_names:  {type: 'list[str]', required: true}
+
+  Route:
+    platforms: [linux, freebsd, windows]
+    fields:
+      destination:  {type: cidr, required: true}
+      interface:    {type: str, required: true}
+      type:         {type: enum, values: [default, connected, static], required: true}
+      gateway:      {type: ipv4}
+
+  Vlan:
+    platforms: [junos, comware]
+    fields:
+      name:          {type: str, required: true}
+      members:       {type: 'list[str]'}
+      l3_interface:  {type: str}
+
+  Aggregate:
+    platforms: [junos, comware]
+    fields:
+      members:      {type: 'list[str]', required: true}
+      lacp:         {type: enum, values: [active, passive]}
+      description:  {type: str}
+      snmp_index:   {type: int}
+      speed_mbps:   {type: int, unit: mbit_per_second}
+      mtu:          {type: int, unit: byte}
+      mac:          {type: mac}
+
+  RoutingInstance:
+    platforms: [junos]
+    fields:
+      protocols:  {type: 'list[str]', required: true}
+
+  Service:
+    fields:
+      kind:      {type: str, required: true}
+      source:    {type: str, required: true}
+      listen:    {type: 'list[Listen]'}
+      provides:  {type: 'list[str]'}
+
+  Listen:
+    fields:
+      protocol:  {type: enum, values: [tcp, udp], required: true}
+      port:      {type: int, required: true, range: [1, 65535]}
+
+  MonitoringTarget:
+    key: {form: checkmk_name}
+    fields:
+      name:           {type: str, required: true}
+      checkmk_group:  {type: str}
+      criticality:    {type: str, required: true}
+      checks:         {type: 'map[str -> Check]', key: {form: checkmk_service_description}}
+
+  Check:
+    fields:
+      kind:      {type: enum, values: [http_endpoint, checkmk_check], required: true}
+      source:    {type: str, required: true}
+      url:       {type: url}
+      scheme:    {type: str}
+      hostname:  {type: str}
+      port:      {type: int, range: [1, 65535]}
+      path:      {type: path}
+
+  Subnet:
+    key: {form: network_id}
+    fields:
+      cidr:         {type: cidr, required: true}
+      dns_servers:  {type: 'list[ipv4]'}
+      declaration:  {type: enum, values: [configured, discovered], required: true}

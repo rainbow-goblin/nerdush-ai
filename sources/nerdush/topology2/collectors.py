@@ -1,0 +1,185 @@
+"""Owner functions: each one fills exactly one branch and nothing else.
+
+A function receives the raw material of its host and returns a fragment. It
+never reaches for a source itself, so the facts of one host are fetched once
+per run. ``incomplete`` names what it tried and could not get, which is how a
+partial result keeps the previous values instead of erasing them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+
+from .model import Fragment
+
+PLACEHOLDER = {
+    "1234567890", "01234567890123456789AB", "0123456789", "To be filled by O.E.M.",
+    "Default string", "None", "NA", "", "Unknown", "System Serial Number",
+}
+_MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+_IFNAME = re.compile(r"^[A-Za-z][\w./+-]*$")
+_VIRTUAL = re.compile(
+    r"^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|br-|virbr|vnet|tap|tun"
+    r"|fwbr|fwpr|fwln|cilium|vxlan|tunl|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$"
+    r"|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|vlan$|me\d$|em\d$"
+    r"|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)"
+)
+_STATUS = {1: "up", 2: "down", 5: "unknown"}
+
+
+def clean(value: Any) -> str:
+    return re.sub(r"[\x00-\x1f]+", "", value).strip() if isinstance(value, str) else ""
+
+
+def usable(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() not in PLACEHOLDER
+
+
+def inode(tree: Any, path: str) -> Any:
+    node = tree
+    for part in path.split("/"):
+        node = (node or {}).get("Nodes", {}).get(part)
+        if node is None:
+            return None
+    return node
+
+
+def ipairs(tree: Any, path: str) -> dict[str, Any]:
+    node = inode(tree, path)
+    return ((node or {}).get("Attributes") or {}).get("Pairs") or {}
+
+
+def irows(tree: Any, path: str) -> list[dict[str, Any]]:
+    node = inode(tree, path)
+    return ((node or {}).get("Table") or {}).get("Rows") or []
+
+
+# Produce the stable key of a host from hardware identity evidence only.
+def asset_of(inventory: Any, facts: dict[str, Any] | None, ports: dict[str, Any]) -> tuple[str, str] | None:
+    """Return (anchor, asset) or None when nothing identifies the machine.
+
+    A name is never an anchor: it changes without the machine changing, and a
+    key derived from it would move the moment the host is renamed.
+    """
+
+    uuid = (facts or {}).get("ansible_product_uuid") or ipairs(inventory, "hardware/system").get("uuid")
+    if usable(uuid):
+        return "product_uuid", _digest(f"uuid={uuid}")
+    serials = [
+        f"{name}={(facts or {}).get(key) or ipairs(inventory, 'hardware/system').get(short, '')}"
+        for name, key, short in (
+            ("serial", "ansible_product_serial", "serial"),
+            ("board_serial", "ansible_board_serial", ""),
+        )
+        if usable((facts or {}).get(key) or ipairs(inventory, "hardware/system").get(short, ""))
+    ]
+    if serials:
+        return "serial", _digest("|".join(serials))
+    macs = sorted(port["mac"] for port in ports.values() if port.get("mac"))
+    if macs:
+        return "base_mac", _digest(f"base_mac={macs[0]}")
+    return None
+
+
+def _digest(material: str) -> str:
+    return "asset:sha256:" + hashlib.sha256(material.encode()).hexdigest()
+
+
+# Produce the physical ports of a host from the Check_MK inventory.
+def host_ports(inventory: Any, facts: dict[str, Any] | None, observed_at: str, asset: str = "") -> Fragment:
+    ports: dict[str, dict[str, Any]] = {}
+    rejected = 0
+    for row in irows(inventory, "networking/interfaces"):
+        name = clean(row.get("name"))
+        synthetic = False
+        if not name:
+            if not row.get("index"):
+                rejected += 1
+                continue
+            name, synthetic = f"if{row['index']}", True
+        if _VIRTUAL.match(name) or "." in name or re.fullmatch(r"ae\d+", name):
+            continue
+        if not _IFNAME.match(name):
+            rejected += 1
+            continue
+        mac = clean(row.get("phys_address")).lower()
+        if not _MAC.match(mac) or mac == "00:00:00:00:00:00":
+            rejected += 1
+            continue
+        port: dict[str, Any] = {"mac": mac}
+        description = clean(row.get("description"))
+        if synthetic and description:
+            port["snmp_description"] = description
+        elif description and description != name and " " in description:
+            port["model"] = description
+        if row.get("index"):
+            port["snmp_index"] = int(row["index"])
+        if row.get("speed"):
+            port["speed_mbps"] = int(row["speed"] // 1_000_000)
+        for column, key in (("admin_status", "admin_status"), ("oper_status", "oper_status")):
+            if row.get(column) in _STATUS:
+                port[key] = _STATUS[row[column]]
+        ports[name] = port
+    _add_ansible_port_details(ports, facts)
+    state = "ok" if ports else "failed"
+    return Fragment(
+        asset=asset, path="hardware.ports", state=state, function="host_ports",
+        observed_at=observed_at, value=ports, rejected=rejected,
+        reason="" if ports else "no interface rows in the Check_MK inventory",
+    )
+
+
+def _add_ansible_port_details(ports: dict[str, dict[str, Any]], facts: dict[str, Any] | None) -> None:
+    if not facts:
+        return
+    for name, port in ports.items():
+        interface = facts.get(f"ansible_{name}") or facts.get(f"ansible_{name.replace('-', '_')}")
+        if not isinstance(interface, dict):
+            continue
+        if interface.get("module"):
+            port["driver"] = interface["module"]
+        if interface.get("pciid"):
+            port["pci_address"] = interface["pciid"]
+        if interface.get("mtu"):
+            port["mtu"] = int(interface["mtu"])
+        if "promisc" in interface:
+            port["promiscuous"] = bool(interface["promisc"])
+
+
+# Produce the LLDP neighbours a host reports, mapped onto its port names.
+def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "") -> Fragment:
+    by_index = {str(port["snmp_index"]): name for name, port in ports.items() if "snmp_index" in port}
+    for row in irows(inventory, "networking/interfaces"):
+        name, index = clean(row.get("name")), row.get("index")
+        if name and index is not None and name.split(".")[0] in ports:
+            by_index.setdefault(str(index), name.split(".")[0])
+    neighbours: dict[str, dict[str, Any]] = {}
+    for row in irows(inventory, "networking/lldp_cache/neighbors"):
+        local = clean(row.get("local_port"))
+        key = local if local in ports else by_index.get(local)
+        if not key:
+            continue
+        system = clean(row.get("neighbor_name"))
+        neighbour: dict[str, Any] = {}
+        if system and not _MAC.match(system.lower()):
+            neighbour["system"] = system.split(".")[0]
+        remote = clean(row.get("neighbor_port"))
+        if remote and not _MAC.match(remote.lower()):
+            neighbour["port"] = remote
+        chassis = clean(row.get("neighbor_id")).lower()
+        if _MAC.match(chassis):
+            neighbour["chassis_id"] = chassis
+        address = [
+            item.strip() for item in clean(row.get("neighbor_address")).split(",")
+            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", item.strip())
+        ]
+        if address:
+            neighbour["management_address"] = address[0]
+        if neighbour.keys() & {"system", "chassis_id"}:
+            neighbours[key] = neighbour
+    return Fragment(
+        asset=asset, path="hardware.lldp", state="ok", function="host_lldp",
+        observed_at=observed_at, value=neighbours,
+    )

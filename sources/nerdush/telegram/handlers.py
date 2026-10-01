@@ -12,6 +12,7 @@ import logging
 import re
 import tempfile
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
 from telegram.constants import ParseMode
@@ -24,6 +25,9 @@ from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionPropo
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
 from nerdush.topology.resident_dump import write_resident_dump
+from nerdush.topology2.build import build as build_graph2, collect as collect_graph2
+from nerdush.topology2.dump import write_graph2_dump
+from nerdush.topology2.schema import SchemaError, load_declaration
 
 from .activity import TelegramActivity
 from .formatting import (
@@ -616,7 +620,8 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"Version: {__version__}\n"
         "Status: ready\n"
         f"{redis_status}\n\n"
-        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /resident_dump, /profiling"
+        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /resident_dump, "
+        "/graph2_dump, /profiling"
     )
 
 
@@ -675,6 +680,83 @@ async def resident_dump_command(update: Update, context: ContextTypes.DEFAULT_TY
             )
     except Exception:
         logger.exception("RESIDENT_DUMP failed user_id=%s", user.id)
+        await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
+
+
+# Export the second-generation topology graph next to the first one for comparison.
+async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Build the declared-schema graph in this process and send it to a private chat.
+
+    The pass is read-only and contacts no host: it reuses Livestatus, the
+    Check_MK HW/SW inventory and whatever the first-generation snapshots
+    already hold.
+    """
+
+    container = _container(context)
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if (
+        chat is None or chat.type != "private" or user is None
+        or user.id not in container.settings.telegram.allowed_user_ids
+    ):
+        if message is not None:
+            await message.reply_text(
+                "Дамп доступен только разрешённому пользователю в личном чате с ботом."
+            )
+        return
+    if message is None:
+        return
+
+    schema_path = Path(container.settings.paths.base_dir) / "topology2" / "schema.yml"
+    if not schema_path.exists():
+        schema_path = Path(__file__).resolve().parents[2] / "topology2" / "schema.yml"
+    try:
+        declaration = await asyncio.to_thread(load_declaration, schema_path)
+    except (OSError, SchemaError) as exc:
+        await message.reply_text(f"Объявление схемы не загрузилось: {exc}")
+        return
+
+    await message.reply_text("Собираю граф второго поколения, это занимает несколько секунд.")
+    try:
+        raw = await collect_graph2(container.topology.client, container.topology_repository)
+        snapshot = await asyncio.to_thread(build_graph2, raw, declaration)
+    except Exception:
+        logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)
+        await message.reply_text("Сборка не удалась. Проверьте журнал бота.")
+        return
+    if not snapshot.hosts:
+        detail = ", ".join(f"{key}: {value}" for key, value in raw.failures.items())
+        await message.reply_text(f"Граф пуст. Источники: {detail or 'без ошибок'}.")
+        return
+
+    old_snapshots = container.topology_repository.capture_resident_snapshots()
+    try:
+        with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
+            manifest = await asyncio.to_thread(write_graph2_dump, snapshot, old_snapshots, output)
+            comparison = manifest["comparison"]
+            caption = (
+                f"Граф второго поколения: {manifest['hosts']} хостов, "
+                f"{comparison['ports']['new']} портов, "
+                f"{comparison['lldp_links']} связей LLDP. "
+                f"В старом графе хостов: {comparison['hosts']['old']}. "
+                "Сравнение и отчёт о прогонах — внутри архива."
+            )
+            await message.reply_document(
+                document=output,
+                filename=f"nerdush-graph2-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.zip",
+                caption=caption,
+                read_timeout=120.0,
+                write_timeout=120.0,
+                connect_timeout=10.0,
+                pool_timeout=10.0,
+            )
+            logger.info(
+                "GRAPH2_DUMP sent user_id=%s hosts=%s runs=%s",
+                user.id, manifest["hosts"], manifest["runs"],
+            )
+    except Exception:
+        logger.exception("GRAPH2_DUMP failed user_id=%s", user.id)
         await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
 
 
@@ -2030,6 +2112,7 @@ async def set_commands(application) -> None:
         BotCommand("chat_end", "End the active conversation"),
         BotCommand("profiling", "Control on-demand Python profiling"),
         BotCommand("resident_dump", "Export resident snapshots (private chat)"),
+        BotCommand("graph2_dump", "Export the second-generation graph (private chat)"),
     ]
     await application.bot.set_my_commands(commands)
     await application.bot.set_my_commands(

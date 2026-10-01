@@ -18,6 +18,7 @@ from nerdush.bootstrap import Container
 from .access import AuthorizedMessageFilter
 from .handlers import (
     end_command,
+    graph2_dump_command,
     handle_message,
     hello_command,
     live_crit_command,
@@ -365,6 +366,9 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler("resident_dump", resident_dump_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("graph2_dump", graph2_dump_command, filters=authorized)
     )
     application.add_handler(
         MessageHandler(
