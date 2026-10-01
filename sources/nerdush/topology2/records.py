@@ -1,0 +1,478 @@
+"""Typed records of the topology graph.
+
+Leaf records are frozen and use ``__slots__``: there are thousands of them and
+they never change in place. Containers are mutable, because a merge replaces a
+whole branch by one assignment and a reader that holds the previous object
+keeps seeing a consistent branch.
+
+``topology2/schema.yml`` stays the source of applicability, units and
+collection-key shapes; ``tests/test_topology2.py`` checks that the two agree.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, is_dataclass
+from typing import Any, ClassVar, get_args, get_origin
+
+record = dataclass(frozen=True, slots=True, kw_only=True)
+container = dataclass(slots=True, kw_only=True)
+
+
+class RecordError(ValueError):
+    """A mapping did not fit the record it was meant to become."""
+
+
+# ---------------------------------------------------------------- host header
+
+
+@record
+class Os:
+    product: str
+    version: str
+    codename: str | None = None
+    kernel: str | None = None
+    base: str | None = None
+
+
+@record
+class Timezone:
+    name: str
+    utc_offset: str
+
+
+@record
+class HostedOn:
+    host: str
+    provider: str
+
+
+# -------------------------------------------------------------------- hardware
+
+
+@record
+class Board:
+    vendor: str | None = None
+    model: str | None = None
+    serial: str | None = None
+
+
+@record
+class Bios:
+    version: str
+    vendor: str | None = None
+    date: str | None = None
+
+
+@record
+class Server:
+    vendor: str
+    model: str
+    version: str | None = None
+    form_factor: str | None = None
+    product_uuid: str | None = None
+    board: Board | None = None
+    bios: Bios | None = None
+
+
+@record
+class Chassis:
+    vendor: str
+    model: str
+    serial: str
+
+
+@record
+class Module:
+    model: str
+    model_number: str | None = None
+    clei: str | None = None
+    version: str | None = None
+    part_number: str | None = None
+    serial: str | None = None
+
+
+@record
+class Cpu:
+    model: str
+    sockets: int | None = None
+    cores_per_socket: int | None = None
+    threads_per_core: int | None = None
+    vcpus: int | None = None
+
+
+@record
+class MemoryModule:
+    size_bytes: int
+    type: str
+    form_factor: str
+    manufacturer: str | None = None
+    part_number: str | None = None
+    serial: str | None = None
+    bank: str | None = None
+
+
+@record
+class Memory:
+    usable_bytes: int | None = None
+    installed_bytes: int | None = None
+    error_correction: str | None = None
+    modules: dict[str, MemoryModule] = field(default_factory=dict)
+
+
+@record
+class Controller:
+    cls: str
+    model: str
+    _ALIASES: ClassVar[dict[str, str]] = {"class": "cls"}
+
+
+@record
+class Disk:
+    type: str | None = None
+    size_bytes: int | None = None
+    bus: str | None = None
+    vendor: str | None = None
+    model: str | None = None
+    serial: str | None = None
+    wwn: str | None = None
+    sas_address: str | None = None
+    partitions: dict[str, int] = field(default_factory=dict)
+
+
+@record
+class Transceiver:
+    model: str
+    serial: str | None = None
+    vendor: str | None = None
+
+
+@record
+class LldpNeighbor:
+    system: str | None = None
+    chassis_id: str | None = None
+    port: str | None = None
+    port_label: str | None = None
+    management_address: str | None = None
+
+    def __post_init__(self) -> None:
+        if not (self.system or self.chassis_id):
+            raise RecordError("an LLDP neighbour needs a system name or a chassis id")
+
+
+@record
+class Port:
+    mac: str
+    snmp_index: int | None = None
+    snmp_description: str | None = None
+    description: str | None = None
+    vendor: str | None = None
+    model: str | None = None
+    kind: str | None = None
+    parent: str | None = None
+    members: tuple[str, ...] = ()
+    admin_status: str | None = None
+    oper_status: str | None = None
+    speed_mbps: int | None = None
+    mtu: int | None = None
+    driver: str | None = None
+    pci_address: str | None = None
+    promiscuous: bool | None = None
+    transceiver: Transceiver | None = None
+    lldp_neighbor: LldpNeighbor | None = None
+
+
+@container
+class Hardware:
+    server: Server | None = None
+    chassis: Chassis | None = None
+    modules: dict[str, Module] = field(default_factory=dict)
+    cpu: Cpu | None = None
+    memory: Memory | None = None
+    controllers: dict[str, Controller] = field(default_factory=dict)
+    disks: dict[str, Disk] = field(default_factory=dict)
+    ports: dict[str, Port] = field(default_factory=dict)
+    power_supplies: tuple[str, ...] = ()
+    fans: tuple[str, ...] = ()
+    temperature_sensors: tuple[str, ...] = ()
+
+
+# --------------------------------------------------------------------- storage
+
+
+@record
+class RaidArray:
+    kind: str
+    level: str | None = None
+    members: tuple[str, ...] = ()
+
+
+@record
+class RaidPhysicalDisk:
+    model: str | None = None
+    serial: str | None = None
+    role: str | None = None
+
+
+@record
+class Dataset:
+    nfs_export: bool | None = None
+    filesystems: dict[str, "Dataset"] = field(default_factory=dict)
+
+
+@record
+class ZfsPool:
+    filesystems: dict[str, Dataset] = field(default_factory=dict)
+
+
+@record
+class SystemDisk:
+    mount: str
+    device: str
+    filesystem: str
+    size_bytes: int | None = None
+
+
+@record
+class Mount:
+    kind: str
+    source_path: str
+    source: str | None = None
+    source_host: str | None = None
+
+    def __post_init__(self) -> None:
+        if not (self.source or self.source_host):
+            raise RecordError("a mount needs the source as reported or as resolved")
+
+
+@container
+class Storage:
+    system_disk: SystemDisk | None = None
+    raid: dict[str, RaidArray] = field(default_factory=dict)
+    raid_disks: dict[str, RaidPhysicalDisk] = field(default_factory=dict)
+    zfs: dict[str, ZfsPool] = field(default_factory=dict)
+    mounts: dict[str, Mount] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------- network
+
+
+@record
+class Address:
+    prefix: int
+    dns_names: tuple[str, ...] = ()
+
+
+@record
+class Interface:
+    addresses: dict[str, Address] = field(default_factory=dict)
+    network_id: str | None = None
+
+
+@record
+class Route:
+    destination: str
+    interface: str
+    type: str
+    gateway: str | None = None
+
+
+@record
+class Vlan:
+    name: str
+    members: tuple[str, ...] = ()
+    l3_interface: str | None = None
+
+
+@record
+class Aggregate:
+    members: tuple[str, ...]
+    lacp: str | None = None
+    description: str | None = None
+    snmp_index: int | None = None
+    speed_mbps: int | None = None
+    mtu: int | None = None
+    mac: str | None = None
+
+
+@record
+class RoutingInstance:
+    protocols: tuple[str, ...]
+
+
+@container
+class NetworkSection:
+    interfaces: dict[str, Interface] = field(default_factory=dict)
+    routes: tuple[Route, ...] = ()
+    dns_servers: tuple[str, ...] = ()
+    dns_search: tuple[str, ...] = ()
+    vlans: dict[str, Vlan] = field(default_factory=dict)
+    aggregates: dict[str, Aggregate] = field(default_factory=dict)
+    routing: dict[str, RoutingInstance] = field(default_factory=dict)
+
+
+# -------------------------------------------------------------------- services
+
+
+@record
+class Listen:
+    protocol: str
+    port: int
+
+
+@record
+class Service:
+    kind: str
+    source: str
+    listen: tuple[Listen, ...] = ()
+    provides: tuple[str, ...] = ()
+
+
+# ------------------------------------------------------------ root containers
+
+
+@container
+class Host:
+    asset: str
+    name: str
+    identity_anchor: str
+    platform: str
+    machine_type: str
+    criticality: str
+    aliases: tuple[str, ...] = ()
+    device_type: str | None = None
+    checkmk_address: str | None = None
+    checkmk_group: str | None = None
+    os: Os | None = None
+    timezone: Timezone | None = None
+    hosted_on: HostedOn | None = None
+    hardware: Hardware = field(default_factory=Hardware)
+    storage: Storage = field(default_factory=Storage)
+    network: NetworkSection = field(default_factory=NetworkSection)
+    services: dict[str, Service] = field(default_factory=dict)
+
+
+@record
+class Check:
+    kind: str
+    source: str
+    url: str | None = None
+    scheme: str | None = None
+    hostname: str | None = None
+    port: int | None = None
+    path: str | None = None
+
+
+@container
+class MonitoringTarget:
+    name: str
+    criticality: str
+    checkmk_group: str | None = None
+    checks: dict[str, Check] = field(default_factory=dict)
+
+
+@record
+class Subnet:
+    cidr: str
+    declaration: str
+    dns_servers: tuple[str, ...] = ()
+
+
+BRANCH_TYPES: dict[str, type] = {
+    "os": Os, "timezone": Timezone, "hosted_on": HostedOn,
+    "hardware": Hardware, "hardware.server": Server, "hardware.chassis": Chassis,
+    "hardware.cpu": Cpu, "hardware.memory": Memory,
+    "hardware.modules": Module, "hardware.controllers": Controller,
+    "hardware.disks": Disk, "hardware.ports": Port,
+    "storage": Storage, "storage.system_disk": SystemDisk, "storage.raid": RaidArray,
+    "storage.raid_disks": RaidPhysicalDisk, "storage.zfs": ZfsPool, "storage.mounts": Mount,
+    "network": NetworkSection, "network.interfaces": Interface, "network.vlans": Vlan,
+    "network.aggregates": Aggregate, "network.routing": RoutingInstance,
+    "services": Service,
+}
+# Branches whose value is a mapping of records keyed by an identifier.
+KEYED_BRANCHES = {
+    "hardware.modules", "hardware.controllers", "hardware.disks", "hardware.ports",
+    "storage.raid", "storage.raid_disks", "storage.zfs", "storage.mounts",
+    "network.interfaces", "network.vlans", "network.aggregates", "network.routing",
+    "services",
+}
+
+
+def _field_names(cls: type) -> dict[str, Any]:
+    return {item.name: item for item in fields(cls)}
+
+
+# Produce a record from a mapping, refusing anything the record does not declare.
+def from_mapping(cls: type, value: Any) -> Any:
+    if isinstance(value, cls):
+        return value
+    if not isinstance(value, dict):
+        raise RecordError(f"{cls.__name__}: expected a mapping, got {type(value).__name__}")
+    aliases: dict[str, str] = getattr(cls, "_ALIASES", {})
+    declared = _field_names(cls)
+    arguments: dict[str, Any] = {}
+    for key, item in value.items():
+        name = aliases.get(key, key)
+        spec = declared.get(name)
+        if spec is None:
+            raise RecordError(f"{cls.__name__}: field {key!r} is not declared")
+        arguments[name] = _convert(spec.type, item, cls.__name__, name)
+    try:
+        return cls(**arguments)
+    except TypeError as exc:
+        raise RecordError(f"{cls.__name__}: {exc}") from exc
+
+
+def _convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
+    text = annotation if isinstance(annotation, str) else str(annotation)
+    inner = _nested_type(text)
+    if inner is not None and isinstance(value, dict) and text.startswith("dict["):
+        return {str(key): from_mapping(inner, item) for key, item in value.items()}
+    if inner is not None and text.startswith("tuple["):
+        if not isinstance(value, (list, tuple)):
+            raise RecordError(f"{owner}.{name}: expected a list")
+        return tuple(from_mapping(inner, item) for item in value)
+    if inner is not None and isinstance(value, dict):
+        return from_mapping(inner, value)
+    if text.startswith("tuple[str"):
+        if not isinstance(value, (list, tuple)):
+            raise RecordError(f"{owner}.{name}: expected a list of strings")
+        return tuple(str(item) for item in value)
+    return value
+
+
+def _nested_type(text: str) -> type | None:
+    for name, cls in _REGISTRY.items():
+        if name in text and is_dataclass(cls):
+            return cls
+    return None
+
+
+_REGISTRY: dict[str, type] = {
+    cls.__name__: cls
+    for cls in (
+        Os, Timezone, HostedOn, Board, Bios, Server, Chassis, Module, Cpu, MemoryModule,
+        Memory, Controller, Disk, Transceiver, LldpNeighbor, Port, Hardware, RaidArray,
+        RaidPhysicalDisk, Dataset, ZfsPool, SystemDisk, Mount, Storage, Address, Interface,
+        Route, Vlan, Aggregate, RoutingInstance, NetworkSection, Listen, Service, Host,
+        Check, MonitoringTarget, Subnet,
+    )
+}
+
+
+# Produce a plain mapping of a record tree, dropping what was never filled.
+def to_mapping(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        aliases = {v: k for k, v in getattr(type(value), "_ALIASES", {}).items()}
+        out: dict[str, Any] = {}
+        for item in fields(value):
+            content = getattr(value, item.name)
+            if content is None or content == () or content == {}:
+                continue
+            out[aliases.get(item.name, item.name)] = to_mapping(content)
+        return out
+    if isinstance(value, dict):
+        return {str(key): to_mapping(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [to_mapping(item) for item in value]
+    return value

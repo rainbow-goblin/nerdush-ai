@@ -7,6 +7,7 @@ kinds:
   Host:
     key: {form: asset_id, pattern: '^asset:sha256:[0-9a-f]{64}$'}
     fields:
+      asset:            {type: str, required: true, pattern: '^asset:sha256:[0-9a-f]{64}$'}
       name:             {type: str, required: true}
       aliases:          {type: 'list[str]'}
       identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true}
@@ -147,6 +148,9 @@ kinds:
   Port:
     fields:
       mac:               {type: mac, required: true, repair: none}
+      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual]}
+      parent:            {type: str}
+      members:           {type: 'list[str]'}
       snmp_index:        {type: int}
       snmp_description:  {type: str}
       description:       {type: str}

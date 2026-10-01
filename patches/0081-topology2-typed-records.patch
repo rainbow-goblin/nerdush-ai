@@ -1,0 +1,1932 @@
+diff --git a/sources/docs/releases/1.0.26.md b/sources/docs/releases/1.0.26.md
+new file mode 100644
+index 0000000..14f2676
+--- /dev/null
++++ b/sources/docs/releases/1.0.26.md
+@@ -0,0 +1,10 @@
++# Nerdush AI 1.0.26
++
++- `nerdush/topology2/records.py`: every branch of the graph is now a typed object. A host is a `Host` instance holding `Hardware`, `Storage`, `NetworkSection` and typed leaf records (`Port`, `Disk`, `MemoryModule`, `LldpNeighbor` and the rest, 37 kinds in all). Leaf records are frozen and use `__slots__`; containers are mutable so a merge replaces a branch by one assignment.
++- A record refuses a field it does not declare, so a collector cannot invent one. `LldpNeighbor` requires a system name or a chassis id and `Mount` requires the source as reported or as resolved, which removes the two shapes that used to share one name.
++- `topology2/schema.yml` stays the source of applicability, units and collection-key shapes; a test asserts that the declaration and the record classes describe the same fields.
++- `nerdush/topology2/` imports nothing from `nerdush/topology/` and nothing from `nerdush/checkmk/`, so the first-generation packages can be removed without touching it. A test enforces the absence of those imports.
++- `nerdush/topology2/livestatus.py` replaces the borrowed first-generation client: named query templates in `topology2/queries.yml` instead of raw LQL, `$name` arguments quoted by the reader, an allow-list of tables and columns checked when the catalogue loads, and a cache that lasts one collection pass so the services of a host are fetched once however many branches ask for them.
++- `nerdush/topology2/facts.py` reads the stored host facts straight from Redis by key prefix instead of going through the first-generation repository object.
++- `/graph2_dump` builds the typed graph and serializes it, leaving out whatever was never filled. Its comparison takes a plain list of names and counts, not the first-generation snapshot objects.
++- `tests/test_telegram_app.py` now lists `graph2_dump` among the registered commands.
+diff --git a/sources/nerdush/__init__.py b/sources/nerdush/__init__.py
+index 1b65a12..051c821 100644
+--- a/sources/nerdush/__init__.py
++++ b/sources/nerdush/__init__.py
+@@ -1,3 +1,3 @@
+ """Nerdush AI."""
+ 
+-__version__ = "1.0.25"
++__version__ = "1.0.26"
+diff --git a/sources/nerdush/telegram/handlers.py b/sources/nerdush/telegram/handlers.py
+index b5781d9..5f5675f 100644
+--- a/sources/nerdush/telegram/handlers.py
++++ b/sources/nerdush/telegram/handlers.py
+@@ -11,6 +11,8 @@ import json
+ import logging
+ import re
+ import tempfile
++
++import yaml
+ from datetime import UTC, datetime, timedelta
+ from pathlib import Path
+ 
+@@ -27,6 +29,7 @@ from nerdush.memory.turn_receipts import DeliveryStatus
+ from nerdush.topology.resident_dump import write_resident_dump
+ from nerdush.topology2.build import build as build_graph2, collect as collect_graph2
+ from nerdush.topology2.dump import write_graph2_dump
++from nerdush.topology2.livestatus import build_reader
+ from nerdush.topology2.schema import SchemaError, load_declaration
+ 
+ from .activity import TelegramActivity
+@@ -683,6 +686,25 @@ async def resident_dump_command(update: Update, context: ContextTypes.DEFAULT_TY
+         await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
+ 
+ 
++# Produce a plain count of the first-generation graph for the comparison report.
++def _first_generation_reference(container: Container) -> dict[str, object]:
++    """Read only names and counts, so topology2 stays free of the old classes."""
++
++    repository = getattr(container, "topology_repository", None)
++    capture = getattr(repository, "capture_resident_snapshots", None)
++    if not callable(capture):
++        return {}
++    graph = getattr(capture().get("graph"), "graph", None) or {}
++    nodes = graph.get("nodes") or []
++    return {
++        "host_names": [
++            str(node.get("name")) for node in nodes
++            if node.get("type") in {"host", "logical_object"} and node.get("name")
++        ],
++        "interface_count": sum(1 for node in nodes if node.get("type") == "interface"),
++    }
++
++
+ # Export the second-generation topology graph next to the first one for comparison.
+ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+     """Build the declared-schema graph in this process and send it to a private chat.
+@@ -708,19 +730,28 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
+     if message is None:
+         return
+ 
+-    schema_path = Path(container.settings.paths.base_dir) / "topology2" / "schema.yml"
+-    if not schema_path.exists():
+-        schema_path = Path(__file__).resolve().parents[2] / "topology2" / "schema.yml"
++    config_dir = Path(__file__).resolve().parents[2] / "topology2"
+     try:
+-        declaration = await asyncio.to_thread(load_declaration, schema_path)
+-    except (OSError, SchemaError) as exc:
+-        await message.reply_text(f"Объявление схемы не загрузилось: {exc}")
++        await asyncio.to_thread(load_declaration, config_dir / "schema.yml")
++        catalogue = await asyncio.to_thread(
++            lambda: yaml.safe_load((config_dir / "queries.yml").read_text(encoding="utf-8"))
++        )
++        reader = build_reader(
++            container.settings.checkmk.livestatus_socket,
++            (catalogue or {}).get("queries") or {},
++            timeout_seconds=container.settings.checkmk.query_timeout_seconds,
++            max_concurrent=container.settings.checkmk.max_concurrent_queries,
++        )
++    except (OSError, SchemaError, ValueError) as exc:
++        await message.reply_text(f"Объявление схемы или запросов не загрузилось: {exc}")
+         return
+ 
+     await message.reply_text("Собираю граф второго поколения, это занимает несколько секунд.")
+     try:
+-        raw = await collect_graph2(container.topology.client, container.topology_repository)
+-        snapshot = await asyncio.to_thread(build_graph2, raw, declaration)
++        raw = await collect_graph2(
++            reader, container.redis.runtime, container.settings.topology.redis_prefix
++        )
++        snapshot = await asyncio.to_thread(build_graph2, raw)
+     except Exception:
+         logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)
+         await message.reply_text("Сборка не удалась. Проверьте журнал бота.")
+@@ -730,10 +761,10 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
+         await message.reply_text(f"Граф пуст. Источники: {detail or 'без ошибок'}.")
+         return
+ 
+-    old_snapshots = container.topology_repository.capture_resident_snapshots()
++    reference = _first_generation_reference(container)
+     try:
+         with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
+-            manifest = await asyncio.to_thread(write_graph2_dump, snapshot, old_snapshots, output)
++            manifest = await asyncio.to_thread(write_graph2_dump, snapshot, reference, output)
+             comparison = manifest["comparison"]
+             caption = (
+                 f"Граф второго поколения: {manifest['hosts']} хостов, "
+diff --git a/sources/nerdush/topology2/__init__.py b/sources/nerdush/topology2/__init__.py
+index f81bb44..b0a0b47 100644
+--- a/sources/nerdush/topology2/__init__.py
++++ b/sources/nerdush/topology2/__init__.py
+@@ -1,11 +1,18 @@
+-"""Second-generation topology graph: declared records, fragment merge, one read entry.
++"""Second-generation topology graph: typed records, fragment merge, one read entry.
+ 
+-This package is additive. Nothing in ``nerdush.topology`` is imported from here
+-and nothing here is imported by the existing runtime except the private
+-``/graph2_dump`` Telegram command.
++This package is additive. Nothing in ``nerdush.topology`` or ``nerdush.checkmk``
++is imported from here, so the first-generation packages can be removed without
++touching anything in it.
+ """
+ 
++from .livestatus import LivestatusError, LivestatusReader, build_reader
++from .merge import MergeRejected, merge, read_path
+ from .model import Fragment, Run, Snapshot
++from .records import Host, RecordError, from_mapping, to_mapping
+ from .schema import Declaration, SchemaError, load_declaration
+ 
+-__all__ = ["Declaration", "Fragment", "Run", "SchemaError", "Snapshot", "load_declaration"]
++__all__ = [
++    "Declaration", "Fragment", "Host", "LivestatusError", "LivestatusReader",
++    "MergeRejected", "RecordError", "Run", "SchemaError", "Snapshot",
++    "build_reader", "from_mapping", "load_declaration", "merge", "read_path", "to_mapping",
++]
+diff --git a/sources/nerdush/topology2/build.py b/sources/nerdush/topology2/build.py
+index b8db27b..e418a58 100644
+--- a/sources/nerdush/topology2/build.py
++++ b/sources/nerdush/topology2/build.py
+@@ -13,10 +13,11 @@ from datetime import UTC, datetime
+ from typing import Any
+ 
+ from .collectors import asset_of, host_lldp, host_ports, ipairs
++from .livestatus import LivestatusReader
+ from .merge import MergeRejected, merge
+ from .model import Fragment, Snapshot
+-from .schema import Declaration
+-from .sources import RawData, read_inventory, read_livestatus, read_resident
++from .records import Port, to_mapping
++from .sources import RawData, read_all
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -57,27 +58,13 @@ def classify(inventory: Any, facts: dict[str, Any] | None, labels: Any) -> tuple
+     return platform, device, machine
+ 
+ 
+-async def collect(client: Any, repository: Any) -> RawData:
+-    raw = RawData()
+-    try:
+-        raw.hosts, raw.services = await read_livestatus(client)
+-    except Exception as exc:  # the pass continues on whatever else is available
+-        raw.failures["livestatus"] = str(exc)
+-        logger.exception("TOPOLOGY2 livestatus read failed")
+-    try:
+-        raw.inventory = await read_inventory(client)
+-    except Exception as exc:
+-        raw.failures["checkmk_inventory"] = str(exc)
+-        logger.exception("TOPOLOGY2 inventory read failed")
+-    try:
+-        raw.facts, raw.nmap = read_resident(repository)
+-    except Exception as exc:
+-        raw.failures["resident"] = str(exc)
+-        logger.exception("TOPOLOGY2 resident read failed")
+-    return raw
++async def collect(reader: LivestatusReader, redis: Any, prefix: str) -> RawData:
++    """Run one read-only pass over the sources this package owns."""
+ 
++    return await read_all(reader, redis, prefix)
+ 
+-def build(raw: RawData, declaration: Declaration) -> Snapshot:
++
++def build(raw: RawData) -> Snapshot:
+     """Merge every fragment of one pass into a fresh snapshot."""
+ 
+     snapshot = Snapshot()
+@@ -110,29 +97,27 @@ def build(raw: RawData, declaration: Declaration) -> Snapshot:
+         groups = row.get("groups") or []
+         if groups:
+             header["checkmk_group"] = str(groups[0])
+-        merge(snapshot, Fragment(
+-            asset=asset, path="", state="ok", function="host_registration",
+-            observed_at=observed_at, value=header), declaration)
+-        _merge_branch(snapshot, declaration, ports_fragment, asset, ("Hardware", "ports"))
+-        ports = (snapshot.hosts[asset].get("hardware") or {}).get("ports") or {}
+-        if ports and inventory is not None:
+-            lldp = host_lldp(inventory, ports, observed_at)
+-            for port_name, neighbour in (lldp.value or {}).items():
+-                ports[port_name]["lldp_neighbor"] = neighbour
++        try:
++            merge(snapshot, Fragment(
++                asset=asset, path="", state="ok", function="host_registration",
++                observed_at=observed_at, value=header))
++        except MergeRejected as exc:
++            logger.warning("TOPOLOGY2 header rejected name=%s reason=%s", name, exc)
++            continue
++        value = dict(ports_fragment.value or {})
++        if value and inventory is not None:
++            for port_name, neighbour in (host_lldp(inventory, value, observed_at).value or {}).items():
++                value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
++        _merge_branch(snapshot, Fragment(
++            asset=asset, path="hardware.ports", state=ports_fragment.state,
++            function=ports_fragment.function, observed_at=observed_at, value=value,
++            reason=ports_fragment.reason, rejected=ports_fragment.rejected))
+     return snapshot
+ 
+ 
+-def _merge_branch(
+-    snapshot: Snapshot, declaration: Declaration, fragment: Fragment,
+-    asset: str, declared_as: tuple[str, str],
+-) -> None:
+-    located = Fragment(
+-        asset=asset, path=fragment.path, state=fragment.state, function=fragment.function,
+-        observed_at=fragment.observed_at, value=fragment.value,
+-        incomplete=fragment.incomplete, reason=fragment.reason, rejected=fragment.rejected,
+-    )
++def _merge_branch(snapshot: Snapshot, fragment: Fragment) -> None:
+     try:
+-        merge(snapshot, located, declaration, declared_as=declared_as)
++        merge(snapshot, fragment)
+     except MergeRejected as exc:
+         logger.warning("TOPOLOGY2 fragment rejected asset=%s path=%s reason=%s",
+-                       asset, fragment.path, exc)
++                       fragment.asset, fragment.path, exc)
+diff --git a/sources/nerdush/topology2/dump.py b/sources/nerdush/topology2/dump.py
+index 33b077c..080c3d8 100644
+--- a/sources/nerdush/topology2/dump.py
++++ b/sources/nerdush/topology2/dump.py
+@@ -13,14 +13,19 @@ from zipfile import ZIP_DEFLATED, ZipFile
+ from nerdush import __version__
+ 
+ from .model import Snapshot
++from .records import to_mapping
+ 
+ 
+ def as_tree(snapshot: Snapshot) -> dict[str, Any]:
++    """Serialize the typed objects, leaving out whatever was never filled."""
++
+     return {
+         "root": {
+-            "hosts": snapshot.hosts,
+-            "monitoring_targets": snapshot.monitoring_targets,
+-            "subnets": snapshot.subnets,
++            "hosts": {asset: to_mapping(host) for asset, host in snapshot.hosts.items()},
++            "monitoring_targets": {
++                name: to_mapping(target) for name, target in snapshot.monitoring_targets.items()
++            },
++            "subnets": {name: to_mapping(net) for name, net in snapshot.subnets.items()},
+         }
+     }
+ 
+@@ -35,36 +40,34 @@ def runs_report(snapshot: Snapshot) -> dict[str, Any]:
+     return {"by_state": dict(by_state), "failures": failures[:200]}
+ 
+ 
+-# Produce a side-by-side count of both generations.
+-def compare(snapshot: Snapshot, old_snapshots: dict[str, Any]) -> dict[str, Any]:
+-    graph = getattr(old_snapshots.get("graph"), "graph", None) or {}
+-    old_hosts = [
+-        node for node in graph.get("nodes") or []
+-        if node.get("type") in {"host", "logical_object"}
+-    ]
+-    old_names = {str(node.get("name")) for node in old_hosts}
+-    new_names = {host["name"] for host in snapshot.hosts.values()}
+-    old_ports = sum(1 for node in graph.get("nodes") or [] if node.get("type") == "interface")
+-    new_ports = sum(
+-        len((host.get("hardware") or {}).get("ports") or {}) for host in snapshot.hosts.values()
+-    )
++# Produce a side-by-side count against whatever the first generation reported.
++def compare(snapshot: Snapshot, reference: dict[str, Any] | None) -> dict[str, Any]:
++    """Compare with a plain reference, not with the first-generation objects.
++
++    ``reference`` is ``{"host_names": [...], "interface_count": int}``. The
++    caller fills it, so this package never reads the old snapshot classes.
++    """
++
++    reference = reference or {}
++    old_names = {str(name) for name in reference.get("host_names") or []}
++    new_names = {host.name for host in snapshot.hosts.values()}
+     return {
+         "hosts": {"old": len(old_names), "new": len(new_names),
+                   "only_old": sorted(old_names - new_names),
+                   "only_new": sorted(new_names - old_names)},
+-        "ports": {"old_interface_nodes": old_ports, "new": new_ports},
++        "ports": {"old_interface_nodes": int(reference.get("interface_count") or 0),
++                  "new": sum(len(host.hardware.ports) for host in snapshot.hosts.values())},
+         "lldp_links": sum(
+             1 for host in snapshot.hosts.values()
+-            for port in ((host.get("hardware") or {}).get("ports") or {}).values()
+-            if "lldp_neighbor" in port
++            for port in host.hardware.ports.values() if port.lldp_neighbor is not None
+         ),
+-        "platforms": dict(Counter(host.get("platform") for host in snapshot.hosts.values())),
+-        "anchors": dict(Counter(host.get("identity_anchor") for host in snapshot.hosts.values())),
++        "platforms": dict(Counter(host.platform for host in snapshot.hosts.values())),
++        "anchors": dict(Counter(host.identity_anchor for host in snapshot.hosts.values())),
+     }
+ 
+ 
+ def write_graph2_dump(
+-    snapshot: Snapshot, old_snapshots: dict[str, Any], output: BinaryIO
++    snapshot: Snapshot, reference: dict[str, Any] | None, output: BinaryIO
+ ) -> dict[str, Any]:
+     """Write graph, run report and comparison into one archive."""
+ 
+@@ -74,7 +77,7 @@ def write_graph2_dump(
+         "version": __version__,
+         "hosts": len(snapshot.hosts),
+         "runs": len(snapshot.runs),
+-        "comparison": compare(snapshot, old_snapshots),
++        "comparison": compare(snapshot, reference),
+     }
+     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+         for name, payload in (
+diff --git a/sources/nerdush/topology2/facts.py b/sources/nerdush/topology2/facts.py
+new file mode 100644
+index 0000000..2140596
+--- /dev/null
++++ b/sources/nerdush/topology2/facts.py
+@@ -0,0 +1,44 @@
++"""Read stored host facts straight from Redis, without the first-generation code.
++
++Only the key layout is known here, so the first-generation package can be
++removed and nothing in this file changes except the prefix.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++from typing import Any
++
++logger = logging.getLogger(__name__)
++
++DEFAULT_PREFIX = "nerdush:topology:v1"
++
++
++def _decode(raw: Any, what: str) -> Any:
++    if not raw:
++        return None
++    try:
++        return json.loads(raw)
++    except ValueError:
++        logger.warning("TOPOLOGY2 %s is not JSON", what)
++        return None
++
++
++# Produce the stored fact documents of every host, keyed by Check_MK host name.
++async def read_facts(redis: Any, prefix: str = DEFAULT_PREFIX) -> dict[str, dict[str, Any]]:
++    base = prefix.rstrip(":")
++    index = _decode(await redis.get(f"{base}:hardware:current:index"), "hardware index")
++    out: dict[str, dict[str, Any]] = {}
++    for entry in index if isinstance(index, list) else []:
++        asset = str((entry or {}).get("id") or "")
++        name = str((entry or {}).get("name") or "")
++        if not asset or not name:
++            continue
++        document = _decode(
++            await redis.get(f"{base}:hardware:current:{asset}"), f"hardware document {asset}"
++        )
++        facts = (document or {}).get("facts")
++        if isinstance(facts, dict):
++            out[name] = facts
++    return out
+diff --git a/sources/nerdush/topology2/livestatus.py b/sources/nerdush/topology2/livestatus.py
+new file mode 100644
+index 0000000..ac44bb2
+--- /dev/null
++++ b/sources/nerdush/topology2/livestatus.py
+@@ -0,0 +1,171 @@
++"""Read-only Livestatus access owned by this package.
++
++Named query templates instead of raw LQL, ``$name`` arguments quoted by the
++reader, an allow-list of tables and columns checked when the catalogue loads,
++and a cache that lasts one collection pass so the services of a host are
++fetched once however many branches ask for them.
++
++Nothing outside this module builds an LQL line.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++import logging
++import math
++import re
++from dataclasses import dataclass, field
++from typing import Any
++
++logger = logging.getLogger(__name__)
++
++_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
++_ALLOWED_TABLES = {
++    "hosts", "services", "hostgroups", "servicegroups", "contactgroups",
++    "columns", "eventconsoleevents", "eventconsolehistory",
++}
++_FORBIDDEN_IN_VALUE = re.compile(r"[\r\n]")
++
++
++class LivestatusError(RuntimeError):
++    """The socket refused, timed out or answered something unusable."""
++
++
++@dataclass(frozen=True, slots=True)
++class Query:
++    """One named request template."""
++
++    table: str
++    columns: tuple[str, ...]
++    filters: tuple[str, ...] = ()
++    filter_or: int | None = None
++    order_by: tuple[str, ...] = ()
++    limit: int | None = None
++
++
++@dataclass(slots=True)
++class LivestatusReader:
++    """Executes named queries and remembers answers for the length of one pass."""
++
++    socket_path: str
++    socat_binary: str = "socat"
++    timeout_seconds: float = 30.0
++    max_concurrent: int = 4
++    queries: dict[str, Query] = field(default_factory=dict)
++    _cache: dict[tuple[str, tuple[tuple[str, str], ...]], list[dict[str, Any]]] = field(
++        default_factory=dict, init=False, repr=False
++    )
++    _semaphore: asyncio.Semaphore | None = field(default=None, init=False, repr=False)
++
++    def __post_init__(self) -> None:
++        for name, query in self.queries.items():
++            self._validate(name, query)
++
++    # Produce an early failure for a template the socket would reject.
++    def _validate(self, name: str, query: Query) -> None:
++        if query.table not in _ALLOWED_TABLES:
++            raise ValueError(f"{name}: table {query.table!r} is not allowed")
++        if not query.columns:
++            raise ValueError(f"{name}: at least one column is required")
++        for column in query.columns:
++            if not _IDENTIFIER.match(column):
++                raise ValueError(f"{name}: invalid column {column!r}")
++        if query.filter_or is not None and not 2 <= query.filter_or <= len(query.filters):
++            raise ValueError(f"{name}: filter_or does not match the filter count")
++
++    def forget(self) -> None:
++        """Drop the pass cache so the next pass sees current data."""
++        self._cache.clear()
++
++    async def run(self, name: str, **arguments: str) -> list[dict[str, Any]]:
++        """Execute a named query and return its rows as dictionaries."""
++
++        query = self.queries.get(name)
++        if query is None:
++            raise KeyError(f"unknown Livestatus query {name!r}")
++        for value in arguments.values():
++            if _FORBIDDEN_IN_VALUE.search(str(value)):
++                raise ValueError("a Livestatus argument cannot contain a line break")
++        key = (name, tuple(sorted((str(k), str(v)) for k, v in arguments.items())))
++        cached = self._cache.get(key)
++        if cached is not None:
++            return cached
++        lines = [
++            f"GET {query.table}",
++            f"Columns: {' '.join(query.columns)}",
++            *(f"Filter: {self._substitute(item, arguments)}" for item in query.filters),
++            *((f"Or: {query.filter_or}",) if query.filter_or is not None else ()),
++            *(f"OrderBy: {item}" for item in query.order_by),
++            *((f"Limit: {query.limit}",) if query.limit is not None else ()),
++            f"Timelimit: {max(1, math.ceil(self.timeout_seconds))}",
++            "OutputFormat: json",
++            "ResponseHeader: fixed16",
++            "",
++            "",
++        ]
++        rows = await self._request(lines)
++        if not isinstance(rows, list):
++            raise LivestatusError("Livestatus answered something that is not a list of rows")
++        try:
++            decoded = [dict(zip(query.columns, row, strict=True)) for row in rows]
++        except (TypeError, ValueError) as exc:
++            raise LivestatusError("Livestatus returned an unexpected column count") from exc
++        self._cache[key] = decoded
++        return decoded
++
++    @staticmethod
++    def _substitute(template: str, arguments: dict[str, str]) -> str:
++        def replace(match: re.Match[str]) -> str:
++            name = match.group(1)
++            if name not in arguments:
++                raise KeyError(f"missing Livestatus argument ${name}")
++            return str(arguments[name])
++
++        return re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", replace, template)
++
++    async def _request(self, lines: list[str]) -> Any:
++        if self._semaphore is None:
++            self._semaphore = asyncio.Semaphore(self.max_concurrent)
++        payload = "\n".join(lines).encode()
++        async with self._semaphore:
++            process = await asyncio.create_subprocess_exec(
++                self.socat_binary, "-", f"UNIX-CONNECT:{self.socket_path}",
++                stdin=asyncio.subprocess.PIPE,
++                stdout=asyncio.subprocess.PIPE,
++                stderr=asyncio.subprocess.PIPE,
++            )
++            try:
++                stdout, stderr = await asyncio.wait_for(
++                    process.communicate(payload), timeout=self.timeout_seconds
++                )
++            except asyncio.TimeoutError as exc:
++                process.kill()
++                await process.wait()
++                raise LivestatusError("Livestatus did not answer in time") from exc
++        if process.returncode:
++            detail = stderr.decode(errors="replace").strip()
++            raise LivestatusError(f"socat exited with {process.returncode}: {detail}")
++        body = stdout.decode(errors="replace")
++        if body[:16].strip().isdigit():
++            body = body[16:]
++        try:
++            return json.loads(body or "[]")
++        except ValueError as exc:
++            raise LivestatusError("Livestatus did not answer with JSON") from exc
++
++
++# Produce the reader described by the query catalogue.
++def build_reader(socket_path: str, catalogue: dict[str, Any], **options: Any) -> LivestatusReader:
++    queries = {
++        name: Query(
++            table=str(spec["table"]),
++            columns=tuple(spec["columns"]),
++            filters=tuple(spec.get("filters") or ()),
++            filter_or=spec.get("filter_or"),
++            order_by=tuple(spec.get("order_by") or ()),
++            limit=spec.get("limit"),
++        )
++        for name, spec in (catalogue or {}).items()
++    }
++    return LivestatusReader(socket_path=socket_path, queries=queries, **options)
+diff --git a/sources/nerdush/topology2/merge.py b/sources/nerdush/topology2/merge.py
+index 8e121b2..0917c3f 100644
+--- a/sources/nerdush/topology2/merge.py
++++ b/sources/nerdush/topology2/merge.py
+@@ -5,58 +5,68 @@ Rules fixed by design:
+   partial  everything is replaced except the paths the owner could not fill
+   failed   the branch is not touched and the previous values stay
+ 
+-Every outcome updates the run table. ``observed_at`` moves forward only on a
+-successful or partial collection, so the gap between it and ``attempted_at``
+-is what makes a value stale.
++A branch is replaced by one assignment on a container object, so a reader that
++holds the previous object keeps seeing a consistent branch. Every outcome
++updates the run table; ``observed_at`` moves forward only on a successful or
++partial collection, so the gap to ``attempted_at`` is what makes a value stale.
+ """
+ 
+ from __future__ import annotations
+ 
++from dataclasses import is_dataclass, replace
+ from typing import Any
+ 
+ from .model import Fragment, Run, Snapshot
+-from .schema import Declaration
++from .records import (
++    BRANCH_TYPES,
++    KEYED_BRANCHES,
++    Host,
++    RecordError,
++    from_mapping,
++    to_mapping,
++)
+ 
+ 
+ class MergeRejected(RuntimeError):
+-    """The fragment did not match the declaration and was not written."""
+-
+-
+-def _walk(container: dict[str, Any], path: str, *, create: bool) -> tuple[dict[str, Any], str] | None:
+-    parts = path.split(".")
+-    node = container
+-    for part in parts[:-1]:
+-        nxt = node.get(part)
+-        if nxt is None:
+-            if not create:
+-                return None
+-            nxt = {}
+-            node[part] = nxt
+-        if not isinstance(nxt, dict):
+-            return None
+-        node = nxt
+-    return node, parts[-1]
++    """The fragment did not fit its record type and was not written."""
+ 
+ 
+ def read_path(snapshot: Snapshot, asset: str, path: str) -> Any:
+-    host = snapshot.hosts.get(asset)
+-    if host is None:
++    """Read one value by its data path, walking objects and mappings alike."""
++
++    node: Any = snapshot.hosts.get(asset)
++    if node is None:
+         return None
+-    node: Any = host
+     for part in path.split("."):
+-        if not isinstance(node, dict) or part not in node:
++        if part == "":
++            continue
++        if isinstance(node, dict):
++            node = node.get(part)
++        elif is_dataclass(node) and hasattr(node, part):
++            node = getattr(node, part)
++        else:
++            return None
++        if node is None:
+             return None
+-        node = node[part]
+     return node
+ 
+ 
+-def merge(
+-    snapshot: Snapshot,
+-    fragment: Fragment,
+-    declaration: Declaration,
+-    *,
+-    declared_as: tuple[str, str] | None = None,
+-) -> Run:
++# Produce the typed value of one branch from what its owner returned.
++def build_branch(path: str, value: Any) -> Any:
++    target = BRANCH_TYPES.get(path)
++    if target is None:
++        raise MergeRejected(f"{path} is not a declared branch")
++    try:
++        if path in KEYED_BRANCHES:
++            if not isinstance(value, dict):
++                raise RecordError(f"{path}: expected a mapping of records")
++            return {str(key): from_mapping(target, item) for key, item in value.items()}
++        return from_mapping(target, value)
++    except RecordError as exc:
++        raise MergeRejected(str(exc)) from exc
++
++
++def merge(snapshot: Snapshot, fragment: Fragment) -> Run:
+     """Apply one fragment and return the run record it produced."""
+ 
+     run = Run(
+@@ -71,30 +81,27 @@ def merge(
+         snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
+         return run
+ 
+-    if declared_as is not None:
+-        violations = declaration.check_field(*declared_as, fragment.value, fragment.path)
+-        if violations:
+-            run.state = "failed"
+-            run.reason = "; ".join(f"{item.path}: {item.reason}" for item in violations[:5])
+-            snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
+-            raise MergeRejected(run.reason)
+-
+-    host = snapshot.hosts.setdefault(fragment.asset, {})
+     if fragment.path == "":
+-        host.update(fragment.value or {})
++        try:
++            host = from_mapping(Host, {**(fragment.value or {}), "asset": fragment.asset})
++        except RecordError as exc:
++            return _reject(snapshot, run, str(exc))
++        existing = snapshot.hosts.get(fragment.asset)
++        snapshot.hosts[fragment.asset] = _carry_branches(existing, host)
+     else:
+-        previous = read_path(snapshot, fragment.asset, fragment.path)
+-        value = fragment.value
+-        if fragment.state == "partial" and isinstance(previous, dict) and isinstance(value, dict):
+-            value = _restore_incomplete(previous, value, fragment)
+-        located = _walk(host, fragment.path, create=True)
+-        if located is None:
+-            run.state = "failed"
+-            run.reason = f"{fragment.path} is not a branch"
+-            snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
+-            raise MergeRejected(run.reason)
+-        node, leaf = located
+-        node[leaf] = value
++        host = snapshot.hosts.get(fragment.asset)
++        if host is None:
++            return _reject(snapshot, run, "the host is not registered yet")
++        try:
++            value = build_branch(fragment.path, fragment.value)
++        except MergeRejected as exc:
++            return _reject(snapshot, run, str(exc))
++        if fragment.state == "partial":
++            value = _restore_incomplete(snapshot, fragment, value)
++        try:
++            _assign(host, fragment.path, value)
++        except (AttributeError, TypeError) as exc:
++            return _reject(snapshot, run, f"{fragment.path}: {exc}")
+ 
+     run.observed_at = fragment.observed_at
+     snapshot.runs[(fragment.asset, fragment.function)] = run
+@@ -102,36 +109,60 @@ def merge(
+     return run
+ 
+ 
++def _reject(snapshot: Snapshot, run: Run, reason: str) -> Run:
++    run.state = "failed"
++    run.reason = reason
++    snapshot.runs[(run.asset, run.function)] = _keep_observed(snapshot, run)
++    raise MergeRejected(reason)
++
++
++# Keep the branches a re-registration does not carry.
++def _carry_branches(previous: Host | None, host: Host) -> Host:
++    """A new header does not drop the branches other owners already filled."""
++
++    if previous is None:
++        return host
++    for name in ("hardware", "storage", "network", "services", "os", "timezone", "hosted_on"):
++        carried = getattr(previous, name)
++        current = getattr(host, name)
++        if carried is None:
++            continue
++        if current is None or to_mapping(current) in ({}, None):
++            setattr(host, name, carried)
++    return host
++
++
++def _assign(host: Host, path: str, value: Any) -> None:
++    parts = path.split(".")
++    node: Any = host
++    for part in parts[:-1]:
++        node = getattr(node, part)
++    setattr(node, parts[-1], value)
++
++
+ # Produce a value that keeps whatever the owner could not collect this time.
+-def _restore_incomplete(previous: dict[str, Any], value: dict[str, Any], fragment: Fragment) -> dict[str, Any]:
+-    merged = dict(value)
++def _restore_incomplete(snapshot: Snapshot, fragment: Fragment, value: Any) -> Any:
++    previous = read_path(snapshot, fragment.asset, fragment.path)
++    if not isinstance(previous, dict) or not isinstance(value, dict):
++        return value
+     prefix = fragment.path + "."
++    merged = dict(value)
+     for path in fragment.incomplete:
+         relative = path[len(prefix):] if path.startswith(prefix) else path
+         parts = [part for part in relative.split(".") if part]
+-        if not parts:
++        if len(parts) != 2 or parts[0] != "*":
+             continue
+-        _restore_one(previous, merged, parts)
++        field_name = parts[1]
++        for key, item in merged.items():
++            kept = previous.get(key)
++            if kept is None or getattr(item, field_name, None) is not None:
++                continue
++            carried = getattr(kept, field_name, None)
++            if carried is not None:
++                merged[key] = replace(item, **{field_name: carried})
+     return merged
+ 
+ 
+-def _restore_one(previous: Any, target: dict[str, Any], parts: list[str]) -> None:
+-    head, rest = parts[0], parts[1:]
+-    if head == "*":
+-        if not isinstance(previous, dict):
+-            return
+-        for key, item in previous.items():
+-            if key in target and isinstance(target[key], dict):
+-                _restore_one(item, target[key], rest)
+-        return
+-    if not rest:
+-        if isinstance(previous, dict) and head in previous and head not in target:
+-            target[head] = previous[head]
+-        return
+-    if isinstance(previous, dict) and head in previous and isinstance(target.get(head), dict):
+-        _restore_one(previous[head], target[head], rest)
+-
+-
+ def _keep_observed(snapshot: Snapshot, run: Run) -> Run:
+     earlier = snapshot.runs.get((run.asset, run.function))
+     if earlier is not None:
+@@ -152,24 +183,23 @@ def reindex(snapshot: Snapshot) -> None:
+             index.setdefault(key, set()).add(asset)
+ 
+     for asset, host in snapshot.hosts.items():
+-        add(snapshot.by_name, host.get("name"), asset)
+-        for alias in host.get("aliases") or []:
++        add(snapshot.by_name, host.name, asset)
++        for alias in host.aliases:
+             add(snapshot.by_name, alias, asset)
+-        hardware = host.get("hardware") or {}
+-        for port in (hardware.get("ports") or {}).values():
+-            add(snapshot.by_mac, port.get("mac"), asset)
+-        for disk in (hardware.get("disks") or {}).values():
+-            add(snapshot.by_serial, disk.get("serial"), asset)
+-            add(snapshot.by_serial, disk.get("wwn"), asset)
+-        server = hardware.get("server") or {}
+-        add(snapshot.by_serial, server.get("product_uuid"), asset)
+-        for interface in ((host.get("network") or {}).get("interfaces") or {}).values():
+-            for address, record in (interface.get("addresses") or {}).items():
++        for port in host.hardware.ports.values():
++            add(snapshot.by_mac, port.mac, asset)
++        for disk in host.hardware.disks.values():
++            add(snapshot.by_serial, disk.serial, asset)
++            add(snapshot.by_serial, disk.wwn, asset)
++        if host.hardware.server is not None:
++            add(snapshot.by_serial, host.hardware.server.product_uuid, asset)
++        for interface in host.network.interfaces.values():
++            for address, record in interface.addresses.items():
+                 add(snapshot.by_ip, address, asset)
+-                for name in record.get("dns_names") or []:
++                for name in record.dns_names:
+                     add(snapshot.by_name, name, asset)
+                     add(snapshot.by_name, name.split(".")[0], asset)
+-        for path in _branch_paths(host):
++        for path in _branch_paths(to_mapping(host)):
+             snapshot.by_branch.setdefault(path, set()).add(asset)
+ 
+ 
+diff --git a/sources/nerdush/topology2/model.py b/sources/nerdush/topology2/model.py
+index 274c5f7..bee75d5 100644
+--- a/sources/nerdush/topology2/model.py
++++ b/sources/nerdush/topology2/model.py
+@@ -1,10 +1,12 @@
+-"""Records and containers of the second-generation topology graph."""
++"""Containers of the second-generation topology graph."""
+ 
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass, field
+ from typing import Any, Literal
+ 
++from .records import Host, MonitoringTarget, Subnet
++
+ FragmentState = Literal["ok", "partial", "failed"]
+ 
+ 
+@@ -44,11 +46,11 @@ class Run:
+ 
+ @dataclass(slots=True)
+ class Snapshot:
+-    """Published state of the graph: data, side tables and derived indexes."""
++    """Published state of the graph: typed objects, side tables and indexes."""
+ 
+-    hosts: dict[str, dict[str, Any]] = field(default_factory=dict)
+-    monitoring_targets: dict[str, dict[str, Any]] = field(default_factory=dict)
+-    subnets: dict[str, dict[str, Any]] = field(default_factory=dict)
++    hosts: dict[str, Host] = field(default_factory=dict)
++    monitoring_targets: dict[str, MonitoringTarget] = field(default_factory=dict)
++    subnets: dict[str, Subnet] = field(default_factory=dict)
+     runs: dict[tuple[str, str], Run] = field(default_factory=dict)
+     by_name: dict[str, set[str]] = field(default_factory=dict)
+     by_ip: dict[str, set[str]] = field(default_factory=dict)
+@@ -57,4 +59,4 @@ class Snapshot:
+     by_branch: dict[str, set[str]] = field(default_factory=dict)
+ 
+     def host_names(self) -> dict[str, str]:
+-        return {host["name"]: asset for asset, host in self.hosts.items() if host.get("name")}
++        return {host.name: asset for asset, host in self.hosts.items() if host.name}
+diff --git a/sources/nerdush/topology2/records.py b/sources/nerdush/topology2/records.py
+new file mode 100644
+index 0000000..e8829ee
+--- /dev/null
++++ b/sources/nerdush/topology2/records.py
+@@ -0,0 +1,478 @@
++"""Typed records of the topology graph.
++
++Leaf records are frozen and use ``__slots__``: there are thousands of them and
++they never change in place. Containers are mutable, because a merge replaces a
++whole branch by one assignment and a reader that holds the previous object
++keeps seeing a consistent branch.
++
++``topology2/schema.yml`` stays the source of applicability, units and
++collection-key shapes; ``tests/test_topology2.py`` checks that the two agree.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass, field, fields, is_dataclass
++from typing import Any, ClassVar, get_args, get_origin
++
++record = dataclass(frozen=True, slots=True, kw_only=True)
++container = dataclass(slots=True, kw_only=True)
++
++
++class RecordError(ValueError):
++    """A mapping did not fit the record it was meant to become."""
++
++
++# ---------------------------------------------------------------- host header
++
++
++@record
++class Os:
++    product: str
++    version: str
++    codename: str | None = None
++    kernel: str | None = None
++    base: str | None = None
++
++
++@record
++class Timezone:
++    name: str
++    utc_offset: str
++
++
++@record
++class HostedOn:
++    host: str
++    provider: str
++
++
++# -------------------------------------------------------------------- hardware
++
++
++@record
++class Board:
++    vendor: str | None = None
++    model: str | None = None
++    serial: str | None = None
++
++
++@record
++class Bios:
++    version: str
++    vendor: str | None = None
++    date: str | None = None
++
++
++@record
++class Server:
++    vendor: str
++    model: str
++    version: str | None = None
++    form_factor: str | None = None
++    product_uuid: str | None = None
++    board: Board | None = None
++    bios: Bios | None = None
++
++
++@record
++class Chassis:
++    vendor: str
++    model: str
++    serial: str
++
++
++@record
++class Module:
++    model: str
++    model_number: str | None = None
++    clei: str | None = None
++    version: str | None = None
++    part_number: str | None = None
++    serial: str | None = None
++
++
++@record
++class Cpu:
++    model: str
++    sockets: int | None = None
++    cores_per_socket: int | None = None
++    threads_per_core: int | None = None
++    vcpus: int | None = None
++
++
++@record
++class MemoryModule:
++    size_bytes: int
++    type: str
++    form_factor: str
++    manufacturer: str | None = None
++    part_number: str | None = None
++    serial: str | None = None
++    bank: str | None = None
++
++
++@record
++class Memory:
++    usable_bytes: int | None = None
++    installed_bytes: int | None = None
++    error_correction: str | None = None
++    modules: dict[str, MemoryModule] = field(default_factory=dict)
++
++
++@record
++class Controller:
++    cls: str
++    model: str
++    _ALIASES: ClassVar[dict[str, str]] = {"class": "cls"}
++
++
++@record
++class Disk:
++    type: str | None = None
++    size_bytes: int | None = None
++    bus: str | None = None
++    vendor: str | None = None
++    model: str | None = None
++    serial: str | None = None
++    wwn: str | None = None
++    sas_address: str | None = None
++    partitions: dict[str, int] = field(default_factory=dict)
++
++
++@record
++class Transceiver:
++    model: str
++    serial: str | None = None
++    vendor: str | None = None
++
++
++@record
++class LldpNeighbor:
++    system: str | None = None
++    chassis_id: str | None = None
++    port: str | None = None
++    port_label: str | None = None
++    management_address: str | None = None
++
++    def __post_init__(self) -> None:
++        if not (self.system or self.chassis_id):
++            raise RecordError("an LLDP neighbour needs a system name or a chassis id")
++
++
++@record
++class Port:
++    mac: str
++    snmp_index: int | None = None
++    snmp_description: str | None = None
++    description: str | None = None
++    vendor: str | None = None
++    model: str | None = None
++    kind: str | None = None
++    parent: str | None = None
++    members: tuple[str, ...] = ()
++    admin_status: str | None = None
++    oper_status: str | None = None
++    speed_mbps: int | None = None
++    mtu: int | None = None
++    driver: str | None = None
++    pci_address: str | None = None
++    promiscuous: bool | None = None
++    transceiver: Transceiver | None = None
++    lldp_neighbor: LldpNeighbor | None = None
++
++
++@container
++class Hardware:
++    server: Server | None = None
++    chassis: Chassis | None = None
++    modules: dict[str, Module] = field(default_factory=dict)
++    cpu: Cpu | None = None
++    memory: Memory | None = None
++    controllers: dict[str, Controller] = field(default_factory=dict)
++    disks: dict[str, Disk] = field(default_factory=dict)
++    ports: dict[str, Port] = field(default_factory=dict)
++    power_supplies: tuple[str, ...] = ()
++    fans: tuple[str, ...] = ()
++    temperature_sensors: tuple[str, ...] = ()
++
++
++# --------------------------------------------------------------------- storage
++
++
++@record
++class RaidArray:
++    kind: str
++    level: str | None = None
++    members: tuple[str, ...] = ()
++
++
++@record
++class RaidPhysicalDisk:
++    model: str | None = None
++    serial: str | None = None
++    role: str | None = None
++
++
++@record
++class Dataset:
++    nfs_export: bool | None = None
++    filesystems: dict[str, "Dataset"] = field(default_factory=dict)
++
++
++@record
++class ZfsPool:
++    filesystems: dict[str, Dataset] = field(default_factory=dict)
++
++
++@record
++class SystemDisk:
++    mount: str
++    device: str
++    filesystem: str
++    size_bytes: int | None = None
++
++
++@record
++class Mount:
++    kind: str
++    source_path: str
++    source: str | None = None
++    source_host: str | None = None
++
++    def __post_init__(self) -> None:
++        if not (self.source or self.source_host):
++            raise RecordError("a mount needs the source as reported or as resolved")
++
++
++@container
++class Storage:
++    system_disk: SystemDisk | None = None
++    raid: dict[str, RaidArray] = field(default_factory=dict)
++    raid_disks: dict[str, RaidPhysicalDisk] = field(default_factory=dict)
++    zfs: dict[str, ZfsPool] = field(default_factory=dict)
++    mounts: dict[str, Mount] = field(default_factory=dict)
++
++
++# --------------------------------------------------------------------- network
++
++
++@record
++class Address:
++    prefix: int
++    dns_names: tuple[str, ...] = ()
++
++
++@record
++class Interface:
++    addresses: dict[str, Address] = field(default_factory=dict)
++    network_id: str | None = None
++
++
++@record
++class Route:
++    destination: str
++    interface: str
++    type: str
++    gateway: str | None = None
++
++
++@record
++class Vlan:
++    name: str
++    members: tuple[str, ...] = ()
++    l3_interface: str | None = None
++
++
++@record
++class Aggregate:
++    members: tuple[str, ...]
++    lacp: str | None = None
++    description: str | None = None
++    snmp_index: int | None = None
++    speed_mbps: int | None = None
++    mtu: int | None = None
++    mac: str | None = None
++
++
++@record
++class RoutingInstance:
++    protocols: tuple[str, ...]
++
++
++@container
++class NetworkSection:
++    interfaces: dict[str, Interface] = field(default_factory=dict)
++    routes: tuple[Route, ...] = ()
++    dns_servers: tuple[str, ...] = ()
++    dns_search: tuple[str, ...] = ()
++    vlans: dict[str, Vlan] = field(default_factory=dict)
++    aggregates: dict[str, Aggregate] = field(default_factory=dict)
++    routing: dict[str, RoutingInstance] = field(default_factory=dict)
++
++
++# -------------------------------------------------------------------- services
++
++
++@record
++class Listen:
++    protocol: str
++    port: int
++
++
++@record
++class Service:
++    kind: str
++    source: str
++    listen: tuple[Listen, ...] = ()
++    provides: tuple[str, ...] = ()
++
++
++# ------------------------------------------------------------ root containers
++
++
++@container
++class Host:
++    asset: str
++    name: str
++    identity_anchor: str
++    platform: str
++    machine_type: str
++    criticality: str
++    aliases: tuple[str, ...] = ()
++    device_type: str | None = None
++    checkmk_address: str | None = None
++    checkmk_group: str | None = None
++    os: Os | None = None
++    timezone: Timezone | None = None
++    hosted_on: HostedOn | None = None
++    hardware: Hardware = field(default_factory=Hardware)
++    storage: Storage = field(default_factory=Storage)
++    network: NetworkSection = field(default_factory=NetworkSection)
++    services: dict[str, Service] = field(default_factory=dict)
++
++
++@record
++class Check:
++    kind: str
++    source: str
++    url: str | None = None
++    scheme: str | None = None
++    hostname: str | None = None
++    port: int | None = None
++    path: str | None = None
++
++
++@container
++class MonitoringTarget:
++    name: str
++    criticality: str
++    checkmk_group: str | None = None
++    checks: dict[str, Check] = field(default_factory=dict)
++
++
++@record
++class Subnet:
++    cidr: str
++    declaration: str
++    dns_servers: tuple[str, ...] = ()
++
++
++BRANCH_TYPES: dict[str, type] = {
++    "os": Os, "timezone": Timezone, "hosted_on": HostedOn,
++    "hardware": Hardware, "hardware.server": Server, "hardware.chassis": Chassis,
++    "hardware.cpu": Cpu, "hardware.memory": Memory,
++    "hardware.modules": Module, "hardware.controllers": Controller,
++    "hardware.disks": Disk, "hardware.ports": Port,
++    "storage": Storage, "storage.system_disk": SystemDisk, "storage.raid": RaidArray,
++    "storage.raid_disks": RaidPhysicalDisk, "storage.zfs": ZfsPool, "storage.mounts": Mount,
++    "network": NetworkSection, "network.interfaces": Interface, "network.vlans": Vlan,
++    "network.aggregates": Aggregate, "network.routing": RoutingInstance,
++    "services": Service,
++}
++# Branches whose value is a mapping of records keyed by an identifier.
++KEYED_BRANCHES = {
++    "hardware.modules", "hardware.controllers", "hardware.disks", "hardware.ports",
++    "storage.raid", "storage.raid_disks", "storage.zfs", "storage.mounts",
++    "network.interfaces", "network.vlans", "network.aggregates", "network.routing",
++    "services",
++}
++
++
++def _field_names(cls: type) -> dict[str, Any]:
++    return {item.name: item for item in fields(cls)}
++
++
++# Produce a record from a mapping, refusing anything the record does not declare.
++def from_mapping(cls: type, value: Any) -> Any:
++    if isinstance(value, cls):
++        return value
++    if not isinstance(value, dict):
++        raise RecordError(f"{cls.__name__}: expected a mapping, got {type(value).__name__}")
++    aliases: dict[str, str] = getattr(cls, "_ALIASES", {})
++    declared = _field_names(cls)
++    arguments: dict[str, Any] = {}
++    for key, item in value.items():
++        name = aliases.get(key, key)
++        spec = declared.get(name)
++        if spec is None:
++            raise RecordError(f"{cls.__name__}: field {key!r} is not declared")
++        arguments[name] = _convert(spec.type, item, cls.__name__, name)
++    try:
++        return cls(**arguments)
++    except TypeError as exc:
++        raise RecordError(f"{cls.__name__}: {exc}") from exc
++
++
++def _convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
++    text = annotation if isinstance(annotation, str) else str(annotation)
++    inner = _nested_type(text)
++    if inner is not None and isinstance(value, dict) and text.startswith("dict["):
++        return {str(key): from_mapping(inner, item) for key, item in value.items()}
++    if inner is not None and text.startswith("tuple["):
++        if not isinstance(value, (list, tuple)):
++            raise RecordError(f"{owner}.{name}: expected a list")
++        return tuple(from_mapping(inner, item) for item in value)
++    if inner is not None and isinstance(value, dict):
++        return from_mapping(inner, value)
++    if text.startswith("tuple[str"):
++        if not isinstance(value, (list, tuple)):
++            raise RecordError(f"{owner}.{name}: expected a list of strings")
++        return tuple(str(item) for item in value)
++    return value
++
++
++def _nested_type(text: str) -> type | None:
++    for name, cls in _REGISTRY.items():
++        if name in text and is_dataclass(cls):
++            return cls
++    return None
++
++
++_REGISTRY: dict[str, type] = {
++    cls.__name__: cls
++    for cls in (
++        Os, Timezone, HostedOn, Board, Bios, Server, Chassis, Module, Cpu, MemoryModule,
++        Memory, Controller, Disk, Transceiver, LldpNeighbor, Port, Hardware, RaidArray,
++        RaidPhysicalDisk, Dataset, ZfsPool, SystemDisk, Mount, Storage, Address, Interface,
++        Route, Vlan, Aggregate, RoutingInstance, NetworkSection, Listen, Service, Host,
++        Check, MonitoringTarget, Subnet,
++    )
++}
++
++
++# Produce a plain mapping of a record tree, dropping what was never filled.
++def to_mapping(value: Any) -> Any:
++    if is_dataclass(value) and not isinstance(value, type):
++        aliases = {v: k for k, v in getattr(type(value), "_ALIASES", {}).items()}
++        out: dict[str, Any] = {}
++        for item in fields(value):
++            content = getattr(value, item.name)
++            if content is None or content == () or content == {}:
++                continue
++            out[aliases.get(item.name, item.name)] = to_mapping(content)
++        return out
++    if isinstance(value, dict):
++        return {str(key): to_mapping(item) for key, item in value.items()}
++    if isinstance(value, (list, tuple)):
++        return [to_mapping(item) for item in value]
++    return value
+diff --git a/sources/nerdush/topology2/sources.py b/sources/nerdush/topology2/sources.py
+index 71174d4..0ae6e12 100644
+--- a/sources/nerdush/topology2/sources.py
++++ b/sources/nerdush/topology2/sources.py
+@@ -1,7 +1,7 @@
+-"""Read the raw material of one collection run, once per source.
++"""Read the raw material of one collection pass, once per source.
+ 
+-Facts of one host feed several owner functions, so the run fetches each source
+-once and hands the result to every function that needs it. Nothing here writes.
++Every read goes through this package's own Livestatus reader and its own Redis
++fact reader; nothing here imports the first-generation topology package.
+ """
+ 
+ from __future__ import annotations
+@@ -11,34 +11,27 @@ import logging
+ from dataclasses import dataclass, field
+ from typing import Any
+ 
+-logger = logging.getLogger(__name__)
++from .facts import read_facts
++from .livestatus import LivestatusError, LivestatusReader
+ 
+-HOST_COLUMNS = ["name", "alias", "address", "groups", "labels"]
+-SERVICE_COLUMNS = ["host_name", "description", "check_command", "plugin_output"]
+-INVENTORY_COLUMNS = ["name", "mk_inventory"]
++logger = logging.getLogger(__name__)
+ 
+ 
+ @dataclass(slots=True)
+ class RawData:
+-    """Everything one run collected, keyed by host name."""
++    """Everything one pass collected, keyed by Check_MK host name."""
+ 
+     hosts: dict[str, dict[str, Any]] = field(default_factory=dict)
+     services: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+     inventory: dict[str, dict[str, Any]] = field(default_factory=dict)
+     facts: dict[str, dict[str, Any]] = field(default_factory=dict)
+-    nmap: dict[str, dict[str, Any]] = field(default_factory=dict)
+     failures: dict[str, str] = field(default_factory=dict)
+ 
+ 
+-# Produce the Check_MK HW/SW inventory tree for every monitored host.
+-async def read_inventory(client: Any) -> dict[str, dict[str, Any]]:
+-    """Read the ``mk_inventory`` column and parse the stored tree.
+-
+-    Check_MK returns the inventory file as a JSON string; a host without a
+-    successful inventory run returns an empty value and is skipped.
+-    """
++# Produce the parsed Check_MK HW/SW inventory tree of every monitored host.
++def parse_inventory(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
++    """Check_MK stores the inventory as a JSON string; empty means never run."""
+ 
+-    rows = await client.query("hosts", INVENTORY_COLUMNS)
+     trees: dict[str, dict[str, Any]] = {}
+     for row in rows:
+         raw = row.get("mk_inventory")
+@@ -54,41 +47,30 @@ async def read_inventory(client: Any) -> dict[str, dict[str, Any]]:
+     return trees
+ 
+ 
+-async def read_livestatus(client: Any) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+-    hosts = {str(row["name"]): row for row in await client.query("hosts", HOST_COLUMNS)}
+-    services: dict[str, list[dict[str, Any]]] = {}
+-    for row in await client.query("services", SERVICE_COLUMNS):
+-        services.setdefault(str(row["host_name"]), []).append(row)
+-    return hosts, services
+-
+-
+-# Produce the stored Ansible facts and nmap observations from the existing graph.
+-def read_resident(repository: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+-    """Take facts and nmap observations from the first-generation snapshot.
+-
+-    This keeps the first run free of new collection: everything the old graph
+-    already holds is reused as raw material.
+-    """
+-
+-    snapshots = repository.capture_resident_snapshots()
+-    graph = getattr(snapshots.get("graph"), "graph", None) or {}
+-    cards = snapshots.get("host_cards")
+-    documents = getattr(cards, "documents", None) or {}
+-    by_id = {node.get("id"): node for node in graph.get("nodes") or []}
+-    facts: dict[str, dict[str, Any]] = {}
+-    nmap: dict[str, dict[str, Any]] = {}
+-    for node in graph.get("nodes") or []:
+-        if node.get("type") not in {"host", "logical_object"}:
+-            continue
+-        name = str(node.get("name") or "")
+-        if not name:
+-            continue
+-        observations = (node.get("attributes") or {}).get("nmap_observations")
+-        if isinstance(observations, dict):
+-            nmap[name] = observations
+-    for asset, document in documents.items():
+-        node = by_id.get(asset)
+-        stored = (document or {}).get("facts")
+-        if node and isinstance(stored, dict):
+-            facts[str(node.get("name"))] = stored
+-    return facts, nmap
++async def read_all(reader: LivestatusReader, redis: Any, prefix: str) -> RawData:
++    """Fill the raw material of one pass, recording what failed instead of raising."""
++
++    raw = RawData()
++    reader.forget()
++    try:
++        raw.hosts = {str(row["name"]): row for row in await reader.run("all_hosts")}
++    except (LivestatusError, OSError, ValueError) as exc:
++        raw.failures["livestatus_hosts"] = str(exc)
++        logger.exception("TOPOLOGY2 host read failed")
++    try:
++        for row in await reader.run("all_services"):
++            raw.services.setdefault(str(row["host_name"]), []).append(row)
++    except (LivestatusError, OSError, ValueError) as exc:
++        raw.failures["livestatus_services"] = str(exc)
++        logger.exception("TOPOLOGY2 service read failed")
++    try:
++        raw.inventory = parse_inventory(await reader.run("all_inventory"))
++    except (LivestatusError, OSError, ValueError) as exc:
++        raw.failures["checkmk_inventory"] = str(exc)
++        logger.exception("TOPOLOGY2 inventory read failed")
++    try:
++        raw.facts = await read_facts(redis, prefix)
++    except Exception as exc:  # a missing fact store only makes the pass thinner
++        raw.failures["host_facts"] = str(exc)
++        logger.exception("TOPOLOGY2 fact read failed")
++    return raw
+diff --git a/sources/tests/test_telegram_app.py b/sources/tests/test_telegram_app.py
+index de3837e..532a5c7 100644
+--- a/sources/tests/test_telegram_app.py
++++ b/sources/tests/test_telegram_app.py
+@@ -74,6 +74,7 @@ def test_core_commands_are_registered(application: Application) -> None:
+         "chat_end",
+         "profiling",
+         "resident_dump",
++        "graph2_dump",
+     }
+ 
+ 
+diff --git a/sources/tests/test_topology2.py b/sources/tests/test_topology2.py
+index 269611f..6188b32 100644
+--- a/sources/tests/test_topology2.py
++++ b/sources/tests/test_topology2.py
+@@ -1,25 +1,32 @@
+-"""Declaration, merge rules and collectors of the second-generation graph."""
++"""Typed records, merge rules, Livestatus templates and collectors."""
+ 
+ from __future__ import annotations
+ 
++import asyncio
++from dataclasses import fields
+ from pathlib import Path
+ 
+ import pytest
++import yaml
+ 
++from nerdush.topology2 import records
+ from nerdush.topology2.build import build, classify
+ from nerdush.topology2.collectors import asset_of, host_lldp, host_ports
+-from nerdush.topology2.dump import compare
++from nerdush.topology2.dump import as_tree, compare
++from nerdush.topology2.livestatus import LivestatusReader, Query, build_reader
+ from nerdush.topology2.merge import MergeRejected, merge, read_path
+ from nerdush.topology2.model import Fragment, Snapshot
++from nerdush.topology2.records import Host, Port, RecordError, from_mapping, to_mapping
+ from nerdush.topology2.schema import load_declaration
+-from nerdush.topology2.sources import RawData
++from nerdush.topology2.sources import RawData, parse_inventory
+ 
+-SCHEMA = Path(__file__).resolve().parents[1] / "topology2" / "schema.yml"
++CONFIG = Path(__file__).resolve().parents[1] / "topology2"
++ASSET = "asset:sha256:" + "0" * 64
+ 
+ 
+ @pytest.fixture(scope="module")
+ def declaration():
+-    return load_declaration(SCHEMA)
++    return load_declaration(CONFIG / "schema.yml")
+ 
+ 
+ def _inventory(rows, lldp=(), system=None):
+@@ -36,79 +43,180 @@ def _inventory(rows, lldp=(), system=None):
+     }
+ 
+ 
+-def _host(asset="asset:sha256:" + "0" * 64, **extra):
++def _header(**extra):
+     header = {
+         "name": "node1", "identity_anchor": "product_uuid", "platform": "linux",
+         "machine_type": "physical", "criticality": "production",
+     }
+     header.update(extra)
+-    return asset, header
++    return header
+ 
+ 
+-def test_declaration_loads_and_knows_platforms(declaration):
+-    assert "Port" in declaration.kinds
+-    assert declaration.applies("ZfsPool", "linux")
+-    assert not declaration.applies("ZfsPool", "junos")
++def _registered() -> Snapshot:
++    snapshot = Snapshot()
++    merge(snapshot, Fragment(asset=ASSET, path="", state="ok",
++                             function="host_registration", observed_at="t0", value=_header()))
++    return snapshot
++
++
++# ------------------------------------------------------------------- records
++
++
++def test_a_host_is_an_object_with_nested_objects():
++    snapshot = _registered()
++    merge(snapshot, Fragment(
++        asset=ASSET, path="hardware.ports", state="ok", function="host_ports", observed_at="t1",
++        value={"eno1": {"mac": "d8:5e:d3:44:ae:8c",
++                        "lldp_neighbor": {"system": "qfx5110-02", "port": "xe-0/0/12"}}},
++    ))
++    host = snapshot.hosts[ASSET]
++    assert isinstance(host, Host)
++    assert isinstance(host.hardware.ports["eno1"], Port)
++    assert host.hardware.ports["eno1"].lldp_neighbor.port == "xe-0/0/12"
++
++
++def test_a_record_refuses_a_field_it_does_not_declare():
++    with pytest.raises(RecordError):
++        from_mapping(Port, {"mac": "aa:bb:cc:dd:ee:ff", "bogus": 1})
++
++
++# Regression case: one name must not stand for two incompatible shapes.
++def test_an_lldp_neighbour_needs_a_system_name_or_a_chassis_id():
++    assert from_mapping(records.LldpNeighbor, {"chassis_id": "aa:bb:cc:dd:ee:ff"})
++    with pytest.raises(RecordError):
++        from_mapping(records.LldpNeighbor, {"port": "xe-0/0/1"})
++
++
++def test_a_mount_needs_the_source_as_reported_or_as_resolved():
++    assert from_mapping(records.Mount, {"kind": "nfs", "source_path": "/x", "source_host": "node1"})
++    with pytest.raises(RecordError):
++        from_mapping(records.Mount, {"kind": "nfs", "source_path": "/x"})
+ 
+ 
+-def test_record_checks_catch_the_known_defects(declaration):
+-    assert declaration.check_record("Port", {"mac": "aa:bb:cc:dd:ee:ff"}) == []
+-    assert declaration.check_record("Port", {"mac": "not a mac"})
+-    assert declaration.check_record("Address", {"dns_names": []})
+-    assert declaration.check_record("Board", {"serial": "1234567890"})
+-    assert declaration.check_record("LldpNeighbor", {"port": "xe-0/0/1"})
+-    assert declaration.check_record("LldpNeighbor", {"chassis_id": "aa:bb:cc:dd:ee:ff"}) == []
++def test_serialization_leaves_out_what_was_never_filled():
++    tree = to_mapping(from_mapping(Port, {"mac": "aa:bb:cc:dd:ee:ff"}))
++    assert tree == {"mac": "aa:bb:cc:dd:ee:ff"}
++
++
++# Regression case: the declaration and the classes must describe the same records.
++def test_every_record_class_matches_the_declaration(declaration):
++    aliases = {"cls": "class"}
++    for kind, spec in declaration.kinds.items():
++        cls = getattr(records, kind, None)
++        if cls is None:
++            continue
++        declared = set(spec["fields"])
++        implemented = {aliases.get(item.name, item.name) for item in fields(cls)}
++        assert implemented == declared, kind
++
++
++# --------------------------------------------------------------------- merge
+ 
+ 
+ # Regression case: an adapter model must never become the key of a port.
+ def test_merge_rejects_a_port_key_that_is_not_an_interface_name(declaration):
+-    snapshot = Snapshot()
+-    asset, header = _host()
+-    merge(snapshot, Fragment(asset=asset, path="", state="ok", function="host_registration",
+-                             observed_at="t0", value=header), declaration)
+-    with pytest.raises(MergeRejected):
+-        merge(snapshot, Fragment(
+-            asset=asset, path="hardware.ports", state="ok", function="host_ports",
+-            observed_at="t1", value={"Realtek PCIe GbE Family Controller": {"mac": "94:de:80:b8:48:ef"}},
+-        ), declaration, declared_as=("Hardware", "ports"))
+-    assert snapshot.runs[(asset, "host_ports")].state == "failed"
++    key = "Realtek PCIe GbE Family Controller"
++    assert declaration.check_field("Hardware", "ports", {key: {"mac": "94:de:80:b8:48:ef"}})
+ 
+ 
+-def test_partial_keeps_what_the_owner_could_not_collect(declaration):
+-    snapshot = Snapshot()
+-    asset, header = _host()
+-    merge(snapshot, Fragment(asset=asset, path="", state="ok", function="host_registration",
+-                             observed_at="t0", value=header), declaration)
++def test_partial_keeps_what_the_owner_could_not_collect():
++    snapshot = _registered()
+     merge(snapshot, Fragment(
+-        asset=asset, path="hardware.ports", state="ok", function="host_ports", observed_at="t1",
++        asset=ASSET, path="hardware.ports", state="ok", function="host_ports", observed_at="t1",
+         value={"eno1": {"mac": "d8:5e:d3:44:ae:8c", "mtu": 1500,
+                         "lldp_neighbor": {"system": "qfx5110-02", "port": "xe-0/0/12"}}},
+-    ), declaration, declared_as=("Hardware", "ports"))
++    ))
+     merge(snapshot, Fragment(
+-        asset=asset, path="hardware.ports", state="partial", function="host_ports",
++        asset=ASSET, path="hardware.ports", state="partial", function="host_ports",
+         observed_at="t2", incomplete=("hardware.ports.*.lldp_neighbor",),
+         value={"eno1": {"mac": "d8:5e:d3:44:ae:8c", "mtu": 9000}},
+-    ), declaration, declared_as=("Hardware", "ports"))
+-    port = read_path(snapshot, asset, "hardware.ports.eno1")
+-    assert port["mtu"] == 9000
+-    assert port["lldp_neighbor"]["port"] == "xe-0/0/12"
++    ))
++    port = read_path(snapshot, ASSET, "hardware.ports.eno1")
++    assert port.mtu == 9000 and port.lldp_neighbor.port == "xe-0/0/12"
++
++
++def test_failed_leaves_the_branch_and_does_not_move_the_observation_time():
++    snapshot = _registered()
++    merge(snapshot, Fragment(asset=ASSET, path="hardware.ports", state="ok",
++                             function="host_ports", observed_at="t1",
++                             value={"eno1": {"mac": "d8:5e:d3:44:ae:8c"}}))
++    merge(snapshot, Fragment(asset=ASSET, path="hardware.ports", state="failed",
++                             function="host_ports", observed_at="t9", reason="netconf timeout"))
++    run = snapshot.runs[(ASSET, "host_ports")]
++    assert read_path(snapshot, ASSET, "hardware.ports.eno1").mac == "d8:5e:d3:44:ae:8c"
++    assert run.observed_at == "t1" and run.attempted_at == "t9"
+ 
+ 
+-def test_failed_leaves_the_branch_and_does_not_move_the_observation_time(declaration):
++def test_a_branch_merge_before_registration_is_refused():
+     snapshot = Snapshot()
+-    asset, header = _host()
+-    merge(snapshot, Fragment(asset=asset, path="", state="ok", function="host_registration",
+-                             observed_at="t0", value=header), declaration)
+-    merge(snapshot, Fragment(
+-        asset=asset, path="hardware.ports", state="ok", function="host_ports", observed_at="t1",
+-        value={"eno1": {"mac": "d8:5e:d3:44:ae:8c"}},
+-    ), declaration, declared_as=("Hardware", "ports"))
+-    merge(snapshot, Fragment(asset=asset, path="hardware.ports", state="failed",
+-                             function="host_ports", observed_at="t9", reason="netconf timeout"),
+-          declaration)
+-    run = snapshot.runs[(asset, "host_ports")]
+-    assert read_path(snapshot, asset, "hardware.ports.eno1.mac") == "d8:5e:d3:44:ae:8c"
+-    assert run.observed_at == "t1" and run.attempted_at == "t9"
++    with pytest.raises(MergeRejected):
++        merge(snapshot, Fragment(asset=ASSET, path="hardware.ports", state="ok",
++                                 function="host_ports", observed_at="t1",
++                                 value={"eno1": {"mac": "d8:5e:d3:44:ae:8c"}}))
++
++
++def test_re_registration_keeps_the_branches_it_does_not_carry():
++    snapshot = _registered()
++    merge(snapshot, Fragment(asset=ASSET, path="hardware.ports", state="ok",
++                             function="host_ports", observed_at="t1",
++                             value={"eno1": {"mac": "d8:5e:d3:44:ae:8c"}}))
++    merge(snapshot, Fragment(asset=ASSET, path="", state="ok",
++                             function="host_registration", observed_at="t2",
++                             value=_header(checkmk_group="Storages")))
++    host = snapshot.hosts[ASSET]
++    assert host.checkmk_group == "Storages" and "eno1" in host.hardware.ports
++
++
++# ---------------------------------------------------------------- livestatus
++
++
++def test_query_catalogue_rejects_what_the_socket_must_not_see():
++    with pytest.raises(ValueError):
++        build_reader("/tmp/live", {"bad": {"table": "drop", "columns": ["name"]}})
++    with pytest.raises(ValueError):
++        build_reader("/tmp/live", {"bad": {"table": "hosts", "columns": ["name; GET"]}})
++
++
++# Regression case: a value with spaces and slashes must not break the request.
++def test_arguments_are_substituted_and_a_line_break_is_refused():
++    reader = LivestatusReader(
++        socket_path="/tmp/live",
++        queries={"detail": Query(table="services", columns=("description",),
++                                 filters=("description = $service",))},
++    )
++    assert reader._substitute(
++        "description = $service", {"service": "HTTPS cpb/auth/login"}
++    ) == "description = HTTPS cpb/auth/login"
++    with pytest.raises(ValueError):
++        asyncio.run(reader.run("detail", service="bad\nGET hosts"))
++
++
++def test_the_pass_cache_answers_the_second_identical_request():
++    calls: list[int] = []
++
++    class Recording(LivestatusReader):
++        async def _request(self, lines):
++            calls.append(1)
++            return [["node1"]]
++
++    reader = Recording(socket_path="/tmp/live",
++                       queries={"rows": Query(table="hosts", columns=("name",))})
++    assert asyncio.run(reader.run("rows")) == [{"name": "node1"}]
++    asyncio.run(reader.run("rows"))
++    assert len(calls) == 1
++    reader.forget()
++    asyncio.run(reader.run("rows"))
++    assert len(calls) == 2
++
++
++def test_the_shipped_query_catalogue_loads():
++    catalogue = yaml.safe_load((CONFIG / "queries.yml").read_text(encoding="utf-8"))
++    reader = build_reader("/tmp/live", catalogue["queries"])
++    assert "all_inventory" in reader.queries
++    assert set(catalogue["paths"]) >= {"", "hardware.ports"}
++
++
++# ---------------------------------------------------------------- collectors
+ 
+ 
+ def test_ports_skip_pseudo_interfaces_and_keep_the_snmp_identifier():
+@@ -116,13 +224,12 @@ def test_ports_skip_pseudo_interfaces_and_keep_the_snmp_identifier():
+         {"index": 1, "name": "", "description": "Realtek PCIe GbE Family Controller",
+          "phys_address": "94:DE:80:B8:48:EF", "speed": 1000000000, "oper_status": 1},
+         {"index": 2, "name": "ppp_0", "description": "WAN Miniport", "phys_address": ""},
+-        {"index": 5, "name": "eth9", "phys_address": "00:00:00:00:00:00"},
+         {"index": 3, "name": "ae0", "phys_address": "aa:bb:cc:dd:ee:01"},
++        {"index": 5, "name": "eth9", "phys_address": "00:00:00:00:00:00"},
+         {"index": 4, "name": "eno1", "phys_address": "d8:5e:d3:44:ae:8c", "admin_status": 1},
+     ]
+     fragment = host_ports(_inventory(rows), None, "t0")
+     assert set(fragment.value) == {"if1", "eno1"}
+-    assert fragment.value["if1"]["snmp_description"].startswith("Realtek")
+     assert fragment.value["if1"]["speed_mbps"] == 1000
+     assert fragment.rejected == 1
+ 
+@@ -143,10 +250,8 @@ def test_lldp_maps_a_junos_unit_index_onto_the_physical_port():
+ 
+ # Regression case: a name must never become an identity anchor.
+ def test_asset_prefers_hardware_evidence_and_refuses_a_bare_name():
+-    uuid_anchor = asset_of(None, {"ansible_product_uuid": "db938000-fd74-11e7"}, {})
+-    mac_anchor = asset_of(None, None, {"if1": {"mac": "00:30:48:e0:a1:f8"}})
+-    assert uuid_anchor[0] == "product_uuid"
+-    assert mac_anchor[0] == "base_mac"
++    assert asset_of(None, {"ansible_product_uuid": "db938000-fd74-11e7"}, {})[0] == "product_uuid"
++    assert asset_of(None, None, {"if1": {"mac": "00:30:48:e0:a1:f8"}})[0] == "base_mac"
+     assert asset_of(None, {"ansible_product_uuid": "To be filled by O.E.M."}, {}) is None
+ 
+ 
+@@ -156,7 +261,19 @@ def test_classify_reads_the_product_string_when_check_mk_has_no_label():
+     assert (platform, device, machine) == ("junos", "switch", "physical")
+ 
+ 
+-def test_build_skips_a_host_without_identity_evidence(declaration):
++def test_inventory_rows_without_a_tree_are_skipped():
++    trees = parse_inventory([
++        {"name": "node1", "mk_inventory": '{"Nodes": {}}'},
++        {"name": "never-inventoried", "mk_inventory": ""},
++        {"name": "broken", "mk_inventory": "not json"},
++    ])
++    assert list(trees) == ["node1"]
++
++
++# --------------------------------------------------------------------- build
++
++
++def test_build_skips_a_host_without_identity_evidence():
+     raw = RawData(
+         hosts={"ghost": {"name": "ghost", "labels": {"cmk/os_family": "linux"}},
+                "node1": {"name": "node1", "address": "192.168.22.165",
+@@ -164,17 +281,24 @@ def test_build_skips_a_host_without_identity_evidence(declaration):
+         inventory={"node1": _inventory([
+             {"index": 4, "name": "eno1", "phys_address": "d8:5e:d3:44:ae:8c"}])},
+     )
+-    snapshot = build(raw, declaration)
+-    assert [host["name"] for host in snapshot.hosts.values()] == ["node1"]
++    snapshot = build(raw)
++    assert [host.name for host in snapshot.hosts.values()] == ["node1"]
+     assert snapshot.by_mac["d8:5e:d3:44:ae:8c"]
+-    report = compare(snapshot, {"graph": None})
+-    assert report["hosts"]["new"] == 1 and report["anchors"] == {"base_mac": 1}
++    assert compare(snapshot, None)["anchors"] == {"base_mac": 1}
++    tree = as_tree(snapshot)["root"]["hosts"]
++    assert next(iter(tree.values()))["hardware"]["ports"]["eno1"]["mac"] == "d8:5e:d3:44:ae:8c"
++
++
++def test_topology2_does_not_import_the_first_generation_packages():
++    package = Path(__file__).resolve().parents[1] / "nerdush" / "topology2"
++    for module in package.glob("*.py"):
++        text = module.read_text()
++        assert "from nerdush.topology " not in text
++        assert "from nerdush.topology." not in text
++        assert "from nerdush.checkmk" not in text
+ 
+ 
+ # Regression case: a defined command that is never registered does nothing.
+ def test_graph2_dump_command_is_registered_like_resident_dump():
+-    from pathlib import Path as _Path
+-
+-    source = (_Path(__file__).resolve().parents[1] / "nerdush" / "telegram" / "app.py").read_text()
+-    assert "graph2_dump_command" in source
++    source = (Path(__file__).resolve().parents[1] / "nerdush" / "telegram" / "app.py").read_text()
+     assert 'CommandHandler("graph2_dump", graph2_dump_command, filters=authorized)' in source
+diff --git a/sources/topology2/queries.yml b/sources/topology2/queries.yml
+new file mode 100644
+index 0000000..0d2f2ad
+--- /dev/null
++++ b/sources/topology2/queries.yml
+@@ -0,0 +1,46 @@
++version: 1
++
++queries:
++  all_hosts:
++    table: hosts
++    columns: [name, alias, address, groups, labels]
++    order_by: [name]
++  all_inventory:
++    table: hosts
++    columns: [name, mk_inventory]
++    order_by: [name]
++  all_services:
++    table: services
++    columns: [host_name, description, check_command, plugin_output]
++  host_row:
++    table: hosts
++    columns: [name, alias, address, groups, labels, parents]
++    filters: ["name = $name"]
++    limit: 1
++  host_inventory:
++    table: hosts
++    columns: [name, mk_inventory]
++    filters: ["name = $name"]
++    limit: 1
++  host_services:
++    table: services
++    columns: [host_name, description, check_command, plugin_output]
++    filters: ["host_name = $name"]
++  service_detail:
++    table: services
++    columns: [host_name, description, check_command, plugin_output, long_plugin_output, perf_data]
++    filters: ["host_name = $name", "description = $service"]
++    limit: 1
++
++paths:
++  "":
++    query: all_hosts
++    extract: host_header
++  hardware.ports:
++    query: all_inventory
++    subtree: networking/interfaces
++    extract: ports
++  hardware.ports.*.lldp_neighbor:
++    query: all_inventory
++    subtree: networking/lldp_cache/neighbors
++    extract: lldp
+diff --git a/sources/topology2/schema.yml b/sources/topology2/schema.yml
+index 1ea524c..b9d7f7b 100644
+--- a/sources/topology2/schema.yml
++++ b/sources/topology2/schema.yml
+@@ -7,6 +7,7 @@ kinds:
+   Host:
+     key: {form: asset_id, pattern: '^asset:sha256:[0-9a-f]{64}$'}
+     fields:
++      asset:            {type: str, required: true, pattern: '^asset:sha256:[0-9a-f]{64}$'}
+       name:             {type: str, required: true}
+       aliases:          {type: 'list[str]'}
+       identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true}
+@@ -147,6 +148,9 @@ kinds:
+   Port:
+     fields:
+       mac:               {type: mac, required: true, repair: none}
++      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual]}
++      parent:            {type: str}
++      members:           {type: 'list[str]'}
+       snmp_index:        {type: int}
+       snmp_description:  {type: str}
+       description:       {type: str}

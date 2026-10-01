@@ -1,7 +1,7 @@
-"""Read the raw material of one collection run, once per source.
+"""Read the raw material of one collection pass, once per source.
 
-Facts of one host feed several owner functions, so the run fetches each source
-once and hands the result to every function that needs it. Nothing here writes.
+Every read goes through this package's own Livestatus reader and its own Redis
+fact reader; nothing here imports the first-generation topology package.
 """
 
 from __future__ import annotations
@@ -11,34 +11,27 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from .facts import read_facts
+from .livestatus import LivestatusError, LivestatusReader
 
-HOST_COLUMNS = ["name", "alias", "address", "groups", "labels"]
-SERVICE_COLUMNS = ["host_name", "description", "check_command", "plugin_output"]
-INVENTORY_COLUMNS = ["name", "mk_inventory"]
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
 class RawData:
-    """Everything one run collected, keyed by host name."""
+    """Everything one pass collected, keyed by Check_MK host name."""
 
     hosts: dict[str, dict[str, Any]] = field(default_factory=dict)
     services: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     inventory: dict[str, dict[str, Any]] = field(default_factory=dict)
     facts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    nmap: dict[str, dict[str, Any]] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
 
 
-# Produce the Check_MK HW/SW inventory tree for every monitored host.
-async def read_inventory(client: Any) -> dict[str, dict[str, Any]]:
-    """Read the ``mk_inventory`` column and parse the stored tree.
+# Produce the parsed Check_MK HW/SW inventory tree of every monitored host.
+def parse_inventory(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Check_MK stores the inventory as a JSON string; empty means never run."""
 
-    Check_MK returns the inventory file as a JSON string; a host without a
-    successful inventory run returns an empty value and is skipped.
-    """
-
-    rows = await client.query("hosts", INVENTORY_COLUMNS)
     trees: dict[str, dict[str, Any]] = {}
     for row in rows:
         raw = row.get("mk_inventory")
@@ -54,41 +47,30 @@ async def read_inventory(client: Any) -> dict[str, dict[str, Any]]:
     return trees
 
 
-async def read_livestatus(client: Any) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    hosts = {str(row["name"]): row for row in await client.query("hosts", HOST_COLUMNS)}
-    services: dict[str, list[dict[str, Any]]] = {}
-    for row in await client.query("services", SERVICE_COLUMNS):
-        services.setdefault(str(row["host_name"]), []).append(row)
-    return hosts, services
+async def read_all(reader: LivestatusReader, redis: Any, prefix: str) -> RawData:
+    """Fill the raw material of one pass, recording what failed instead of raising."""
 
-
-# Produce the stored Ansible facts and nmap observations from the existing graph.
-def read_resident(repository: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Take facts and nmap observations from the first-generation snapshot.
-
-    This keeps the first run free of new collection: everything the old graph
-    already holds is reused as raw material.
-    """
-
-    snapshots = repository.capture_resident_snapshots()
-    graph = getattr(snapshots.get("graph"), "graph", None) or {}
-    cards = snapshots.get("host_cards")
-    documents = getattr(cards, "documents", None) or {}
-    by_id = {node.get("id"): node for node in graph.get("nodes") or []}
-    facts: dict[str, dict[str, Any]] = {}
-    nmap: dict[str, dict[str, Any]] = {}
-    for node in graph.get("nodes") or []:
-        if node.get("type") not in {"host", "logical_object"}:
-            continue
-        name = str(node.get("name") or "")
-        if not name:
-            continue
-        observations = (node.get("attributes") or {}).get("nmap_observations")
-        if isinstance(observations, dict):
-            nmap[name] = observations
-    for asset, document in documents.items():
-        node = by_id.get(asset)
-        stored = (document or {}).get("facts")
-        if node and isinstance(stored, dict):
-            facts[str(node.get("name"))] = stored
-    return facts, nmap
+    raw = RawData()
+    reader.forget()
+    try:
+        raw.hosts = {str(row["name"]): row for row in await reader.run("all_hosts")}
+    except (LivestatusError, OSError, ValueError) as exc:
+        raw.failures["livestatus_hosts"] = str(exc)
+        logger.exception("TOPOLOGY2 host read failed")
+    try:
+        for row in await reader.run("all_services"):
+            raw.services.setdefault(str(row["host_name"]), []).append(row)
+    except (LivestatusError, OSError, ValueError) as exc:
+        raw.failures["livestatus_services"] = str(exc)
+        logger.exception("TOPOLOGY2 service read failed")
+    try:
+        raw.inventory = parse_inventory(await reader.run("all_inventory"))
+    except (LivestatusError, OSError, ValueError) as exc:
+        raw.failures["checkmk_inventory"] = str(exc)
+        logger.exception("TOPOLOGY2 inventory read failed")
+    try:
+        raw.facts = await read_facts(redis, prefix)
+    except Exception as exc:  # a missing fact store only makes the pass thinner
+        raw.failures["host_facts"] = str(exc)
+        logger.exception("TOPOLOGY2 fact read failed")
+    return raw

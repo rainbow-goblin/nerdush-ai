@@ -1,9 +1,11 @@
-"""Records and containers of the second-generation topology graph."""
+"""Containers of the second-generation topology graph."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from .records import Host, MonitoringTarget, Subnet
 
 FragmentState = Literal["ok", "partial", "failed"]
 
@@ -44,11 +46,11 @@ class Run:
 
 @dataclass(slots=True)
 class Snapshot:
-    """Published state of the graph: data, side tables and derived indexes."""
+    """Published state of the graph: typed objects, side tables and indexes."""
 
-    hosts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    monitoring_targets: dict[str, dict[str, Any]] = field(default_factory=dict)
-    subnets: dict[str, dict[str, Any]] = field(default_factory=dict)
+    hosts: dict[str, Host] = field(default_factory=dict)
+    monitoring_targets: dict[str, MonitoringTarget] = field(default_factory=dict)
+    subnets: dict[str, Subnet] = field(default_factory=dict)
     runs: dict[tuple[str, str], Run] = field(default_factory=dict)
     by_name: dict[str, set[str]] = field(default_factory=dict)
     by_ip: dict[str, set[str]] = field(default_factory=dict)
@@ -57,4 +59,4 @@ class Snapshot:
     by_branch: dict[str, set[str]] = field(default_factory=dict)
 
     def host_names(self) -> dict[str, str]:
-        return {host["name"]: asset for asset, host in self.hosts.items() if host.get("name")}
+        return {host.name: asset for asset, host in self.hosts.items() if host.name}

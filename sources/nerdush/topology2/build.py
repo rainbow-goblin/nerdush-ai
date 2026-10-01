@@ -13,10 +13,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .collectors import asset_of, host_lldp, host_ports, ipairs
+from .livestatus import LivestatusReader
 from .merge import MergeRejected, merge
 from .model import Fragment, Snapshot
-from .schema import Declaration
-from .sources import RawData, read_inventory, read_livestatus, read_resident
+from .records import Port, to_mapping
+from .sources import RawData, read_all
 
 logger = logging.getLogger(__name__)
 
@@ -57,27 +58,13 @@ def classify(inventory: Any, facts: dict[str, Any] | None, labels: Any) -> tuple
     return platform, device, machine
 
 
-async def collect(client: Any, repository: Any) -> RawData:
-    raw = RawData()
-    try:
-        raw.hosts, raw.services = await read_livestatus(client)
-    except Exception as exc:  # the pass continues on whatever else is available
-        raw.failures["livestatus"] = str(exc)
-        logger.exception("TOPOLOGY2 livestatus read failed")
-    try:
-        raw.inventory = await read_inventory(client)
-    except Exception as exc:
-        raw.failures["checkmk_inventory"] = str(exc)
-        logger.exception("TOPOLOGY2 inventory read failed")
-    try:
-        raw.facts, raw.nmap = read_resident(repository)
-    except Exception as exc:
-        raw.failures["resident"] = str(exc)
-        logger.exception("TOPOLOGY2 resident read failed")
-    return raw
+async def collect(reader: LivestatusReader, redis: Any, prefix: str) -> RawData:
+    """Run one read-only pass over the sources this package owns."""
+
+    return await read_all(reader, redis, prefix)
 
 
-def build(raw: RawData, declaration: Declaration) -> Snapshot:
+def build(raw: RawData) -> Snapshot:
     """Merge every fragment of one pass into a fresh snapshot."""
 
     snapshot = Snapshot()
@@ -110,29 +97,27 @@ def build(raw: RawData, declaration: Declaration) -> Snapshot:
         groups = row.get("groups") or []
         if groups:
             header["checkmk_group"] = str(groups[0])
-        merge(snapshot, Fragment(
-            asset=asset, path="", state="ok", function="host_registration",
-            observed_at=observed_at, value=header), declaration)
-        _merge_branch(snapshot, declaration, ports_fragment, asset, ("Hardware", "ports"))
-        ports = (snapshot.hosts[asset].get("hardware") or {}).get("ports") or {}
-        if ports and inventory is not None:
-            lldp = host_lldp(inventory, ports, observed_at)
-            for port_name, neighbour in (lldp.value or {}).items():
-                ports[port_name]["lldp_neighbor"] = neighbour
+        try:
+            merge(snapshot, Fragment(
+                asset=asset, path="", state="ok", function="host_registration",
+                observed_at=observed_at, value=header))
+        except MergeRejected as exc:
+            logger.warning("TOPOLOGY2 header rejected name=%s reason=%s", name, exc)
+            continue
+        value = dict(ports_fragment.value or {})
+        if value and inventory is not None:
+            for port_name, neighbour in (host_lldp(inventory, value, observed_at).value or {}).items():
+                value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
+        _merge_branch(snapshot, Fragment(
+            asset=asset, path="hardware.ports", state=ports_fragment.state,
+            function=ports_fragment.function, observed_at=observed_at, value=value,
+            reason=ports_fragment.reason, rejected=ports_fragment.rejected))
     return snapshot
 
 
-def _merge_branch(
-    snapshot: Snapshot, declaration: Declaration, fragment: Fragment,
-    asset: str, declared_as: tuple[str, str],
-) -> None:
-    located = Fragment(
-        asset=asset, path=fragment.path, state=fragment.state, function=fragment.function,
-        observed_at=fragment.observed_at, value=fragment.value,
-        incomplete=fragment.incomplete, reason=fragment.reason, rejected=fragment.rejected,
-    )
+def _merge_branch(snapshot: Snapshot, fragment: Fragment) -> None:
     try:
-        merge(snapshot, located, declaration, declared_as=declared_as)
+        merge(snapshot, fragment)
     except MergeRejected as exc:
         logger.warning("TOPOLOGY2 fragment rejected asset=%s path=%s reason=%s",
-                       asset, fragment.path, exc)
+                       fragment.asset, fragment.path, exc)

@@ -13,14 +13,19 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from nerdush import __version__
 
 from .model import Snapshot
+from .records import to_mapping
 
 
 def as_tree(snapshot: Snapshot) -> dict[str, Any]:
+    """Serialize the typed objects, leaving out whatever was never filled."""
+
     return {
         "root": {
-            "hosts": snapshot.hosts,
-            "monitoring_targets": snapshot.monitoring_targets,
-            "subnets": snapshot.subnets,
+            "hosts": {asset: to_mapping(host) for asset, host in snapshot.hosts.items()},
+            "monitoring_targets": {
+                name: to_mapping(target) for name, target in snapshot.monitoring_targets.items()
+            },
+            "subnets": {name: to_mapping(net) for name, net in snapshot.subnets.items()},
         }
     }
 
@@ -35,36 +40,34 @@ def runs_report(snapshot: Snapshot) -> dict[str, Any]:
     return {"by_state": dict(by_state), "failures": failures[:200]}
 
 
-# Produce a side-by-side count of both generations.
-def compare(snapshot: Snapshot, old_snapshots: dict[str, Any]) -> dict[str, Any]:
-    graph = getattr(old_snapshots.get("graph"), "graph", None) or {}
-    old_hosts = [
-        node for node in graph.get("nodes") or []
-        if node.get("type") in {"host", "logical_object"}
-    ]
-    old_names = {str(node.get("name")) for node in old_hosts}
-    new_names = {host["name"] for host in snapshot.hosts.values()}
-    old_ports = sum(1 for node in graph.get("nodes") or [] if node.get("type") == "interface")
-    new_ports = sum(
-        len((host.get("hardware") or {}).get("ports") or {}) for host in snapshot.hosts.values()
-    )
+# Produce a side-by-side count against whatever the first generation reported.
+def compare(snapshot: Snapshot, reference: dict[str, Any] | None) -> dict[str, Any]:
+    """Compare with a plain reference, not with the first-generation objects.
+
+    ``reference`` is ``{"host_names": [...], "interface_count": int}``. The
+    caller fills it, so this package never reads the old snapshot classes.
+    """
+
+    reference = reference or {}
+    old_names = {str(name) for name in reference.get("host_names") or []}
+    new_names = {host.name for host in snapshot.hosts.values()}
     return {
         "hosts": {"old": len(old_names), "new": len(new_names),
                   "only_old": sorted(old_names - new_names),
                   "only_new": sorted(new_names - old_names)},
-        "ports": {"old_interface_nodes": old_ports, "new": new_ports},
+        "ports": {"old_interface_nodes": int(reference.get("interface_count") or 0),
+                  "new": sum(len(host.hardware.ports) for host in snapshot.hosts.values())},
         "lldp_links": sum(
             1 for host in snapshot.hosts.values()
-            for port in ((host.get("hardware") or {}).get("ports") or {}).values()
-            if "lldp_neighbor" in port
+            for port in host.hardware.ports.values() if port.lldp_neighbor is not None
         ),
-        "platforms": dict(Counter(host.get("platform") for host in snapshot.hosts.values())),
-        "anchors": dict(Counter(host.get("identity_anchor") for host in snapshot.hosts.values())),
+        "platforms": dict(Counter(host.platform for host in snapshot.hosts.values())),
+        "anchors": dict(Counter(host.identity_anchor for host in snapshot.hosts.values())),
     }
 
 
 def write_graph2_dump(
-    snapshot: Snapshot, old_snapshots: dict[str, Any], output: BinaryIO
+    snapshot: Snapshot, reference: dict[str, Any] | None, output: BinaryIO
 ) -> dict[str, Any]:
     """Write graph, run report and comparison into one archive."""
 
@@ -74,7 +77,7 @@ def write_graph2_dump(
         "version": __version__,
         "hosts": len(snapshot.hosts),
         "runs": len(snapshot.runs),
-        "comparison": compare(snapshot, old_snapshots),
+        "comparison": compare(snapshot, reference),
     }
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for name, payload in (

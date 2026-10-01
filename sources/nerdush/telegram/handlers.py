@@ -11,6 +11,8 @@ import json
 import logging
 import re
 import tempfile
+
+import yaml
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -27,6 +29,7 @@ from nerdush.memory.turn_receipts import DeliveryStatus
 from nerdush.topology.resident_dump import write_resident_dump
 from nerdush.topology2.build import build as build_graph2, collect as collect_graph2
 from nerdush.topology2.dump import write_graph2_dump
+from nerdush.topology2.livestatus import build_reader
 from nerdush.topology2.schema import SchemaError, load_declaration
 
 from .activity import TelegramActivity
@@ -683,6 +686,25 @@ async def resident_dump_command(update: Update, context: ContextTypes.DEFAULT_TY
         await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
 
 
+# Produce a plain count of the first-generation graph for the comparison report.
+def _first_generation_reference(container: Container) -> dict[str, object]:
+    """Read only names and counts, so topology2 stays free of the old classes."""
+
+    repository = getattr(container, "topology_repository", None)
+    capture = getattr(repository, "capture_resident_snapshots", None)
+    if not callable(capture):
+        return {}
+    graph = getattr(capture().get("graph"), "graph", None) or {}
+    nodes = graph.get("nodes") or []
+    return {
+        "host_names": [
+            str(node.get("name")) for node in nodes
+            if node.get("type") in {"host", "logical_object"} and node.get("name")
+        ],
+        "interface_count": sum(1 for node in nodes if node.get("type") == "interface"),
+    }
+
+
 # Export the second-generation topology graph next to the first one for comparison.
 async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Build the declared-schema graph in this process and send it to a private chat.
@@ -708,19 +730,28 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     if message is None:
         return
 
-    schema_path = Path(container.settings.paths.base_dir) / "topology2" / "schema.yml"
-    if not schema_path.exists():
-        schema_path = Path(__file__).resolve().parents[2] / "topology2" / "schema.yml"
+    config_dir = Path(__file__).resolve().parents[2] / "topology2"
     try:
-        declaration = await asyncio.to_thread(load_declaration, schema_path)
-    except (OSError, SchemaError) as exc:
-        await message.reply_text(f"Объявление схемы не загрузилось: {exc}")
+        await asyncio.to_thread(load_declaration, config_dir / "schema.yml")
+        catalogue = await asyncio.to_thread(
+            lambda: yaml.safe_load((config_dir / "queries.yml").read_text(encoding="utf-8"))
+        )
+        reader = build_reader(
+            container.settings.checkmk.livestatus_socket,
+            (catalogue or {}).get("queries") or {},
+            timeout_seconds=container.settings.checkmk.query_timeout_seconds,
+            max_concurrent=container.settings.checkmk.max_concurrent_queries,
+        )
+    except (OSError, SchemaError, ValueError) as exc:
+        await message.reply_text(f"Объявление схемы или запросов не загрузилось: {exc}")
         return
 
     await message.reply_text("Собираю граф второго поколения, это занимает несколько секунд.")
     try:
-        raw = await collect_graph2(container.topology.client, container.topology_repository)
-        snapshot = await asyncio.to_thread(build_graph2, raw, declaration)
+        raw = await collect_graph2(
+            reader, container.redis.runtime, container.settings.topology.redis_prefix
+        )
+        snapshot = await asyncio.to_thread(build_graph2, raw)
     except Exception:
         logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)
         await message.reply_text("Сборка не удалась. Проверьте журнал бота.")
@@ -730,10 +761,10 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await message.reply_text(f"Граф пуст. Источники: {detail or 'без ошибок'}.")
         return
 
-    old_snapshots = container.topology_repository.capture_resident_snapshots()
+    reference = _first_generation_reference(container)
     try:
         with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
-            manifest = await asyncio.to_thread(write_graph2_dump, snapshot, old_snapshots, output)
+            manifest = await asyncio.to_thread(write_graph2_dump, snapshot, reference, output)
             comparison = manifest["comparison"]
             caption = (
                 f"Граф второго поколения: {manifest['hosts']} хостов, "

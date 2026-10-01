@@ -1,11 +1,18 @@
-"""Second-generation topology graph: declared records, fragment merge, one read entry.
+"""Second-generation topology graph: typed records, fragment merge, one read entry.
 
-This package is additive. Nothing in ``nerdush.topology`` is imported from here
-and nothing here is imported by the existing runtime except the private
-``/graph2_dump`` Telegram command.
+This package is additive. Nothing in ``nerdush.topology`` or ``nerdush.checkmk``
+is imported from here, so the first-generation packages can be removed without
+touching anything in it.
 """
 
+from .livestatus import LivestatusError, LivestatusReader, build_reader
+from .merge import MergeRejected, merge, read_path
 from .model import Fragment, Run, Snapshot
+from .records import Host, RecordError, from_mapping, to_mapping
 from .schema import Declaration, SchemaError, load_declaration
 
-__all__ = ["Declaration", "Fragment", "Run", "SchemaError", "Snapshot", "load_declaration"]
+__all__ = [
+    "Declaration", "Fragment", "Host", "LivestatusError", "LivestatusReader",
+    "MergeRejected", "RecordError", "Run", "SchemaError", "Snapshot",
+    "build_reader", "from_mapping", "load_declaration", "merge", "read_path", "to_mapping",
+]

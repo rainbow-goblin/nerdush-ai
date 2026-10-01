@@ -5,58 +5,68 @@ Rules fixed by design:
   partial  everything is replaced except the paths the owner could not fill
   failed   the branch is not touched and the previous values stay
 
-Every outcome updates the run table. ``observed_at`` moves forward only on a
-successful or partial collection, so the gap between it and ``attempted_at``
-is what makes a value stale.
+A branch is replaced by one assignment on a container object, so a reader that
+holds the previous object keeps seeing a consistent branch. Every outcome
+updates the run table; ``observed_at`` moves forward only on a successful or
+partial collection, so the gap to ``attempted_at`` is what makes a value stale.
 """
 
 from __future__ import annotations
 
+from dataclasses import is_dataclass, replace
 from typing import Any
 
 from .model import Fragment, Run, Snapshot
-from .schema import Declaration
+from .records import (
+    BRANCH_TYPES,
+    KEYED_BRANCHES,
+    Host,
+    RecordError,
+    from_mapping,
+    to_mapping,
+)
 
 
 class MergeRejected(RuntimeError):
-    """The fragment did not match the declaration and was not written."""
-
-
-def _walk(container: dict[str, Any], path: str, *, create: bool) -> tuple[dict[str, Any], str] | None:
-    parts = path.split(".")
-    node = container
-    for part in parts[:-1]:
-        nxt = node.get(part)
-        if nxt is None:
-            if not create:
-                return None
-            nxt = {}
-            node[part] = nxt
-        if not isinstance(nxt, dict):
-            return None
-        node = nxt
-    return node, parts[-1]
+    """The fragment did not fit its record type and was not written."""
 
 
 def read_path(snapshot: Snapshot, asset: str, path: str) -> Any:
-    host = snapshot.hosts.get(asset)
-    if host is None:
+    """Read one value by its data path, walking objects and mappings alike."""
+
+    node: Any = snapshot.hosts.get(asset)
+    if node is None:
         return None
-    node: Any = host
     for part in path.split("."):
-        if not isinstance(node, dict) or part not in node:
+        if part == "":
+            continue
+        if isinstance(node, dict):
+            node = node.get(part)
+        elif is_dataclass(node) and hasattr(node, part):
+            node = getattr(node, part)
+        else:
             return None
-        node = node[part]
+        if node is None:
+            return None
     return node
 
 
-def merge(
-    snapshot: Snapshot,
-    fragment: Fragment,
-    declaration: Declaration,
-    *,
-    declared_as: tuple[str, str] | None = None,
-) -> Run:
+# Produce the typed value of one branch from what its owner returned.
+def build_branch(path: str, value: Any) -> Any:
+    target = BRANCH_TYPES.get(path)
+    if target is None:
+        raise MergeRejected(f"{path} is not a declared branch")
+    try:
+        if path in KEYED_BRANCHES:
+            if not isinstance(value, dict):
+                raise RecordError(f"{path}: expected a mapping of records")
+            return {str(key): from_mapping(target, item) for key, item in value.items()}
+        return from_mapping(target, value)
+    except RecordError as exc:
+        raise MergeRejected(str(exc)) from exc
+
+
+def merge(snapshot: Snapshot, fragment: Fragment) -> Run:
     """Apply one fragment and return the run record it produced."""
 
     run = Run(
@@ -71,30 +81,27 @@ def merge(
         snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
         return run
 
-    if declared_as is not None:
-        violations = declaration.check_field(*declared_as, fragment.value, fragment.path)
-        if violations:
-            run.state = "failed"
-            run.reason = "; ".join(f"{item.path}: {item.reason}" for item in violations[:5])
-            snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
-            raise MergeRejected(run.reason)
-
-    host = snapshot.hosts.setdefault(fragment.asset, {})
     if fragment.path == "":
-        host.update(fragment.value or {})
+        try:
+            host = from_mapping(Host, {**(fragment.value or {}), "asset": fragment.asset})
+        except RecordError as exc:
+            return _reject(snapshot, run, str(exc))
+        existing = snapshot.hosts.get(fragment.asset)
+        snapshot.hosts[fragment.asset] = _carry_branches(existing, host)
     else:
-        previous = read_path(snapshot, fragment.asset, fragment.path)
-        value = fragment.value
-        if fragment.state == "partial" and isinstance(previous, dict) and isinstance(value, dict):
-            value = _restore_incomplete(previous, value, fragment)
-        located = _walk(host, fragment.path, create=True)
-        if located is None:
-            run.state = "failed"
-            run.reason = f"{fragment.path} is not a branch"
-            snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
-            raise MergeRejected(run.reason)
-        node, leaf = located
-        node[leaf] = value
+        host = snapshot.hosts.get(fragment.asset)
+        if host is None:
+            return _reject(snapshot, run, "the host is not registered yet")
+        try:
+            value = build_branch(fragment.path, fragment.value)
+        except MergeRejected as exc:
+            return _reject(snapshot, run, str(exc))
+        if fragment.state == "partial":
+            value = _restore_incomplete(snapshot, fragment, value)
+        try:
+            _assign(host, fragment.path, value)
+        except (AttributeError, TypeError) as exc:
+            return _reject(snapshot, run, f"{fragment.path}: {exc}")
 
     run.observed_at = fragment.observed_at
     snapshot.runs[(fragment.asset, fragment.function)] = run
@@ -102,34 +109,58 @@ def merge(
     return run
 
 
+def _reject(snapshot: Snapshot, run: Run, reason: str) -> Run:
+    run.state = "failed"
+    run.reason = reason
+    snapshot.runs[(run.asset, run.function)] = _keep_observed(snapshot, run)
+    raise MergeRejected(reason)
+
+
+# Keep the branches a re-registration does not carry.
+def _carry_branches(previous: Host | None, host: Host) -> Host:
+    """A new header does not drop the branches other owners already filled."""
+
+    if previous is None:
+        return host
+    for name in ("hardware", "storage", "network", "services", "os", "timezone", "hosted_on"):
+        carried = getattr(previous, name)
+        current = getattr(host, name)
+        if carried is None:
+            continue
+        if current is None or to_mapping(current) in ({}, None):
+            setattr(host, name, carried)
+    return host
+
+
+def _assign(host: Host, path: str, value: Any) -> None:
+    parts = path.split(".")
+    node: Any = host
+    for part in parts[:-1]:
+        node = getattr(node, part)
+    setattr(node, parts[-1], value)
+
+
 # Produce a value that keeps whatever the owner could not collect this time.
-def _restore_incomplete(previous: dict[str, Any], value: dict[str, Any], fragment: Fragment) -> dict[str, Any]:
-    merged = dict(value)
+def _restore_incomplete(snapshot: Snapshot, fragment: Fragment, value: Any) -> Any:
+    previous = read_path(snapshot, fragment.asset, fragment.path)
+    if not isinstance(previous, dict) or not isinstance(value, dict):
+        return value
     prefix = fragment.path + "."
+    merged = dict(value)
     for path in fragment.incomplete:
         relative = path[len(prefix):] if path.startswith(prefix) else path
         parts = [part for part in relative.split(".") if part]
-        if not parts:
+        if len(parts) != 2 or parts[0] != "*":
             continue
-        _restore_one(previous, merged, parts)
+        field_name = parts[1]
+        for key, item in merged.items():
+            kept = previous.get(key)
+            if kept is None or getattr(item, field_name, None) is not None:
+                continue
+            carried = getattr(kept, field_name, None)
+            if carried is not None:
+                merged[key] = replace(item, **{field_name: carried})
     return merged
-
-
-def _restore_one(previous: Any, target: dict[str, Any], parts: list[str]) -> None:
-    head, rest = parts[0], parts[1:]
-    if head == "*":
-        if not isinstance(previous, dict):
-            return
-        for key, item in previous.items():
-            if key in target and isinstance(target[key], dict):
-                _restore_one(item, target[key], rest)
-        return
-    if not rest:
-        if isinstance(previous, dict) and head in previous and head not in target:
-            target[head] = previous[head]
-        return
-    if isinstance(previous, dict) and head in previous and isinstance(target.get(head), dict):
-        _restore_one(previous[head], target[head], rest)
 
 
 def _keep_observed(snapshot: Snapshot, run: Run) -> Run:
@@ -152,24 +183,23 @@ def reindex(snapshot: Snapshot) -> None:
             index.setdefault(key, set()).add(asset)
 
     for asset, host in snapshot.hosts.items():
-        add(snapshot.by_name, host.get("name"), asset)
-        for alias in host.get("aliases") or []:
+        add(snapshot.by_name, host.name, asset)
+        for alias in host.aliases:
             add(snapshot.by_name, alias, asset)
-        hardware = host.get("hardware") or {}
-        for port in (hardware.get("ports") or {}).values():
-            add(snapshot.by_mac, port.get("mac"), asset)
-        for disk in (hardware.get("disks") or {}).values():
-            add(snapshot.by_serial, disk.get("serial"), asset)
-            add(snapshot.by_serial, disk.get("wwn"), asset)
-        server = hardware.get("server") or {}
-        add(snapshot.by_serial, server.get("product_uuid"), asset)
-        for interface in ((host.get("network") or {}).get("interfaces") or {}).values():
-            for address, record in (interface.get("addresses") or {}).items():
+        for port in host.hardware.ports.values():
+            add(snapshot.by_mac, port.mac, asset)
+        for disk in host.hardware.disks.values():
+            add(snapshot.by_serial, disk.serial, asset)
+            add(snapshot.by_serial, disk.wwn, asset)
+        if host.hardware.server is not None:
+            add(snapshot.by_serial, host.hardware.server.product_uuid, asset)
+        for interface in host.network.interfaces.values():
+            for address, record in interface.addresses.items():
                 add(snapshot.by_ip, address, asset)
-                for name in record.get("dns_names") or []:
+                for name in record.dns_names:
                     add(snapshot.by_name, name, asset)
                     add(snapshot.by_name, name.split(".")[0], asset)
-        for path in _branch_paths(host):
+        for path in _branch_paths(to_mapping(host)):
             snapshot.by_branch.setdefault(path, set()).add(asset)
 
 

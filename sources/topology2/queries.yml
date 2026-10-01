@@ -1,0 +1,46 @@
+version: 1
+
+queries:
+  all_hosts:
+    table: hosts
+    columns: [name, alias, address, groups, labels]
+    order_by: [name]
+  all_inventory:
+    table: hosts
+    columns: [name, mk_inventory]
+    order_by: [name]
+  all_services:
+    table: services
+    columns: [host_name, description, check_command, plugin_output]
+  host_row:
+    table: hosts
+    columns: [name, alias, address, groups, labels, parents]
+    filters: ["name = $name"]
+    limit: 1
+  host_inventory:
+    table: hosts
+    columns: [name, mk_inventory]
+    filters: ["name = $name"]
+    limit: 1
+  host_services:
+    table: services
+    columns: [host_name, description, check_command, plugin_output]
+    filters: ["host_name = $name"]
+  service_detail:
+    table: services
+    columns: [host_name, description, check_command, plugin_output, long_plugin_output, perf_data]
+    filters: ["host_name = $name", "description = $service"]
+    limit: 1
+
+paths:
+  "":
+    query: all_hosts
+    extract: host_header
+  hardware.ports:
+    query: all_inventory
+    subtree: networking/interfaces
+    extract: ports
+  hardware.ports.*.lldp_neighbor:
+    query: all_inventory
+    subtree: networking/lldp_cache/neighbors
+    extract: lldp
