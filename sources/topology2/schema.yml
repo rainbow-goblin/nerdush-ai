@@ -11,8 +11,8 @@ kinds:
       name:             {type: str, required: true}
       aliases:          {type: 'list[str]'}
       identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true}
-      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense], required: true}
-      machine_type:     {type: enum, values: [physical, virtual], required: true}
+      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true}
+      machine_type:     {type: enum, values: [physical, virtual, unknown], required: true}
       device_type:      {type: enum, values: [server, vm, switch, firewall, storage]}
       criticality:      {type: str, required: true}
       checkmk_address:  {type: ipv4}
@@ -61,8 +61,9 @@ kinds:
   Server:
     platforms: [linux, freebsd, windows]
     fields:
-      vendor:        {type: str, required: true}
-      model:         {type: str, required: true, owner: ansible}
+      vendor:        {type: str}
+      model:         {type: str}
+      serial:        {type: str, placeholder_reject: true}
       version:       {type: str}
       form_factor:   {type: str}
       product_uuid:  {type: str}

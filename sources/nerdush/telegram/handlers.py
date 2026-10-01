@@ -709,9 +709,8 @@ def _first_generation_reference(container: Container) -> dict[str, object]:
 async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Build the declared-schema graph in this process and send it to a private chat.
 
-    The pass is read-only and contacts no host: it reuses Livestatus, the
-    Check_MK HW/SW inventory and whatever the first-generation snapshots
-    already hold.
+    The pass reads Livestatus and the Check_MK HW/SW inventory only. The old
+    graph supplies comparison counts, never data for the new graph.
     """
 
     container = _container(context)
@@ -732,7 +731,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     config_dir = Path(__file__).resolve().parents[2] / "topology2"
     try:
-        await asyncio.to_thread(load_declaration, config_dir / "schema.yml")
+        declaration = await asyncio.to_thread(load_declaration, config_dir / "schema.yml")
         catalogue = await asyncio.to_thread(
             lambda: yaml.safe_load((config_dir / "queries.yml").read_text(encoding="utf-8"))
         )
@@ -746,17 +745,17 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await message.reply_text(f"Объявление схемы или запросов не загрузилось: {exc}")
         return
 
-    await message.reply_text("Собираю граф второго поколения, это занимает несколько секунд.")
+    await message.reply_text("Собираю граф второго поколения из Livestatus и inventory.")
     try:
-        raw = await collect_graph2(
-            reader, container.redis.runtime, container.settings.topology.redis_prefix
+        raw = await collect_graph2(reader)
+        snapshot = await asyncio.to_thread(
+            build_graph2, raw, declaration, paths=(catalogue or {}).get("paths") or {}
         )
-        snapshot = await asyncio.to_thread(build_graph2, raw)
     except Exception:
         logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)
         await message.reply_text("Сборка не удалась. Проверьте журнал бота.")
         return
-    if not snapshot.hosts:
+    if not snapshot.hosts and not snapshot.monitoring_targets:
         detail = ", ".join(f"{key}: {value}" for key, value in raw.failures.items())
         await message.reply_text(f"Граф пуст. Источники: {detail or 'без ошибок'}.")
         return
@@ -770,6 +769,8 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
                 f"Граф второго поколения: {manifest['hosts']} хостов, "
                 f"{comparison['ports']['new']} портов, "
                 f"{comparison['lldp_links']} связей LLDP. "
+                f"Объектов мониторинга без регистрации хоста: {manifest['monitoring_targets']}. "
+                f"Ошибок источников: {len(manifest['source_failures'])}. "
                 f"В старом графе хостов: {comparison['hosts']['old']}. "
                 "Сравнение и отчёт о прогонах — внутри архива."
             )

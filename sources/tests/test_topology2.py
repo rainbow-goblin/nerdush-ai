@@ -228,7 +228,7 @@ def test_ports_skip_pseudo_interfaces_and_keep_the_snmp_identifier():
         {"index": 5, "name": "eth9", "phys_address": "00:00:00:00:00:00"},
         {"index": 4, "name": "eno1", "phys_address": "d8:5e:d3:44:ae:8c", "admin_status": 1},
     ]
-    fragment = host_ports(_inventory(rows), None, "t0")
+    fragment = host_ports(_inventory(rows), "t0")
     assert set(fragment.value) == {"if1", "eno1"}
     assert fragment.value["if1"]["speed_mbps"] == 1000
     assert fragment.rejected == 1
@@ -240,7 +240,7 @@ def test_lldp_maps_a_junos_unit_index_onto_the_physical_port():
     lldp = [{"local_port": "592", "neighbor_name": "kvmk8s-1.evogene.secure",
              "neighbor_port": "ens2f0", "neighbor_id": "D4:F5:EF:72:84:0C",
              "neighbor_address": "192.168.75.168"}]
-    ports = host_ports(_inventory(rows, lldp), None, "t0").value
+    ports = host_ports(_inventory(rows, lldp), "t0").value
     neighbours = host_lldp(_inventory(rows, lldp), ports, "t0").value
     assert neighbours["xe-0/0/1"] == {
         "system": "kvmk8s-1", "port": "ens2f0",
@@ -250,14 +250,14 @@ def test_lldp_maps_a_junos_unit_index_onto_the_physical_port():
 
 # Regression case: a name must never become an identity anchor.
 def test_asset_prefers_hardware_evidence_and_refuses_a_bare_name():
-    assert asset_of(None, {"ansible_product_uuid": "db938000-fd74-11e7"}, {})[0] == "product_uuid"
-    assert asset_of(None, None, {"if1": {"mac": "00:30:48:e0:a1:f8"}})[0] == "base_mac"
-    assert asset_of(None, {"ansible_product_uuid": "To be filled by O.E.M."}, {}) is None
+    assert asset_of(_inventory([], system={"uuid": "db938000-fd74-11e7-8000-d85ed344ae8c"}), {})[0] == "product_uuid"
+    assert asset_of(None, {"if1": {"mac": "00:30:48:e0:a1:f8"}})[0] == "base_mac"
+    assert asset_of(_inventory([], system={"uuid": "To be filled by O.E.M."}), {}) is None
 
 
 def test_classify_reads_the_product_string_when_check_mk_has_no_label():
     platform, device, machine = classify(
-        _inventory([], system={"product": "Juniper Networks, Inc. qfx5110-48s-4c"}), None, {})
+        _inventory([], system={"product": "Juniper Networks, Inc. qfx5110-48s-4c"}), {})
     assert (platform, device, machine) == ("junos", "switch", "physical")
 
 

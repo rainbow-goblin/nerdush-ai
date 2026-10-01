@@ -38,6 +38,7 @@ class Run:
     asset: str
     function: str
     attempted_at: str
+    path: str = ""
     observed_at: str = ""
     state: FragmentState = "failed"
     reason: str = ""
@@ -51,6 +52,8 @@ class Snapshot:
     hosts: dict[str, Host] = field(default_factory=dict)
     monitoring_targets: dict[str, MonitoringTarget] = field(default_factory=dict)
     subnets: dict[str, Subnet] = field(default_factory=dict)
+    source_failures: dict[str, str] = field(default_factory=dict)
+    skipped_hosts: dict[str, str] = field(default_factory=dict)
     runs: dict[tuple[str, str], Run] = field(default_factory=dict)
     by_name: dict[str, set[str]] = field(default_factory=dict)
     by_ip: dict[str, set[str]] = field(default_factory=dict)

@@ -36,6 +36,33 @@ paths:
   "":
     query: all_hosts
     extract: host_header
+  os:
+    query: all_inventory
+    subtree: software/os
+    extract: os
+  hardware.server:
+    query: all_inventory
+    subtree: hardware/system
+    extract: server
+  hardware.cpu:
+    query: all_inventory
+    subtree: hardware/cpu
+    extract: cpu
+  hardware.memory:
+    query: all_inventory
+    subtree: hardware/memory
+    extract: memory
+  hardware.disks:
+    query: all_inventory
+    subtree: hardware/storage/disks
+    extract: disks
+  network:
+    query: all_inventory
+    subtree: networking
+    extract: network
+  services:
+    query: all_services
+    extract: services
   hardware.ports:
     query: all_inventory
     subtree: networking/interfaces

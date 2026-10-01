@@ -14,6 +14,8 @@ partial collection, so the gap to ``attempted_at`` is what makes a value stale.
 from __future__ import annotations
 
 from dataclasses import is_dataclass, replace
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from .model import Fragment, Run, Snapshot
@@ -25,6 +27,7 @@ from .records import (
     from_mapping,
     to_mapping,
 )
+from .schema import Declaration, load_declaration
 
 
 class MergeRejected(RuntimeError):
@@ -66,12 +69,23 @@ def build_branch(path: str, value: Any) -> Any:
         raise MergeRejected(str(exc)) from exc
 
 
-def merge(snapshot: Snapshot, fragment: Fragment) -> Run:
+@lru_cache(maxsize=1)
+def default_declaration() -> Declaration:
+    """Use the shipped declaration for callers that do not supply one."""
+
+    return load_declaration(Path(__file__).resolve().parents[2] / "topology2" / "schema.yml")
+
+
+def merge(
+    snapshot: Snapshot, fragment: Fragment, declaration: Declaration | None = None,
+    *, rebuild_indexes: bool = True,
+) -> Run:
     """Apply one fragment and return the run record it produced."""
 
     run = Run(
         asset=fragment.asset,
         function=fragment.function,
+        path=fragment.path,
         attempted_at=fragment.observed_at,
         state=fragment.state,
         reason=fragment.reason,
@@ -80,6 +94,29 @@ def merge(snapshot: Snapshot, fragment: Fragment) -> Run:
     if fragment.state == "failed":
         snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
         return run
+
+    if fragment.state not in {"ok", "partial"}:
+        return _reject(snapshot, run, f"unknown fragment state {fragment.state!r}")
+    declaration = declaration or default_declaration()
+    # Validate raw values before conversion, including enum/range/key rules
+    # that Python annotations cannot express. Rejected writes leave the host
+    # and its indexes untouched.
+    payload = fragment.value
+    if is_dataclass(payload):
+        payload = to_mapping(payload)
+    if fragment.path == "":
+        payload = {**(payload or {}), "asset": fragment.asset} if isinstance(payload, dict) else payload
+        violations = declaration.check_record("Host", payload)
+    else:
+        current = snapshot.hosts.get(fragment.asset)
+        parts = fragment.path.split(".")
+        owner = "Host" if len(parts) == 1 else {
+            "hardware": "Hardware", "storage": "Storage", "network": "NetworkSection",
+        }.get(parts[0], "")
+        platform = current.platform if current and current.platform != "unknown" else ""
+        violations = declaration.check_field(owner, parts[-1], payload, fragment.path, platform)
+    if violations:
+        return _reject(snapshot, run, "; ".join(f"{v.path}: {v.reason}" for v in violations))
 
     if fragment.path == "":
         try:
@@ -105,7 +142,8 @@ def merge(snapshot: Snapshot, fragment: Fragment) -> Run:
 
     run.observed_at = fragment.observed_at
     snapshot.runs[(fragment.asset, fragment.function)] = run
-    reindex(snapshot)
+    if rebuild_indexes:
+        reindex(snapshot)
     return run
 
 
@@ -184,6 +222,7 @@ def reindex(snapshot: Snapshot) -> None:
 
     for asset, host in snapshot.hosts.items():
         add(snapshot.by_name, host.name, asset)
+        add(snapshot.by_ip, host.checkmk_address, asset)
         for alias in host.aliases:
             add(snapshot.by_name, alias, asset)
         for port in host.hardware.ports.values():
@@ -193,6 +232,11 @@ def reindex(snapshot: Snapshot) -> None:
             add(snapshot.by_serial, disk.wwn, asset)
         if host.hardware.server is not None:
             add(snapshot.by_serial, host.hardware.server.product_uuid, asset)
+            add(snapshot.by_serial, host.hardware.server.serial, asset)
+            if host.hardware.server.board is not None:
+                add(snapshot.by_serial, host.hardware.server.board.serial, asset)
+        if host.hardware.chassis is not None:
+            add(snapshot.by_serial, host.hardware.chassis.serial, asset)
         for interface in host.network.interfaces.values():
             for address, record in interface.addresses.items():
                 add(snapshot.by_ip, address, asset)
@@ -207,6 +251,8 @@ def _branch_paths(node: Any, prefix: str = "", depth: int = 0):
     if not isinstance(node, dict) or depth > 3:
         return
     for key, value in node.items():
+        if value in (None, {}, []):
+            continue
         path = f"{prefix}.{key}".lstrip(".")
         yield path
         yield from _branch_paths(value, path, depth + 1)

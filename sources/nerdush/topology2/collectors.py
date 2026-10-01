@@ -1,7 +1,7 @@
 """Owner functions: each one fills exactly one branch and nothing else.
 
 A function receives the raw material of its host and returns a fragment. It
-never reaches for a source itself, so the facts of one host are fetched once
+never reaches for a source itself, so the inventory of one host is fetched once
 per run. ``incomplete`` names what it tried and could not get, which is how a
 partial result keeps the previous values instead of erasing them.
 """
@@ -9,14 +9,16 @@ partial result keeps the previous values instead of erasing them.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 from typing import Any
+from uuid import UUID
 
 from .model import Fragment
 
 PLACEHOLDER = {
     "1234567890", "01234567890123456789AB", "0123456789", "To be filled by O.E.M.",
-    "Default string", "None", "NA", "", "Unknown", "System Serial Number",
+    "Default string", "None", "NA", "", "Unknown", "System Serial Number", "Not specified",
 }
 _MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 _IFNAME = re.compile(r"^[A-Za-z][\w./+-]*$")
@@ -34,7 +36,9 @@ def clean(value: Any) -> str:
 
 
 def usable(value: Any) -> bool:
-    return isinstance(value, str) and value.strip() not in PLACEHOLDER
+    return isinstance(value, str) and value.strip().lower() not in {
+        item.lower() for item in PLACEHOLDER
+    }
 
 
 def inode(tree: Any, path: str) -> Any:
@@ -57,26 +61,25 @@ def irows(tree: Any, path: str) -> list[dict[str, Any]]:
 
 
 # Produce the stable key of a host from hardware identity evidence only.
-def asset_of(inventory: Any, facts: dict[str, Any] | None, ports: dict[str, Any]) -> tuple[str, str] | None:
+def asset_of(inventory: Any, ports: dict[str, Any]) -> tuple[str, str] | None:
     """Return (anchor, asset) or None when nothing identifies the machine.
 
     A name is never an anchor: it changes without the machine changing, and a
     key derived from it would move the moment the host is renamed.
     """
 
-    uuid = (facts or {}).get("ansible_product_uuid") or ipairs(inventory, "hardware/system").get("uuid")
+    system = ipairs(inventory, "hardware/system")
+    uuid = system.get("uuid")
     if usable(uuid):
-        return "product_uuid", _digest(f"uuid={uuid}")
-    serials = [
-        f"{name}={(facts or {}).get(key) or ipairs(inventory, 'hardware/system').get(short, '')}"
-        for name, key, short in (
-            ("serial", "ansible_product_serial", "serial"),
-            ("board_serial", "ansible_board_serial", ""),
-        )
-        if usable((facts or {}).get(key) or ipairs(inventory, "hardware/system").get(short, ""))
-    ]
-    if serials:
-        return "serial", _digest("|".join(serials))
+        try:
+            parsed = UUID(uuid.strip())
+            if parsed.int not in {0, (1 << 128) - 1}:
+                return "product_uuid", _digest(f"uuid={parsed}")
+        except ValueError:
+            pass
+    for serial in (system.get("serial"), ipairs(inventory, "hardware/chassis").get("serial")):
+        if usable(serial):
+            return "serial", _digest(f"serial={serial.strip()}")
     macs = sorted(port["mac"] for port in ports.values() if port.get("mac"))
     if macs:
         return "base_mac", _digest(f"base_mac={macs[0]}")
@@ -88,7 +91,7 @@ def _digest(material: str) -> str:
 
 
 # Produce the physical ports of a host from the Check_MK inventory.
-def host_ports(inventory: Any, facts: dict[str, Any] | None, observed_at: str, asset: str = "") -> Fragment:
+def host_ports(inventory: Any, observed_at: str, asset: str = "") -> Fragment:
     ports: dict[str, dict[str, Any]] = {}
     rejected = 0
     for row in irows(inventory, "networking/interfaces"):
@@ -114,52 +117,42 @@ def host_ports(inventory: Any, facts: dict[str, Any] | None, observed_at: str, a
             port["snmp_description"] = description
         elif description and description != name and " " in description:
             port["model"] = description
-        if row.get("index"):
-            port["snmp_index"] = int(row["index"])
-        if row.get("speed"):
+        if isinstance(row.get("index"), int):
+            port["snmp_index"] = row["index"]
+        if isinstance(row.get("speed"), (int, float)) and not isinstance(row["speed"], bool):
             port["speed_mbps"] = int(row["speed"] // 1_000_000)
         for column, key in (("admin_status", "admin_status"), ("oper_status", "oper_status")):
             if row.get(column) in _STATUS:
                 port[key] = _STATUS[row[column]]
         ports[name] = port
-    _add_ansible_port_details(ports, facts)
-    state = "ok" if ports else "failed"
+    state = ("partial" if rejected else "ok") if ports else "failed"
     return Fragment(
         asset=asset, path="hardware.ports", state=state, function="host_ports",
         observed_at=observed_at, value=ports, rejected=rejected,
-        reason="" if ports else "no interface rows in the Check_MK inventory",
+        reason=(f"{rejected} invalid interface rows" if rejected else "") if ports
+        else "no usable interface rows in the Check_MK inventory",
     )
-
-
-def _add_ansible_port_details(ports: dict[str, dict[str, Any]], facts: dict[str, Any] | None) -> None:
-    if not facts:
-        return
-    for name, port in ports.items():
-        interface = facts.get(f"ansible_{name}") or facts.get(f"ansible_{name.replace('-', '_')}")
-        if not isinstance(interface, dict):
-            continue
-        if interface.get("module"):
-            port["driver"] = interface["module"]
-        if interface.get("pciid"):
-            port["pci_address"] = interface["pciid"]
-        if interface.get("mtu"):
-            port["mtu"] = int(interface["mtu"])
-        if "promisc" in interface:
-            port["promiscuous"] = bool(interface["promisc"])
 
 
 # Produce the LLDP neighbours a host reports, mapped onto its port names.
 def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "") -> Fragment:
+    if inode(inventory, "networking/lldp_cache/neighbors") is None:
+        return Fragment(asset=asset, path="hardware.ports.*.lldp_neighbor", state="failed",
+                        function="host_lldp", observed_at=observed_at,
+                        reason="LLDP inventory subtree is absent")
     by_index = {str(port["snmp_index"]): name for name, port in ports.items() if "snmp_index" in port}
     for row in irows(inventory, "networking/interfaces"):
         name, index = clean(row.get("name")), row.get("index")
         if name and index is not None and name.split(".")[0] in ports:
             by_index.setdefault(str(index), name.split(".")[0])
     neighbours: dict[str, dict[str, Any]] = {}
+    rejected = 0
+    ambiguous: set[str] = set()
     for row in irows(inventory, "networking/lldp_cache/neighbors"):
         local = clean(row.get("local_port"))
         key = local if local in ports else by_index.get(local)
         if not key:
+            rejected += 1
             continue
         system = clean(row.get("neighbor_name"))
         neighbour: dict[str, Any] = {}
@@ -171,15 +164,26 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
         chassis = clean(row.get("neighbor_id")).lower()
         if _MAC.match(chassis):
             neighbour["chassis_id"] = chassis
-        address = [
-            item.strip() for item in clean(row.get("neighbor_address")).split(",")
-            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", item.strip())
-        ]
+        address = []
+        for item in clean(row.get("neighbor_address")).split(","):
+            try:
+                address.append(str(ipaddress.IPv4Address(item.strip())))
+            except ValueError:
+                continue
         if address:
             neighbour["management_address"] = address[0]
         if neighbour.keys() & {"system", "chassis_id"}:
-            neighbours[key] = neighbour
+            if key in neighbours or key in ambiguous:
+                neighbours.pop(key, None)
+                ambiguous.add(key)
+                rejected += 1
+            else:
+                neighbours[key] = neighbour
+        else:
+            rejected += 1
     return Fragment(
-        asset=asset, path="hardware.lldp", state="ok", function="host_lldp",
-        observed_at=observed_at, value=neighbours,
+        asset=asset, path="hardware.ports.*.lldp_neighbor",
+        state="partial" if rejected else "ok", function="host_lldp",
+        observed_at=observed_at, value=neighbours, rejected=rejected,
+        reason=f"{rejected} unresolved or ambiguous LLDP rows" if rejected else "",
     )

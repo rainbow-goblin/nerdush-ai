@@ -1,7 +1,7 @@
 """Read-only Livestatus access owned by this package.
 
-Named query templates instead of raw LQL, ``$name`` arguments quoted by the
-reader, an allow-list of tables and columns checked when the catalogue loads,
+Named query templates instead of raw LQL, ``$name`` arguments substituted by
+the reader, allowed tables and column identifiers checked when the catalogue loads,
 and a cache that lasts one collection pass so the services of a host are
 fetched once however many branches ask for them.
 
@@ -146,12 +146,30 @@ class LivestatusReader:
         if process.returncode:
             detail = stderr.decode(errors="replace").strip()
             raise LivestatusError(f"socat exited with {process.returncode}: {detail}")
-        body = stdout.decode(errors="replace")
-        if body[:16].strip().isdigit():
-            body = body[16:]
+        # fixed16 is an ASCII status/byte-count header, not part of the JSON.
+        # Slice bytes before decoding: non-ASCII host and service names must
+        # not change the advertised payload length.
+        if len(stdout) < 16:
+            raise LivestatusError("Livestatus returned an incomplete response header")
         try:
-            return json.loads(body or "[]")
-        except ValueError as exc:
+            status_text, length_text = stdout[:16].decode("ascii").strip().split()
+            status, length = int(status_text), int(length_text)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise LivestatusError("Livestatus returned a malformed response header") from exc
+        if length < 0:
+            raise LivestatusError("Livestatus returned a negative response length")
+        body = stdout[16:]
+        if len(body) != length:
+            raise LivestatusError(
+                f"Livestatus returned an unexpected body length: expected {length}, got {len(body)}"
+            )
+        if status != 200:
+            raise LivestatusError(
+                f"Livestatus returned status {status}: {body.decode(errors='replace')}"
+            )
+        try:
+            return json.loads(body)
+        except (ValueError, UnicodeDecodeError) as exc:
             raise LivestatusError("Livestatus did not answer with JSON") from exc
 
 

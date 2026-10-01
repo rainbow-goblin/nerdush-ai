@@ -13,7 +13,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from nerdush import __version__
 
 from .model import Snapshot
-from .records import to_mapping
+from .records import BRANCH_TYPES, to_mapping
+from .merge import read_path
 
 
 def as_tree(snapshot: Snapshot) -> dict[str, Any]:
@@ -37,7 +38,18 @@ def runs_report(snapshot: Snapshot) -> dict[str, Any]:
         by_state[run.state] += 1
         if run.state != "ok":
             failures.append(asdict(run))
-    return {"by_state": dict(by_state), "failures": failures[:200]}
+    return {
+        "by_state": dict(by_state), "failures": failures,
+        "source_failures": snapshot.source_failures,
+        "skipped_hosts": snapshot.skipped_hosts,
+        "unfilled_branches": {
+            host.name: [path for path in BRANCH_TYPES
+                        if path not in {"hardware", "storage", "network"}
+                        and to_mapping(read_path(snapshot, asset, path)) in (None, {}, [])]
+            for asset, host in snapshot.hosts.items()
+        },
+        "timestamp_note": "Run timestamps describe this read/build; original inventory age is unknown.",
+    }
 
 
 # Produce a side-by-side count against whatever the first generation reported.
@@ -76,6 +88,9 @@ def write_graph2_dump(
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),
+        "monitoring_targets": len(snapshot.monitoring_targets),
+        "skipped_hosts": len(snapshot.skipped_hosts),
+        "source_failures": snapshot.source_failures,
         "runs": len(snapshot.runs),
         "comparison": compare(snapshot, reference),
     }

@@ -97,12 +97,14 @@ class Declaration:
         return allowed is None or platform in allowed
 
     # Produce the violations of one record against its declared kind.
-    def check_record(self, kind: str, value: Any, path: str = "") -> list[Violation]:
+    def check_record(self, kind: str, value: Any, path: str = "", platform: str = "") -> list[Violation]:
         spec = self.kinds.get(kind)
         if spec is None:
             return [Violation(path, f"unknown kind {kind}")]
         if not isinstance(value, dict):
             return [Violation(path, f"{kind} is not a record")]
+        if platform and not self.applies(kind, platform):
+            return [Violation(path, f"{kind} does not apply to {platform}")]
         out: list[Violation] = []
         fields: dict[str, Any] = spec["fields"]
         for name in set(value) - set(fields):
@@ -112,20 +114,20 @@ class Declaration:
                 if field_spec.get("required"):
                     out.append(Violation(f"{path}.{name}".lstrip("."), "required field missing"))
                 continue
-            out.extend(self._check_value(field_spec, value[name], f"{path}.{name}".lstrip(".")))
+            out.extend(self._check_value(field_spec, value[name], f"{path}.{name}".lstrip("."), platform))
         for group in spec.get("require_one_of") or []:
             if not any(name in value for name in group):
                 out.append(Violation(path, f"one of {sorted(group)} is required"))
         return out
 
     # Produce the violations of a branch against the field that declares it.
-    def check_field(self, kind: str, field: str, value: Any, path: str = "") -> list[Violation]:
+    def check_field(self, kind: str, field: str, value: Any, path: str = "", platform: str = "") -> list[Violation]:
         spec = (self.kinds.get(kind, {}).get("fields") or {}).get(field)
         if spec is None:
             return [Violation(path, f"{kind} does not declare {field}")]
-        return self._check_value(spec, value, path)
+        return self._check_value(spec, value, path, platform)
 
-    def _check_value(self, spec: dict[str, Any], value: Any, path: str) -> list[Violation]:
+    def _check_value(self, spec: dict[str, Any], value: Any, path: str, platform: str = "") -> list[Violation]:
         declared = str(spec["type"])
         if declared == "enum":
             allowed = spec.get("values") or []
@@ -136,7 +138,7 @@ class Declaration:
                 return [Violation(path, "not a list")]
             out: list[Violation] = []
             for index, item in enumerate(value):
-                out.extend(self._check_value({"type": inner.group(1)}, item, f"{path}[{index}]"))
+                out.extend(self._check_value({"type": inner.group(1)}, item, f"{path}[{index}]", platform))
             return out
         inner = re.fullmatch(r"map\[str -> ([A-Za-z_0-9]+)\]", declared)
         if inner:
@@ -147,14 +149,16 @@ class Declaration:
             for key, item in value.items():
                 if pattern and not re.fullmatch(pattern, str(key)):
                     out.append(Violation(f"{path}.{key}", "key does not match the declared form"))
-                out.extend(self._check_value({"type": inner.group(1)}, item, f"{path}.{key}"))
+                out.extend(self._check_value({"type": inner.group(1)}, item, f"{path}.{key}", platform))
             return out
         if declared in self.kinds:
-            return self.check_record(declared, value, path)
+            return self.check_record(declared, value, path, platform)
         if not _is_scalar_ok(declared, value):
             return [Violation(path, f"not a {declared}")]
         if spec.get("placeholder_reject") and str(value).strip().lower() in _PLACEHOLDER:
             return [Violation(path, "placeholder value")]
+        if spec.get("pattern") and not re.fullmatch(spec["pattern"], str(value)):
+            return [Violation(path, "value does not match the declared form")]
         bounds = spec.get("range")
         if bounds and not bounds[0] <= value <= bounds[1]:
             return [Violation(path, f"outside {bounds}")]

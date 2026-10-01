@@ -1,22 +1,28 @@
-"""Run one collection pass and publish a new snapshot.
+"""Build an independent in-memory topology from named Livestatus queries.
 
-Order is by cost, not by convenience: the host list and the Check_MK inventory
-answer in seconds, so a pass that is cut short still leaves a usable graph.
-Nothing here contacts a host; the first pass reuses what the running process
-already holds.
+queries.yml chooses the collector for each branch. Only allow-listed inventory
+fields and monitoring descriptors enter the graph; Redis and the old graph
+are not data sources. A missing branch is reported without losing its host.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from .collectors import asset_of, host_lldp, host_ports, ipairs
+import yaml
+
+from .collectors import asset_of, clean, host_lldp, host_ports, ipairs
+from .inventory import EXTRACTORS
 from .livestatus import LivestatusReader
-from .merge import MergeRejected, merge
-from .model import Fragment, Snapshot
-from .records import Port, to_mapping
+from .merge import MergeRejected, default_declaration, merge, reindex
+from .model import Fragment, Run, Snapshot
+from .records import Check, MonitoringTarget, Subnet
+from .schema import Declaration
 from .sources import RawData, read_all
 
 logger = logging.getLogger(__name__)
@@ -29,95 +35,211 @@ _PLATFORM_BY_PRODUCT = (
     ("TrueNAS", "freebsd", "storage"),
     ("FreeBSD", "freebsd", None),
 )
+_VIRTUAL_MANUFACTURERS = {"QEMU", "VMware, Inc.", "Xen", "innotek GmbH"}
 
 
 def _now() -> str:
+    """Timestamp this collection/build attempt, not the age of stored inventory."""
+
     return f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"
 
 
-# Produce the platform, device role and machine kind of one host.
-def classify(inventory: Any, facts: dict[str, Any] | None, labels: Any) -> tuple[str, str | None, str]:
+def classify(inventory: Any, labels: Any) -> tuple[str, str | None, str]:
+    """Use inventory and labels for platform/role; preserve unknown classifications."""
+
     system = ipairs(inventory, "hardware/system")
     product = str(system.get("product") or "")
-    for marker, platform, device in _PLATFORM_BY_PRODUCT:
-        if product.startswith(marker) or marker in product:
+    labels = labels if isinstance(labels, dict) else {}
+    platform, device = "unknown", None
+    for marker, candidate, role in _PLATFORM_BY_PRODUCT:
+        if marker in product:
+            platform, device = candidate, role
             break
+    if platform == "unknown":
+        family = clean(labels.get("cmk/os_family")) or clean(ipairs(inventory, "software/os").get("type"))
+        family = family.lower()
+        if family in {"linux", "freebsd", "windows", "junos", "comware", "supermicro", "pfsense"}:
+            platform = family
+    if labels.get("cmk/device_type") in {"server", "vm", "switch", "firewall", "storage"}:
+        device = labels["cmk/device_type"]
+    manufacturer = system.get("manufacturer")
+    if manufacturer in _VIRTUAL_MANUFACTURERS or device == "vm":
+        machine = "virtual"
+    elif device in {"switch", "firewall"} or (
+        manufacturer and system.get("family") == "Server"
+        and ipairs(inventory, "hardware/chassis").get("type") == "Rack Mount Chassis"
+    ):
+        machine = "physical"
     else:
-        platform, device = "", None
-        if isinstance(labels, dict) and labels.get("cmk/os_family"):
-            platform = str(labels["cmk/os_family"])
-        elif (facts or {}).get("ansible_system") == "Linux":
-            platform = "linux"
-    if isinstance(labels, dict) and labels.get("cmk/device_type") and device is None:
-        device = str(labels["cmk/device_type"])
-    machine = "physical"
-    if (facts or {}).get("ansible_virtualization_role") == "guest":
-        machine = "virtual"
-    elif system.get("manufacturer") in {"QEMU", "VMware, Inc.", "Xen", "innotek GmbH"}:
-        machine = "virtual"
+        machine = "unknown"
     return platform, device, machine
 
 
-async def collect(reader: LivestatusReader, redis: Any, prefix: str) -> RawData:
-    """Run one read-only pass over the sources this package owns."""
+async def collect(reader: LivestatusReader) -> RawData:
+    """Collect directly from this package's Livestatus reader, without Redis."""
 
-    return await read_all(reader, redis, prefix)
+    return await read_all(reader)
 
 
-def build(raw: RawData) -> Snapshot:
-    """Merge every fragment of one pass into a fresh snapshot."""
+def _default_paths() -> dict[str, Any]:
+    """Read the shipped branch catalogue for standalone builders and tests."""
 
-    snapshot = Snapshot()
-    observed_at = _now()
-    for name in sorted(raw.hosts):
-        row = raw.hosts[name]
+    path = Path(__file__).resolve().parents[2] / "topology2" / "queries.yml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["paths"]
+
+
+def build(
+    raw: RawData, declaration: Declaration | None = None,
+    *, paths: dict[str, Any] | None = None,
+) -> Snapshot:
+    """Project one collection pass into nested typed objects and build indexes once."""
+
+    declaration = declaration or default_declaration()
+    paths = _default_paths() if paths is None else paths
+    snapshot = Snapshot(source_failures=dict(raw.failures))
+    attempted_at = _now()
+    for name, row in sorted(raw.hosts.items()):
+        labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
         inventory = raw.inventory.get(name)
-        facts = raw.facts.get(name)
-        ports_fragment = host_ports(inventory, facts, observed_at)
-        anchor = asset_of(inventory, facts, ports_fragment.value or {})
+        criticality = clean(labels.get("cmk/criticality")) or "unknown"
+        ports_fragment = host_ports(inventory, attempted_at)
+        anchor = asset_of(inventory, ports_fragment.value or {})
         if anchor is None:
-            logger.info("TOPOLOGY2 host without identity evidence name=%s", name)
+            snapshot.skipped_hosts[name] = "no hardware identity in Check_MK inventory"
+            _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
         anchor_kind, asset = anchor
-        platform, device, machine = classify(inventory, facts, row.get("labels"))
-        if not platform:
-            logger.info("TOPOLOGY2 host without a platform name=%s", name)
+        if asset in snapshot.hosts:
+            snapshot.skipped_hosts[name] = (
+                f"hardware identity duplicates {snapshot.hosts[asset].name}; not merged"
+            )
+            _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
+        platform, device, machine = classify(inventory, labels)
         header: dict[str, Any] = {
-            "name": name,
-            "identity_anchor": anchor_kind,
-            "platform": platform,
-            "machine_type": machine,
-            "criticality": str((row.get("labels") or {}).get("cmk/criticality") or "production"),
+            "name": name, "identity_anchor": anchor_kind, "platform": platform,
+            "machine_type": machine, "criticality": criticality,
         }
         if device:
             header["device_type"] = device
-        if row.get("address"):
-            header["checkmk_address"] = str(row["address"])
+        address = clean(row.get("address"))
+        if address:
+            try:
+                ip = ipaddress.IPv4Address(address)
+                if not ip.is_unspecified:
+                    header["checkmk_address"] = str(ip)
+            except ValueError:
+                pass
         groups = row.get("groups") or []
         if groups:
             header["checkmk_group"] = str(groups[0])
+        aliases = {
+            clean(ipairs(inventory, subtree).get(field))
+            for subtree, field in (("networking", "hostname"), ("software/configuration/snmp_info", "name"))
+        } - {"", name}
+        if aliases:
+            header["aliases"] = sorted(aliases)
         try:
             merge(snapshot, Fragment(
                 asset=asset, path="", state="ok", function="host_registration",
-                observed_at=observed_at, value=header))
+                observed_at=attempted_at, value=header), declaration, rebuild_indexes=False)
         except MergeRejected as exc:
-            logger.warning("TOPOLOGY2 header rejected name=%s reason=%s", name, exc)
+            snapshot.skipped_hosts[name] = str(exc)
+            _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
-        value = dict(ports_fragment.value or {})
-        if value and inventory is not None:
-            for port_name, neighbour in (host_lldp(inventory, value, observed_at).value or {}).items():
-                value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
-        _merge_branch(snapshot, Fragment(
-            asset=asset, path="hardware.ports", state=ports_fragment.state,
-            function=ports_fragment.function, observed_at=observed_at, value=value,
-            reason=ports_fragment.reason, rejected=ports_fragment.rejected))
+
+        for path, spec in paths.items():
+            if not path or path == "hardware.ports.*.lldp_neighbor":
+                continue
+            function = str(spec.get("extract") or "")
+            if path == "hardware.ports" and function == "ports":
+                value = dict(ports_fragment.value or {})
+                if "hardware.ports.*.lldp_neighbor" in paths:
+                    lldp = host_lldp(inventory, value, attempted_at, asset)
+                    for port_name, neighbour in (lldp.value or {}).items():
+                        value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
+                    snapshot.runs[(asset, lldp.function)] = Run(
+                        asset=asset, function=lldp.function, path="hardware.ports.*.lldp_neighbor",
+                        attempted_at=attempted_at,
+                        observed_at=attempted_at if lldp.state != "failed" else "",
+                        state=lldp.state, reason=lldp.reason, rejected=lldp.rejected,
+                    )
+                fragment = replace(ports_fragment, asset=asset, value=value)
+            elif function == "services" and spec.get("query") == "all_services":
+                services = _services(name, raw.services.get(name, []))
+                failed = raw.failures.get("all_services")
+                fragment = Fragment(
+                    asset=asset, path=path, state="failed" if failed else "ok",
+                    function=function, observed_at=attempted_at, value=services, reason=failed or "",
+                )
+            elif function in EXTRACTORS and spec.get("query") == "all_inventory":
+                result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""))
+                fragment = Fragment(
+                    asset=asset, path=path, state=result.state, function=function,
+                    observed_at=attempted_at, value=result.value,
+                    reason=result.reason, rejected=result.rejected,
+                )
+            else:
+                fragment = Fragment(
+                    asset=asset, path=path, state="failed", function=function or path,
+                    observed_at=attempted_at, reason="unsupported query or collector in queries.yml",
+                )
+            _merge_branch(snapshot, fragment, declaration)
+        _subnets(snapshot, asset)
+
+    reindex(snapshot)
+    logger.info("TOPOLOGY2 built hosts=%s monitoring_targets=%s skipped=%s runs=%s",
+                len(snapshot.hosts), len(snapshot.monitoring_targets),
+                len(snapshot.skipped_hosts), len(snapshot.runs))
     return snapshot
 
 
-def _merge_branch(snapshot: Snapshot, fragment: Fragment) -> None:
+def _services(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep service descriptors and provenance; monitoring output is transient."""
+
+    return {
+        str(row["description"]): {
+            "kind": clean(row.get("check_command")) or "checkmk_check",
+            "source": f"livestatus:services:{name}:{row['description']}",
+        }
+        for row in rows if row.get("description")
+    }
+
+
+def _monitoring_target(
+    snapshot: Snapshot, name: str, row: dict[str, Any], services: list[dict[str, Any]],
+    criticality: str,
+) -> None:
+    """Retain monitored names without pretending they identify physical machines."""
+
+    groups = row.get("groups") or []
+    snapshot.monitoring_targets[name] = MonitoringTarget(
+        name=name, criticality=criticality, checkmk_group=str(groups[0]) if groups else None,
+        checks={description: Check(kind="checkmk_check", source=detail["source"])
+                for description, detail in _services(name, services).items()},
+    )
+
+
+def _subnets(snapshot: Snapshot, asset: str) -> None:
+    """Derive canonical subnets from observed prefixes, without guessing NET labels."""
+
+    host = snapshot.hosts[asset]
+    for name, interface in list(host.network.interfaces.items()):
+        networks = {
+            str(ipaddress.IPv4Network(f"{address}/{record.prefix}", strict=False))
+            for address, record in interface.addresses.items()
+        }
+        for cidr in networks:
+            snapshot.subnets.setdefault(cidr, Subnet(cidr=cidr, declaration="discovered"))
+        if len(networks) == 1:
+            host.network.interfaces[name] = replace(interface, network_id=next(iter(networks)))
+
+
+def _merge_branch(snapshot: Snapshot, fragment: Fragment, declaration: Declaration) -> None:
+    """Isolate a rejected branch so the rest of the same host still gets collected."""
+
     try:
-        merge(snapshot, fragment)
+        merge(snapshot, fragment, declaration, rebuild_indexes=False)
     except MergeRejected as exc:
         logger.warning("TOPOLOGY2 fragment rejected asset=%s path=%s reason=%s",
                        fragment.asset, fragment.path, exc)

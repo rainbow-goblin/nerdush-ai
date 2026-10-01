@@ -12,7 +12,9 @@ collection-key shapes; ``tests/test_topology2.py`` checks that the two agree.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import Any, ClassVar, get_args, get_origin
+from functools import lru_cache
+from types import UnionType
+from typing import Any, ClassVar, Union, get_args, get_origin, get_type_hints
 
 record = dataclass(frozen=True, slots=True, kw_only=True)
 container = dataclass(slots=True, kw_only=True)
@@ -65,8 +67,9 @@ class Bios:
 
 @record
 class Server:
-    vendor: str
-    model: str
+    vendor: str | None = None
+    model: str | None = None
+    serial: str | None = None
     version: str | None = None
     form_factor: str | None = None
     product_uuid: str | None = None
@@ -398,8 +401,12 @@ KEYED_BRANCHES = {
 }
 
 
+@lru_cache(maxsize=None)
 def _field_names(cls: type) -> dict[str, Any]:
-    return {item.name: item for item in fields(cls)}
+    """Resolve annotations once, including recursive and optional records."""
+
+    hints = get_type_hints(cls)
+    return {item.name: hints[item.name] for item in fields(cls)}
 
 
 # Produce a record from a mapping, refusing anything the record does not declare.
@@ -413,10 +420,10 @@ def from_mapping(cls: type, value: Any) -> Any:
     arguments: dict[str, Any] = {}
     for key, item in value.items():
         name = aliases.get(key, key)
-        spec = declared.get(name)
-        if spec is None:
+        annotation = declared.get(name)
+        if annotation is None:
             raise RecordError(f"{cls.__name__}: field {key!r} is not declared")
-        arguments[name] = _convert(spec.type, item, cls.__name__, name)
+        arguments[name] = _convert(annotation, item, cls.__name__, name)
     try:
         return cls(**arguments)
     except TypeError as exc:
@@ -424,40 +431,36 @@ def from_mapping(cls: type, value: Any) -> Any:
 
 
 def _convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
-    text = annotation if isinstance(annotation, str) else str(annotation)
-    inner = _nested_type(text)
-    if inner is not None and isinstance(value, dict) and text.startswith("dict["):
-        return {str(key): from_mapping(inner, item) for key, item in value.items()}
-    if inner is not None and text.startswith("tuple["):
-        if not isinstance(value, (list, tuple)):
-            raise RecordError(f"{owner}.{name}: expected a list")
-        return tuple(from_mapping(inner, item) for item in value)
-    if inner is not None and isinstance(value, dict):
-        return from_mapping(inner, value)
-    if text.startswith("tuple[str"):
-        if not isinstance(value, (list, tuple)):
-            raise RecordError(f"{owner}.{name}: expected a list of strings")
-        return tuple(str(item) for item in value)
-    return value
+    """Convert the exact annotated type; never guess a class from its name."""
 
-
-def _nested_type(text: str) -> type | None:
-    for name, cls in _REGISTRY.items():
-        if name in text and is_dataclass(cls):
-            return cls
-    return None
-
-
-_REGISTRY: dict[str, type] = {
-    cls.__name__: cls
-    for cls in (
-        Os, Timezone, HostedOn, Board, Bios, Server, Chassis, Module, Cpu, MemoryModule,
-        Memory, Controller, Disk, Transceiver, LldpNeighbor, Port, Hardware, RaidArray,
-        RaidPhysicalDisk, Dataset, ZfsPool, SystemDisk, Mount, Storage, Address, Interface,
-        Route, Vlan, Aggregate, RoutingInstance, NetworkSection, Listen, Service, Host,
-        Check, MonitoringTarget, Subnet,
-    )
-}
+    origin, arguments = get_origin(annotation), get_args(annotation)
+    if origin in (Union, UnionType):
+        for candidate in arguments:
+            try:
+                return _convert(candidate, value, owner, name)
+            except RecordError:
+                pass
+        raise RecordError(f"{owner}.{name}: value does not fit {annotation}")
+    if annotation is type(None):
+        if value is None:
+            return None
+    elif is_dataclass(annotation):
+        return from_mapping(annotation, value)
+    elif origin is dict:
+        if isinstance(value, dict):
+            key_type, item_type = arguments
+            return {
+                _convert(key_type, key, owner, name): _convert(item_type, item, owner, name)
+                for key, item in value.items()
+            }
+    elif origin is tuple:
+        if isinstance(value, (list, tuple)):
+            return tuple(_convert(arguments[0], item, owner, name) for item in value)
+    elif annotation is Any:
+        return value
+    elif annotation in (str, int, bool, float) and type(value) is annotation:
+        return value
+    raise RecordError(f"{owner}.{name}: expected {annotation}, got {type(value).__name__}")
 
 
 # Produce a plain mapping of a record tree, dropping what was never filled.
