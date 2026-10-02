@@ -33,10 +33,11 @@ normalization:
         field: kind
         rules:
           - {source_field: port_type, values: [24], value: virtual}
-          - {key_pattern: '^(bond|ae|lagg|team)\d+$', value: aggregate}
-          - {key_pattern: '\.|^vlan\d+$', value: vlan}
-          - {key_pattern: '^(vbr|vmbr|br|virbr|fwbr)', value: bridge}
-          - {platforms: [junos], key_pattern: '^(em|me)\d+$', value: virtual}
+          - {key_pattern: '^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation\d+$', value: aggregate}
+          - {key_pattern: '\.|^vlan(?:\d+)?$|^Vlan-interface\d+$', value: vlan}
+          - {key_pattern: '^(vbr|vmbr|br|virbr|fwbr)|^sbr\d+$', value: bridge}
+          - {platforms: [junos], key_pattern: '^(fxp0|me0|em0)$', value: physical}
+          - {platforms: [junos], key_pattern: '^(em|me|fxp|cbp)\d+$', value: virtual}
           - {key_pattern: '^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|vnet|tap|tun|fwpr|fwln|cilium|vxlan|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)', value: virtual}
         default: physical
     checkmk.server:
@@ -96,6 +97,14 @@ normalization:
         serial: {from: [serial], reject_placeholder: true}
         size_bytes: {from: [size], steps: [{op: nonnegative_int}]}
 
+# MAC is a fallback after a valid UUID/serial. Interface order is evidence,
+# while a MAC's numerical value and monitoring state never define "first".
+identity:
+  mac_anchor:
+    order: [snmp_index, natural_name]
+    preferred_interfaces:
+      junos: ['^fxp0$', '^me0$', '^em0$']
+
 kinds:
 
   Host:
@@ -105,6 +114,8 @@ kinds:
       name:             {type: str, required: true}
       aliases:          {type: 'list[str]'}
       identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true}
+      identity_interface: {type: str}
+      identity_mac:       {type: mac}
       platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true}
       machine_type:     {type: enum, values: [physical, virtual, unknown], required: true}
       device_type:      {type: enum, values: [server, vm, switch, firewall, storage]}

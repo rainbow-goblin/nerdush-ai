@@ -14,6 +14,7 @@ import re
 from typing import Any
 from uuid import UUID
 
+from .identity import select_identity_port
 from .model import Fragment
 from .normalization import clean, normalize
 from .schema import Declaration
@@ -49,11 +50,14 @@ def irows(tree: Any, path: str) -> list[dict[str, Any]]:
 
 
 # Produce the stable key of a host from hardware identity evidence only.
-def asset_of(inventory: Any, ports: dict[str, Any]) -> tuple[str, str] | None:
+def asset_of(inventory: Any, ports: dict[str, Any], *, platform: str = "",
+             declaration: Declaration | None = None) -> tuple[str, str] | None:
     """Return (anchor, asset) or None when nothing identifies the machine.
 
     A name is never an anchor: it changes without the machine changing, and a
-    key derived from it would move the moment the host is renamed.
+    key derived from it would move the moment the host is renamed. UUID and
+    serial keep priority; the MAC fallback uses the first physical observation,
+    with a platform-specific preference for Junos management interfaces.
     """
 
     system = ipairs(inventory, "hardware/system")
@@ -68,9 +72,9 @@ def asset_of(inventory: Any, ports: dict[str, Any]) -> tuple[str, str] | None:
     for serial in (system.get("serial"), ipairs(inventory, "hardware/chassis").get("serial")):
         if usable(serial):
             return "serial", _digest(f"serial={serial.strip()}")
-    macs = sorted(port["mac"] for port in ports.values() if port.get("mac"))
-    if macs:
-        return "base_mac", _digest(f"base_mac={macs[0]}")
+    selected = select_identity_port(ports, platform=platform, declaration=declaration)
+    if selected is not None:
+        return "base_mac", _digest(f"base_mac={selected.mac}")
     return None
 
 

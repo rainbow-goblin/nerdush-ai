@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 
 from .collectors import asset_of, clean, host_lldp, host_ports, ipairs
+from .identity import select_identity_port
 from .inventory import EXTRACTORS
 from .livestatus import LivestatusReader
 from .merge import MergeRejected, default_declaration, merge, reindex
@@ -130,7 +131,7 @@ def _build(
         criticality = clean(labels.get("cmk/criticality")) or "unknown"
         platform, device, machine = classify(inventory, labels)
         ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
-        anchor = asset_of(inventory, ports_fragment.value or {})
+        anchor = asset_of(inventory, ports_fragment.value or {}, platform=platform, declaration=declaration)
         if anchor is None:
             snapshot.skipped_hosts[name] = "no hardware identity in Check_MK inventory"
             _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
@@ -146,6 +147,12 @@ def _build(
             "name": name, "identity_anchor": anchor_kind, "platform": platform,
             "machine_type": machine, "criticality": criticality,
         }
+        if anchor_kind == "base_mac":
+            selected = select_identity_port(ports_fragment.value or {}, platform=platform, declaration=declaration)
+            if selected is not None:
+                header.update(identity_interface=selected.name, identity_mac=selected.mac)
+                logger.info("TOPOLOGY2 MAC identity host=%s asset=%s interface=%s mac=%s index=%s",
+                            name, asset, selected.name, selected.mac, selected.index)
         if device:
             header["device_type"] = device
         address = clean(row.get("address"))

@@ -349,6 +349,8 @@ class Host:
     platform: str
     machine_type: str
     criticality: str
+    identity_interface: str | None = None
+    identity_mac: str | None = None
     aliases: tuple[str, ...] = ()
     device_type: str | None = None
     checkmk_address: str | None = None

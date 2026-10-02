@@ -43,3 +43,26 @@ policy. Missing enrichment remains missing; IPv6 is outside this schema version.
 
 Completed builds log duration and outcome counts; fatal build exceptions log the
 traceback and are re-raised. Branch rejection remains separately visible.
+
+## MAC identity fallback
+
+Registration keeps its existing order: valid product UUID, usable serial, then
+MAC. The MAC fallback is selected by `identity.select_identity_port()` using the
+`identity.mac_anchor` policy in schema.yml. Only usable physical observations
+participate; interface classification is rechecked, so a mislabelled VLAN,
+bridge, aggregate, or internal Junos interface cannot become identity material.
+
+Junos prefers `fxp0`, `me0`, then `em0` when a valid observed MAC is available.
+Logical units and virtual-chassis `vme` are excluded. Management interfaces remain
+eligible when down. If none is usable, selection falls back to the first physical
+card. A positive inventory/SNMP index determines "first"; missing indexes sort
+after valid ones, and natural numeric interface names break ties or serve as the
+fallback. Thus nic2 precedes nic10 when indexes are absent. The source row order,
+link state and smallest MAC never decide the winner. Inventory index is the
+ordering evidence currently available; this does not infer a PCI slot layout.
+
+For MAC-based assets the Host contains `identity_interface` and `identity_mac`,
+and registration logs the chosen interface, MAC and inventory index. UUID and
+serial assets do not acquire these fields. Correcting the selected MAC changes
+the asset hash for affected MAC-based hosts on their next build; UUID/serial
+assets remain unchanged. This package has no Redis state to migrate.

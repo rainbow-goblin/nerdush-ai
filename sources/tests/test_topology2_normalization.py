@@ -58,7 +58,7 @@ def test_interface_names_use_evidence_before_safe_index_fallback(row, expected):
     ("nic0", "linux", "physical"), ("bond0", "linux", "aggregate"),
     ("bond0.70", "linux", "vlan"), ("vbr72", "linux", "bridge"),
     ("tap101i0", "linux", "virtual"), ("lo", "linux", "virtual"),
-    ("em0", "freebsd", "physical"), ("em0", "junos", "virtual"),
+    ("em0", "freebsd", "physical"), ("em0", "junos", "physical"),
 ])
 def test_classification_is_platform_aware(name, platform, kind):
     result = normalize({"description": name}, "Interface", source="checkmk.interface", platform=platform)

@@ -82,6 +82,8 @@ class Declaration:
                 self._check_spec(name, field_name, spec)
         self.normalization = deepcopy(document.get("normalization") or {})
         self._check_normalization()
+        self.identity = deepcopy(document.get("identity") or {})
+        self._check_identity()
 
     def _check_normalization(self) -> None:
         """Reject malformed or executable source rules before a pass starts."""
@@ -158,6 +160,29 @@ class Declaration:
                             raise ValueError(f"{name}: classification needs values")
         except (ValueError, TypeError, KeyError, AttributeError, re.error) as exc:
             raise SchemaError(f"normalization: {exc}") from exc
+
+    def _check_identity(self) -> None:
+        """Reject unsupported MAC selection policies before registration starts."""
+
+        try:
+            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor"}:
+                raise ValueError("identity must declare only mac_anchor")
+            policy = self.identity.get("mac_anchor", {})
+            if not isinstance(policy, dict) or set(policy) - {"order", "preferred_interfaces"}:
+                raise ValueError("invalid MAC anchor policy")
+            order = policy.get("order", ["snmp_index", "natural_name"])
+            if not isinstance(order, list) or len(order) != 2 or set(order) != {"snmp_index", "natural_name"}:
+                raise ValueError("MAC order must contain snmp_index and natural_name once each")
+            platforms = self.kinds.get("Host", {}).get("fields", {}).get("platform", {}).get("values", [])
+            for platform, patterns in policy.get("preferred_interfaces", {}).items():
+                if platform not in platforms or not isinstance(patterns, list):
+                    raise ValueError("invalid platform or preferred interface patterns")
+                for pattern in patterns:
+                    if not isinstance(pattern, str):
+                        raise TypeError("preferred interface patterns must be strings")
+                    re.compile(pattern)
+        except (ValueError, TypeError, AttributeError, re.error) as exc:
+            raise SchemaError(f"identity: {exc}") from exc
 
     # Produce an early failure for a malformed declaration.
     def _check_spec(self, kind: str, field: str, spec: Any) -> None:
