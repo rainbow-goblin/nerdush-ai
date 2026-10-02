@@ -17,7 +17,8 @@ from uuid import UUID
 from .diagnostics import trace
 from .identity import select_identity_port
 from .model import Fragment
-from .normalization import clean, normalize
+from .normalization import clean, normalize_mac
+from .observations import interface_observations
 from .schema import Declaration
 
 PLACEHOLDER = {
@@ -93,111 +94,141 @@ def host_ports(
     ports: dict[str, dict[str, Any]] = {}
     rejected = 0
     diagnostics: list[str] = []
-    for index, row in enumerate(irows(inventory, "networking/interfaces")):
-        result = normalize(row, "Port", declaration, source="checkmk.interface", platform=platform)
-        port, name = result.value, result.key
-        if port.get("kind") != "physical":
-            rejected += int(not port and bool(result.issues))
-            trace("collectors", "networking/interfaces", index, name, "nonphysical_interface",
-                  "; ".join(result.issues) or f"kind={port.get('kind')}; outside physical port collection",
-                  row, outcome="rejected" if not port and result.issues else "excluded")
-            continue
-        diagnostics.extend(result.issues)
-        if not name or name in ports or not port.get("mac"):
+    for index, row, name, port, issues in interface_observations(
+        irows(inventory, "networking/interfaces"), "Port", declaration, platform,
+    ):
+        if not isinstance(row, dict):
             rejected += 1
-            conditions = []
-            if not name:
-                conditions.append("interface key is absent or invalid")
-            if name in ports:
-                conditions.append(f"duplicate interface key {name}")
-            if not port.get("mac"):
-                conditions.append("required physical-port MAC is absent or invalid")
-            reason = f"Port[{name or f'row={index}'}]: {'; '.join(conditions)}"
-            diagnostics.append(reason)
-            trace("collectors", "networking/interfaces", index, name, "port_rejected",
-                  "; ".join([reason, *result.issues]), row)
+            diagnostics.extend(issues)
+            trace("collectors", "networking/interfaces", index, name, "row_shape", "; ".join(issues), row)
             continue
-        rejected += bool(result.issues)
+        if port.get("kind") != "physical":
+            trace("collectors", "networking/interfaces", index, name, "nonphysical_interface",
+                  f"kind={port.get('kind')}; retained by network.interfaces", row, outcome="excluded")
+            continue
+        diagnostics.extend(issues)
         ports[name] = port
         trace("collectors", "networking/interfaces", index, name, "port_fields",
-              "; ".join(result.issues) or "physical port retained", row,
-              outcome="partial" if result.issues else "accepted")
-    state = ("partial" if rejected else "ok") if ports else ("failed" if rejected else "absent")
+              "; ".join(issues) or "physical port retained", row,
+              outcome="partial" if issues else "accepted")
+    state = ("partial" if rejected or diagnostics else "ok") if ports else ("failed" if rejected else "absent")
     return Fragment(
         asset=asset, path="hardware.ports", state=state, function="host_ports",
         observed_at=observed_at, value=ports, rejected=rejected,
-        reason=(f"{rejected} invalid interface rows or fields; {'; '.join(dict.fromkeys(diagnostics))}" if rejected
+        reason=(f"{rejected} rejected interface rows; {'; '.join(dict.fromkeys(diagnostics))}" if rejected or diagnostics
                 else "" if ports else "no usable interface rows in the Check_MK inventory"),
     )
 
 
-# Produce the LLDP neighbours a host reports, mapped onto its port names.
+# Produce all LLDP neighbours and retain unresolved local-port observations.
 def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "",
-              *, declaration: Declaration | None = None, platform: str = "") -> Fragment:
+              *, declaration: Declaration | None = None, platform: str = "",
+              interfaces: dict[str, Any] | None = None) -> Fragment:
+    """Resolve names, indexes and unique MACs without choosing ambiguous matches.
+
+    Logical Junos unit indexes may identify their physical parent. MAC matches
+    prefer a unique physical port, because logical units often share that MAC.
+    Unresolved observations keep their full neighbor record in the network
+    branch; multiple remote neighbors never invalidate a local interface.
+    """
+
     if inode(inventory, "networking/lldp_cache/neighbors") is None:
-        return Fragment(asset=asset, path="hardware.ports.*.lldp_neighbor", state="absent",
+        return Fragment(asset=asset, path="network", state="absent",
                         function="host_lldp", observed_at=observed_at,
                         reason="LLDP inventory subtree is absent")
-    by_index = {str(port["snmp_index"]): name for name, port in ports.items() if "snmp_index" in port}
-    for row in irows(inventory, "networking/interfaces"):
-        result = normalize(row, "Interface", declaration, source="checkmk.interface", platform=platform)
-        name, index = result.key, row.get("index")
-        if name and index is not None and name.split(".")[0] in ports:
-            by_index.setdefault(str(index), name.split(".")[0])
-    neighbours: dict[str, dict[str, Any]] = {}
-    rejected = 0
-    ambiguous: set[str] = set()
+    interfaces = {name: dict(value) for name, value in (interfaces or {
+        key: value for _, row, key, value, _ in interface_observations(
+            irows(inventory, "networking/interfaces"), "Interface", declaration, platform,
+        ) if isinstance(row, dict)
+    }).items()}
+    # A refresh replaces this owner's neighbor observations instead of
+    # appending to a prior read or mutating the caller's lists.
+    for interface in interfaces.values():
+        interface.pop("lldp_neighbors", None)
+    by_name: dict[str, set[str]] = {}
+    by_index: dict[str, set[str]] = {}
+    by_mac: dict[str, set[str]] = {}
+    for key, interface in interfaces.items():
+        by_name.setdefault(interface.get("name", key), set()).add(key)
+        index = interface.get("snmp_index")
+        if index is not None:
+            target = key
+            base = interface.get("name", key).split(".")[0]
+            if platform == "junos" and base in ports:
+                target = base
+            by_index.setdefault(str(index), set()).add(target)
+        mac = normalize_mac(interface.get("mac"))
+        if mac:
+            by_mac.setdefault(mac, set()).add(key)
+    unresolved = []
     diagnostics: list[str] = []
+    rejected = 0
     for index, row in enumerate(irows(inventory, "networking/lldp_cache/neighbors")):
-        local = clean(row.get("local_port"))
-        key = local if local in ports else by_index.get(local)
-        if not key:
+        if not isinstance(row, dict):
             rejected += 1
-            reason = f"LLDP[row={index}]: local_port {local or 'absent'} cannot be mapped to a retained physical port"
+            diagnostics.append(f"LLDP[row={index}]: expected a record")
+            trace("collectors", "networking/lldp_cache/neighbors", index, None,
+                  "row_shape", diagnostics[-1], row)
+            continue
+        local = clean(row.get("local_port"))
+        matches = by_name.get(local, set()) or ({local} if local in interfaces else by_index.get(local, set()))
+        if not matches and (mac := normalize_mac(local)):
+            matches = by_mac.get(mac, set())
+            physical = matches & ports.keys()
+            if len(physical) == 1:
+                matches = physical
+        neighbour: dict[str, Any] = {"source_row": index}
+        system = clean(row.get("neighbor_name"))
+        if system:
+            neighbour["reported_system"] = system
+            if not _MAC.fullmatch(system.lower()):
+                neighbour["system"] = system.split(".")[0]
+        remote = clean(row.get("neighbor_port"))
+        if remote:
+            neighbour["port"] = remote
+        chassis = clean(row.get("neighbor_id"))
+        if chassis:
+            neighbour["reported_chassis_id"] = chassis
+            if (canonical := normalize_mac(chassis)):
+                neighbour["chassis_id"] = canonical
+        reported_address = clean(row.get("neighbor_address"))
+        if reported_address:
+            neighbour["reported_management_address"] = reported_address
+            addresses = []
+            for item in reported_address.split(","):
+                try:
+                    addresses.append(str(ipaddress.ip_address(item.strip())))
+                except ValueError:
+                    neighbour.setdefault("issues", []).append("management address is not a valid IP value")
+            if addresses:
+                neighbour["management_addresses"] = addresses
+                ipv4 = [address for address in addresses if ipaddress.ip_address(address).version == 4]
+                if ipv4:
+                    neighbour["management_address"] = ipv4[0]
+        if not neighbour.keys() & {"system", "reported_system", "reported_chassis_id", "port"}:
+            rejected += 1
+            diagnostics.append(f"LLDP[row={index}]: no remote identity or port observation")
+            trace("collectors", "networking/lldp_cache/neighbors", index, local,
+                  "lldp_identity_absent", diagnostics[-1], row)
+            continue
+        if len(matches) == 1:
+            key = next(iter(matches))
+            interfaces[key].setdefault("lldp_neighbors", []).append(neighbour)
+            trace("collectors", "networking/lldp_cache/neighbors", index, key,
+                  "lldp_accepted", "neighbor observation retained", row, outcome="accepted")
+        else:
+            observation = {"neighbor": neighbour, "source_row": index, "matches": sorted(matches)}
+            if local:
+                observation["local_port"] = local
+            unresolved.append(observation)
+            reason = f"LLDP[row={index}]: local interface is {'ambiguous' if matches else 'unresolved'}; observation retained"
             diagnostics.append(reason)
             trace("collectors", "networking/lldp_cache/neighbors", index, local,
-                  "lldp_local_port_unresolved", reason, row)
-            continue
-        system = clean(row.get("neighbor_name"))
-        neighbour: dict[str, Any] = {}
-        if system and not _MAC.match(system.lower()):
-            neighbour["system"] = system.split(".")[0]
-        remote = clean(row.get("neighbor_port"))
-        if remote and not _MAC.match(remote.lower()):
-            neighbour["port"] = remote
-        chassis = clean(row.get("neighbor_id")).lower()
-        if _MAC.match(chassis):
-            neighbour["chassis_id"] = chassis
-        address = []
-        for item in clean(row.get("neighbor_address")).split(","):
-            try:
-                address.append(str(ipaddress.IPv4Address(item.strip())))
-            except ValueError:
-                continue
-        if address:
-            neighbour["management_address"] = address[0]
-        if neighbour.keys() & {"system", "chassis_id"}:
-            if key in neighbours or key in ambiguous:
-                neighbours.pop(key, None)
-                ambiguous.add(key)
-                rejected += 1
-                reason = f"LLDP[row={index}, port={key}]: multiple neighbor observations exceed the current single-neighbor schema"
-                diagnostics.append(reason)
-                trace("collectors", "networking/lldp_cache/neighbors", index, key,
-                      "lldp_multiple_neighbors", reason, row)
-            else:
-                neighbours[key] = neighbour
-                trace("collectors", "networking/lldp_cache/neighbors", index, key,
-                      "lldp_accepted", "neighbor observation retained", row, outcome="accepted")
-        else:
-            rejected += 1
-            reason = f"LLDP[row={index}, port={key}]: neither system nor usable chassis_id was collected"
-            diagnostics.append(reason)
-            trace("collectors", "networking/lldp_cache/neighbors", index, key,
-                  "lldp_identity_absent", reason, row)
+                  "lldp_local_port_unresolved", reason, row, outcome="partial")
+        diagnostics.extend(neighbour.get("issues", []))
     return Fragment(
-        asset=asset, path="hardware.ports.*.lldp_neighbor",
-        state="partial" if rejected else "ok", function="host_lldp",
-        observed_at=observed_at, value=neighbours, rejected=rejected,
-        reason=f"{rejected} unresolved or ambiguous LLDP rows; {'; '.join(diagnostics)}" if rejected else "",
+        asset=asset, path="network", state="partial" if diagnostics or rejected else "ok",
+        function="host_lldp", observed_at=observed_at,
+        value={"interfaces": interfaces, "lldp_unresolved": unresolved}, rejected=rejected,
+        reason="; ".join(dict.fromkeys(diagnostics)),
     )

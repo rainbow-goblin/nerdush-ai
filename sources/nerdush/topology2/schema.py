@@ -44,19 +44,19 @@ def _is_scalar_ok(kind: str, value: Any) -> bool:
         return isinstance(value, bool)
     if kind == "mac":
         return isinstance(value, str) and normalize_mac(value) == value
-    if kind == "ipv4":
+    if kind in {"ipv4", "ip"}:
         if not isinstance(value, str):
             return False
         try:
-            ipaddress.IPv4Address(value)
+            (ipaddress.IPv4Address if kind == "ipv4" else ipaddress.ip_address)(value)
         except (ValueError, TypeError):
             return False
         return True
-    if kind == "cidr":
+    if kind in {"cidr", "ip_network"}:
         if not isinstance(value, str):
             return False
         try:
-            ipaddress.IPv4Network(value, strict=False)
+            (ipaddress.IPv4Network if kind == "cidr" else ipaddress.ip_network)(value, strict=False)
         except (ValueError, TypeError):
             return False
         return True
@@ -288,14 +288,18 @@ class Declaration:
             for key, item in value.items():
                 if not isinstance(key, str) or not key:
                     out.append(Violation(path, "collection key is not a nonempty string"))
-                elif form == "ipv4" and not _is_scalar_ok("ipv4", key):
-                    out.append(Violation(f"{path}.{key}", "key is not an IPv4 address"))
+                elif form in {"ipv4", "ip"} and not _is_scalar_ok(form, key):
+                    out.append(Violation(f"{path}.{key}", "key is not an IP address"))
                 elif form == "interface_name" and not re.fullmatch(
                     self.normalization.get("interface_name_pattern", r"^[A-Za-z][\w./+-]*$"), key,
                 ):
                     out.append(Violation(f"{path}.{key}", "key is not an interface name"))
                 if pattern and not re.fullmatch(pattern, str(key)):
                     out.append(Violation(f"{path}.{key}", "key does not match the declared form"))
+                if form in {"ipv4", "ip"} and _is_scalar_ok(form, key) and isinstance(item, dict):
+                    prefix = item.get("prefix")
+                    if type(prefix) is int and not 0 <= prefix <= ipaddress.ip_address(key).max_prefixlen:
+                        out.append(Violation(f"{path}.{key}.prefix", "prefix exceeds address family width"))
                 out.extend(self._check_value({"type": inner.group(1)}, item, f"{path}.{key}", platform))
             return out
         if declared in self.kinds:

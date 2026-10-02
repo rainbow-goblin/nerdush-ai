@@ -71,7 +71,7 @@ paths:
     query: all_inventory
     subtree: networking/interfaces
     extract: ports
-  hardware.ports.*.lldp_neighbor:
+  network.interfaces.*.lldp_neighbors:
     query: all_inventory
     subtree: networking/lldp_cache/neighbors
     extract: lldp

@@ -19,7 +19,8 @@ all identity/descriptive attributes. `require_one_of` prevents empty records;
 `complete_fields` describes which absent attributes make a collection partial.
 Source fields are validated independently so a damaged field does not discard
 valid siblings. An OS system description is not a hardware model, including
-pfSense descriptions; known exclusions are distinct from malformed values.
+pfSense and TrueNAS descriptions; this text is retained in `os.description`.
+Expected redirection does not count as a rejected hardware row.
 
 Run states are `ok`, `partial`, `absent`, `not_applicable` and `failed`. Absence
 means no observations were available; it preserves previous data and its old
@@ -28,7 +29,7 @@ when classification changes. Failure means invalid observations or a source/
 processing error. Canonical writes still reject invalid types, ranges, keys and
 enums. Incomplete/error logs include host, asset, branch, state and reason.
 
-Dump format version 2 separates `failures`, `partials`, `absent` and
+Dump format version 3 separates `failures`, `partials`, `absent` and
 `not_applicable` lists in runs.json; `by_state` counts all runs. Unfilled branches
 exclude those that are not applicable. Schema-required empty collections,
 including interface `addresses: {}` and address `dns_names: []`, survive export.
@@ -68,8 +69,11 @@ parent/member relationships from shared MAC addresses or Checkmk's bond hint.
 
 The MAC helper was copied into this package and tightened. It checks complete
 unicast addresses, rejects zero/multicast values and never pads bytes or coerces
-objects to text. Observed IPv4 addresses are not filtered by the old identity
-policy. Missing enrichment remains missing; IPv6 is outside this schema version.
+objects to text. `Port.mac` is optional: malformed textual values survive in
+`reported_mac` with `issues`, while canonical MACs alone enter identity indexes.
+Observed IPv4 and IPv6 addresses are not filtered by the old identity policy.
+Addresses, routes and derived subnets support both families; prefix validation
+uses the actual address width. Missing enrichment remains missing.
 
 Completed builds log duration and outcome counts; fatal build exceptions log the
 traceback and are re-raised. Branch rejection remains separately visible.
@@ -138,13 +142,14 @@ by this row preview. These switches do not suppress branch reasons in runs.json.
 
 Each decision reports host, asset (unassigned before identity selection), branch,
 source subtree, zero-based row index, object key, outcome, reason code and exact
-condition. DIMMs distinguish missing/duplicate locator, missing attributes and
-normalization errors; ports distinguish missing MAC and duplicate keys.
+condition. Memory records distinguish missing attributes and normalization
+errors, while keeping partial devices. Repeated labels receive distinct source
+keys; physical ports without a MAC are retained.
 MAC reasons distinguish zero, broadcast, multicast, malformed format and wrong
 source type without requiring raw value previews. Network
 decisions distinguish address, prefix, device, route target and gateway errors.
-LLDP distinguishes unresolved local port, missing neighbor identity and multiple
-neighbors exceeding the current single-neighbor schema. LLDP incomplete runs
+LLDP distinguishes unresolved/ambiguous local interfaces and absent remote
+observations. Multiple neighbors on one interface are accepted. LLDP incomplete runs
 also receive the same INFO/WARNING branch summary as other collectors.
 
 INFO records each source/query start and completion, row counts, elapsed time,
@@ -172,3 +177,45 @@ branches are counted separately and do not by themselves degrade a pass. A faile
 invalid inventory, absent inventory and absent hardware identity have distinct
 skipped-host reasons. This is diagnostic status: existing available monitoring
 descriptors are still returned and graph collection behavior is preserved.
+
+## Preserved source observations (1.0.34)
+
+Schema and dump format version 3 add these typed fields without weakening
+canonical MAC, address, enum or collection-key validation:
+
+- `os.description` retains OS text reported as `hardware/system.product`;
+  explicit model/model_name aliases can still populate `hardware.server.model`.
+- `hardware.memory.flash_devices` holds type=Flash devices separately from RAM,
+  including source index, locator, manufacturer and part number. `modules` keeps
+  incomplete RAM records and their `issues`. A missing locator uses `indexN` or
+  the observed row position; it does not fabricate a DIMM slot. Installed RAM is
+  summed only when every RAM size/type is present and device identity is not
+  ambiguous. Missing form-factor/manufacturer information does not hide a known
+  RAM total. Repeated locator/index observations survive separately and prevent
+  an unjustified total; explicitly zero-size slots remain empty slots.
+- Physical ports and network interfaces expose `name`, `snmp_index`, optional
+  canonical `mac`, textual `reported_mac` and conversion `issues`. Unique names
+  retain their existing keys. Repeated names use `name/ifN`; repeated/missing
+  indexes use row suffixes. Equal names or MACs alone never merge observations.
+  NULL0 and Junos esi/gr-/pfh-/pfe- interfaces remain in the network branch with
+  kind=virtual instead of being counted as physical hardware ports.
+- Routes retain `reported_target`, `reported_gateway`, `reported_type` and source
+  row. A source target such as `unreachable` is kept with its corresponding type
+  and no fabricated destination. A malformed gateway does not erase an otherwise
+  valid route: canonical gateway is omitted, reported text and issues remain.
+- `network.interfaces.*.lldp_neighbors` is the authoritative list for physical
+  and virtual interfaces. Resolve local references by name, index, or a unique
+  canonical MAC; Junos unit indexes can identify physical parent ports. A unique
+  physical MAC match takes precedence over logical units sharing that MAC.
+  Ambiguous or missing local interfaces retain observations in
+  `network.lldp_unresolved` with candidate matches. Remote non-MAC chassis IDs,
+  MAC-valued port IDs, complete system names and all management addresses are
+  preserved. Physical ports mirror the neighbor list; legacy `lldp_neighbor`
+  remains filled only when exactly one neighbor is present. The manifest counts
+  authoritative observations once, including those on virtual interfaces.
+
+`rejected` counts discarded rows, not retained observations with field issues.
+Such observations may still produce `partial`, with explicit reasons. Missing
+inventory and genuinely invalid canonical writes continue to be visible. There
+is no blanket conversion of errors to success. Older typed dump fields remain
+readable; no Redis state, Checkmk settings or transport limits are changed.

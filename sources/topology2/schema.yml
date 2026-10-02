@@ -1,6 +1,6 @@
-version: 2
+version: 3
 
-scalars: [str, int, bool, mac, ipv4, cidr, path, url, iso8601]
+scalars: [str, int, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
 
 # Source projection and canonical scalar rules, executed by topology2.normalization.
 # No Python expressions or references to the old topology are allowed.
@@ -12,6 +12,8 @@ normalization:
     mac: {strip: true, canonical: true}
     ipv4: {strip: true, canonical: true}
     cidr: {strip: true, canonical: true}
+    ip: {strip: true, canonical: true}
+    ip_network: {strip: true, canonical: true}
   profiles:
     checkmk.interface:
       kinds: [Port, Interface]
@@ -22,6 +24,7 @@ normalization:
         fallback: {field: index, prefix: if}
       fields:
         mac: {from: [phys_address], steps: [{op: mac}]}
+        reported_mac: {from: [phys_address]}
         snmp_index: {from: [index], steps: [{op: positive_int}]}
         snmp_description: {from: [description]}
         description: {from: [alias]}
@@ -32,6 +35,8 @@ normalization:
       classification:
         field: kind
         rules:
+          - {platforms: [junos], key_pattern: "^(esi$|gr-\\d+/\\d+/\\d+$|pf[eh]-\\d+/\\d+/\\d+$)", value: virtual}
+          - {key_pattern: "^NULL\\d+$", value: virtual}
           - {source_field: port_type, values: [24], value: virtual}
           - {key_pattern: '^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation\d+$', value: aggregate}
           - {key_pattern: '\.|^vlan(?:\d+)?$|^Vlan-interface\d+$', value: vlan}
@@ -44,7 +49,7 @@ normalization:
       kinds: [Server]
       fields:
         vendor: {from: [manufacturer, vendor], reject_placeholder: true}
-        model: {from: [model, model_name, product], reject_placeholder: true, steps: [{op: reject_prefix, prefixes: ['Linux ', 'FreeBSD ', 'Windows ', 'pfSense ']}]}
+        model: {from: [model, model_name, product], reject_placeholder: true, steps: [{op: reject_prefix, prefixes: ['Linux ', 'FreeBSD ', 'Windows ', 'pfSense ', 'TrueNAS']}]}
         version: {from: [version], reject_placeholder: true}
         serial: {from: [serial, serial_number], reject_placeholder: true}
         product_uuid: {from: [uuid], reject_placeholder: true, steps: [{op: uuid}]}
@@ -89,6 +94,21 @@ normalization:
         part_number: {from: [part_number], reject_placeholder: true}
         serial: {from: [serial], reject_placeholder: true}
         bank: {from: [bank_locator], reject_placeholder: true}
+        locator: {from: [locator]}
+        source_index: {from: [index], steps: [{op: positive_int}]}
+    checkmk.flash:
+      kinds: [MemoryDevice]
+      key: {from: [locator]}
+      fields:
+        size_bytes: {from: [size], steps: [{op: positive_int}]}
+        type: {from: [type], reject_placeholder: true}
+        form_factor: {from: [form_factor], reject_placeholder: true}
+        manufacturer: {from: [manufacturer], reject_placeholder: true}
+        part_number: {from: [part_number], reject_placeholder: true}
+        serial: {from: [serial], reject_placeholder: true}
+        bank: {from: [bank_locator], reject_placeholder: true}
+        locator: {from: [locator]}
+        source_index: {from: [index], steps: [{op: positive_int}]}
     checkmk.disk:
       kinds: [Disk]
       key: {from: [fsnode], steps: [{op: basename}]}
@@ -131,9 +151,10 @@ kinds:
       services:         {type: 'map[str -> Service]'}
 
   Os:
-    require_one_of: [[product, version, codename, kernel, base]]
+    require_one_of: [[product, version, codename, kernel, base, description]]
     complete_fields: [product, version]
     fields:
+      description: {type: str}
       product:   {type: str}
       version:   {type: str}
       codename:  {type: str}
@@ -227,17 +248,36 @@ kinds:
       installed_bytes:   {type: int, unit: byte}
       error_correction:  {type: str}
       modules:           {type: 'map[str -> MemoryModule]', key: {form: dimm_slot}}
+      flash_devices:     {type: 'map[str -> MemoryDevice]'}
 
   MemoryModule:
     platforms: [linux, freebsd, windows]
+    require_one_of: [[size_bytes, type, form_factor, manufacturer, part_number, serial, locator, source_index]]
     fields:
-      size_bytes:    {type: int, required: true, unit: byte}
-      type:          {type: str, required: true}
-      form_factor:   {type: str, required: true}
+      size_bytes:    {type: int, unit: byte}
+      type:          {type: str}
+      form_factor:   {type: str}
       manufacturer:  {type: str}
       part_number:   {type: str}
       serial:        {type: str}
       bank:          {type: str}
+      locator:       {type: str}
+      source_index:  {type: int, range: [1, 2147483647]}
+      issues:        {type: 'list[str]'}
+
+  MemoryDevice:
+    require_one_of: [[size_bytes, type, form_factor, manufacturer, part_number, serial, locator, source_index]]
+    fields:
+      size_bytes:    {type: int, unit: byte}
+      type:          {type: str}
+      form_factor:   {type: str}
+      manufacturer:  {type: str}
+      part_number:   {type: str}
+      serial:        {type: str}
+      bank:          {type: str}
+      locator:       {type: str}
+      source_index:  {type: int, range: [1, 2147483647]}
+      issues:        {type: 'list[str]'}
 
   Controller:
     platforms: [linux]
@@ -261,7 +301,11 @@ kinds:
 
   Port:
     fields:
-      mac:               {type: mac, required: true, repair: none}
+      name:              {type: str}
+      reported_mac:      {type: str}
+      issues:            {type: 'list[str]'}
+      lldp_neighbors:    {type: 'list[LldpNeighbor]'}
+      mac:               {type: mac, repair: none}
       kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual]}
       parent:            {type: str}
       members:           {type: 'list[str]'}
@@ -288,13 +332,26 @@ kinds:
       vendor:  {type: str}
 
   LldpNeighbor:
-    require_one_of: [[system, chassis_id]]
+    require_one_of: [[system, chassis_id, reported_chassis_id, port, reported_system]]
     fields:
       system:              {type: str, ref: Host.name}
       chassis_id:          {type: mac, repair: none}
       port:                {type: str}
       port_label:          {type: str}
       management_address:  {type: ipv4}
+      reported_system:     {type: str}
+      reported_chassis_id: {type: str}
+      reported_management_address: {type: str}
+      management_addresses: {type: 'list[ip]'}
+      source_row:          {type: int}
+      issues:              {type: 'list[str]'}
+
+  LldpObservation:
+    fields:
+      local_port:  {type: str}
+      neighbor:    {type: LldpNeighbor, required: true}
+      matches:     {type: 'list[str]'}
+      source_row:  {type: int, required: true}
 
   Storage:
     fields:
@@ -351,6 +408,7 @@ kinds:
     fields:
       interfaces:   {type: 'map[str -> Interface]', key: {form: interface_name}}
       routes:       {type: 'list[Route]'}
+      lldp_unresolved: {type: 'list[LldpObservation]'}
       dns_servers:  {type: 'list[ipv4]'}
       dns_search:   {type: 'list[str]'}
       vlans:        {type: 'map[str -> Vlan]', key: {form: vlan_tag, pattern: '^\d{1,4}$'}}
@@ -359,6 +417,10 @@ kinds:
 
   Interface:
     fields:
+      name:              {type: str}
+      reported_mac:      {type: str}
+      issues:            {type: 'list[str]'}
+      lldp_neighbors:    {type: 'list[LldpNeighbor]'}
       mac:               {type: mac}
       kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual]}
       snmp_index:        {type: int}
@@ -367,21 +429,27 @@ kinds:
       speed_mbps:        {type: int, unit: mbit_per_second}
       admin_status:      {type: enum, values: [up, down, testing, unknown]}
       oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down]}
-      addresses:   {type: 'map[str -> Address]', key: {form: ipv4}, required: true}
+      addresses:   {type: 'map[str -> Address]', key: {form: ip}, required: true}
       network_id:  {type: str, ref: Subnet}
 
   Address:
     fields:
-      prefix:     {type: int, required: true, range: [0, 32]}
+      prefix:     {type: int, required: true, range: [0, 128]}
       dns_names:  {type: 'list[str]', required: true}
 
   Route:
     platforms: [linux, freebsd, windows]
+    require_one_of: [[destination, reported_target]]
     fields:
-      destination:  {type: cidr, required: true}
+      destination:  {type: ip_network}
       interface:    {type: str, required: true}
-      type:         {type: enum, values: [default, connected, static], required: true}
-      gateway:      {type: ipv4}
+      type:         {type: enum, values: [default, connected, static, unreachable, blackhole, prohibit, throw, unknown], required: true}
+      gateway:      {type: ip}
+      reported_target:  {type: str}
+      reported_gateway: {type: str}
+      reported_type:    {type: str}
+      source_row:       {type: int}
+      issues:           {type: 'list[str]'}
 
   Vlan:
     platforms: [junos, comware]
@@ -439,6 +507,6 @@ kinds:
   Subnet:
     key: {form: network_id}
     fields:
-      cidr:         {type: cidr, required: true}
+      cidr:         {type: ip_network, required: true}
       dns_servers:  {type: 'list[ipv4]'}
       declaration:  {type: enum, values: [configured, discovered], required: true}

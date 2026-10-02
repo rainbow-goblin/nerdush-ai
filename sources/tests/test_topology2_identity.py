@@ -86,7 +86,8 @@ def test_junos_falls_back_to_first_physical_port_when_management_mac_is_unusable
             {"name": "vlan", "index": 2, "phys_address": MAC1},
             {"name": "xe-0/0/1", "index": 20, "phys_address": MAC0}]
     ports = host_ports(tree(rows), "now", platform="junos").value
-    assert set(ports) == {"xe-0/0/1"}
+    assert set(ports) == {"me0", "xe-0/0/1"}
+    assert "mac" not in ports["me0"]
     assert select_identity_port(ports, platform="junos").name == "xe-0/0/1"
 
 

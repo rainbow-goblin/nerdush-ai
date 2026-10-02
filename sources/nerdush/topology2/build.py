@@ -25,7 +25,7 @@ from .inventory import EXTRACTORS
 from .livestatus import LivestatusReader
 from .merge import MergeRejected, default_declaration, merge, reindex
 from .model import Fragment, Run, Snapshot
-from .records import Check, MonitoringTarget, Subnet
+from .records import Check, MonitoringTarget, Subnet, to_mapping
 from .schema import Declaration
 from .sources import RawData, read_all
 
@@ -224,7 +224,7 @@ def _build(
         logger.debug("TOPOLOGY2 host registered host=%s anchor=%s asset=%s", name, anchor_kind, asset)
 
         for path, spec in paths.items():
-            if not path or path == "hardware.ports.*.lldp_neighbor":
+            if not path or spec.get("extract") == "lldp":
                 continue
             function = str(spec.get("extract") or "")
             if not declaration.path_applies(path, platform):
@@ -235,21 +235,6 @@ def _build(
                 continue
             if path == "hardware.ports" and function == "ports":
                 value = dict(ports_fragment.value or {})
-                if "hardware.ports.*.lldp_neighbor" in paths:
-                    with observation(host=name, asset=asset, path="hardware.ports.*.lldp_neighbor"):
-                        lldp = host_lldp(inventory, value, attempted_at, asset, declaration=declaration, platform=platform)
-                    for port_name, neighbour in (lldp.value or {}).items():
-                        value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
-                    snapshot.runs[(asset, lldp.function)] = Run(
-                        asset=asset, function=lldp.function, path="hardware.ports.*.lldp_neighbor",
-                        attempted_at=attempted_at,
-                        observed_at=attempted_at if lldp.state in {"ok", "partial"} else "",
-                        state=lldp.state, reason=lldp.reason, rejected=lldp.rejected,
-                    )
-                    _log_incomplete(snapshot, snapshot.runs[(asset, lldp.function)])
-                    logger.debug("TOPOLOGY2 branch collected asset=%s path=%s function=%s "
-                                 "state=%s rejected=%s reason=%s", asset, lldp.path, lldp.function,
-                                 lldp.state, lldp.rejected, lldp.reason)
                 fragment = replace(ports_fragment, asset=asset, value=value)
             elif function == "services" and spec.get("query") == "all_services":
                 services = _services(name, raw.services.get(name, []))
@@ -272,6 +257,24 @@ def _build(
                     observed_at=attempted_at, reason="unsupported query or collector in queries.yml",
                 )
             _merge_branch(snapshot, fragment, declaration)
+        if any(spec.get("extract") == "lldp" for spec in paths.values()):
+            host = snapshot.hosts[asset]
+            interfaces = {key: to_mapping(value, declaration) for key, value in host.network.interfaces.items()}
+            physical = {key: to_mapping(value, declaration) for key, value in host.hardware.ports.items()}
+            with observation(host=name, asset=asset, path="network.interfaces.*.lldp_neighbors"):
+                lldp = host_lldp(inventory, physical, attempted_at, asset, declaration=declaration,
+                                 platform=platform, interfaces=interfaces)
+            if lldp.value is not None:
+                lldp = replace(lldp, value={**to_mapping(host.network, declaration), **lldp.value})
+            _merge_branch(snapshot, lldp, declaration)
+            if snapshot.runs[(asset, lldp.function)].state in {"ok", "partial"}:
+                # Validated network neighbors are shared with the physical-port
+                # view. The legacy singular field is populated only for one.
+                for key, port in list(host.hardware.ports.items()):
+                    interface = host.network.interfaces.get(key)
+                    neighbors = interface.lldp_neighbors if interface else ()
+                    host.hardware.ports[key] = replace(port, lldp_neighbors=neighbors,
+                                                       lldp_neighbor=neighbors[0] if len(neighbors) == 1 else None)
         _subnets(snapshot, asset)
 
     reindex(snapshot)
@@ -310,7 +313,7 @@ def _subnets(snapshot: Snapshot, asset: str) -> None:
     host = snapshot.hosts[asset]
     for name, interface in list(host.network.interfaces.items()):
         networks = {
-            str(ipaddress.IPv4Network(f"{address}/{record.prefix}", strict=False))
+            str(ipaddress.ip_network(f"{address}/{record.prefix}", strict=False))
             for address, record in interface.addresses.items()
         }
         for cidr in networks:

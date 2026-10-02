@@ -79,9 +79,14 @@ def compare(snapshot: Snapshot, reference: dict[str, Any] | None) -> dict[str, A
         "ports": {"old_interface_nodes": int(reference.get("interface_count") or 0),
                   "new": sum(len(host.hardware.ports) for host in snapshot.hosts.values())},
         "lldp_links": sum(
-            1 for host in snapshot.hosts.values()
-            for port in host.hardware.ports.values() if port.lldp_neighbor is not None
+            len(interface.lldp_neighbors) for host in snapshot.hosts.values()
+            for interface in host.network.interfaces.values()
+        ) + sum(
+            1 for host in snapshot.hosts.values() for key, port in host.hardware.ports.items()
+            if not host.network.interfaces.get(key) or not host.network.interfaces[key].lldp_neighbors
+            if port.lldp_neighbor is not None
         ),
+        "lldp_unresolved": sum(len(host.network.lldp_unresolved) for host in snapshot.hosts.values()),
         "platforms": dict(Counter(host.platform for host in snapshot.hosts.values())),
         "anchors": dict(Counter(host.identity_anchor for host in snapshot.hosts.values())),
     }
@@ -94,7 +99,7 @@ def write_graph2_dump(
     """Write graph, run report and comparison into one archive."""
 
     manifest = {
-        "format_version": 2,
+        "format_version": 3,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),

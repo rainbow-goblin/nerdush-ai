@@ -40,6 +40,7 @@ class RecordError(ValueError):
 
 @record
 class Os:
+    description: str | None = None
     product: str | None = None
     version: str | None = None
     codename: str | None = None
@@ -120,13 +121,21 @@ class Cpu:
 
 @record
 class MemoryModule:
-    size_bytes: int
-    type: str
-    form_factor: str
+    size_bytes: int | None = None
+    type: str | None = None
+    form_factor: str | None = None
     manufacturer: str | None = None
     part_number: str | None = None
     serial: str | None = None
     bank: str | None = None
+    locator: str | None = None
+    source_index: int | None = None
+    issues: tuple[str, ...] = ()
+
+
+@record
+class MemoryDevice(MemoryModule):
+    """A non-RAM memory observation with its explicit source identity."""
 
 
 @record
@@ -135,6 +144,7 @@ class Memory:
     installed_bytes: int | None = None
     error_correction: str | None = None
     modules: dict[str, MemoryModule] = field(default_factory=dict)
+    flash_devices: dict[str, MemoryDevice] = field(default_factory=dict)
 
 
 @record
@@ -171,15 +181,24 @@ class LldpNeighbor:
     port: str | None = None
     port_label: str | None = None
     management_address: str | None = None
+    management_addresses: tuple[str, ...] = ()
+    reported_system: str | None = None
+    reported_chassis_id: str | None = None
+    reported_management_address: str | None = None
+    source_row: int | None = None
+    issues: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not (self.system or self.chassis_id):
-            raise RecordError("an LLDP neighbour needs a system name or a chassis id")
+        if not (self.system or self.chassis_id or self.reported_chassis_id or self.port or self.reported_system):
+            raise RecordError("an LLDP neighbour needs a remote identity or port observation")
 
 
 @record
 class Port:
-    mac: str
+    mac: str | None = None
+    name: str | None = None
+    reported_mac: str | None = None
+    issues: tuple[str, ...] = ()
     snmp_index: int | None = None
     snmp_description: str | None = None
     description: str | None = None
@@ -197,6 +216,7 @@ class Port:
     promiscuous: bool | None = None
     transceiver: Transceiver | None = None
     lldp_neighbor: LldpNeighbor | None = None
+    lldp_neighbors: tuple[LldpNeighbor, ...] = ()
 
 
 @container
@@ -282,6 +302,10 @@ class Address:
 
 @record
 class Interface:
+    name: str | None = None
+    reported_mac: str | None = None
+    issues: tuple[str, ...] = ()
+    lldp_neighbors: tuple[LldpNeighbor, ...] = ()
     mac: str | None = None
     kind: str | None = None
     snmp_index: int | None = None
@@ -296,10 +320,15 @@ class Interface:
 
 @record
 class Route:
-    destination: str
+    destination: str | None = None
     interface: str
     type: str
     gateway: str | None = None
+    reported_target: str | None = None
+    reported_gateway: str | None = None
+    reported_type: str | None = None
+    source_row: int | None = None
+    issues: tuple[str, ...] = ()
 
 
 @record
@@ -325,10 +354,21 @@ class RoutingInstance:
     protocols: tuple[str, ...]
 
 
+@record
+class LldpObservation:
+    """Keep a neighbor whose local interface is missing or ambiguous."""
+
+    neighbor: LldpNeighbor
+    source_row: int
+    local_port: str | None = None
+    matches: tuple[str, ...] = ()
+
+
 @container
 class NetworkSection:
     interfaces: dict[str, Interface] = field(default_factory=dict)
     routes: tuple[Route, ...] = ()
+    lldp_unresolved: tuple[LldpObservation, ...] = ()
     dns_servers: tuple[str, ...] = ()
     dns_search: tuple[str, ...] = ()
     vlans: dict[str, Vlan] = field(default_factory=dict)

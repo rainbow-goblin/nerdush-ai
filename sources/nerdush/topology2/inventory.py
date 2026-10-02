@@ -14,6 +14,7 @@ from typing import Any
 from .collectors import ipairs, irows
 from .diagnostics import trace
 from .normalization import clean, normalize
+from .observations import distinct_keys, interface_observations
 from .schema import Declaration
 
 
@@ -47,7 +48,8 @@ def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Decl
         from .merge import default_declaration
         declaration = default_declaration()
     violations = declaration.check_record(kind, result.value) if result.value else []
-    issues = [*result.issues, *(f"{v.path}: {v.reason}" for v in violations)]
+    issues = [*(issue for issue in result.issues if issue not in result.excluded),
+              *(f"{v.path}: {v.reason}" for v in violations)]
     if result.value:
         missing = [name for name in declaration.kinds[kind].get("complete_fields", [])
                    if name not in result.value]
@@ -82,7 +84,23 @@ def chassis(tree: Any, subtree: str, declaration: Declaration | None = None, pla
 def os(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
     """Project the declared OS attributes."""
 
-    return _project(tree, subtree, "Os", "checkmk.os", declaration)
+    result = _project(tree, subtree, "Os", "checkmk.os", declaration)
+    if declaration is None:
+        from .merge import default_declaration
+        declaration = default_declaration()
+    # The same declared prefixes prevent OS text becoming a hardware model.
+    prefixes = declaration.normalization["profiles"]["checkmk.server"]["fields"]["model"]["steps"][0]["prefixes"]
+    description = clean(ipairs(tree, "hardware/system").get("product"))
+    value = dict(result.value or {})
+    if description and any(description.startswith(prefix) for prefix in prefixes):
+        value["description"] = description
+    if value and not result.value:
+        missing = [field for field in declaration.kinds["Os"].get("complete_fields", []) if field not in value]
+        reasons = [result.reason] if result.invalid else []
+        if missing:
+            reasons.append(f"Os: fields absent: {', '.join(missing)}")
+        return Collection(value, reason="; ".join(reasons))
+    return Collection(value or None, result.rejected, result.reason, result.invalid)
 
 
 def cpu(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
@@ -92,60 +110,76 @@ def cpu(tree: Any, subtree: str, declaration: Declaration | None = None, platfor
 
 
 def memory(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
-    """Collect usable RAM and populated DIMMs; sum installed RAM only without gaps."""
+    """Keep RAM and flash observations separately; total RAM only with complete sizes."""
 
     pairs = ipairs(tree, subtree)
     normalized = normalize(pairs, "Memory", declaration, source="checkmk.memory")
-    value: dict[str, Any] = normalized.value
-    corrections = {clean(row.get("error_correction")) for row in irows(tree, subtree + "/arrays")}
-    corrections.discard("")
+    value: dict[str, Any] = dict(normalized.value)
+    corrections = {clean(row.get("error_correction")) for row in irows(tree, subtree + "/arrays")
+                   if isinstance(row, dict)} - {""}
     if len(corrections) == 1:
         value["error_correction"] = corrections.pop()
     rows = irows(tree, subtree + "/arrays/devices")
+    names = [clean(row.get("locator")) or (f"index{row['index']}" if type(row.get("index")) is int
+             and row["index"] > 0 else f"row{index}") if isinstance(row, dict) else f"row{index}"
+             for index, row in enumerate(rows)]
+    keys = distinct_keys(names, rows)
+    repeated = {name for name in names if names.count(name) > 1}
     modules: dict[str, Any] = {}
-    rejected = int(bool(normalized.issues))
+    flash_devices: dict[str, Any] = {}
+    rejected = 0
+    ram_complete = True
     diagnostics = list(normalized.issues)
-    if normalized.issues:
-        trace("inventory", subtree, None, "Memory", "normalization", "; ".join(normalized.issues), pairs)
-    for index, row in enumerate(rows):
+    for index, (row, key) in enumerate(zip(rows, keys, strict=True)):
         if not isinstance(row, dict):
             rejected += 1
-            reason = f"MemoryModule[row={index}]: expected record, got {type(row).__name__}"
+            ram_complete = False
+            reason = f"MemoryDevice[row={index}]: expected record, got {type(row).__name__}"
             diagnostics.append(reason)
-            trace("inventory", subtree + "/arrays/devices", index, None, "row_shape", reason, row)
+            trace("inventory", subtree + "/arrays/devices", index, key, "row_shape", reason, row)
             continue
-        size = row.get("size")
-        if size == 0:  # an explicitly empty slot is not a missing DIMM
-            trace("inventory", subtree + "/arrays/devices", index, row.get("locator"),
+        if type(row.get("size")) is int and row["size"] == 0:
+            trace("inventory", subtree + "/arrays/devices", index, key,
                   "empty_slot", "size is explicitly zero", row, outcome="excluded")
             continue
-        result = normalize(row, "MemoryModule", declaration, source="checkmk.dimm")
-        slot, module = clean(result.key), result.value
-        missing = sorted({"size_bytes", "type", "form_factor"} - set(module))
-        problems = [*result.issues]
-        if not slot:
-            problems.append("locator is absent or invalid")
-        if slot in modules:
-            problems.append(f"duplicate locator {slot}")
+        flash = clean(row.get("type")).casefold() == "flash"
+        kind, profile = ("MemoryDevice", "checkmk.flash") if flash else ("MemoryModule", "checkmk.dimm")
+        result = normalize(row, kind, declaration, source=profile)
+        module = dict(result.value)
+        problems = list(result.issues)
+        if names[index] in repeated:
+            problems.append("repeated locator or source index; observations retained separately")
+            if not flash:
+                ram_complete = False
+        # Required observations may arrive from later collectors. Keep siblings
+        # today, and distinguish absent attributes from rejected source rows.
+        missing = sorted({"size_bytes", "type", "form_factor"} - module.keys())
         if missing:
             problems.append(f"fields absent: {', '.join(missing)}")
-        if problems:
+        if not flash and ("size_bytes" not in module or "type" not in module):
+            ram_complete = False
+        if not module:
             rejected += 1
-            reason = f"MemoryModule[{slot or f'row={index}'}]: {'; '.join(problems)}"
-            diagnostics.append(reason)
-            trace("inventory", subtree + "/arrays/devices", index, slot,
-                  "dimm_rejected", reason, row)
+            ram_complete = False
+            diagnostics.append(f"{kind}[{key}]: no declared observations")
+            trace("inventory", subtree + "/arrays/devices", index, key,
+                  "memory_empty", diagnostics[-1], row)
             continue
-        modules[slot] = module
-        trace("inventory", subtree + "/arrays/devices", index, slot,
-              "dimm_accepted", "populated DIMM retained", row, outcome="accepted")
+        if problems:
+            module["issues"] = problems
+            diagnostics.append(f"{kind}[{key}]: {'; '.join(problems)}")
+        (flash_devices if flash else modules)[key] = module
+        trace("inventory", subtree + "/arrays/devices", index, key,
+              "flash_retained" if flash else "dimm_accepted",
+              "; ".join(problems) or "memory device retained", row,
+              outcome="partial" if problems else "accepted")
     if modules:
         value["modules"] = modules
-        if not rejected:
-            value["installed_bytes"] = sum(item["size_bytes"] for item in modules.values())
-    return Collection(value or None, rejected,
-                      f"{rejected} invalid DIMM rows; {'; '.join(diagnostics)}" if rejected else
-                      ("" if value else "no memory inventory"))
+        if ram_complete:
+            value["installed_bytes"] = sum(module["size_bytes"] for module in modules.values())
+    if flash_devices:
+        value["flash_devices"] = flash_devices
+    return Collection(value or None, rejected, "; ".join(diagnostics) or ("" if value else "no memory inventory"))
 
 
 def disks(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
@@ -188,50 +222,40 @@ def disks(tree: Any, subtree: str, declaration: Declaration | None = None, platf
 
 
 def network(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
-    """Collect interface addresses and routes from explicit IPv4 inventory rows."""
+    """Retain interfaces, dual-stack addresses and explicit route observations."""
 
     interfaces: dict[str, dict[str, Any]] = {}
     routes: list[dict[str, Any]] = []
     rejected = 0
-    unsupported_ipv6 = 0
     diagnostics: list[str] = []
-    interface_rows = irows(tree, subtree + "/interfaces")
-    address_rows = irows(tree, subtree + "/addresses")
-    route_rows = irows(tree, subtree + "/routes")
-    for index, row in enumerate(interface_rows):
-        result = normalize(row, "Interface", declaration, source="checkmk.interface", platform=platform)
-        name = result.key
-        if not name or name in interfaces:
+    for index, row, key, interface, issues in interface_observations(
+        irows(tree, subtree + "/interfaces"), "Interface", declaration, platform,
+    ):
+        if not isinstance(row, dict):
             rejected += 1
-            reason = f"Interface[row={index}]: " + (f"duplicate key {name}" if name else "interface key is absent or invalid")
-            diagnostics.append(reason)
-            trace("inventory", subtree + "/interfaces", index, name, "interface_key", reason, row)
+            diagnostics.extend(issues)
+            trace("inventory", subtree + "/interfaces", index, key, "row_shape", "; ".join(issues), row)
             continue
-        interfaces[name] = result.value
-        # A loopback legitimately has no hardware MAC.
-        issues = [issue for issue in result.issues
-                  if not (result.value.get("kind") == "virtual" and ".mac:" in issue
-                          and row.get("phys_address") == "00:00:00:00:00:00")]
+        interfaces[key] = interface
         diagnostics.extend(issues)
-        rejected += bool(issues)
-        trace("inventory", subtree + "/interfaces", index, name, "interface_fields",
+        trace("inventory", subtree + "/interfaces", index, key, "interface_fields",
               "; ".join(issues) or "interface retained", row, outcome="partial" if issues else "accepted")
-    for index, row in enumerate(address_rows):
-        if row.get("type") != "ipv4":
-            if row.get("type") == "ipv6":
-                unsupported_ipv6 += 1
-            trace("inventory", subtree + "/addresses", index, row.get("device"),
-                  "address_family", "address type is outside the current IPv4 schema", row, outcome="partial")
-            continue  # IPv6 is outside the present declared schema.
-        name, address, prefix = clean(row.get("device")), row.get("address"), row.get("prefixlength")
-        condition = "address is not a valid IPv4 value"
+    for index, row in enumerate(irows(tree, subtree + "/addresses")):
+        name = clean(row.get("device")) if isinstance(row, dict) else ""
+        condition = "address is not a valid IP value"
         try:
-            ip = ipaddress.IPv4Address(address)
+            if not isinstance(row, dict) or not isinstance(row.get("address"), str):
+                raise TypeError(condition)
+            ip = ipaddress.ip_address(row["address"])
+            condition = "address family disagrees with source type"
+            if row.get("type") not in {None, f"ipv{ip.version}"}:
+                raise ValueError(condition)
             condition = "device is absent or invalid"
             if not name:
                 raise ValueError(condition)
-            condition = "prefixlength must be an integer in 0..32"
-            if not _integer(prefix) or prefix > 32:
+            prefix = row.get("prefixlength")
+            condition = f"prefixlength must be an integer in 0..{ip.max_prefixlen}"
+            if not _integer(prefix) or prefix > ip.max_prefixlen:
                 raise ValueError(condition)
             condition = "address is unspecified"
             if ip.is_unspecified:
@@ -242,53 +266,70 @@ def network(tree: Any, subtree: str, declaration: Declaration | None = None, pla
             diagnostics.append(reason)
             trace("inventory", subtree + "/addresses", index, name, "address_invalid", reason, row)
             continue
-        interfaces.setdefault(name, {"addresses": {}})["addresses"][str(ip)] = {
+        # Addresses with a duplicate interface label cannot safely choose one
+        # indexed record. A name-only observation retains this evidence instead.
+        matches = [key for key, item in interfaces.items() if item.get("name", key) == name]
+        key = matches[0] if len(matches) == 1 else name
+        interfaces.setdefault(key, {"name": name, "addresses": {}})["addresses"][str(ip)] = {
             "prefix": prefix, "dns_names": [],
         }
-        trace("inventory", subtree + "/addresses", index, name,
-              "address_accepted", "IPv4 address retained", row, outcome="accepted")
-    for index, row in enumerate(route_rows):
-        target, interface = row.get("target"), clean(row.get("device"))
-        condition = "target is not a valid network"
-        try:
-            if ipaddress.ip_network(target, strict=False).version == 6:
-                unsupported_ipv6 += 1
-                trace("inventory", subtree + "/routes", index, interface,
-                      "route_family", "IPv6 route is outside the current schema", row, outcome="partial")
-                continue
-            destination = str(ipaddress.IPv4Network(target, strict=False))
-            condition = "device is absent or invalid"
-            if not interface:
-                raise ValueError(condition)
-            route = {"destination": destination, "interface": interface,
-                     "type": "default" if destination == "0.0.0.0/0" else
-                     ("connected" if row.get("type") == "local" else "static")}
-            if row.get("gateway"):
-                condition = "gateway is not a valid IPv4 value"
-                route["gateway"] = str(ipaddress.IPv4Address(row["gateway"]))
-        except (ValueError, TypeError):
+        trace("inventory", subtree + "/addresses", index, key,
+              "address_accepted", "IP address retained", row, outcome="accepted")
+    for index, row in enumerate(irows(tree, subtree + "/routes")):
+        if not isinstance(row, dict):
             rejected += 1
-            reason = f"Route[row={index}, device={interface or 'unknown'}]: {condition}"
-            diagnostics.append(reason)
-            trace("inventory", subtree + "/routes", index, interface, "route_invalid", reason, row)
+            diagnostics.append(f"Route[row={index}]: expected a record")
+            trace("inventory", subtree + "/routes", index, None, "row_shape", diagnostics[-1], row)
             continue
+        target, interface = clean(row.get("target")), clean(row.get("device"))
+        route: dict[str, Any] = {"interface": interface, "type": "unknown", "source_row": index}
+        if target:
+            route["reported_target"] = target
+        if (reported_type := clean(row.get("type"))):
+            route["reported_type"] = reported_type
+        if (gateway := clean(row.get("gateway"))):
+            route["reported_gateway"] = gateway
+        issues = []
+        if target in {"unreachable", "blackhole", "prohibit", "throw"}:
+            route["type"] = target
+        else:
+            try:
+                destination = ipaddress.ip_network(target, strict=False)
+                route["destination"] = str(destination)
+                route["type"] = "default" if destination.prefixlen == 0 else (
+                    "connected" if row.get("type") == "local" else "static")
+            except ValueError:
+                issues.append("target is not a valid network; reported target retained")
+        if row.get("gateway"):
+            try:
+                if not isinstance(row["gateway"], str):
+                    raise TypeError
+                canonical = ipaddress.ip_address(row["gateway"])
+                if "destination" in route and canonical.version != ipaddress.ip_network(route["destination"]).version:
+                    raise ValueError
+                route["gateway"] = str(canonical)
+            except (ValueError, TypeError):
+                issues.append("gateway is not a valid IP value for the route; reported gateway retained")
+        if not interface or not ("destination" in route or target):
+            rejected += 1
+            diagnostics.append(f"Route[row={index}]: device or target observation is absent")
+            trace("inventory", subtree + "/routes", index, interface, "route_invalid", diagnostics[-1], row)
+            continue
+        if issues:
+            route["issues"] = issues
+            diagnostics.append(f"Route[row={index}, device={interface}]: {'; '.join(issues)}")
         routes.append(route)
         trace("inventory", subtree + "/routes", index, interface,
-              "route_accepted", "IPv4 route retained", row, outcome="accepted")
+              "route_accepted", "; ".join(issues) or "route observation retained", row,
+              outcome="partial" if issues else "accepted")
     value: dict[str, Any] = {}
     if interfaces:
         value["interfaces"] = interfaces
     if routes:
         value["routes"] = routes
-    gaps = []
-    if rejected:
-        gaps.append(f"{rejected} invalid network rows")
-        gaps.extend(dict.fromkeys(diagnostics))
-    if unsupported_ipv6:
-        gaps.append(f"{unsupported_ipv6} IPv6 rows outside the current schema")
     if not value:
-        gaps.append("address and route inventory is absent")
-    return Collection(value or None, rejected, "; ".join(gaps))
+        diagnostics.append("address and route inventory is absent")
+    return Collection(value or None, rejected, "; ".join(dict.fromkeys(diagnostics)))
 
 
 # This registry is the executable side of queries.yml's extract names. The

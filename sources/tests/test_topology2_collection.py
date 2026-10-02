@@ -239,7 +239,8 @@ def test_corrupted_hardware_model_is_not_presented_as_a_server_model():
     asset, host = next(iter(snapshot.hosts.items()))
     assert host.hardware.server.model is None
     assert host.hardware.server.vendor == "Vendor"
-    assert snapshot.runs[(asset, "server")].state == "partial"
+    assert snapshot.runs[(asset, "server")].state == "ok"
+    assert host.os.description == "Linux node 5.10 x86_64"
 
 
 def test_queries_yml_paths_control_which_branches_are_collected():

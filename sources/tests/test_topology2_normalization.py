@@ -91,13 +91,15 @@ def test_numeric_conversion_rejects_loss_and_boolean_status():
     assert cpu.issues
 
 
-def test_invalid_mac_rejects_a_physical_row_without_losing_its_sibling():
+def test_invalid_mac_retains_the_physical_row_without_losing_its_sibling():
     inventory = tree([{"name": "nic0", "phys_address": "00:00:00:00:00:00"},
                       {"name": "nic1", "phys_address": "02:00:00:00:00:01"}])
     fragment = host_ports(inventory, "now")
     assert fragment.state == "partial"
-    assert fragment.rejected == 1
-    assert set(fragment.value) == {"nic1"}
+    assert fragment.rejected == 0
+    assert set(fragment.value) == {"nic0", "nic1"}
+    assert "mac" not in fragment.value["nic0"]
+    assert fragment.value["nic0"]["reported_mac"] == "00:00:00:00:00:00"
 
 
 def test_float_bios_date_is_preserved_and_bad_model_does_not_drop_identity():
@@ -108,7 +110,7 @@ def test_float_bios_date_is_preserved_and_bad_model_does_not_drop_identity():
             "version": "1.2", "date": 1652216400.0}}}}},
     }}
     result = server(inventory, "hardware/system")
-    assert result.state == "partial"
+    assert result.state == "ok"
     assert result.value["serial"] == "SERIAL"
     assert "model" not in result.value
     assert result.value["bios"]["date"] == "2022-05-10"
@@ -184,4 +186,4 @@ def test_invalid_ipv4_collection_key_is_rejected_before_graph_population():
     value = {"interfaces": {"nic0": {"addresses": {"invalid": {"prefix": 24, "dns_names": []}}}}}
     canonical = normalize(value, "NetworkSection", declaration).value
     violations = declaration.check_record("NetworkSection", canonical)
-    assert any("key is not an IPv4 address" in item.reason for item in violations)
+    assert any("key is not an IP address" in item.reason for item in violations)

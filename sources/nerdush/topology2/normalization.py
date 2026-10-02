@@ -5,7 +5,7 @@ place that selects field aliases, canonicalizes scalars and converts units.
 Rules are data in topology2/schema.yml, never expressions evaluated as code.
 The MAC helper was copied from topology/identity.py and tightened: no implicit
 stringification, full syntax checking and no fabricated/padded address bytes.
-IPv4 handling deliberately retains device-local addresses; identity lookup
+IP handling deliberately retains device-local addresses; identity lookup
 policy from the old topology must not discard observations in this graph.
 """
 
@@ -275,7 +275,7 @@ def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], 
             result = {}
             form = spec.get("key", {}).get("form")
             for key, item in value.items():
-                canonical = _field(key, {"type": "ipv4"} if form == "ipv4" else {},
+                canonical = _field(key, {"type": form} if form in {"ipv4", "ip"} else {},
                                    declaration, issues, f"{path}.key")
                 if form == "interface_name" and isinstance(key, str):
                     try:
@@ -294,13 +294,14 @@ def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], 
         value = clean(value)
     if declared == "mac" and policy.get("canonical"):
         return normalize_mac(value) or value
-    if declared in {"ipv4", "cidr"} and policy.get("canonical"):
+    if declared in {"ipv4", "cidr", "ip", "ip_network"} and policy.get("canonical"):
         try:
             # Do not coerce integers/bools into IPv4 addresses.
             if not isinstance(value, str):
                 return value
-            return str(ipaddress.IPv4Address(value) if declared == "ipv4"
-                       else ipaddress.IPv4Network(value, strict=False))
+            parser = {"ipv4": ipaddress.IPv4Address, "cidr": ipaddress.IPv4Network,
+                      "ip": ipaddress.ip_address, "ip_network": ipaddress.ip_network}[declared]
+            return str(parser(value) if declared in {"ipv4", "ip"} else parser(value, strict=False))
         except ValueError:
             return value
     return value

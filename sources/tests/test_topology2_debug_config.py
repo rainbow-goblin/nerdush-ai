@@ -111,11 +111,11 @@ def test_dimm_diagnostics_identify_host_row_locator_and_missing_fields(caplog):
     snapshot = build(_raw(tree))
     asset = next(iter(snapshot.hosts))
     run = snapshot.runs[(asset, "memory")]
-    assert run.rejected == 1 and "fields absent: form_factor" in run.reason
+    assert run.rejected == 0 and "fields absent: form_factor" in run.reason
     assert "host=node" in caplog.text and f"asset={asset}" in caplog.text
     assert 'row=0 key="DIMM_A1"' in caplog.text
     assert "path=hardware.memory source=hardware/memory/arrays/devices" in caplog.text
-    assert "code=dimm_rejected" in caplog.text and "form_factor" in caplog.text
+    assert "outcome=partial code=dimm_accepted" in caplog.text and "form_factor" in caplog.text
 
 
 def test_dimm_duplicate_locator_has_a_specific_reason(caplog):
@@ -123,8 +123,9 @@ def test_dimm_duplicate_locator_has_a_specific_reason(caplog):
     caplog.set_level(logging.DEBUG)
     row = {"locator": "DIMM_A1", "size": 1024, "type": "DDR4", "form_factor": "DIMM"}
     result = memory(_tree(dimms=[row, row]), "hardware/memory")
-    assert result.rejected == 1 and result.value["modules"]["DIMM_A1"]["size_bytes"] == 1024
-    assert "duplicate locator DIMM_A1" in result.reason and "row=1" in caplog.text
+    assert result.rejected == 0 and len(result.value["modules"]) == 2
+    assert "repeated locator" in result.reason and "row=1" in caplog.text
+    assert "installed_bytes" not in result.value
 
 
 def test_duplicate_interface_key_is_explained_in_both_branches():
@@ -132,17 +133,17 @@ def test_duplicate_interface_key_is_explained_in_both_branches():
     tree = _tree(interfaces=rows)
     ports = host_ports(tree, "")
     net = network(tree, "networking")
-    assert ports.rejected == net.rejected == 1
-    assert "duplicate interface key eno1" in ports.reason
-    assert "duplicate key eno1" in net.reason
+    assert ports.rejected == net.rejected == 0
+    assert set(ports.value) == set(net.value["interfaces"]) == {"eno1/if1", "eno1/if2"}
 
 
-def test_missing_port_mac_has_a_reason_even_when_no_ports_survive(caplog):
-    configure_topology2_logging()
+def test_missing_port_mac_is_optional_and_the_port_survives(caplog):
+    configure_topology2_logging(Topology2LoggingSettings(accepted_rows=True))
     caplog.set_level(logging.DEBUG)
     result = host_ports(_tree(interfaces=[{"name": "eno1", "index": 1}]), "")
-    assert result.rejected == 1 and "required physical-port MAC is absent or invalid" in result.reason
-    assert "code=port_rejected" in caplog.text
+    assert result.rejected == 0 and "eno1" in result.value
+    assert "mac" not in result.value["eno1"]
+    assert "code=port_fields" in caplog.text
 
 
 @pytest.mark.parametrize("mac,condition", [
@@ -154,8 +155,8 @@ def test_missing_port_mac_has_a_reason_even_when_no_ports_survive(caplog):
 ])
 def test_invalid_mac_diagnostics_distinguish_conditions_without_source_values(mac, condition):
     result = host_ports(_tree(interfaces=[{"name": "eno1", "index": 1, "phys_address": mac}]), "")
-    assert result.rejected == 1 and condition in result.reason
-    assert not result.value
+    assert result.rejected == 0 and condition in result.reason
+    assert "eno1" in result.value and "mac" not in result.value["eno1"]
 
 
 def test_address_and_route_reasons_name_the_field_without_echoing_raw_values(caplog):
@@ -165,10 +166,11 @@ def test_address_and_route_reasons_name_the_field_without_echoing_raw_values(cap
         {"type": "ipv4", "device": "eno1", "address": "DO_NOT_LOG_ADDRESS", "prefixlength": 24},
         {"type": "ipv4", "device": "eno1", "address": "192.0.2.1", "prefixlength": 99},
     ], routes=[{"target": "192.0.2.0/24", "device": "eno1", "gateway": "DO_NOT_LOG_GATEWAY"}]), "networking")
-    assert result.rejected == 3
-    assert "address is not a valid IPv4" in result.reason
+    assert result.rejected == 2
+    assert result.value["routes"][0]["reported_gateway"] == "DO_NOT_LOG_GATEWAY"
+    assert "address is not a valid IP" in result.reason
     assert "prefixlength must be an integer in 0..32" in result.reason
-    assert "gateway is not a valid IPv4" in result.reason
+    assert "gateway is not a valid IP" in result.reason
     assert "DO_NOT_LOG" not in caplog.text and "DO_NOT_LOG" not in result.reason
 
 
@@ -218,9 +220,10 @@ def test_lldp_reports_multiple_neighbors_and_unresolved_local_port_separately(ca
     snapshot = build(_raw(tree))
     asset = next(iter(snapshot.hosts))
     run = snapshot.runs[(asset, "host_lldp")]
-    assert run.rejected == 2
-    assert "multiple neighbor observations" in run.reason and "cannot be mapped" in run.reason
-    assert "code=lldp_multiple_neighbors" in caplog.text
+    assert run.rejected == 0
+    assert len(snapshot.hosts[asset].network.interfaces["eno1"].lldp_neighbors) == 2
+    assert len(snapshot.hosts[asset].network.lldp_unresolved) == 1
+    assert "unresolved; observation retained" in run.reason
     assert "code=lldp_local_port_unresolved" in caplog.text
     assert "branch incomplete host=node" in caplog.text and "function=host_lldp" in caplog.text
 

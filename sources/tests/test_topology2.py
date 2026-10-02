@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from nerdush.topology2 import records
 from nerdush.topology2.build import build, classify
 from nerdush.topology2.collectors import asset_of, host_lldp, host_ports
@@ -81,10 +80,10 @@ def test_a_record_refuses_a_field_it_does_not_declare():
 
 
 # Regression case: one name must not stand for two incompatible shapes.
-def test_an_lldp_neighbour_needs_a_system_name_or_a_chassis_id():
+def test_an_lldp_neighbour_needs_a_remote_observation():
     assert from_mapping(records.LldpNeighbor, {"chassis_id": "aa:bb:cc:dd:ee:ff"})
     with pytest.raises(RecordError):
-        from_mapping(records.LldpNeighbor, {"port": "xe-0/0/1"})
+        from_mapping(records.LldpNeighbor, {})
 
 
 def test_a_mount_needs_the_source_as_reported_or_as_resolved():
@@ -229,9 +228,10 @@ def test_ports_skip_pseudo_interfaces_and_keep_the_snmp_identifier():
         {"index": 4, "name": "eno1", "phys_address": "d8:5e:d3:44:ae:8c", "admin_status": 1},
     ]
     fragment = host_ports(_inventory(rows), "t0")
-    assert set(fragment.value) == {"if1", "eno1"}
+    assert set(fragment.value) == {"if1", "eno1", "eth9"}
     assert fragment.value["if1"]["speed_mbps"] == 1000
-    assert fragment.rejected == 1
+    assert fragment.rejected == 0
+    assert "mac" not in fragment.value["eth9"]
 
 
 def test_lldp_maps_a_junos_unit_index_onto_the_physical_port():
@@ -241,11 +241,12 @@ def test_lldp_maps_a_junos_unit_index_onto_the_physical_port():
              "neighbor_port": "ens2f0", "neighbor_id": "D4:F5:EF:72:84:0C",
              "neighbor_address": "192.168.75.168"}]
     ports = host_ports(_inventory(rows, lldp), "t0").value
-    neighbours = host_lldp(_inventory(rows, lldp), ports, "t0").value
-    assert neighbours["xe-0/0/1"] == {
-        "system": "kvmk8s-1", "port": "ens2f0",
-        "chassis_id": "d4:f5:ef:72:84:0c", "management_address": "192.168.75.168",
-    }
+    neighbours = host_lldp(_inventory(rows, lldp), ports, "t0", platform="junos").value
+    neighbor = neighbours["interfaces"]["xe-0/0/1"]["lldp_neighbors"][0]
+    assert neighbor["system"] == "kvmk8s-1" and neighbor["port"] == "ens2f0"
+    assert neighbor["chassis_id"] == "d4:f5:ef:72:84:0c"
+    assert neighbor["management_addresses"] == ["192.168.75.168"]
+
 
 
 # Regression case: a name must never become an identity anchor.

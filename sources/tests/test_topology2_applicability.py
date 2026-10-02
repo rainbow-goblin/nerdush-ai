@@ -137,7 +137,7 @@ def test_pfsense_system_description_is_not_fabricated_as_hardware_model():
     assert host.hardware.server is None
     run = snapshot.runs[(asset, "server")]
     assert run.state == "absent"
-    assert "OS text" in run.reason
+    assert host.os.description == "pfSense pf01 2.7.2-RELEASE FreeBSD amd64"
 
 
 def test_partial_os_and_bios_preserve_available_fields():
