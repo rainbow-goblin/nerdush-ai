@@ -15,26 +15,14 @@ from typing import Any
 from uuid import UUID
 
 from .model import Fragment
+from .normalization import clean, normalize
+from .schema import Declaration
 
 PLACEHOLDER = {
     "1234567890", "01234567890123456789AB", "0123456789", "To be filled by O.E.M.",
     "Default string", "None", "NA", "", "Unknown", "System Serial Number", "Not specified",
 }
 _MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
-_IFNAME = re.compile(r"^[A-Za-z][\w./+-]*$")
-_VIRTUAL = re.compile(
-    r"^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|br-|virbr|vnet|tap|tun"
-    r"|fwbr|fwpr|fwln|cilium|vxlan|tunl|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$"
-    r"|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|vlan$|me\d$|em\d$"
-    r"|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)"
-)
-_STATUS = {1: "up", 2: "down", 5: "unknown"}
-
-
-def clean(value: Any) -> str:
-    return re.sub(r"[\x00-\x1f]+", "", value).strip() if isinstance(value, str) else ""
-
-
 def usable(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() not in {
         item.lower() for item in PLACEHOLDER
@@ -91,58 +79,45 @@ def _digest(material: str) -> str:
 
 
 # Produce the physical ports of a host from the Check_MK inventory.
-def host_ports(inventory: Any, observed_at: str, asset: str = "") -> Fragment:
+def host_ports(
+    inventory: Any, observed_at: str, asset: str = "", *,
+    declaration: Declaration | None = None, platform: str = "",
+) -> Fragment:
+    """Select physical observations after the shared schema normalization."""
+
     ports: dict[str, dict[str, Any]] = {}
     rejected = 0
     for row in irows(inventory, "networking/interfaces"):
-        name = clean(row.get("name"))
-        synthetic = False
-        if not name:
-            if not row.get("index"):
-                rejected += 1
-                continue
-            name, synthetic = f"if{row['index']}", True
-        if _VIRTUAL.match(name) or "." in name or re.fullmatch(r"ae\d+", name):
+        result = normalize(row, "Port", declaration, source="checkmk.interface", platform=platform)
+        port, name = result.value, result.key
+        if port.get("kind") != "physical":
+            rejected += int(not port and bool(result.issues))
             continue
-        if not _IFNAME.match(name):
+        if not name or name in ports or not port.get("mac"):
             rejected += 1
             continue
-        mac = clean(row.get("phys_address")).lower()
-        if not _MAC.match(mac) or mac == "00:00:00:00:00:00":
-            rejected += 1
-            continue
-        port: dict[str, Any] = {"mac": mac}
-        description = clean(row.get("description"))
-        if synthetic and description:
-            port["snmp_description"] = description
-        elif description and description != name and " " in description:
-            port["model"] = description
-        if isinstance(row.get("index"), int):
-            port["snmp_index"] = row["index"]
-        if isinstance(row.get("speed"), (int, float)) and not isinstance(row["speed"], bool):
-            port["speed_mbps"] = int(row["speed"] // 1_000_000)
-        for column, key in (("admin_status", "admin_status"), ("oper_status", "oper_status")):
-            if row.get(column) in _STATUS:
-                port[key] = _STATUS[row[column]]
+        rejected += bool(result.issues)
         ports[name] = port
     state = ("partial" if rejected else "ok") if ports else "failed"
     return Fragment(
         asset=asset, path="hardware.ports", state=state, function="host_ports",
         observed_at=observed_at, value=ports, rejected=rejected,
-        reason=(f"{rejected} invalid interface rows" if rejected else "") if ports
+        reason=(f"{rejected} invalid interface rows or fields" if rejected else "") if ports
         else "no usable interface rows in the Check_MK inventory",
     )
 
 
 # Produce the LLDP neighbours a host reports, mapped onto its port names.
-def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "") -> Fragment:
+def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "",
+              *, declaration: Declaration | None = None, platform: str = "") -> Fragment:
     if inode(inventory, "networking/lldp_cache/neighbors") is None:
         return Fragment(asset=asset, path="hardware.ports.*.lldp_neighbor", state="failed",
                         function="host_lldp", observed_at=observed_at,
                         reason="LLDP inventory subtree is absent")
     by_index = {str(port["snmp_index"]): name for name, port in ports.items() if "snmp_index" in port}
     for row in irows(inventory, "networking/interfaces"):
-        name, index = clean(row.get("name")), row.get("index")
+        result = normalize(row, "Interface", declaration, source="checkmk.interface", platform=platform)
+        name, index = result.key, row.get("index")
         if name and index is not None and name.split(".")[0] in ports:
             by_index.setdefault(str(index), name.split(".")[0])
     neighbours: dict[str, dict[str, Any]] = {}

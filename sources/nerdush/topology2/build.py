@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import yaml
@@ -92,6 +94,30 @@ def build(
     raw: RawData, declaration: Declaration | None = None,
     *, paths: dict[str, Any] | None = None,
 ) -> Snapshot:
+    """Log both completed passes and fatal failures, preserving the traceback."""
+
+    started = perf_counter()
+    logger.info("TOPOLOGY2 build started source_hosts=%s", len(raw.hosts))
+    try:
+        snapshot = _build(raw, declaration, paths=paths)
+    except Exception:
+        logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
+        raise
+    states = Counter(run.state for run in snapshot.runs.values())
+    logger.info(
+        "TOPOLOGY2 build completed elapsed_s=%.3f hosts=%s monitoring_targets=%s "
+        "skipped=%s source_failures=%s ok=%s partial=%s failed=%s",
+        perf_counter() - started, len(snapshot.hosts), len(snapshot.monitoring_targets),
+        len(snapshot.skipped_hosts), len(snapshot.source_failures),
+        states["ok"], states["partial"], states["failed"],
+    )
+    return snapshot
+
+
+def _build(
+    raw: RawData, declaration: Declaration | None = None,
+    *, paths: dict[str, Any] | None = None,
+) -> Snapshot:
     """Project one collection pass into nested typed objects and build indexes once."""
 
     declaration = declaration or default_declaration()
@@ -102,7 +128,8 @@ def build(
         labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
         inventory = raw.inventory.get(name)
         criticality = clean(labels.get("cmk/criticality")) or "unknown"
-        ports_fragment = host_ports(inventory, attempted_at)
+        platform, device, machine = classify(inventory, labels)
+        ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
         anchor = asset_of(inventory, ports_fragment.value or {})
         if anchor is None:
             snapshot.skipped_hosts[name] = "no hardware identity in Check_MK inventory"
@@ -115,7 +142,6 @@ def build(
             )
             _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
-        platform, device, machine = classify(inventory, labels)
         header: dict[str, Any] = {
             "name": name, "identity_anchor": anchor_kind, "platform": platform,
             "machine_type": machine, "criticality": criticality,
@@ -155,7 +181,7 @@ def build(
             if path == "hardware.ports" and function == "ports":
                 value = dict(ports_fragment.value or {})
                 if "hardware.ports.*.lldp_neighbor" in paths:
-                    lldp = host_lldp(inventory, value, attempted_at, asset)
+                    lldp = host_lldp(inventory, value, attempted_at, asset, declaration=declaration, platform=platform)
                     for port_name, neighbour in (lldp.value or {}).items():
                         value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
                     snapshot.runs[(asset, lldp.function)] = Run(
@@ -173,7 +199,7 @@ def build(
                     function=function, observed_at=attempted_at, value=services, reason=failed or "",
                 )
             elif function in EXTRACTORS and spec.get("query") == "all_inventory":
-                result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""))
+                result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""), declaration, platform)
                 fragment = Fragment(
                     asset=asset, path=path, state=result.state, function=function,
                     observed_at=attempted_at, value=result.value,
@@ -188,9 +214,6 @@ def build(
         _subnets(snapshot, asset)
 
     reindex(snapshot)
-    logger.info("TOPOLOGY2 built hosts=%s monitoring_targets=%s skipped=%s runs=%s",
-                len(snapshot.hosts), len(snapshot.monitoring_targets),
-                len(snapshot.skipped_hosts), len(snapshot.runs))
     return snapshot
 
 

@@ -1,6 +1,100 @@
-version: 1
+version: 2
 
 scalars: [str, int, bool, mac, ipv4, cidr, path, url, iso8601]
+
+# Source projection and canonical scalar rules, executed by topology2.normalization.
+# No Python expressions or references to the old topology are allowed.
+normalization:
+  interface_name_pattern: '^[A-Za-z][\w./+-]*$'
+  placeholders: ['1234567890', '01234567890123456789ab', '0123456789', 'to be filled by o.e.m.', 'default string', none, na, '', unknown, 'system serial number', 'not specified']
+  scalars:
+    str: {strip: true}
+    mac: {strip: true, canonical: true}
+    ipv4: {strip: true, canonical: true}
+    cidr: {strip: true, canonical: true}
+  profiles:
+    checkmk.interface:
+      kinds: [Port, Interface]
+      key:
+        from: [name, description, alias]
+        candidate: true
+        steps: [{op: interface_name}]
+        fallback: {field: index, prefix: if}
+      fields:
+        mac: {from: [phys_address], steps: [{op: mac}]}
+        snmp_index: {from: [index], steps: [{op: positive_int}]}
+        snmp_description: {from: [description]}
+        description: {from: [alias]}
+        speed_mbps: {from: [speed], steps: [{op: scale, divisor: 1000000, from_unit: bit_per_second, to_unit: mbit_per_second}]}
+        admin_status: {from: [admin_status], steps: [{op: map, values: {1: up, 2: down, 5: unknown}}]}
+        oper_status: {from: [oper_status], steps: [{op: map, values: {1: up, 2: down, 5: unknown}}]}
+        addresses: {default: {}}
+      classification:
+        field: kind
+        rules:
+          - {source_field: port_type, values: [24], value: virtual}
+          - {key_pattern: '^(bond|ae|lagg|team)\d+$', value: aggregate}
+          - {key_pattern: '\.|^vlan\d+$', value: vlan}
+          - {key_pattern: '^(vbr|vmbr|br|virbr|fwbr)', value: bridge}
+          - {platforms: [junos], key_pattern: '^(em|me)\d+$', value: virtual}
+          - {key_pattern: '^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|vnet|tap|tun|fwpr|fwln|cilium|vxlan|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)', value: virtual}
+        default: physical
+    checkmk.server:
+      kinds: [Server]
+      fields:
+        vendor: {from: [manufacturer, vendor], reject_placeholder: true}
+        model: {from: [product], reject_placeholder: true, steps: [{op: reject_prefix, prefixes: ['Linux ', 'FreeBSD ', 'Windows ']}]}
+        version: {from: [version], reject_placeholder: true}
+        serial: {from: [serial, serial_number], reject_placeholder: true}
+        product_uuid: {from: [uuid], reject_placeholder: true, steps: [{op: uuid}]}
+    checkmk.bios:
+      kinds: [Bios]
+      fields:
+        version: {from: [version], reject_placeholder: true}
+        vendor: {from: [vendor], reject_placeholder: true}
+        date: {from: [date], steps: [{op: iso_date}]}
+    checkmk.chassis:
+      kinds: [Chassis]
+      fields:
+        vendor: {from: [manufacturer, vendor], reject_placeholder: true}
+        model: {from: [model, model_name], reject_placeholder: true}
+        serial: {from: [serial, serial_number], reject_placeholder: true}
+    checkmk.os:
+      kinds: [Os]
+      fields:
+        product: {from: [name], reject_placeholder: true}
+        version: {from: [version], reject_placeholder: true}
+        codename: {from: [code_name], reject_placeholder: true}
+        kernel: {from: [kernel_version], reject_placeholder: true}
+    checkmk.cpu:
+      kinds: [Cpu]
+      fields:
+        model: {from: [model], reject_placeholder: true}
+        sockets: {from: [cpus], steps: [{op: positive_int}]}
+        cores_per_socket: {from: [cores_per_cpu], steps: [{op: positive_int}]}
+        threads_per_core: {from: [threads_per_cpu], steps: [{op: ratio, by: cores_per_cpu}, {op: positive_int}]}
+    checkmk.memory:
+      kinds: [Memory]
+      fields:
+        usable_bytes: {from: [total_ram_usable], steps: [{op: nonnegative_int}]}
+    checkmk.dimm:
+      kinds: [MemoryModule]
+      key: {from: [locator]}
+      fields:
+        size_bytes: {from: [size], steps: [{op: positive_int}]}
+        type: {from: [type], reject_placeholder: true}
+        form_factor: {from: [form_factor], reject_placeholder: true}
+        manufacturer: {from: [manufacturer], reject_placeholder: true}
+        part_number: {from: [part_number], reject_placeholder: true}
+        serial: {from: [serial], reject_placeholder: true}
+        bank: {from: [bank_locator], reject_placeholder: true}
+    checkmk.disk:
+      kinds: [Disk]
+      key: {from: [fsnode], steps: [{op: basename}]}
+      fields:
+        model: {from: [product], reject_placeholder: true}
+        serial: {from: [serial], reject_placeholder: true}
+        size_bytes: {from: [size], steps: [{op: nonnegative_int}]}
 
 kinds:
 
@@ -246,6 +340,14 @@ kinds:
 
   Interface:
     fields:
+      mac:               {type: mac}
+      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual]}
+      snmp_index:        {type: int}
+      snmp_description:  {type: str}
+      description:       {type: str}
+      speed_mbps:        {type: int, unit: mbit_per_second}
+      admin_status:      {type: enum, values: [up, down, unknown]}
+      oper_status:       {type: enum, values: [up, down, unknown]}
       addresses:   {type: 'map[str -> Address]', key: {form: ipv4}, required: true}
       network_id:  {type: str, ref: Subnet}
 

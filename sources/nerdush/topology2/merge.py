@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .model import Fragment, Run, Snapshot
+from .normalization import normalize
 from .records import (
     BRANCH_TYPES,
     KEYED_BRANCHES,
@@ -98,29 +99,37 @@ def merge(
     if fragment.state not in {"ok", "partial"}:
         return _reject(snapshot, run, f"unknown fragment state {fragment.state!r}")
     declaration = declaration or default_declaration()
-    # Validate raw values before conversion, including enum/range/key rules
+    # Normalize canonical records, then validate enum/range/key rules
     # that Python annotations cannot express. Rejected writes leave the host
     # and its indexes untouched.
     payload = fragment.value
     if is_dataclass(payload):
         payload = to_mapping(payload)
-    if fragment.path == "":
-        payload = {**(payload or {}), "asset": fragment.asset} if isinstance(payload, dict) else payload
-        violations = declaration.check_record("Host", payload)
-    else:
-        current = snapshot.hosts.get(fragment.asset)
-        parts = fragment.path.split(".")
-        owner = "Host" if len(parts) == 1 else {
-            "hardware": "Hardware", "storage": "Storage", "network": "NetworkSection",
-        }.get(parts[0], "")
-        platform = current.platform if current and current.platform != "unknown" else ""
-        violations = declaration.check_field(owner, parts[-1], payload, fragment.path, platform)
+    try:
+        if fragment.path == "":
+            payload = {**payload, "asset": fragment.asset} if isinstance(payload, dict) else payload
+            payload = normalize(payload, "Host", declaration).value
+            violations = declaration.check_record("Host", payload)
+        else:
+            current = snapshot.hosts.get(fragment.asset)
+            parts = fragment.path.split(".")
+            owner = "Host" if len(parts) == 1 else {
+                "hardware": "Hardware", "storage": "Storage", "network": "NetworkSection",
+            }.get(parts[0], "")
+            platform = current.platform if current and current.platform != "unknown" else ""
+            # Wrapping the branch in its owner lets one recursive function also
+            # normalize maps/lists without another branch-specific converter.
+            if owner in declaration.kinds:
+                payload = normalize({parts[-1]: payload}, owner, declaration).value[parts[-1]]
+            violations = declaration.check_field(owner, parts[-1], payload, fragment.path, platform)
+    except ValueError as exc:
+        return _reject(snapshot, run, str(exc))
     if violations:
         return _reject(snapshot, run, "; ".join(f"{v.path}: {v.reason}" for v in violations))
 
     if fragment.path == "":
         try:
-            host = from_mapping(Host, {**(fragment.value or {}), "asset": fragment.asset})
+            host = from_mapping(Host, payload)
         except RecordError as exc:
             return _reject(snapshot, run, str(exc))
         existing = snapshot.hosts.get(fragment.asset)
@@ -130,7 +139,7 @@ def merge(
         if host is None:
             return _reject(snapshot, run, "the host is not registered yet")
         try:
-            value = build_branch(fragment.path, fragment.value)
+            value = build_branch(fragment.path, payload)
         except MergeRejected as exc:
             return _reject(snapshot, run, str(exc))
         if fragment.state == "partial":
@@ -186,7 +195,7 @@ def _restore_incomplete(snapshot: Snapshot, fragment: Fragment, value: Any) -> A
     prefix = fragment.path + "."
     merged = dict(value)
     for path in fragment.incomplete:
-        relative = path[len(prefix):] if path.startswith(prefix) else path
+        relative = path.removeprefix(prefix)
         parts = [part for part in relative.split(".") if part]
         if len(parts) != 2 or parts[0] != "*":
             continue

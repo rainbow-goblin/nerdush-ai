@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from pathlib import PurePosixPath
 from typing import Any
 
-from .collectors import clean, ipairs, irows, usable
+from .collectors import ipairs, irows
+from .normalization import clean, normalize
+from .schema import Declaration
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,114 +31,76 @@ class Collection:
         return "partial" if self.reason or self.rejected else "ok"
 
 
-def _strings(row: dict[str, Any], names: dict[str, str]) -> dict[str, str]:
-    """Copy nonempty usable strings under their declared destination names."""
-
-    return {target: clean(row[source]) for source, target in names.items()
-            if usable(row.get(source))}
-
-
 def _integer(value: Any) -> bool:
     """Accept nonnegative inventory integers, excluding booleans."""
 
     return type(value) is int and value >= 0
 
 
-def server(tree: Any, subtree: str) -> Collection:
-    """Collect system identity and BIOS without inventing a hardware model."""
+def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Declaration | None) -> Collection:
+    """Delegate source field names and transformations to the shared normalizer."""
 
-    row = ipairs(tree, subtree)
-    value = _strings(row, {"manufacturer": "vendor", "version": "version",
-                           "uuid": "product_uuid", "serial": "serial"})
-    product = clean(row.get("product"))
-    # Some agents incorrectly put uname output into hardware/system.product.
-    # Keep the other evidence, but do not advertise that text as a server model.
-    contaminated = product.startswith(("Linux ", "FreeBSD ", "Windows "))
-    if usable(product) and not contaminated:
-        value["model"] = product
-    bios = ipairs(tree, "software/bios")
-    if usable(bios.get("version")):
-        detail = _strings(bios, {"version": "version", "vendor": "vendor"})
-        date = bios.get("date")
-        if type(date) is int:
-            try:
-                detail["date"] = datetime.fromtimestamp(date, UTC).date().isoformat()
-            except (ValueError, OverflowError, OSError):
-                pass
-        elif usable(date):
-            detail["date"] = clean(date)
-        value["bios"] = detail
-    return Collection(value or None, reason="hardware product contains OS text" if contaminated
-                      else ("" if value else "no system inventory"))
+    result = normalize(ipairs(tree, subtree), kind, declaration, source=profile)
+    return Collection(result.value or None, reason="; ".join(result.issues) or ("" if result.value else f"no {kind} inventory"))
 
 
-def chassis(tree: Any, subtree: str) -> Collection:
-    """Collect a switch chassis only when its declared identity is present."""
+def server(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
+    """Assemble independently normalized system and BIOS observations."""
 
-    row = ipairs(tree, subtree)
-    value = _strings(row, {"manufacturer": "vendor", "model": "model", "serial": "serial"})
-    if set(value) >= {"vendor", "model", "serial"}:
-        return Collection(value)
-    return Collection(reason="chassis vendor, model or serial is absent")
-
-
-def os(tree: Any, subtree: str) -> Collection:
-    """Preserve the OS name, version, codename and kernel reported by inventory."""
-
-    row = ipairs(tree, subtree)
-    value = _strings(row, {"name": "product", "version": "version",
-                           "code_name": "codename", "kernel_version": "kernel"})
-    if set(value) >= {"product", "version"}:
-        return Collection(value)
-    return Collection(reason="OS name or version is absent")
+    result = _project(tree, subtree, "Server", "checkmk.server", declaration)
+    value = dict(result.value or {})
+    bios = _project(tree, "software/bios", "Bios", "checkmk.bios", declaration)
+    if bios.value and "version" in bios.value:
+        value["bios"] = bios.value
+    reasons = [reason for reason in (result.reason, bios.reason) if reason]
+    return Collection(value or None, reason="; ".join(reasons) or ("" if value else "no system inventory"))
 
 
-def cpu(tree: Any, subtree: str) -> Collection:
-    """Translate explicit CPU counts; derive threads/core only from exact counts."""
+def chassis(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
+    """Project explicit chassis identity without inferring a vendor from prose."""
 
-    row = ipairs(tree, subtree)
-    if not usable(row.get("model")):
-        return Collection(reason="CPU model is absent")
-    value: dict[str, Any] = {"model": clean(row["model"])}
-    for source, target in (("cpus", "sockets"), ("cores_per_cpu", "cores_per_socket")):
-        if _integer(row.get(source)) and row[source] > 0:
-            value[target] = row[source]
-    cores, threads = row.get("cores_per_cpu"), row.get("threads_per_cpu")
-    if _integer(cores) and cores and _integer(threads) and threads and threads % cores == 0:
-        value["threads_per_core"] = threads // cores
-    return Collection(value)
+    return _project(tree, subtree, "Chassis", "checkmk.chassis", declaration)
 
 
-def memory(tree: Any, subtree: str) -> Collection:
+def os(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
+    """Project the declared OS attributes."""
+
+    return _project(tree, subtree, "Os", "checkmk.os", declaration)
+
+
+def cpu(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
+    """Project CPU attributes with exact count conversion in the schema profile."""
+
+    return _project(tree, subtree, "Cpu", "checkmk.cpu", declaration)
+
+
+def memory(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
     """Collect usable RAM and populated DIMMs; sum installed RAM only without gaps."""
 
     pairs = ipairs(tree, subtree)
-    value: dict[str, Any] = {}
-    if _integer(pairs.get("total_ram_usable")):
-        value["usable_bytes"] = pairs["total_ram_usable"]
+    normalized = normalize(pairs, "Memory", declaration, source="checkmk.memory")
+    value: dict[str, Any] = normalized.value
     corrections = {clean(row.get("error_correction")) for row in irows(tree, subtree + "/arrays")}
     corrections.discard("")
     if len(corrections) == 1:
         value["error_correction"] = corrections.pop()
     rows = irows(tree, subtree + "/arrays/devices")
     modules: dict[str, Any] = {}
-    rejected = 0
+    rejected = int(bool(normalized.issues))
     for row in rows:
+        if not isinstance(row, dict):
+            rejected += 1
+            continue
         size = row.get("size")
         if size == 0:  # an explicitly empty slot is not a missing DIMM
             continue
-        slot = clean(row.get("locator"))
-        if not slot or slot in modules or not _integer(size) or not size:
+        result = normalize(row, "MemoryModule", declaration, source="checkmk.dimm")
+        slot, module = clean(result.key), result.value
+        if (not slot or slot in modules or result.issues
+                or not set(module) >= {"size_bytes", "type", "form_factor"}):
             rejected += 1
             continue
-        module: dict[str, Any] = {"size_bytes": size}
-        module.update(_strings(row, {"type": "type", "form_factor": "form_factor",
-                                    "manufacturer": "manufacturer", "part_number": "part_number",
-                                    "serial": "serial", "bank_locator": "bank"}))
-        if set(module) >= {"size_bytes", "type", "form_factor"}:
-            modules[slot] = module
-        else:
-            rejected += 1
+        modules[slot] = module
     if modules:
         value["modules"] = modules
         if not rejected:
@@ -148,21 +110,19 @@ def memory(tree: Any, subtree: str) -> Collection:
                       ("" if value else "no memory inventory"))
 
 
-def disks(tree: Any, subtree: str) -> Collection:
+def disks(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
     """Use device names from fsnode, preserving explicit size/model/serial values."""
 
     value: dict[str, Any] = {}
     rejected = 0
     rows = irows(tree, subtree)
     for row in rows:
-        fsnode = clean(row.get("fsnode"))
-        name = PurePosixPath(fsnode).name if fsnode else ""
-        if not name or name in value:
+        result = normalize(row, "Disk", declaration, source="checkmk.disk")
+        name, disk = result.key, result.value
+        fsnode = clean(row.get("fsnode")) if isinstance(row, dict) else ""
+        if not name or name in value or result.issues:
             rejected += 1
             continue
-        disk: dict[str, Any] = _strings(row, {"product": "model", "serial": "serial"})
-        if _integer(row.get("size")):
-            disk["size_bytes"] = row["size"]
         # The sysfs namespace identifies the NVMe bus; a product-name guess
         # would not establish HDD/SSD technology for the remaining devices.
         if "/nvme/" in fsnode:
@@ -176,7 +136,7 @@ def disks(tree: Any, subtree: str) -> Collection:
                       ("" if rows else "disk inventory is absent"))
 
 
-def network(tree: Any, subtree: str) -> Collection:
+def network(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
     """Collect interface addresses and routes from explicit IPv4 inventory rows."""
 
     interfaces: dict[str, dict[str, Any]] = {}
@@ -187,9 +147,17 @@ def network(tree: Any, subtree: str) -> Collection:
     address_rows = irows(tree, subtree + "/addresses")
     route_rows = irows(tree, subtree + "/routes")
     for row in interface_rows:
-        name = clean(row.get("name"))
-        if name:
-            interfaces.setdefault(name, {"addresses": {}})
+        result = normalize(row, "Interface", declaration, source="checkmk.interface", platform=platform)
+        name = result.key
+        if not name or name in interfaces:
+            rejected += 1
+            continue
+        interfaces[name] = result.value
+        # A loopback legitimately has no hardware MAC.
+        issues = [issue for issue in result.issues
+                  if not (result.value.get("kind") == "virtual" and ".mac:" in issue
+                          and row.get("phys_address") == "00:00:00:00:00:00")]
+        rejected += bool(issues)
     for row in address_rows:
         if row.get("type") != "ipv4":
             if row.get("type") == "ipv6":

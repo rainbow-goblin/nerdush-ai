@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-_MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+from .normalization import OPERATIONS, normalize_mac
+
 _PLACEHOLDER = {
     "1234567890", "01234567890123456789ab", "0123456789", "to be filled by o.e.m.",
     "default string", "none", "na", "", "unknown", "system serial number", "not specified",
@@ -41,17 +43,21 @@ def _is_scalar_ok(kind: str, value: Any) -> bool:
     if kind == "bool":
         return isinstance(value, bool)
     if kind == "mac":
-        return isinstance(value, str) and bool(_MAC.match(value))
+        return isinstance(value, str) and normalize_mac(value) == value
     if kind == "ipv4":
+        if not isinstance(value, str):
+            return False
         try:
             ipaddress.IPv4Address(value)
-        except Exception:
+        except (ValueError, TypeError):
             return False
         return True
     if kind == "cidr":
+        if not isinstance(value, str):
+            return False
         try:
             ipaddress.IPv4Network(value, strict=False)
-        except Exception:
+        except (ValueError, TypeError):
             return False
         return True
     if kind in {"path", "url", "iso8601"}:
@@ -74,6 +80,84 @@ class Declaration:
                 raise SchemaError(f"{name}: no fields")
             for field_name, spec in fields.items():
                 self._check_spec(name, field_name, spec)
+        self.normalization = deepcopy(document.get("normalization") or {})
+        self._check_normalization()
+
+    def _check_normalization(self) -> None:
+        """Reject malformed or executable source rules before a pass starts."""
+
+        rules = self.normalization
+        if not isinstance(rules, dict):
+            raise SchemaError("normalization must be a mapping")
+        try:
+            re.compile(rules.get("interface_name_pattern", r"^[A-Za-z][\w./+-]*$"))
+            placeholders = rules.get("placeholders", [])
+            if not isinstance(placeholders, list) or any(not isinstance(x, str) for x in placeholders):
+                raise ValueError("placeholders must be a list of strings")
+            rules["placeholders"] = {x.casefold() for x in placeholders}
+            for scalar, policy in rules.get("scalars", {}).items():
+                if scalar not in self.scalars or not isinstance(policy, dict):
+                    raise ValueError(f"unknown scalar policy {scalar}")
+                if set(policy) - {"strip", "canonical"} or any(type(x) is not bool for x in policy.values()):
+                    raise ValueError(f"invalid scalar policy {scalar}")
+            for name, profile in rules.get("profiles", {}).items():
+                kinds = profile.get("kinds")
+                if not isinstance(kinds, list) or not kinds or set(kinds) - set(self.kinds):
+                    raise ValueError(f"{name}: unknown target kinds")
+                fields = {field for kind in kinds for field in self.kinds[kind]["fields"]}
+                selections = list(profile.get("fields", {}).values())
+                if set(profile.get("fields", {})) - fields:
+                    raise ValueError(f"{name}: unknown destination fields")
+                if "key" in profile:
+                    selections.append(profile["key"])
+                for selection in selections:
+                    if not isinstance(selection, dict) or set(selection) - {
+                        "from", "steps", "default", "fallback", "reject_placeholder", "candidate",
+                    }:
+                        raise ValueError(f"{name}: invalid selection rule")
+                    aliases = selection.get("from", [])
+                    if not isinstance(aliases, list) or any(not isinstance(x, str) for x in aliases):
+                        raise ValueError(f"{name}: aliases must be strings")
+                    for step in selection.get("steps", []):
+                        if not isinstance(step, dict) or step.get("op") not in OPERATIONS:
+                            raise ValueError(f"{name}: unknown operation")
+                        op = step["op"]
+                        if op == "map" and not isinstance(step.get("values"), dict):
+                            raise ValueError(f"{name}: map needs values")
+                        if op == "ratio" and not isinstance(step.get("by"), str):
+                            raise ValueError(f"{name}: ratio needs a source divisor")
+                        if op == "reject_prefix" and not isinstance(step.get("prefixes"), list):
+                            raise ValueError(f"{name}: reject_prefix needs prefixes")
+                        if op == "scale" and (type(step.get("divisor", 1)) not in (int, float)
+                                               or step.get("divisor", 1) <= 0):
+                            raise ValueError(f"{name}: invalid scale divisor")
+                    fallback = selection.get("fallback")
+                    if fallback and (set(fallback) != {"field", "prefix"}
+                                     or any(not isinstance(x, str) for x in fallback.values())):
+                        raise ValueError(f"{name}: invalid fallback")
+                for field_name, selection in profile.get("fields", {}).items():
+                    for step in selection.get("steps", []):
+                        if "to_unit" in step:
+                            for kind in kinds:
+                                target = self.kinds[kind]["fields"].get(field_name)
+                                if target and target.get("unit") != step["to_unit"]:
+                                    raise ValueError(f"{name}.{field_name}: unit disagrees with destination")
+                classification = profile.get("classification")
+                if classification:
+                    field = classification["field"]
+                    for kind in kinds:
+                        spec = self.kinds[kind]["fields"].get(field, {})
+                        choices = spec.get("values", [])
+                        values = [classification["default"]] + [x["value"] for x in classification["rules"]]
+                        if spec.get("type") != "enum" or any(x not in choices for x in values):
+                            raise ValueError(f"{name}: invalid classification destination")
+                    for rule in classification["rules"]:
+                        if "key_pattern" in rule:
+                            re.compile(rule["key_pattern"])
+                        if "source_field" in rule and not isinstance(rule.get("values"), list):
+                            raise ValueError(f"{name}: classification needs values")
+        except (ValueError, TypeError, KeyError, AttributeError, re.error) as exc:
+            raise SchemaError(f"normalization: {exc}") from exc
 
     # Produce an early failure for a malformed declaration.
     def _check_spec(self, kind: str, field: str, spec: Any) -> None:
@@ -146,7 +230,16 @@ class Declaration:
                 return [Violation(path, "not a map")]
             out = []
             pattern = (spec.get("key") or {}).get("pattern")
+            form = (spec.get("key") or {}).get("form")
             for key, item in value.items():
+                if not isinstance(key, str) or not key:
+                    out.append(Violation(path, "collection key is not a nonempty string"))
+                elif form == "ipv4" and not _is_scalar_ok("ipv4", key):
+                    out.append(Violation(f"{path}.{key}", "key is not an IPv4 address"))
+                elif form == "interface_name" and not re.fullmatch(
+                    self.normalization.get("interface_name_pattern", r"^[A-Za-z][\w./+-]*$"), key,
+                ):
+                    out.append(Violation(f"{path}.{key}", "key is not an interface name"))
                 if pattern and not re.fullmatch(pattern, str(key)):
                     out.append(Violation(f"{path}.{key}", "key does not match the declared form"))
                 out.extend(self._check_value({"type": inner.group(1)}, item, f"{path}.{key}", platform))
@@ -155,7 +248,7 @@ class Declaration:
             return self.check_record(declared, value, path, platform)
         if not _is_scalar_ok(declared, value):
             return [Violation(path, f"not a {declared}")]
-        if spec.get("placeholder_reject") and str(value).strip().lower() in _PLACEHOLDER:
+        if spec.get("placeholder_reject") and str(value).strip().casefold() in self.normalization.get("placeholders", _PLACEHOLDER):
             return [Violation(path, "placeholder value")]
         if spec.get("pattern") and not re.fullmatch(spec["pattern"], str(value)):
             return [Violation(path, "value does not match the declared form")]

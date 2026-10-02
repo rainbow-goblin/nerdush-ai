@@ -12,7 +12,7 @@ collection-key shapes; ``tests/test_topology2.py`` checks that the two agree.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
-from functools import lru_cache
+from functools import cache
 from types import UnionType
 from typing import Any, ClassVar, Union, get_args, get_origin, get_type_hints
 
@@ -219,7 +219,7 @@ class RaidPhysicalDisk:
 @record
 class Dataset:
     nfs_export: bool | None = None
-    filesystems: dict[str, "Dataset"] = field(default_factory=dict)
+    filesystems: dict[str, Dataset] = field(default_factory=dict)
 
 
 @record
@@ -267,6 +267,14 @@ class Address:
 
 @record
 class Interface:
+    mac: str | None = None
+    kind: str | None = None
+    snmp_index: int | None = None
+    snmp_description: str | None = None
+    description: str | None = None
+    speed_mbps: int | None = None
+    admin_status: str | None = None
+    oper_status: str | None = None
     addresses: dict[str, Address] = field(default_factory=dict)
     network_id: str | None = None
 
@@ -401,7 +409,7 @@ KEYED_BRANCHES = {
 }
 
 
-@lru_cache(maxsize=None)
+@cache
 def _field_names(cls: type) -> dict[str, Any]:
     """Resolve annotations once, including recursive and optional records."""
 
@@ -456,9 +464,7 @@ def _convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
     elif origin is tuple:
         if isinstance(value, (list, tuple)):
             return tuple(_convert(arguments[0], item, owner, name) for item in value)
-    elif annotation is Any:
-        return value
-    elif annotation in (str, int, bool, float) and type(value) is annotation:
+    elif annotation is Any or annotation in (str, int, bool, float) and type(value) is annotation:
         return value
     raise RecordError(f"{owner}.{name}: expected {annotation}, got {type(value).__name__}")
 

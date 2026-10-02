@@ -1,0 +1,277 @@
+"""Execute schema-declared normalization independently of the old topology.
+
+Collectors select source rows and assemble branches. This module is the one
+place that selects field aliases, canonicalizes scalars and converts units.
+Rules are data in topology2/schema.yml, never expressions evaluated as code.
+The MAC helper was copied from topology/identity.py and tightened: no implicit
+stringification, full syntax checking and no fabricated/padded address bytes.
+IPv4 handling deliberately retains device-local addresses; identity lookup
+policy from the old topology must not discard observations in this graph.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import math
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from fractions import Fraction
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+if TYPE_CHECKING:
+    from .schema import Declaration
+
+OPERATIONS = frozenset({
+    "interface_name", "basename", "iso_date", "uuid", "map", "scale", "ratio",
+    "positive_int", "nonnegative_int", "reject_prefix", "lower", "mac",
+})
+_MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
+_MISSING = object()
+
+
+@dataclass(frozen=True, slots=True)
+class Normalized:
+    """A new canonical value plus diagnostics; the input is never modified."""
+
+    value: Any
+    key: str | None = None
+    issues: tuple[str, ...] = ()
+
+
+def clean(value: Any) -> str:
+    """Clean actual text without turning arbitrary objects into observations."""
+
+    return re.sub(r"[\x00-\x1f\x7f]+", "", value).strip() if isinstance(value, str) else ""
+
+
+def normalize_mac(value: Any) -> str | None:
+    """Canonicalize a complete unicast MAC; refuse zero and malformed values."""
+
+    text = clean(value).lower().replace("-", ":")
+    if not _MAC.fullmatch(text) or text == "00:00:00:00:00:00" or int(text[:2], 16) & 1:
+        return None
+    return text
+
+
+def normalize(
+    value: Any, kind: str, declaration: Declaration | None = None, *,
+    source: str | None = None, platform: str = "", path: str = "",
+) -> Normalized:
+    """Normalize any declared record using its optional source-specific profile.
+
+    Without a profile the input already uses canonical field names, including
+    values from future collectors. Unknown fields survive for the validator to
+    reject. With a profile only explicitly mapped source fields are projected.
+    Invalid conversions are reported and omitted, not silently guessed. Final
+    required/type/platform validation remains the responsibility of merge().
+    """
+
+    if declaration is None:
+        from .merge import default_declaration
+        declaration = default_declaration()
+    if kind not in declaration.kinds:
+        raise ValueError(f"unknown record kind {kind}")
+    rules = declaration.normalization
+    issues: list[str] = []
+    key = None
+    profile = rules.get("profiles", {}).get(source, {}) if source else {}
+    if source and not profile:
+        raise ValueError(f"unknown normalization profile {source}")
+    if profile and kind not in profile["kinds"]:
+        raise ValueError(f"{source} cannot normalize {kind}")
+    if profile and not isinstance(value, dict):
+        return Normalized({}, issues=(f"{path or kind}: source is not a record",))
+    if profile and isinstance(value, dict):
+        if profile.get("key"):
+            selected = _select(value, profile["key"], rules, issues, path or kind)
+            if selected is not _MISSING:
+                key = selected
+        mapped = {}
+        for name, rule in profile.get("fields", {}).items():
+            if name not in declaration.kinds[kind]["fields"]:
+                continue
+            selected = _select(value, rule, rules, issues, f"{path or kind}.{name}")
+            if selected is not _MISSING:
+                mapped[name] = selected
+        classification = profile.get("classification")
+        if classification:
+            mapped[classification["field"]] = _classify(value, key, classification, platform)
+        value = mapped
+    result = _record(value, kind, declaration, issues, path or kind)
+    return Normalized(result, key, tuple(issues))
+
+
+def _get(row: Any, path: str) -> Any:
+    """Read a configured source path; absent is distinct from false or zero."""
+
+    for part in path.split("."):
+        if not isinstance(row, dict) or part not in row:
+            return _MISSING
+        row = row[part]
+    return row
+
+
+def _select(row: dict, rule: dict, rules: dict, issues: list[str], path: str) -> Any:
+    """Try declared aliases in order, applying only the declared operations."""
+
+    for name in rule.get("from", []):
+        candidate = _get(row, name)
+        if candidate is _MISSING or candidate is None or candidate == "":
+            continue
+        if rule.get("reject_placeholder") and clean(candidate).casefold() in rules["placeholders"]:
+            continue
+        try:
+            for operation in rule.get("steps", []):
+                candidate = _operation(candidate, operation, row, rules)
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
+            # Interface descriptions may be adapter models. They are merely
+            # unsuccessful name candidates, not damaged observations.
+            if not rule.get("candidate"):
+                issues.append(f"{path}: {exc}")
+            continue
+        return candidate
+    if "default" in rule:
+        return rule["default"]
+    fallback = rule.get("fallback")
+    if fallback:
+        index = _get(row, fallback["field"])
+        if type(index) is int and index > 0:
+            return f"{fallback['prefix']}{index}"
+    return _MISSING
+
+
+def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
+    """Run one allow-listed operation, with exact numeric conversion by default."""
+
+    operation = spec["op"]
+    if operation == "interface_name":
+        text = clean(value).split("@", 1)[0]
+        if not re.fullmatch(rules.get("interface_name_pattern", r"^[A-Za-z][\w./+-]*$"), text):
+            raise ValueError("not an interface name")
+        return text
+    if operation == "basename":
+        text = clean(value)
+        if not text:
+            raise ValueError("empty device path")
+        return PurePosixPath(text).name
+    if operation == "iso_date":
+        if type(value) in (int, float) and math.isfinite(value):
+            return datetime.fromtimestamp(value, UTC).date().isoformat()
+        text = clean(value)
+        if not text:
+            raise ValueError("invalid date")
+        return text
+    if operation == "uuid":
+        parsed = UUID(clean(value))
+        if parsed.int in {0, (1 << 128) - 1}:
+            raise ValueError("placeholder UUID")
+        return str(parsed)
+    if operation == "map":
+        if isinstance(value, bool) or value not in spec["values"]:
+            raise ValueError("unmapped value")
+        return spec["values"][value]
+    if operation in {"scale", "ratio"}:
+        divisor = spec.get("divisor", 1) if operation == "scale" else _get(row, spec["by"])
+        if type(value) not in (int, float) or type(divisor) not in (int, float):
+            raise ValueError("expected numeric operands")
+        if not math.isfinite(value) or not math.isfinite(divisor) or divisor <= 0:
+            raise ValueError("invalid numeric operands")
+        number = Fraction(str(value)) * spec.get("multiplier", 1) / Fraction(str(divisor))
+        if number.denominator != 1:
+            raise ValueError("conversion is not an exact integer")
+        return int(number)
+    if operation == "mac":
+        canonical = normalize_mac(value)
+        if canonical is None:
+            raise ValueError("not a complete unicast MAC")
+        return canonical
+    if operation == "nonnegative_int":
+        if type(value) is not int or value < 0:
+            raise ValueError("expected a nonnegative integer")
+        return value
+    if operation == "positive_int":
+        if type(value) is not int or value <= 0:
+            raise ValueError("expected a positive integer")
+        return value
+    if operation == "reject_prefix":
+        text = clean(value)
+        if any(text.startswith(prefix) for prefix in spec["prefixes"]):
+            raise ValueError("hardware product contains OS text")
+        return text
+    if operation == "lower":
+        return clean(value).lower()
+    raise ValueError(f"unsupported normalization operation {operation}")
+
+
+def _classify(row: dict, key: str | None, spec: dict, platform: str) -> str:
+    """Classify an interface from declared evidence without relying on MAC uniqueness."""
+
+    for rule in spec["rules"]:
+        if rule.get("platforms") and platform not in rule["platforms"]:
+            continue
+        if "key_pattern" in rule and not re.search(rule["key_pattern"], key or ""):
+            continue
+        if "source_field" in rule and _get(row, rule["source_field"]) not in rule["values"]:
+            continue
+        return rule["value"]
+    return spec["default"]
+
+
+def _record(value: Any, kind: str, declaration: Declaration, issues: list[str], path: str) -> Any:
+    """Recursively normalize nested records and their declared collection keys."""
+
+    if not isinstance(value, dict):
+        return value  # validation will explain an incorrect shape
+    fields = declaration.kinds[kind]["fields"]
+    return {key: _field(item, fields.get(key, {}), declaration, issues, f"{path}.{key}")
+            for key, item in value.items()}
+
+
+def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], path: str) -> Any:
+    """Canonicalize schema scalars while leaving invalid types visible to validation."""
+
+    declared = spec.get("type", "")
+    if declared in declaration.kinds:
+        return _record(value, declared, declaration, issues, path)
+    collection = re.fullmatch(r"(map|list)\[(?:str -> )?([\w]+)\]", declared)
+    if collection:
+        shape, item_type = collection.groups()
+        if shape == "list" and isinstance(value, (list, tuple)):
+            return [_field(item, {"type": item_type}, declaration, issues, f"{path}[{i}]")
+                    for i, item in enumerate(value)]
+        if shape == "map" and isinstance(value, dict):
+            result = {}
+            form = spec.get("key", {}).get("form")
+            for key, item in value.items():
+                canonical = _field(key, {"type": "ipv4"} if form == "ipv4" else {},
+                                   declaration, issues, f"{path}.key")
+                if form == "interface_name" and isinstance(key, str):
+                    try:
+                        canonical = _operation(key, {"op": "interface_name"}, {}, declaration.normalization)
+                    except ValueError:
+                        pass  # retain an invalid key for schema validation
+                if canonical in result:
+                    issues.append(f"{path}: normalization creates duplicate key {canonical}")
+                    raise ValueError(issues[-1])
+                result[canonical] = _field(item, {"type": item_type}, declaration, issues,
+                                           f"{path}.{canonical}")
+            return result
+        return value
+    policy = declaration.normalization.get("scalars", {}).get(declared, {})
+    if isinstance(value, str) and policy.get("strip"):
+        value = clean(value)
+    if declared == "mac" and policy.get("canonical"):
+        return normalize_mac(value) or value
+    if declared in {"ipv4", "cidr"} and policy.get("canonical"):
+        try:
+            # Do not coerce integers/bools into IPv4 addresses.
+            if not isinstance(value, str):
+                return value
+            return str(ipaddress.IPv4Address(value) if declared == "ipv4"
+                       else ipaddress.IPv4Network(value, strict=False))
+        except ValueError:
+            return value
+    return value
