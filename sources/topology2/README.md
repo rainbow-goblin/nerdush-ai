@@ -73,8 +73,12 @@ The existing `logging.level` in config.yml controls these package loggers.
 INFO records each source/query start and completion, row counts, elapsed time,
 and transport byte counts, return code and configured timeout. Query events and
 their transport/protocol events share a request_id, including concurrent reads.
-Transport logs also identify that socat's close timeout is still its default;
-this release adds diagnostics without changing transport timeouts or retries.
+Transport uses `socat -t 10 -T 60`: the close timeout after EOF is 10 seconds and
+the inactivity timeout is 60 seconds. Logs report `socat_close_timeout_s=10` and
+`socat_inactivity_timeout_s=60`. The configured total application timeout and
+LQL `Timelimit` still apply independently; these socat options do not extend
+either deadline. `checkmk.query_timeout_seconds` in `sources/config.yml` is now
+10 seconds and controls both deadlines for topology2. No retries are added.
 
 Protocol errors identify the failed stage (header length/format, body length,
 status or JSON). They report actual/expected lengths and numeric status where

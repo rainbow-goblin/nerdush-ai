@@ -58,7 +58,7 @@ feedback:
     max_evidence_records: 64
 checkmk:
   livestatus_socket: /var/run/live
-  query_timeout_seconds: 5
+  query_timeout_seconds: 10
   max_concurrent_queries: 4
   semantic_census_limit: 100000
 web_search:

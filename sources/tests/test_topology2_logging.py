@@ -28,7 +28,8 @@ def _process(monkeypatch, response, stderr=b"", returncode=0):
     process = Process()
     process.returncode = returncode
 
-    async def spawn(*_args, **_kwargs):
+    async def spawn(*args, **_kwargs):
+        assert args == ("socat", "-t", "10", "-T", "60", "-", "UNIX-CONNECT:/unused")
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
@@ -55,7 +56,7 @@ def test_protocol_failures_log_named_query_and_actual_lengths(monkeypatch, caplo
         asyncio.run(_reader().run("all_inventory"))
     assert "query=all_inventory" in caplog.text
     assert f"stage={stage}" in caplog.text and measurement in caplog.text
-    assert "returncode=0" in caplog.text and "socat_close_timeout=default" in caplog.text
+    assert "returncode=0" in caplog.text and "socat_close_timeout_s=10" in caplog.text
     assert "DO_NOT_LOG_STDERR" not in caplog.text
     assert "query completed" not in caplog.text
 
@@ -72,6 +73,8 @@ def test_success_logs_row_byte_counts_and_cache_hit_without_inventory_or_filters
         assert asyncio.run(reader.run("all_inventory", target="DO_NOT_LOG_FILTER")) == result
     assert result == [{"name": "node", "mk_inventory": "DO_NOT_LOG_INVENTORY"}]
     assert f"stdout_bytes={len(response)}" in caplog.text and "rows=1" in caplog.text
+    assert "socat_close_timeout_s=10" in caplog.text
+    assert "socat_inactivity_timeout_s=60" in caplog.text
     assert "query cache hit query=all_inventory" in caplog.text
     assert "DO_NOT_LOG" not in caplog.text
 

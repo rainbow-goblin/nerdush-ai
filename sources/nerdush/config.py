@@ -129,7 +129,7 @@ class FeedbackSettings(BaseModel):
 
 class CheckmkSettings(BaseModel):
     livestatus_socket: str = "/var/run/live"
-    query_timeout_seconds: float = 5.0
+    query_timeout_seconds: float = 10.0
     max_concurrent_queries: int = Field(default=4, ge=1, le=64)
     semantic_census_limit: int = Field(default=100_000, ge=1, le=1_000_000)
 

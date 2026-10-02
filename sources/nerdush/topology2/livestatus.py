@@ -22,6 +22,9 @@ from typing import Any
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+# Socat's guards are independent of the configured total request deadline.
+_SOCAT_CLOSE_TIMEOUT_SECONDS = 10
+_SOCAT_INACTIVITY_TIMEOUT_SECONDS = 60
 _REQUEST_CONTEXT: ContextVar[tuple[str, str]] = ContextVar(
     "topology2_livestatus_request", default=("direct", "direct")
 )
@@ -182,12 +185,16 @@ class LivestatusReader:
             started = perf_counter()
             logger.debug(
                 "TOPOLOGY2 transport started query=%s request_id=%s queue_s=%.3f "
-                "request_bytes=%s timeout_s=%s socat_close_timeout=default",
+                "request_bytes=%s timeout_s=%s socat_close_timeout_s=%s "
+                "socat_inactivity_timeout_s=%s",
                 query, request_id, started - queued, len(payload), self.timeout_seconds,
+                _SOCAT_CLOSE_TIMEOUT_SECONDS, _SOCAT_INACTIVITY_TIMEOUT_SECONDS,
             )
             try:
                 process = await asyncio.create_subprocess_exec(
-                    self.socat_binary, "-", f"UNIX-CONNECT:{self.socket_path}",
+                    self.socat_binary, "-t", str(_SOCAT_CLOSE_TIMEOUT_SECONDS),
+                    "-T", str(_SOCAT_INACTIVITY_TIMEOUT_SECONDS),
+                    "-", f"UNIX-CONNECT:{self.socket_path}",
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -212,9 +219,10 @@ class LivestatusReader:
         logger.info(
             "TOPOLOGY2 transport completed query=%s request_id=%s elapsed_s=%.3f "
             "queue_s=%.3f returncode=%s stdout_bytes=%s stderr_bytes=%s stderr_reason=%s "
-            "timeout_s=%s socat_close_timeout=default",
+            "timeout_s=%s socat_close_timeout_s=%s socat_inactivity_timeout_s=%s",
             query, request_id, perf_counter() - started, started - queued, process.returncode,
             len(stdout), len(stderr), _stderr_reason(stderr), self.timeout_seconds,
+            _SOCAT_CLOSE_TIMEOUT_SECONDS, _SOCAT_INACTIVITY_TIMEOUT_SECONDS,
         )
         if process.returncode:
             detail = _stderr_reason(stderr)
