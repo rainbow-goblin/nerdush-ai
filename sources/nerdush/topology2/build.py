@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 
 from .collectors import asset_of, clean, host_lldp, host_ports, ipairs
+from .diagnostics import observation
 from .identity import select_identity_port
 from .inventory import EXTRACTORS
 from .livestatus import LivestatusReader
@@ -153,7 +154,8 @@ def _build(
         inventory = raw.inventory.get(name)
         criticality = clean(labels.get("cmk/criticality")) or "unknown"
         platform, device, machine = classify(inventory, labels)
-        ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
+        with observation(host=name, path="hardware.ports"):
+            ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
         anchor = asset_of(inventory, ports_fragment.value or {}, platform=platform, declaration=declaration)
         logger.debug("TOPOLOGY2 host classified host=%s platform=%s machine_type=%s "
                      "inventory_present=%s physical_ports=%s ports_state=%s rejected=%s",
@@ -234,7 +236,8 @@ def _build(
             if path == "hardware.ports" and function == "ports":
                 value = dict(ports_fragment.value or {})
                 if "hardware.ports.*.lldp_neighbor" in paths:
-                    lldp = host_lldp(inventory, value, attempted_at, asset, declaration=declaration, platform=platform)
+                    with observation(host=name, asset=asset, path="hardware.ports.*.lldp_neighbor"):
+                        lldp = host_lldp(inventory, value, attempted_at, asset, declaration=declaration, platform=platform)
                     for port_name, neighbour in (lldp.value or {}).items():
                         value[port_name] = {**value[port_name], "lldp_neighbor": neighbour}
                     snapshot.runs[(asset, lldp.function)] = Run(
@@ -243,6 +246,7 @@ def _build(
                         observed_at=attempted_at if lldp.state in {"ok", "partial"} else "",
                         state=lldp.state, reason=lldp.reason, rejected=lldp.rejected,
                     )
+                    _log_incomplete(snapshot, snapshot.runs[(asset, lldp.function)])
                     logger.debug("TOPOLOGY2 branch collected asset=%s path=%s function=%s "
                                  "state=%s rejected=%s reason=%s", asset, lldp.path, lldp.function,
                                  lldp.state, lldp.rejected, lldp.reason)
@@ -255,7 +259,8 @@ def _build(
                     function=function, observed_at=attempted_at, value=services, reason=failed or "",
                 )
             elif function in EXTRACTORS and spec.get("query") == "all_inventory":
-                result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""), declaration, platform)
+                with observation(host=name, asset=asset, path=path):
+                    result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""), declaration, platform)
                 fragment = Fragment(
                     asset=asset, path=path, state=result.state, function=function,
                     observed_at=attempted_at, value=result.value,
@@ -314,19 +319,25 @@ def _subnets(snapshot: Snapshot, asset: str) -> None:
             host.network.interfaces[name] = replace(interface, network_id=next(iter(networks)))
 
 
+def _log_incomplete(snapshot: Snapshot, run: Run) -> None:
+    """Include LLDP's independently recorded run in the same branch diagnostics."""
+
+    if run.state in {"partial", "failed"}:
+        host = snapshot.hosts.get(run.asset)
+        logger.log(logging.WARNING if run.state == "failed" or run.rejected else logging.INFO,
+                   "TOPOLOGY2 branch incomplete host=%s asset=%s path=%s function=%s "
+                   "state=%s rejected=%s reason=%s",
+                   host.name if host else "unknown", run.asset, run.path, run.function,
+                   run.state, run.rejected, run.reason)
+
+
 def _merge_branch(snapshot: Snapshot, fragment: Fragment, declaration: Declaration) -> None:
     """Isolate a rejected branch so the rest of the same host still gets collected."""
 
     started = perf_counter()
     try:
         run = merge(snapshot, fragment, declaration, rebuild_indexes=False)
-        if run.state in {"partial", "failed"}:
-            host = snapshot.hosts.get(fragment.asset)
-            logger.log(logging.WARNING if run.state == "failed" or run.rejected else logging.INFO,
-                       "TOPOLOGY2 branch incomplete host=%s asset=%s path=%s function=%s "
-                       "state=%s rejected=%s reason=%s",
-                       host.name if host else "unknown", fragment.asset, fragment.path, fragment.function,
-                       run.state, run.rejected, run.reason)
+        _log_incomplete(snapshot, run)
         logger.debug("TOPOLOGY2 branch completed asset=%s path=%s function=%s state=%s "
                      "elapsed_s=%.3f rejected=%s reason=%s",
                      fragment.asset, fragment.path, fragment.function, run.state,

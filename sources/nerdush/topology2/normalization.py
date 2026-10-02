@@ -207,7 +207,15 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
     if operation == "mac":
         canonical = normalize_mac(value)
         if canonical is None:
-            raise ValueError("not a complete unicast MAC")
+            text = clean(value).lower().replace("-", ":")
+            condition = (
+                "wrong source type" if not isinstance(value, str)
+                else "incomplete or malformed format" if not _MAC.fullmatch(text)
+                else "zero address" if text == "00:00:00:00:00:00"
+                else "broadcast address" if text == "ff:ff:ff:ff:ff:ff"
+                else "multicast address"
+            )
+            raise ValueError(f"not a complete unicast MAC: {condition}")
         return canonical
     if operation == "nonnegative_int":
         if type(value) is not int or value < 0:

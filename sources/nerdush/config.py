@@ -1432,10 +1432,32 @@ class ToolLoggingSettings(BaseModel):
     max_content_chars: int = Field(default=4000, ge=100, le=100_000)
 
 
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+Topology2LogComponent = Literal[
+    "build", "collectors", "dump", "identity", "inventory", "livestatus",
+    "merge", "normalization", "schema", "sources",
+]
+
+
+class Topology2LoggingSettings(BaseModel):
+    """Tune package/module levels independently and opt into bounded row values."""
+
+    model_config = ConfigDict(extra="forbid")
+    level: LogLevel = "INFO"
+    components: dict[Topology2LogComponent, LogLevel] = Field(default_factory=lambda: {
+        "inventory": "DEBUG", "collectors": "DEBUG",
+    })
+    row_details: bool = True
+    accepted_rows: bool = False
+    row_values: bool = False
+    max_value_chars: int = Field(default=256, ge=16, le=10_000)
+
+
 class LoggingSettings(BaseModel):
     level: str = "INFO"
     llm: LLMLoggingSettings = Field(default_factory=LLMLoggingSettings)
     tools: ToolLoggingSettings = Field(default_factory=ToolLoggingSettings)
+    topology2: Topology2LoggingSettings = Field(default_factory=Topology2LoggingSettings)
 
 
 class ProfilingSettings(BaseModel):

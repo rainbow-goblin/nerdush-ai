@@ -99,7 +99,54 @@ assets remain unchanged. This package has no Redis state to migrate.
 
 ## Collection diagnostics
 
-The existing `logging.level` in config.yml controls these package loggers.
+`logging.topology2` in the single config.yml controls this package independently
+of the application-wide `logging.level`. The bot applies it at startup; edit
+the configuration and restart/redeploy to change it. No hot reload is implied.
+
+```yaml
+logging:
+  level: INFO
+  topology2:
+    level: INFO
+    components:
+      inventory: DEBUG
+      collectors: DEBUG
+      build: DEBUG
+      sources: INFO
+      livestatus: INFO
+    row_details: true
+    accepted_rows: false
+    row_values: false
+    max_value_chars: 256
+```
+
+`level` is the package default; `components` overrides selected module levels.
+Available modules are build, collectors, dump, identity, inventory, livestatus,
+merge, normalization, schema and sources. Levels are DEBUG, INFO, WARNING, ERROR
+and CRITICAL; invalid module names/levels and unknown topology2 options fail
+configuration validation. Unlisted modules inherit the package level. Configure
+`components: {}` to remove all module overrides. Root handlers accept child
+DEBUG records without enabling DEBUG in unrelated application modules.
+
+`row_details` enables DEBUG row decisions in the emitting inventory/collectors
+module. Problem decisions are on by default; `accepted_rows` additionally traces
+accepted and expected-skipped rows. `row_values` optionally includes only
+allow-listed observational fields, bounding each string by `max_value_chars`.
+Values default off; field types are still reported. Full inventory, transport
+responses, stderr, query filters and arbitrary nested objects are never rendered
+by this row preview. These switches do not suppress branch reasons in runs.json.
+
+Each decision reports host, asset (unassigned before identity selection), branch,
+source subtree, zero-based row index, object key, outcome, reason code and exact
+condition. DIMMs distinguish missing/duplicate locator, missing attributes and
+normalization errors; ports distinguish missing MAC and duplicate keys.
+MAC reasons distinguish zero, broadcast, multicast, malformed format and wrong
+source type without requiring raw value previews. Network
+decisions distinguish address, prefix, device, route target and gateway errors.
+LLDP distinguishes unresolved local port, missing neighbor identity and multiple
+neighbors exceeding the current single-neighbor schema. LLDP incomplete runs
+also receive the same INFO/WARNING branch summary as other collectors.
+
 INFO records each source/query start and completion, row counts, elapsed time,
 and transport byte counts, return code and configured timeout. Query events and
 their transport/protocol events share a request_id, including concurrent reads.

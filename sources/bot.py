@@ -13,7 +13,7 @@ from nerdush.telegram.app import build_telegram_application
 # Run the command-line entry point for this module.
 def main() -> None:
     settings = load_settings()
-    configure_logging(settings.logging.level)
+    configure_logging(settings.logging.level, topology2=settings.logging.topology2)
     container = build_container(settings)
     application = build_telegram_application(container)
     logging.getLogger(__name__).info("Starting Nerdush AI")

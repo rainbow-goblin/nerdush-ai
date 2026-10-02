@@ -860,6 +860,19 @@ agent:
     max_description_chars: 2000
 logging:
   level: INFO
+  topology2:
+    # Package level; module overrides do not enable DEBUG in other components.
+    level: INFO
+    components:
+      inventory: DEBUG
+      collectors: DEBUG
+    # Explain individual incomplete/rejected observations.
+    row_details: true
+    # Also trace accepted/expected-skipped rows when investigating collection.
+    accepted_rows: false
+    # Only allow-listed inventory fields; never transport payloads or stderr.
+    row_values: false
+    max_value_chars: 256
   llm:
     enabled: true
     content: false
