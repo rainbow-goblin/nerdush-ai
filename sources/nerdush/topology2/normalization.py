@@ -32,6 +32,10 @@ _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 _MISSING = object()
 
 
+class _Unavailable(ValueError):
+    """A source observation exists but does not describe the requested attribute."""
+
+
 @dataclass(frozen=True, slots=True)
 class Normalized:
     """A new canonical value plus diagnostics; the input is never modified."""
@@ -39,6 +43,7 @@ class Normalized:
     value: Any
     key: str | None = None
     issues: tuple[str, ...] = ()
+    excluded: tuple[str, ...] = ()
 
 
 def clean(value: Any) -> str:
@@ -76,6 +81,7 @@ def normalize(
         raise ValueError(f"unknown record kind {kind}")
     rules = declaration.normalization
     issues: list[str] = []
+    excluded: list[str] = []
     key = None
     profile = rules.get("profiles", {}).get(source, {}) if source else {}
     if source and not profile:
@@ -86,14 +92,15 @@ def normalize(
         return Normalized({}, issues=(f"{path or kind}: source is not a record",))
     if profile and isinstance(value, dict):
         if profile.get("key"):
-            selected = _select(value, profile["key"], rules, issues, path or kind)
+            selected = _select(value, profile["key"], rules, issues, excluded, path or kind)
             if selected is not _MISSING:
                 key = selected
         mapped = {}
+        record_path = f"{path or kind}.{key}" if key else path or kind
         for name, rule in profile.get("fields", {}).items():
             if name not in declaration.kinds[kind]["fields"]:
                 continue
-            selected = _select(value, rule, rules, issues, f"{path or kind}.{name}")
+            selected = _select(value, rule, rules, issues, excluded, f"{record_path}.{name}")
             if selected is not _MISSING:
                 mapped[name] = selected
         classification = profile.get("classification")
@@ -101,7 +108,15 @@ def normalize(
             mapped[classification["field"]] = _classify(value, key, classification, platform)
         value = mapped
     result = _record(value, kind, declaration, issues, path or kind)
-    return Normalized(result, key, tuple(issues))
+    if profile and isinstance(result, dict):
+        # A damaged source field must not discard valid sibling observations.
+        # Canonical writes remain strict and are still validated by merge().
+        for name in list(result):
+            violations = declaration.check_field(kind, name, result[name], f"{record_path}.{name}")
+            if violations:
+                issues.extend(f"{v.path}: {v.reason}" for v in violations)
+                del result[name]
+    return Normalized(result, key, tuple(issues), tuple(excluded))
 
 
 def _get(row: Any, path: str) -> Any:
@@ -114,18 +129,24 @@ def _get(row: Any, path: str) -> Any:
     return row
 
 
-def _select(row: dict, rule: dict, rules: dict, issues: list[str], path: str) -> Any:
+def _select(row: dict, rule: dict, rules: dict, issues: list[str], excluded: list[str], path: str) -> Any:
     """Try declared aliases in order, applying only the declared operations."""
 
     for name in rule.get("from", []):
         candidate = _get(row, name)
         if candidate is _MISSING or candidate is None or candidate == "":
             continue
-        if rule.get("reject_placeholder") and clean(candidate).casefold() in rules["placeholders"]:
+        if (rule.get("reject_placeholder") and isinstance(candidate, str)
+                and clean(candidate).casefold() in rules["placeholders"]):
             continue
         try:
             for operation in rule.get("steps", []):
                 candidate = _operation(candidate, operation, row, rules)
+        except _Unavailable as exc:
+            message = f"{path}: {exc}"
+            issues.append(message)
+            excluded.append(message)
+            continue
         except (ValueError, TypeError, OverflowError, OSError) as exc:
             # Interface descriptions may be adapter models. They are merely
             # unsuccessful name candidates, not damaged observations.
@@ -199,7 +220,7 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
     if operation == "reject_prefix":
         text = clean(value)
         if any(text.startswith(prefix) for prefix in spec["prefixes"]):
-            raise ValueError("hardware product contains OS text")
+            raise _Unavailable("hardware product contains OS text")
         return text
     if operation == "lower":
         return clean(value).lower()

@@ -763,7 +763,9 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     reference = _first_generation_reference(container)
     try:
         with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
-            manifest = await asyncio.to_thread(write_graph2_dump, snapshot, reference, output)
+            manifest = await asyncio.to_thread(
+                write_graph2_dump, snapshot, reference, output, declaration=declaration
+            )
             comparison = manifest["comparison"]
             caption = (
                 f"Граф второго поколения: {manifest['hosts']} хостов, "

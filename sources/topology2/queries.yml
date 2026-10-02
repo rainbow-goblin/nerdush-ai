@@ -44,6 +44,10 @@ paths:
     query: all_inventory
     subtree: hardware/system
     extract: server
+  hardware.chassis:
+    query: all_inventory
+    subtree: hardware/system
+    extract: chassis
   hardware.cpu:
     query: all_inventory
     subtree: hardware/cpu

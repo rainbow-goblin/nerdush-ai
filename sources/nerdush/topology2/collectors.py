@@ -91,22 +91,24 @@ def host_ports(
 
     ports: dict[str, dict[str, Any]] = {}
     rejected = 0
+    diagnostics: list[str] = []
     for row in irows(inventory, "networking/interfaces"):
         result = normalize(row, "Port", declaration, source="checkmk.interface", platform=platform)
         port, name = result.value, result.key
         if port.get("kind") != "physical":
             rejected += int(not port and bool(result.issues))
             continue
+        diagnostics.extend(result.issues)
         if not name or name in ports or not port.get("mac"):
             rejected += 1
             continue
         rejected += bool(result.issues)
         ports[name] = port
-    state = ("partial" if rejected else "ok") if ports else "failed"
+    state = ("partial" if rejected else "ok") if ports else ("failed" if rejected else "absent")
     return Fragment(
         asset=asset, path="hardware.ports", state=state, function="host_ports",
         observed_at=observed_at, value=ports, rejected=rejected,
-        reason=(f"{rejected} invalid interface rows or fields" if rejected else "") if ports
+        reason=(f"{rejected} invalid interface rows or fields; {'; '.join(diagnostics)}" if rejected else "") if ports
         else "no usable interface rows in the Check_MK inventory",
     )
 
@@ -115,7 +117,7 @@ def host_ports(
 def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "",
               *, declaration: Declaration | None = None, platform: str = "") -> Fragment:
     if inode(inventory, "networking/lldp_cache/neighbors") is None:
-        return Fragment(asset=asset, path="hardware.ports.*.lldp_neighbor", state="failed",
+        return Fragment(asset=asset, path="hardware.ports.*.lldp_neighbor", state="absent",
                         function="host_lldp", observed_at=observed_at,
                         reason="LLDP inventory subtree is absent")
     by_index = {str(port["snmp_index"]): name for name, port in ports.items() if "snmp_index" in port}

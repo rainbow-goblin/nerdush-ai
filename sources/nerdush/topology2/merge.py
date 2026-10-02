@@ -4,6 +4,8 @@ Rules fixed by design:
   ok       the branch is replaced whole, so a removed disk disappears by itself
   partial  everything is replaced except the paths the owner could not fill
   failed   the branch is not touched and the previous values stay
+  absent   no observations were available; previous data keeps its old timestamp
+  not_applicable  clear a branch that the current platform cannot own
 
 A branch is replaced by one assignment on a container object, so a reader that
 holds the previous object keeps seeing a consistent branch. Every outcome
@@ -92,7 +94,20 @@ def merge(
         reason=fragment.reason,
         rejected=fragment.rejected,
     )
-    if fragment.state == "failed":
+    if fragment.state in {"failed", "absent", "not_applicable"}:
+        if fragment.state == "not_applicable":
+            declaration = declaration or default_declaration()
+            host = snapshot.hosts.get(fragment.asset)
+            if fragment.path not in BRANCH_TYPES or host is None:
+                return _reject(snapshot, run, "not_applicable needs a registered host and declared branch")
+            if declaration.path_applies(fragment.path, host.platform):
+                return _reject(snapshot, run, f"{fragment.path} applies to {host.platform}")
+            if host is not None:
+                _assign(host, fragment.path, {} if fragment.path in KEYED_BRANCHES else None)
+                if rebuild_indexes:
+                    reindex(snapshot)
+            snapshot.runs[(fragment.asset, fragment.function)] = run
+            return run
         snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
         return run
 
@@ -104,7 +119,7 @@ def merge(
     # and its indexes untouched.
     payload = fragment.value
     if is_dataclass(payload):
-        payload = to_mapping(payload)
+        payload = to_mapping(payload, declaration)
     try:
         if fragment.path == "":
             payload = {**payload, "asset": fragment.asset} if isinstance(payload, dict) else payload

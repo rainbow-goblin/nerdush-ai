@@ -23,11 +23,12 @@ class Collection:
     value: Any = None
     rejected: int = 0
     reason: str = ""
+    invalid: bool = False
 
     @property
     def state(self) -> str:
         if self.value is None:
-            return "failed"
+            return "failed" if self.invalid or self.rejected else "absent"
         return "partial" if self.reason or self.rejected else "ok"
 
 
@@ -41,7 +42,19 @@ def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Decl
     """Delegate source field names and transformations to the shared normalizer."""
 
     result = normalize(ipairs(tree, subtree), kind, declaration, source=profile)
-    return Collection(result.value or None, reason="; ".join(result.issues) or ("" if result.value else f"no {kind} inventory"))
+    if declaration is None:
+        from .merge import default_declaration
+        declaration = default_declaration()
+    violations = declaration.check_record(kind, result.value) if result.value else []
+    issues = [*result.issues, *(f"{v.path}: {v.reason}" for v in violations)]
+    if result.value:
+        missing = [name for name in declaration.kinds[kind].get("complete_fields", [])
+                   if name not in result.value]
+        if missing:
+            issues.append(f"{kind}: fields absent: {', '.join(missing)}")
+    return Collection(None if violations else result.value or None,
+                      reason="; ".join(issues) or ("" if result.value else f"no {kind} inventory"),
+                      invalid=bool(violations or set(result.issues) - set(result.excluded)))
 
 
 def server(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
@@ -50,10 +63,11 @@ def server(tree: Any, subtree: str, declaration: Declaration | None = None, plat
     result = _project(tree, subtree, "Server", "checkmk.server", declaration)
     value = dict(result.value or {})
     bios = _project(tree, "software/bios", "Bios", "checkmk.bios", declaration)
-    if bios.value and "version" in bios.value:
+    if bios.value:
         value["bios"] = bios.value
     reasons = [reason for reason in (result.reason, bios.reason) if reason]
-    return Collection(value or None, reason="; ".join(reasons) or ("" if value else "no system inventory"))
+    return Collection(value or None, reason="; ".join(reasons) or ("" if value else "no system inventory"),
+                      invalid=result.invalid or bios.invalid)
 
 
 def chassis(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
@@ -143,6 +157,7 @@ def network(tree: Any, subtree: str, declaration: Declaration | None = None, pla
     routes: list[dict[str, Any]] = []
     rejected = 0
     unsupported_ipv6 = 0
+    diagnostics: list[str] = []
     interface_rows = irows(tree, subtree + "/interfaces")
     address_rows = irows(tree, subtree + "/addresses")
     route_rows = irows(tree, subtree + "/routes")
@@ -157,6 +172,7 @@ def network(tree: Any, subtree: str, declaration: Declaration | None = None, pla
         issues = [issue for issue in result.issues
                   if not (result.value.get("kind") == "virtual" and ".mac:" in issue
                           and row.get("phys_address") == "00:00:00:00:00:00")]
+        diagnostics.extend(issues)
         rejected += bool(issues)
     for row in address_rows:
         if row.get("type") != "ipv4":
@@ -200,6 +216,7 @@ def network(tree: Any, subtree: str, declaration: Declaration | None = None, pla
     gaps = []
     if rejected:
         gaps.append(f"{rejected} invalid network rows")
+        gaps.extend(dict.fromkeys(diagnostics))
     if unsupported_ipv6:
         gaps.append(f"{unsupported_ipv6} IPv6 rows outside the current schema")
     if not value:

@@ -80,6 +80,10 @@ class Declaration:
                 raise SchemaError(f"{name}: no fields")
             for field_name, spec in fields.items():
                 self._check_spec(name, field_name, spec)
+            complete = kind.get("complete_fields", [])
+            if (not isinstance(complete, list) or any(not isinstance(x, str) or x not in fields for x in complete)
+                    or len(set(complete)) != len(complete)):
+                raise SchemaError(f"{name}: complete_fields must contain unique declared fields")
         self.normalization = deepcopy(document.get("normalization") or {})
         self._check_normalization()
         self.identity = deepcopy(document.get("identity") or {})
@@ -205,6 +209,29 @@ class Declaration:
         allowed = self.platforms_of(kind)
         return allowed is None or platform in allowed
 
+    def path_applies(self, path: str, platform: str) -> bool:
+        """Check every declared owner/item kind before collecting a branch.
+
+        Wildcards traverse collections, not a second set of platform rules.
+        Unknown platforms retain observations until classification is available.
+        Unknown paths remain configuration errors rather than normal skips.
+        """
+
+        kind = "Host"
+        applicable = True
+        for part in path.split("."):
+            if part in {"", "*"}:
+                continue
+            spec = self.kinds.get(kind, {}).get("fields", {}).get(part)
+            if spec is None:
+                raise SchemaError(f"{path}: {kind} does not declare {part}")
+            declared = spec["type"]
+            inner = re.fullmatch(r"(?:list|map)\[(?:str -> )?([A-Za-z_0-9]+)\]", declared)
+            kind = inner.group(1) if inner else declared
+            if platform not in {"", "unknown"} and kind in self.kinds:
+                applicable = applicable and self.applies(kind, platform)
+        return applicable
+
     # Produce the violations of one record against its declared kind.
     def check_record(self, kind: str, value: Any, path: str = "", platform: str = "") -> list[Violation]:
         spec = self.kinds.get(kind)
@@ -212,6 +239,8 @@ class Declaration:
             return [Violation(path, f"unknown kind {kind}")]
         if not isinstance(value, dict):
             return [Violation(path, f"{kind} is not a record")]
+        if kind == "Host" and not platform and value.get("platform") != "unknown":
+            platform = value.get("platform", "")
         if platform and not self.applies(kind, platform):
             return [Violation(path, f"{kind} does not apply to {platform}")]
         out: list[Violation] = []

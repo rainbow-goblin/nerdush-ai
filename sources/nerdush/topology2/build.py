@@ -127,10 +127,12 @@ def build(
     logger.log(
         logging.ERROR if outcome == "failed" else logging.WARNING if outcome == "degraded" else logging.INFO,
         "TOPOLOGY2 build completed outcome=%s elapsed_s=%.3f hosts=%s monitoring_targets=%s "
-        "skipped=%s source_failures=%s ok=%s partial=%s failed=%s skipped_by_reason=%s",
+        "skipped=%s source_failures=%s ok=%s partial=%s failed=%s absent=%s "
+        "not_applicable=%s skipped_by_reason=%s",
         outcome, perf_counter() - started, len(snapshot.hosts), len(snapshot.monitoring_targets),
         len(snapshot.skipped_hosts), len(snapshot.source_failures),
         states["ok"], states["partial"], states["failed"],
+        states["absent"], states["not_applicable"],
         dict(Counter(_skip_category(reason) for reason in snapshot.skipped_hosts.values())),
     )
     return snapshot
@@ -223,6 +225,12 @@ def _build(
             if not path or path == "hardware.ports.*.lldp_neighbor":
                 continue
             function = str(spec.get("extract") or "")
+            if not declaration.path_applies(path, platform):
+                _merge_branch(snapshot, Fragment(
+                    asset=asset, path=path, state="not_applicable", function=function or path,
+                    observed_at=attempted_at, reason=f"{path} is not applicable to {platform}",
+                ), declaration)
+                continue
             if path == "hardware.ports" and function == "ports":
                 value = dict(ports_fragment.value or {})
                 if "hardware.ports.*.lldp_neighbor" in paths:
@@ -232,7 +240,7 @@ def _build(
                     snapshot.runs[(asset, lldp.function)] = Run(
                         asset=asset, function=lldp.function, path="hardware.ports.*.lldp_neighbor",
                         attempted_at=attempted_at,
-                        observed_at=attempted_at if lldp.state != "failed" else "",
+                        observed_at=attempted_at if lldp.state in {"ok", "partial"} else "",
                         state=lldp.state, reason=lldp.reason, rejected=lldp.rejected,
                     )
                     logger.debug("TOPOLOGY2 branch collected asset=%s path=%s function=%s "
@@ -312,10 +320,18 @@ def _merge_branch(snapshot: Snapshot, fragment: Fragment, declaration: Declarati
     started = perf_counter()
     try:
         run = merge(snapshot, fragment, declaration, rebuild_indexes=False)
+        if run.state in {"partial", "failed"}:
+            host = snapshot.hosts.get(fragment.asset)
+            logger.log(logging.WARNING if run.state == "failed" or run.rejected else logging.INFO,
+                       "TOPOLOGY2 branch incomplete host=%s asset=%s path=%s function=%s "
+                       "state=%s rejected=%s reason=%s",
+                       host.name if host else "unknown", fragment.asset, fragment.path, fragment.function,
+                       run.state, run.rejected, run.reason)
         logger.debug("TOPOLOGY2 branch completed asset=%s path=%s function=%s state=%s "
                      "elapsed_s=%.3f rejected=%s reason=%s",
                      fragment.asset, fragment.path, fragment.function, run.state,
                      perf_counter() - started, run.rejected, run.reason)
     except MergeRejected as exc:
-        logger.warning("TOPOLOGY2 fragment rejected asset=%s path=%s reason=%s",
-                       fragment.asset, fragment.path, exc)
+        host = snapshot.hosts.get(fragment.asset)
+        logger.warning("TOPOLOGY2 fragment rejected host=%s asset=%s path=%s reason=%s",
+                       host.name if host else "unknown", fragment.asset, fragment.path, exc)

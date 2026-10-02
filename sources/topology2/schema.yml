@@ -26,8 +26,8 @@ normalization:
         snmp_description: {from: [description]}
         description: {from: [alias]}
         speed_mbps: {from: [speed], steps: [{op: scale, divisor: 1000000, from_unit: bit_per_second, to_unit: mbit_per_second}]}
-        admin_status: {from: [admin_status], steps: [{op: map, values: {1: up, 2: down, 5: unknown}}]}
-        oper_status: {from: [oper_status], steps: [{op: map, values: {1: up, 2: down, 5: unknown}}]}
+        admin_status: {from: [admin_status], steps: [{op: map, values: {1: up, 2: down, 3: testing, 5: unknown}}]}
+        oper_status: {from: [oper_status], steps: [{op: map, values: {1: up, 2: down, 3: testing, 4: unknown, 5: dormant, 6: not_present, 7: lower_layer_down}}]}
         addresses: {default: {}}
       classification:
         field: kind
@@ -44,7 +44,7 @@ normalization:
       kinds: [Server]
       fields:
         vendor: {from: [manufacturer, vendor], reject_placeholder: true}
-        model: {from: [product], reject_placeholder: true, steps: [{op: reject_prefix, prefixes: ['Linux ', 'FreeBSD ', 'Windows ']}]}
+        model: {from: [model, model_name, product], reject_placeholder: true, steps: [{op: reject_prefix, prefixes: ['Linux ', 'FreeBSD ', 'Windows ', 'pfSense ']}]}
         version: {from: [version], reject_placeholder: true}
         serial: {from: [serial, serial_number], reject_placeholder: true}
         product_uuid: {from: [uuid], reject_placeholder: true, steps: [{op: uuid}]}
@@ -131,9 +131,11 @@ kinds:
       services:         {type: 'map[str -> Service]'}
 
   Os:
+    require_one_of: [[product, version, codename, kernel, base]]
+    complete_fields: [product, version]
     fields:
-      product:   {type: str, required: true}
-      version:   {type: str, required: true}
+      product:   {type: str}
+      version:   {type: str}
       codename:  {type: str}
       kernel:    {type: str}
       base:      {type: str}
@@ -164,7 +166,7 @@ kinds:
       temperature_sensors: {type: 'list[str]'}
 
   Server:
-    platforms: [linux, freebsd, windows]
+    platforms: [linux, freebsd, windows, pfsense]
     fields:
       vendor:        {type: str}
       model:         {type: str}
@@ -182,17 +184,21 @@ kinds:
       serial:  {type: str, placeholder_reject: true}
 
   Bios:
+    require_one_of: [[vendor, version, date]]
+    complete_fields: [version]
     fields:
       vendor:   {type: str}
-      version:  {type: str, required: true}
+      version:  {type: str}
       date:     {type: str}
 
   Chassis:
     platforms: [junos, comware, supermicro]
+    require_one_of: [[vendor, model, serial]]
+    complete_fields: [vendor, model, serial]
     fields:
-      vendor:  {type: str, required: true}
-      model:   {type: str, required: true}
-      serial:  {type: str, required: true, placeholder_reject: true}
+      vendor:  {type: str}
+      model:   {type: str}
+      serial:  {type: str, placeholder_reject: true}
 
   Module:
     platforms: [junos]
@@ -206,8 +212,10 @@ kinds:
       serial:        {type: str}
 
   Cpu:
+    require_one_of: [[model, sockets, cores_per_socket, threads_per_core, vcpus]]
+    complete_fields: [model]
     fields:
-      model:             {type: str, required: true}
+      model:             {type: str}
       sockets:           {type: int}
       cores_per_socket:  {type: int}
       threads_per_core:  {type: int}
@@ -262,8 +270,8 @@ kinds:
       description:       {type: str}
       vendor:            {type: str}
       model:             {type: str}
-      admin_status:      {type: enum, values: [up, down, unknown]}
-      oper_status:       {type: enum, values: [up, down, unknown]}
+      admin_status:      {type: enum, values: [up, down, testing, unknown]}
+      oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down]}
       speed_mbps:        {type: int, unit: mbit_per_second}
       mtu:               {type: int, unit: byte}
       driver:            {type: str}
@@ -357,8 +365,8 @@ kinds:
       snmp_description:  {type: str}
       description:       {type: str}
       speed_mbps:        {type: int, unit: mbit_per_second}
-      admin_status:      {type: enum, values: [up, down, unknown]}
-      oper_status:       {type: enum, values: [up, down, unknown]}
+      admin_status:      {type: enum, values: [up, down, testing, unknown]}
+      oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down]}
       addresses:   {type: 'map[str -> Address]', key: {form: ipv4}, required: true}
       network_id:  {type: str, ref: Subnet}
 

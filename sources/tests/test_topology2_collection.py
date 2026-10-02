@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import ast
+import asyncio
 import io
 import json
 import logging
@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
-
 from nerdush.topology2 import records
 from nerdush.topology2.build import build, collect
 from nerdush.topology2.collectors import asset_of
@@ -23,8 +22,8 @@ from nerdush.topology2.livestatus import LivestatusError, LivestatusReader
 from nerdush.topology2.merge import MergeRejected, merge
 from nerdush.topology2.model import Fragment, Snapshot
 from nerdush.topology2.records import from_mapping
-from nerdush.topology2.sources import RawData
 from nerdush.topology2.schema import SchemaError, load_declaration
+from nerdush.topology2.sources import RawData
 
 ASSET = "asset:sha256:" + "0" * 64
 
@@ -190,14 +189,16 @@ def test_independent_collection_populates_observed_branches_and_indexes():
     assert "transient text" not in json.dumps(runs_report(snapshot))
 
 
-def test_a_bad_branch_does_not_prevent_other_branches_from_being_filled():
+def test_missing_cpu_model_preserves_counts_and_other_branches():
     raw = _raw()
     raw.inventory["node"]["Nodes"]["hardware"]["Nodes"]["cpu"]["Attributes"]["Pairs"]["model"] = ""
     snapshot = build(raw)
     asset, host = next(iter(snapshot.hosts.items()))
-    assert host.hardware.cpu is None
+    assert host.hardware.cpu.model is None
+    assert host.hardware.cpu.sockets == 2
     assert host.hardware.memory.modules
-    assert snapshot.runs[(asset, "cpu")].state == "failed"
+    assert snapshot.runs[(asset, "cpu")].state == "partial"
+    assert "model" in snapshot.runs[(asset, "cpu")].reason
 
 
 def test_invalid_dimm_does_not_reduce_installed_ram_to_a_false_total():
@@ -346,6 +347,7 @@ def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_
         return _raw()
 
     from datetime import UTC, datetime
+
     import yaml
 
     namespace = {
@@ -356,7 +358,7 @@ def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_
         "write_graph2_dump": write_graph2_dump, "logger": logging.getLogger("test_graph2"),
         "tempfile": tempfile, "datetime": datetime, "UTC": UTC,
     }
-    exec(compile(ast.fix_missing_locations(module), str(handler_path), "exec"), namespace)
+    exec(compile(ast.fix_missing_locations(module), str(handler_path), "exec"), namespace)  # noqa: S102 - trusted handler AST
     update = SimpleNamespace(effective_message=Message(),
                              effective_chat=SimpleNamespace(type=chat_type),
                              effective_user=SimpleNamespace(id=user_id))

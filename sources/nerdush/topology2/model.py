@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from .records import Host, MonitoringTarget, Subnet
 
-FragmentState = Literal["ok", "partial", "failed"]
+FragmentState = Literal["ok", "partial", "absent", "not_applicable", "failed"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

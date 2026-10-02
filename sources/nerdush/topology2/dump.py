@@ -12,40 +12,49 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from nerdush import __version__
 
+from .merge import default_declaration, read_path
 from .model import Snapshot
 from .records import BRANCH_TYPES, to_mapping
-from .merge import read_path
+from .schema import Declaration
 
 
-def as_tree(snapshot: Snapshot) -> dict[str, Any]:
-    """Serialize the typed objects, leaving out whatever was never filled."""
+def as_tree(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[str, Any]:
+    """Serialize observed branches without omitting required empty collections."""
 
     return {
         "root": {
-            "hosts": {asset: to_mapping(host) for asset, host in snapshot.hosts.items()},
+            "hosts": {asset: to_mapping(host, declaration) for asset, host in snapshot.hosts.items()},
             "monitoring_targets": {
-                name: to_mapping(target) for name, target in snapshot.monitoring_targets.items()
+                name: to_mapping(target, declaration) for name, target in snapshot.monitoring_targets.items()
             },
-            "subnets": {name: to_mapping(net) for name, net in snapshot.subnets.items()},
+            "subnets": {name: to_mapping(net, declaration) for name, net in snapshot.subnets.items()},
         }
     }
 
 
-def runs_report(snapshot: Snapshot) -> dict[str, Any]:
+def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[str, Any]:
+    """Separate errors, incomplete observations, absence and inapplicable branches."""
+
+    declaration = declaration or default_declaration()
     by_state: Counter[str] = Counter()
-    failures: list[dict[str, Any]] = []
+    groups: dict[str, list[dict[str, Any]]] = {
+        "failed": [], "partial": [], "absent": [], "not_applicable": [],
+    }
     for run in snapshot.runs.values():
         by_state[run.state] += 1
-        if run.state != "ok":
-            failures.append(asdict(run))
+        if run.state in groups:
+            groups[run.state].append(asdict(run))
     return {
-        "by_state": dict(by_state), "failures": failures,
+        "by_state": dict(by_state), "failures": groups["failed"],
+        "partials": groups["partial"], "absent": groups["absent"],
+        "not_applicable": groups["not_applicable"],
         "source_failures": snapshot.source_failures,
         "skipped_hosts": snapshot.skipped_hosts,
         "unfilled_branches": {
             host.name: [path for path in BRANCH_TYPES
                         if path not in {"hardware", "storage", "network"}
-                        and to_mapping(read_path(snapshot, asset, path)) in (None, {}, [])]
+                        and declaration.path_applies(path, host.platform)
+                        and to_mapping(read_path(snapshot, asset, path), declaration) in (None, {}, [])]
             for asset, host in snapshot.hosts.items()
         },
         "timestamp_note": "Run timestamps describe this read/build; original inventory age is unknown.",
@@ -79,12 +88,13 @@ def compare(snapshot: Snapshot, reference: dict[str, Any] | None) -> dict[str, A
 
 
 def write_graph2_dump(
-    snapshot: Snapshot, reference: dict[str, Any] | None, output: BinaryIO
+    snapshot: Snapshot, reference: dict[str, Any] | None, output: BinaryIO,
+    *, declaration: Declaration | None = None,
 ) -> dict[str, Any]:
     """Write graph, run report and comparison into one archive."""
 
     manifest = {
-        "format_version": 1,
+        "format_version": 2,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),
@@ -97,8 +107,8 @@ def write_graph2_dump(
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for name, payload in (
             ("manifest.json", manifest),
-            ("graph2.json", as_tree(snapshot)),
-            ("runs.json", runs_report(snapshot)),
+            ("graph2.json", as_tree(snapshot, declaration)),
+            ("runs.json", runs_report(snapshot, declaration)),
         ):
             buffer = io.StringIO()
             json.dump(payload, buffer, ensure_ascii=False, indent=2)

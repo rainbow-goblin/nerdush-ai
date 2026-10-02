@@ -4,6 +4,36 @@ Topology2 owns its code in `nerdush/topology2/` and declarations in `topology2/`
 It does not import the old topology or read Redis. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
+## Schema applicability and incomplete observations
+
+Before invoking a branch collector, `Declaration.path_applies()` checks each
+owner/item kind along the data path against schema-declared platforms. Linux,
+FreeBSD, Windows and pfSense can populate `hardware.server`; Junos, Comware and
+Supermicro switches populate `hardware.chassis` from explicit system inventory.
+There are no duplicate platform lists in the builder. Unknown platforms preserve
+observations until classification is available. A branch that is not applicable
+is reported normally and does not run its collector or enter merge validation.
+
+Chassis, OS, CPU and BIOS records retain available fields instead of requiring
+all identity/descriptive attributes. `require_one_of` prevents empty records;
+`complete_fields` describes which absent attributes make a collection partial.
+Source fields are validated independently so a damaged field does not discard
+valid siblings. An OS system description is not a hardware model, including
+pfSense descriptions; known exclusions are distinct from malformed values.
+
+Run states are `ok`, `partial`, `absent`, `not_applicable` and `failed`. Absence
+means no observations were available; it preserves previous data and its old
+observation timestamp. Inapplicability clears an obsolete branch and its indexes
+when classification changes. Failure means invalid observations or a source/
+processing error. Canonical writes still reject invalid types, ranges, keys and
+enums. Incomplete/error logs include host, asset, branch, state and reason.
+
+Dump format version 2 separates `failures`, `partials`, `absent` and
+`not_applicable` lists in runs.json; `by_state` counts all runs. Unfilled branches
+exclude those that are not applicable. Schema-required empty collections,
+including interface `addresses: {}` and address `dns_names: []`, survive export.
+The Telegram dump passes the build declaration to serialization and reporting.
+
 ```python
 from nerdush.topology2.normalization import normalize
 
@@ -90,7 +120,8 @@ individual branch outcomes. Existing inventory and schema validation still run.
 
 Collection/build summaries report outcome=ok, degraded or failed. An all_hosts
 or all_inventory source failure marks the pass failed; other source failures,
-skipped hosts or incomplete branches mark it degraded. A failed inventory read,
+skipped hosts or partial/failed branches mark it degraded. Absent and inapplicable
+branches are counted separately and do not by themselves degrade a pass. A failed inventory read,
 invalid inventory, absent inventory and absent hardware identity have distinct
 skipped-host reasons. This is diagnostic status: existing available monitoring
 descriptors are still returned and graph collection behavior is preserved.

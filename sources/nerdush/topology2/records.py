@@ -14,7 +14,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import cache
 from types import UnionType
-from typing import Any, ClassVar, Union, get_args, get_origin, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+if TYPE_CHECKING:
+    from .schema import Declaration
 
 record = dataclass(frozen=True, slots=True, kw_only=True)
 container = dataclass(slots=True, kw_only=True)
@@ -29,8 +40,8 @@ class RecordError(ValueError):
 
 @record
 class Os:
-    product: str
-    version: str
+    product: str | None = None
+    version: str | None = None
     codename: str | None = None
     kernel: str | None = None
     base: str | None = None
@@ -60,7 +71,7 @@ class Board:
 
 @record
 class Bios:
-    version: str
+    version: str | None = None
     vendor: str | None = None
     date: str | None = None
 
@@ -79,9 +90,13 @@ class Server:
 
 @record
 class Chassis:
-    vendor: str
-    model: str
-    serial: str
+    vendor: str | None = None
+    model: str | None = None
+    serial: str | None = None
+
+    def __post_init__(self) -> None:
+        if not (self.vendor or self.model or self.serial):
+            raise RecordError("a chassis needs a vendor, model or serial")
 
 
 @record
@@ -96,7 +111,7 @@ class Module:
 
 @record
 class Cpu:
-    model: str
+    model: str | None = None
     sockets: int | None = None
     cores_per_socket: int | None = None
     threads_per_core: int | None = None
@@ -472,18 +487,27 @@ def _convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
 
 
 # Produce a plain mapping of a record tree, dropping what was never filled.
-def to_mapping(value: Any) -> Any:
+def to_mapping(value: Any, declaration: Declaration | None = None) -> Any:
+    """Omit unfilled optional fields, preserving schema-required empty collections."""
+
     if is_dataclass(value) and not isinstance(value, type):
+        if declaration is None:
+            from .merge import default_declaration
+            declaration = default_declaration()
         aliases = {v: k for k, v in getattr(type(value), "_ALIASES", {}).items()}
+        specs = declaration.kinds.get(type(value).__name__, {}).get("fields", {})
         out: dict[str, Any] = {}
         for item in fields(value):
             content = getattr(value, item.name)
-            if content is None or content == () or content == {}:
+            name = aliases.get(item.name, item.name)
+            if content is None:
                 continue
-            out[aliases.get(item.name, item.name)] = to_mapping(content)
+            if content in ((), {}, []) and not specs.get(name, {}).get("required"):
+                continue
+            out[name] = to_mapping(content, declaration)
         return out
     if isinstance(value, dict):
-        return {str(key): to_mapping(item) for key, item in value.items()}
+        return {str(key): to_mapping(item, declaration) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [to_mapping(item) for item in value]
+        return [to_mapping(item, declaration) for item in value]
     return value
