@@ -15,10 +15,29 @@ import json
 import logging
 import math
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+_REQUEST_CONTEXT: ContextVar[tuple[str, str]] = ContextVar(
+    "topology2_livestatus_request", default=("direct", "direct")
+)
+
+
+def _stderr_reason(stderr: bytes) -> str:
+    """Report known OS error categories without echoing paths or arbitrary text."""
+
+    text = stderr.decode(errors="replace").lower()
+    for reason in (
+        "connection refused", "no such file or directory", "permission denied",
+        "connection reset by peer", "broken pipe", "timed out",
+    ):
+        if reason in text:
+            return reason.replace(" ", "_")
+    return "unclassified" if stderr else "empty"
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ALLOWED_TABLES = {
@@ -76,6 +95,7 @@ class LivestatusReader:
 
     def forget(self) -> None:
         """Drop the pass cache so the next pass sees current data."""
+        logger.debug("TOPOLOGY2 query cache cleared entries=%s", len(self._cache))
         self._cache.clear()
 
     async def run(self, name: str, **arguments: str) -> list[dict[str, Any]]:
@@ -90,6 +110,7 @@ class LivestatusReader:
         key = (name, tuple(sorted((str(k), str(v)) for k, v in arguments.items())))
         cached = self._cache.get(key)
         if cached is not None:
+            logger.debug("TOPOLOGY2 query cache hit query=%s rows=%s", name, len(cached))
             return cached
         lines = [
             f"GET {query.table}",
@@ -104,13 +125,38 @@ class LivestatusReader:
             "",
             "",
         ]
-        rows = await self._request(lines)
-        if not isinstance(rows, list):
-            raise LivestatusError("Livestatus answered something that is not a list of rows")
+        request_id = uuid4().hex[:12]
+        started = perf_counter()
+        token = _REQUEST_CONTEXT.set((name, request_id))
+        logger.info(
+            "TOPOLOGY2 query started query=%s request_id=%s table=%s columns=%s "
+            "filters=%s timeout_s=%s",
+            name, request_id, query.table, len(query.columns), len(query.filters), self.timeout_seconds,
+        )
         try:
-            decoded = [dict(zip(query.columns, row, strict=True)) for row in rows]
-        except (TypeError, ValueError) as exc:
-            raise LivestatusError("Livestatus returned an unexpected column count") from exc
+            rows = await self._request(lines)
+            if not isinstance(rows, list):
+                logger.error("TOPOLOGY2 query rejected query=%s request_id=%s stage=row_shape",
+                             name, request_id)
+                raise LivestatusError("Livestatus answered something that is not a list of rows")
+            try:
+                decoded = [dict(zip(query.columns, row, strict=True)) for row in rows]
+            except (TypeError, ValueError) as exc:
+                logger.error("TOPOLOGY2 query rejected query=%s request_id=%s stage=column_count "
+                             "expected_columns=%s rows=%s", name, request_id, len(query.columns), len(rows))
+                raise LivestatusError("Livestatus returned an unexpected column count") from exc
+        except asyncio.CancelledError:
+            logger.info("TOPOLOGY2 query cancelled query=%s request_id=%s elapsed_s=%.3f",
+                        name, request_id, perf_counter() - started)
+            raise
+        except Exception as exc:
+            logger.error("TOPOLOGY2 query failed query=%s request_id=%s elapsed_s=%.3f error_type=%s",
+                         name, request_id, perf_counter() - started, type(exc).__name__)
+            raise
+        finally:
+            _REQUEST_CONTEXT.reset(token)
+        logger.info("TOPOLOGY2 query completed query=%s request_id=%s elapsed_s=%.3f rows=%s",
+                    name, request_id, perf_counter() - started, len(decoded))
         self._cache[key] = decoded
         return decoded
 
@@ -125,16 +171,31 @@ class LivestatusReader:
         return re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", replace, template)
 
     async def _request(self, lines: list[str]) -> Any:
+        """Log transport/framing measurements, keeping response content out of logs."""
+
         if self._semaphore is None:
             self._semaphore = asyncio.Semaphore(self.max_concurrent)
         payload = "\n".join(lines).encode()
+        query, request_id = _REQUEST_CONTEXT.get()
+        queued = perf_counter()
         async with self._semaphore:
-            process = await asyncio.create_subprocess_exec(
-                self.socat_binary, "-", f"UNIX-CONNECT:{self.socket_path}",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            started = perf_counter()
+            logger.debug(
+                "TOPOLOGY2 transport started query=%s request_id=%s queue_s=%.3f "
+                "request_bytes=%s timeout_s=%s socat_close_timeout=default",
+                query, request_id, started - queued, len(payload), self.timeout_seconds,
             )
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    self.socat_binary, "-", f"UNIX-CONNECT:{self.socket_path}",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except OSError as exc:
+                logger.error("TOPOLOGY2 transport spawn failed query=%s request_id=%s errno=%s",
+                             query, request_id, exc.errno)
+                raise
             try:
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(payload), timeout=self.timeout_seconds
@@ -142,34 +203,65 @@ class LivestatusReader:
             except asyncio.TimeoutError as exc:
                 process.kill()
                 await process.wait()
+                logger.error(
+                    "TOPOLOGY2 transport timeout query=%s request_id=%s elapsed_s=%.3f "
+                    "timeout_s=%s returncode=%s",
+                    query, request_id, perf_counter() - started, self.timeout_seconds, process.returncode,
+                )
                 raise LivestatusError("Livestatus did not answer in time") from exc
+        logger.info(
+            "TOPOLOGY2 transport completed query=%s request_id=%s elapsed_s=%.3f "
+            "queue_s=%.3f returncode=%s stdout_bytes=%s stderr_bytes=%s stderr_reason=%s "
+            "timeout_s=%s socat_close_timeout=default",
+            query, request_id, perf_counter() - started, started - queued, process.returncode,
+            len(stdout), len(stderr), _stderr_reason(stderr), self.timeout_seconds,
+        )
         if process.returncode:
-            detail = stderr.decode(errors="replace").strip()
+            detail = _stderr_reason(stderr)
             raise LivestatusError(f"socat exited with {process.returncode}: {detail}")
         # fixed16 is an ASCII status/byte-count header, not part of the JSON.
         # Slice bytes before decoding: non-ASCII host and service names must
         # not change the advertised payload length.
         if len(stdout) < 16:
+            logger.error(
+                "TOPOLOGY2 protocol rejected query=%s request_id=%s stage=header_length "
+                "expected_header_bytes=16 received_header_bytes=%s",
+                query, request_id, len(stdout),
+            )
             raise LivestatusError("Livestatus returned an incomplete response header")
         try:
             status_text, length_text = stdout[:16].decode("ascii").strip().split()
             status, length = int(status_text), int(length_text)
         except (ValueError, UnicodeDecodeError) as exc:
+            logger.error("TOPOLOGY2 protocol rejected query=%s request_id=%s stage=header_format",
+                         query, request_id)
             raise LivestatusError("Livestatus returned a malformed response header") from exc
         if length < 0:
+            logger.error("TOPOLOGY2 protocol rejected query=%s request_id=%s stage=negative_length",
+                         query, request_id)
             raise LivestatusError("Livestatus returned a negative response length")
         body = stdout[16:]
+        logger.debug("TOPOLOGY2 response framed query=%s request_id=%s status=%s "
+                     "declared_body_bytes=%s received_body_bytes=%s",
+                     query, request_id, status, length, len(body))
         if len(body) != length:
+            logger.error("TOPOLOGY2 protocol rejected query=%s request_id=%s stage=body_length "
+                         "status=%s declared_body_bytes=%s received_body_bytes=%s",
+                         query, request_id, status, length, len(body))
             raise LivestatusError(
                 f"Livestatus returned an unexpected body length: expected {length}, got {len(body)}"
             )
         if status != 200:
+            logger.error("TOPOLOGY2 protocol rejected query=%s request_id=%s stage=status status=%s",
+                         query, request_id, status)
             raise LivestatusError(
-                f"Livestatus returned status {status}: {body.decode(errors='replace')}"
+                f"Livestatus returned status {status}"
             )
         try:
             return json.loads(body)
         except (ValueError, UnicodeDecodeError) as exc:
+            logger.error("TOPOLOGY2 protocol rejected query=%s request_id=%s stage=json "
+                         "received_body_bytes=%s", query, request_id, len(body))
             raise LivestatusError("Livestatus did not answer with JSON") from exc
 
 

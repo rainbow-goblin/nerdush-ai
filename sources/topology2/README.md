@@ -66,3 +66,27 @@ and registration logs the chosen interface, MAC and inventory index. UUID and
 serial assets do not acquire these fields. Correcting the selected MAC changes
 the asset hash for affected MAC-based hosts on their next build; UUID/serial
 assets remain unchanged. This package has no Redis state to migrate.
+
+## Collection diagnostics
+
+The existing `logging.level` in config.yml controls these package loggers.
+INFO records each source/query start and completion, row counts, elapsed time,
+and transport byte counts, return code and configured timeout. Query events and
+their transport/protocol events share a request_id, including concurrent reads.
+Transport logs also identify that socat's close timeout is still its default;
+this release adds diagnostics without changing transport timeouts or retries.
+
+Protocol errors identify the failed stage (header length/format, body length,
+status or JSON). They report actual/expected lengths and numeric status where
+available, never raw header/body bytes. Stderr is reduced to known OS error
+categories; arbitrary stderr, source payloads, filter values and arguments are
+not logged or included in transport error messages. DEBUG adds cache activity,
+queue wait, accepted frame lengths, host classification/identity decisions and
+individual branch outcomes. Existing inventory and schema validation still run.
+
+Collection/build summaries report outcome=ok, degraded or failed. An all_hosts
+or all_inventory source failure marks the pass failed; other source failures,
+skipped hosts or incomplete branches mark it degraded. A failed inventory read,
+invalid inventory, absent inventory and absent hardware identity have distinct
+skipped-host reasons. This is diagnostic status: existing available monitoring
+descriptors are still returned and graph collection behavior is preserved.

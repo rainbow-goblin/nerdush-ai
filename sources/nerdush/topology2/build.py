@@ -47,6 +47,21 @@ def _now() -> str:
     return f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"
 
 
+def _skip_category(reason: str) -> str:
+    """Group registration gaps for the INFO summary without repeating every host."""
+
+    for prefix, category in (
+        ("inventory source read failed", "inventory_source_failed"),
+        ("inventory parse failed", "inventory_invalid"),
+        ("Check_MK inventory is absent", "inventory_absent"),
+        ("no hardware identity", "identity_absent"),
+        ("hardware identity duplicates", "identity_duplicate"),
+    ):
+        if reason.startswith(prefix):
+            return category
+    return "registration_rejected"
+
+
 def classify(inventory: Any, labels: Any) -> tuple[str, str | None, str]:
     """Use inventory and labels for platform/role; preserve unknown classifications."""
 
@@ -98,19 +113,25 @@ def build(
     """Log both completed passes and fatal failures, preserving the traceback."""
 
     started = perf_counter()
-    logger.info("TOPOLOGY2 build started source_hosts=%s", len(raw.hosts))
+    logger.info("TOPOLOGY2 build started source_hosts=%s inventories=%s source_failures=%s",
+                len(raw.hosts), len(raw.inventory), len(raw.failures))
     try:
         snapshot = _build(raw, declaration, paths=paths)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
         raise
     states = Counter(run.state for run in snapshot.runs.values())
-    logger.info(
-        "TOPOLOGY2 build completed elapsed_s=%.3f hosts=%s monitoring_targets=%s "
-        "skipped=%s source_failures=%s ok=%s partial=%s failed=%s",
-        perf_counter() - started, len(snapshot.hosts), len(snapshot.monitoring_targets),
+    outcome = ("failed" if any(name in snapshot.source_failures for name in ("all_hosts", "all_inventory"))
+               else "degraded" if snapshot.source_failures or snapshot.skipped_hosts
+               or states["partial"] or states["failed"] else "ok")
+    logger.log(
+        logging.ERROR if outcome == "failed" else logging.WARNING if outcome == "degraded" else logging.INFO,
+        "TOPOLOGY2 build completed outcome=%s elapsed_s=%.3f hosts=%s monitoring_targets=%s "
+        "skipped=%s source_failures=%s ok=%s partial=%s failed=%s skipped_by_reason=%s",
+        outcome, perf_counter() - started, len(snapshot.hosts), len(snapshot.monitoring_targets),
         len(snapshot.skipped_hosts), len(snapshot.source_failures),
         states["ok"], states["partial"], states["failed"],
+        dict(Counter(_skip_category(reason) for reason in snapshot.skipped_hosts.values())),
     )
     return snapshot
 
@@ -132,8 +153,21 @@ def _build(
         platform, device, machine = classify(inventory, labels)
         ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
         anchor = asset_of(inventory, ports_fragment.value or {}, platform=platform, declaration=declaration)
+        logger.debug("TOPOLOGY2 host classified host=%s platform=%s machine_type=%s "
+                     "inventory_present=%s physical_ports=%s ports_state=%s rejected=%s",
+                     name, platform, machine, inventory is not None,
+                     len(ports_fragment.value or {}), ports_fragment.state, ports_fragment.rejected)
         if anchor is None:
-            snapshot.skipped_hosts[name] = "no hardware identity in Check_MK inventory"
+            if "all_inventory" in raw.failures:
+                reason = "inventory source read failed (all_inventory); hardware identity not evaluated"
+            elif f"inventory:{name}" in raw.failures:
+                reason = "inventory parse failed; hardware identity not evaluated"
+            elif inventory is None:
+                reason = "Check_MK inventory is absent; hardware identity unavailable"
+            else:
+                reason = "no hardware identity in Check_MK inventory"
+            snapshot.skipped_hosts[name] = reason
+            logger.debug("TOPOLOGY2 host skipped host=%s reason=%s", name, reason)
             _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
         anchor_kind, asset = anchor
@@ -141,6 +175,7 @@ def _build(
             snapshot.skipped_hosts[name] = (
                 f"hardware identity duplicates {snapshot.hosts[asset].name}; not merged"
             )
+            logger.warning("TOPOLOGY2 host skipped host=%s reason=%s", name, snapshot.skipped_hosts[name])
             _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
         header: dict[str, Any] = {
@@ -178,8 +213,11 @@ def _build(
                 observed_at=attempted_at, value=header), declaration, rebuild_indexes=False)
         except MergeRejected as exc:
             snapshot.skipped_hosts[name] = str(exc)
+            logger.warning("TOPOLOGY2 host registration rejected host=%s reason=%s", name, exc)
             _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
+
+        logger.debug("TOPOLOGY2 host registered host=%s anchor=%s asset=%s", name, anchor_kind, asset)
 
         for path, spec in paths.items():
             if not path or path == "hardware.ports.*.lldp_neighbor":
@@ -197,6 +235,9 @@ def _build(
                         observed_at=attempted_at if lldp.state != "failed" else "",
                         state=lldp.state, reason=lldp.reason, rejected=lldp.rejected,
                     )
+                    logger.debug("TOPOLOGY2 branch collected asset=%s path=%s function=%s "
+                                 "state=%s rejected=%s reason=%s", asset, lldp.path, lldp.function,
+                                 lldp.state, lldp.rejected, lldp.reason)
                 fragment = replace(ports_fragment, asset=asset, value=value)
             elif function == "services" and spec.get("query") == "all_services":
                 services = _services(name, raw.services.get(name, []))
@@ -268,8 +309,13 @@ def _subnets(snapshot: Snapshot, asset: str) -> None:
 def _merge_branch(snapshot: Snapshot, fragment: Fragment, declaration: Declaration) -> None:
     """Isolate a rejected branch so the rest of the same host still gets collected."""
 
+    started = perf_counter()
     try:
-        merge(snapshot, fragment, declaration, rebuild_indexes=False)
+        run = merge(snapshot, fragment, declaration, rebuild_indexes=False)
+        logger.debug("TOPOLOGY2 branch completed asset=%s path=%s function=%s state=%s "
+                     "elapsed_s=%.3f rejected=%s reason=%s",
+                     fragment.asset, fragment.path, fragment.function, run.state,
+                     perf_counter() - started, run.rejected, run.reason)
     except MergeRejected as exc:
         logger.warning("TOPOLOGY2 fragment rejected asset=%s path=%s reason=%s",
                        fragment.asset, fragment.path, exc)
