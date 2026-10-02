@@ -219,3 +219,70 @@ Such observations may still produce `partial`, with explicit reasons. Missing
 inventory and genuinely invalid canonical writes continue to be visible. There
 is no blanket conversion of errors to success. Older typed dump fields remain
 readable; no Redis state, Checkmk settings or transport limits are changed.
+
+## Metadata and request-time monitoring properties (1.0.35)
+
+Schema/dump format 4 retains all Checkmk groups, labels, parent host names, the
+configured alias and the reported monitoring address. `checkmk_group` remains a
+compatibility view of the first group; use `checkmk_groups` for membership tests.
+Labels are preserved even when classification does not use them. Criticality is
+still derived only from an explicitly reported `cmk/criticality` label; an absent
+label stays unknown. A parent name is evidence, not a fabricated resolved asset.
+
+Service descriptors and monitoring-target checks retain their display name,
+groups, labels, check command, and explicit Checkmk host/description binding.
+Collection does not freeze service results into the static snapshot.
+
+Live fields behave as ordinary properties **in the same access**: the first
+`service.plugin_output` read starts its collector, waits, and returns the fresh
+string. It never returns a coroutine, background-fill token, or placeholder.
+
+```python
+def describe_memory(graph, asset):
+    host = graph.hosts[asset]
+    memory = host.services["Memory"]
+    return {
+        "host": host.name,                         # static
+        "installed_bytes": host.hardware.memory.installed_bytes,  # static
+        "state": memory.state,                     # live plain int
+        "output": memory.plugin_output,            # live plain str
+        "observed_at": memory.live.observed_at,
+    }
+
+answer = await snapshot.request(reader, describe_memory, asset)
+```
+
+The synchronous querying function runs in a worker. Only the enclosing request
+is awaited; individual property reads need no await. Livestatus work executes on
+the application's existing event loop with its normal connection limit and
+configured timeout. Other bot requests can continue while the property waits.
+A static-only function causes no live query. Direct live access outside this
+request boundary raises `LiveContextRequired` instead of returning old data.
+
+Available host properties (also on monitoring targets): `state`, `plugin_output`,
+`last_check`, `next_check`, `last_state_change`, `acknowledged`, and
+`scheduled_downtime_depth`. Service/check properties additionally include
+`hard_state`, `long_plugin_output`, and `perf_data`. `live` returns the complete
+immutable typed observation with `observed_at`. Output and perfdata are preserved
+as complete source strings; metric interpretation belongs to further collectors.
+
+Repeated fields of one host/service share one completed observation within the
+request, for a consistent answer. Every new request bypasses the reader's
+collection cache and obtains a new observation. Errors propagate from the same
+property access and never fall back to a previous request. Request cancellation
+cancels reads and kills/waits for the socat subprocess. A JSON dump traverses only
+static dataclass fields and never activates live properties.
+
+Live requests use the named `host_live` and `service_live` templates in
+`queries.yml`. Module logging can be adjusted through the existing single config:
+
+```yaml
+logging:
+  topology2:
+    components:
+      live: DEBUG
+      livestatus: INFO
+```
+
+This adds a topology2 request API. The first-generation planner is not switched
+to topology2 by this release.

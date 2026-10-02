@@ -1,4 +1,4 @@
-version: 3
+version: 4
 
 scalars: [str, int, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
 
@@ -142,6 +142,11 @@ kinds:
       criticality:      {type: str, required: true}
       checkmk_address:  {type: ipv4}
       checkmk_group:    {type: str}
+      checkmk_groups:  {type: 'list[str]'}
+      checkmk_labels:  {type: 'map[str -> str]'}
+      checkmk_parents: {type: 'list[str]'}
+      checkmk_alias:   {type: str}
+      reported_checkmk_address: {type: str}
       os:               {type: Os}
       timezone:         {type: Timezone}
       hosted_on:        {type: HostedOn}
@@ -478,6 +483,12 @@ kinds:
     fields:
       kind:      {type: str, required: true}
       source:    {type: str, required: true}
+      checkmk_host_name:   {type: str}
+      checkmk_description: {type: str}
+      checkmk_groups:      {type: 'list[str]'}
+      checkmk_labels:      {type: 'map[str -> str]'}
+      display_name:        {type: str}
+      check_command:       {type: str}
       listen:    {type: 'list[Listen]'}
       provides:  {type: 'list[str]'}
 
@@ -491,6 +502,11 @@ kinds:
     fields:
       name:           {type: str, required: true}
       checkmk_group:  {type: str}
+      checkmk_groups:  {type: 'list[str]'}
+      checkmk_labels:  {type: 'map[str -> str]'}
+      checkmk_parents: {type: 'list[str]'}
+      checkmk_alias:   {type: str}
+      reported_checkmk_address: {type: str}
       criticality:    {type: str, required: true}
       checks:         {type: 'map[str -> Check]', key: {form: checkmk_service_description}}
 
@@ -498,6 +514,12 @@ kinds:
     fields:
       kind:      {type: enum, values: [http_endpoint, checkmk_check], required: true}
       source:    {type: str, required: true}
+      checkmk_host_name:   {type: str}
+      checkmk_description: {type: str}
+      checkmk_groups:      {type: 'list[str]'}
+      checkmk_labels:      {type: 'map[str -> str]'}
+      display_name:        {type: str}
+      check_command:       {type: str}
       url:       {type: url}
       scheme:    {type: str}
       hostname:  {type: str}

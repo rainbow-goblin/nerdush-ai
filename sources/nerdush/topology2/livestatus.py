@@ -101,9 +101,10 @@ class LivestatusReader:
         logger.debug("TOPOLOGY2 query cache cleared entries=%s", len(self._cache))
         self._cache.clear()
 
-    async def run(self, name: str, **arguments: str) -> list[dict[str, Any]]:
+    async def run(self, query_name: str, *, fresh: bool = False, **arguments: str) -> list[dict[str, Any]]:
         """Execute a named query and return its rows as dictionaries."""
 
+        name = query_name
         query = self.queries.get(name)
         if query is None:
             raise KeyError(f"unknown Livestatus query {name!r}")
@@ -111,7 +112,7 @@ class LivestatusReader:
             if _FORBIDDEN_IN_VALUE.search(str(value)):
                 raise ValueError("a Livestatus argument cannot contain a line break")
         key = (name, tuple(sorted((str(k), str(v)) for k, v in arguments.items())))
-        cached = self._cache.get(key)
+        cached = None if fresh else self._cache.get(key)
         if cached is not None:
             logger.debug("TOPOLOGY2 query cache hit query=%s rows=%s", name, len(cached))
             return cached
@@ -160,7 +161,8 @@ class LivestatusReader:
             _REQUEST_CONTEXT.reset(token)
         logger.info("TOPOLOGY2 query completed query=%s request_id=%s elapsed_s=%.3f rows=%s",
                     name, request_id, perf_counter() - started, len(decoded))
-        self._cache[key] = decoded
+        if not fresh:
+            self._cache[key] = decoded
         return decoded
 
     @staticmethod
@@ -207,6 +209,13 @@ class LivestatusReader:
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(payload), timeout=self.timeout_seconds
                 )
+            except asyncio.CancelledError:
+                # A cancelled request must not leave a socat client occupying
+                # a Livestatus connection after its caller has stopped waiting.
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
+                raise
             except asyncio.TimeoutError as exc:
                 process.kill()
                 await process.wait()

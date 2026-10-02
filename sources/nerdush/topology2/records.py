@@ -27,6 +27,8 @@ from typing import (
 if TYPE_CHECKING:
     from .schema import Declaration
 
+from .live import HostLiveProperties, ServiceLiveProperties
+
 record = dataclass(frozen=True, slots=True, kw_only=True)
 container = dataclass(slots=True, kw_only=True)
 
@@ -386,9 +388,15 @@ class Listen:
 
 
 @record
-class Service:
+class Service(ServiceLiveProperties):
     kind: str
     source: str
+    checkmk_host_name: str | None = None
+    checkmk_description: str | None = None
+    checkmk_groups: tuple[str, ...] = ()
+    checkmk_labels: dict[str, str] = field(default_factory=dict)
+    display_name: str | None = None
+    check_command: str | None = None
     listen: tuple[Listen, ...] = ()
     provides: tuple[str, ...] = ()
 
@@ -397,7 +405,7 @@ class Service:
 
 
 @container
-class Host:
+class Host(HostLiveProperties):
     asset: str
     name: str
     identity_anchor: str
@@ -410,6 +418,11 @@ class Host:
     device_type: str | None = None
     checkmk_address: str | None = None
     checkmk_group: str | None = None
+    checkmk_groups: tuple[str, ...] = ()
+    checkmk_labels: dict[str, str] = field(default_factory=dict)
+    checkmk_parents: tuple[str, ...] = ()
+    checkmk_alias: str | None = None
+    reported_checkmk_address: str | None = None
     os: Os | None = None
     timezone: Timezone | None = None
     hosted_on: HostedOn | None = None
@@ -420,9 +433,15 @@ class Host:
 
 
 @record
-class Check:
+class Check(ServiceLiveProperties):
     kind: str
     source: str
+    checkmk_host_name: str | None = None
+    checkmk_description: str | None = None
+    checkmk_groups: tuple[str, ...] = ()
+    checkmk_labels: dict[str, str] = field(default_factory=dict)
+    display_name: str | None = None
+    check_command: str | None = None
     url: str | None = None
     scheme: str | None = None
     hostname: str | None = None
@@ -431,10 +450,15 @@ class Check:
 
 
 @container
-class MonitoringTarget:
+class MonitoringTarget(HostLiveProperties):
     name: str
     criticality: str
     checkmk_group: str | None = None
+    checkmk_groups: tuple[str, ...] = ()
+    checkmk_labels: dict[str, str] = field(default_factory=dict)
+    checkmk_parents: tuple[str, ...] = ()
+    checkmk_alias: str | None = None
+    reported_checkmk_address: str | None = None
     checks: dict[str, Check] = field(default_factory=dict)
 
 

@@ -61,5 +61,10 @@ class Snapshot:
     by_serial: dict[str, set[str]] = field(default_factory=dict)
     by_branch: dict[str, set[str]] = field(default_factory=dict)
 
+    async def request(self, reader, consumer, *args, **kwargs):
+        """Evaluate a function with ordinary static and request-local live properties."""
+        from .live import request
+        return await request(self, reader, consumer, *args, **kwargs)
+
     def host_names(self) -> dict[str, str]:
         return {host.name: asset for asset, host in self.hosts.items() if host.name}

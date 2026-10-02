@@ -25,7 +25,7 @@ from .inventory import EXTRACTORS
 from .livestatus import LivestatusReader
 from .merge import MergeRejected, default_declaration, merge, reindex
 from .model import Fragment, Run, Snapshot
-from .records import Check, MonitoringTarget, Subnet, to_mapping
+from .records import MonitoringTarget, Subnet, from_mapping, to_mapping
 from .schema import Declaration
 from .sources import RawData, read_all
 
@@ -185,6 +185,7 @@ def _build(
         header: dict[str, Any] = {
             "name": name, "identity_anchor": anchor_kind, "platform": platform,
             "machine_type": machine, "criticality": criticality,
+            **_metadata(row),
         }
         if anchor_kind == "base_mac":
             selected = select_identity_port(ports_fragment.value or {}, platform=platform, declaration=declaration)
@@ -281,30 +282,56 @@ def _build(
     return snapshot
 
 
-def _services(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Keep service descriptors and provenance; monitoring output is transient."""
+def _metadata(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep all declared Checkmk groups, labels, parent names and the display alias."""
+    result: dict[str, Any] = {}
+    for source, target in (("groups", "checkmk_groups"), ("parents", "checkmk_parents")):
+        values = row.get(source)
+        if values:
+            result[target] = list(values)
+    if row.get("labels"):
+        result["checkmk_labels"] = dict(row["labels"])
+    if clean(row.get("address")):
+        result["reported_checkmk_address"] = clean(row["address"])
+    if clean(row.get("alias")):
+        result["checkmk_alias"] = clean(row["alias"])
+    return result
 
-    return {
-        str(row["description"]): {
+
+def _services(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Retain static descriptors and explicit bindings for lazy live properties."""
+    result = {}
+    for row in rows:
+        if not row.get("description"):
+            continue
+        description = str(row["description"])
+        detail = {
             "kind": clean(row.get("check_command")) or "checkmk_check",
-            "source": f"livestatus:services:{name}:{row['description']}",
+            "source": f"livestatus:services:{name}:{description}",
+            "checkmk_host_name": name,
+            "checkmk_description": description,
+            **{key: value for key, value in _metadata(row).items()
+               if key in {"checkmk_groups", "checkmk_labels"}},
         }
-        for row in rows if row.get("description")
-    }
+        for key in ("display_name", "check_command"):
+            if clean(row.get(key)):
+                detail[key] = clean(row[key])
+        result[description] = detail
+    return result
 
 
 def _monitoring_target(
     snapshot: Snapshot, name: str, row: dict[str, Any], services: list[dict[str, Any]],
     criticality: str,
 ) -> None:
-    """Retain monitored names without pretending they identify physical machines."""
-
+    """Preserve metadata and live bindings even when no hardware identity is known."""
     groups = row.get("groups") or []
-    snapshot.monitoring_targets[name] = MonitoringTarget(
-        name=name, criticality=criticality, checkmk_group=str(groups[0]) if groups else None,
-        checks={description: Check(kind="checkmk_check", source=detail["source"])
-                for description, detail in _services(name, services).items()},
-    )
+    snapshot.monitoring_targets[name] = from_mapping(MonitoringTarget, {
+        "name": name, "criticality": criticality, **_metadata(row),
+        **({"checkmk_group": str(groups[0])} if groups else {}),
+        "checks": {description: {**detail, "kind": "checkmk_check"}
+                   for description, detail in _services(name, services).items()},
+    })
 
 
 def _subnets(snapshot: Snapshot, asset: str) -> None:

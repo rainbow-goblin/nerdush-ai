@@ -3,7 +3,7 @@ version: 1
 queries:
   all_hosts:
     table: hosts
-    columns: [name, alias, address, groups, labels]
+    columns: [name, alias, address, groups, labels, parents]
     order_by: [name]
   all_inventory:
     table: hosts
@@ -11,7 +11,7 @@ queries:
     order_by: [name]
   all_services:
     table: services
-    columns: [host_name, description, check_command, plugin_output]
+    columns: [host_name, description, display_name, groups, labels, check_command]
   host_row:
     table: hosts
     columns: [name, alias, address, groups, labels, parents]
@@ -24,13 +24,24 @@ queries:
     limit: 1
   host_services:
     table: services
-    columns: [host_name, description, check_command, plugin_output]
+    columns: [host_name, description, display_name, groups, labels, check_command]
     filters: ["host_name = $name"]
   service_detail:
     table: services
     columns: [host_name, description, check_command, plugin_output, long_plugin_output, perf_data]
     filters: ["host_name = $name", "description = $service"]
     limit: 1
+
+  host_live:
+    table: hosts
+    columns: [name, state, plugin_output, last_check, next_check, last_state_change, acknowledged, scheduled_downtime_depth]
+    filters: ["name = $name"]
+    limit: 2
+  service_live:
+    table: services
+    columns: [host_name, description, state, hard_state, plugin_output, long_plugin_output, perf_data, last_check, next_check, last_state_change, acknowledged, scheduled_downtime_depth]
+    filters: ["host_name = $name", "description = $service"]
+    limit: 2
 
 paths:
   "":
