@@ -59,7 +59,7 @@ class LivestatusError(RuntimeError):
 
 @dataclass(slots=True)
 class LivestatusReader:
-    """Executes named queries and remembers answers for the length of one pass."""
+    """Cache collection reads for one pass; always execute declared live queries."""
 
     socket_path: str
     socat_binary: str = "socat"
@@ -102,6 +102,7 @@ class LivestatusReader:
         query = self.queries.get(name)
         if query is None:
             raise KeyError(f"unknown Livestatus query {name!r}")
+        fresh = fresh or any(spec["query"] == name for spec in self.catalogue.live.values())
         for value in arguments.values():
             if _FORBIDDEN_IN_VALUE.search(str(value)):
                 raise ValueError("a Livestatus argument cannot contain a line break")

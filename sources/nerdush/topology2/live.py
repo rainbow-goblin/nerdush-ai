@@ -1,9 +1,9 @@
-"""Request-local, read-only monitoring properties on the typed topology objects.
+"""Fresh, read-only monitoring properties on the typed topology objects.
 
 A synchronous consumer runs in a worker while its lazy properties submit named
 Livestatus queries to the application's event loop. No coroutine escapes through
-a property, no network work blocks that loop, and no live value enters a static
-snapshot or survives the end of its request.
+a property, no network work blocks that loop, and no live result enters a static
+snapshot or is reused by a later property access.
 """
 
 from __future__ import annotations
@@ -110,12 +110,11 @@ class ComponentLiveProperties(LiveProperties):
 
 @dataclass(slots=True)
 class _Request:
-    """Own observations, failures and in-flight reads for one consumer invocation."""
+    """Track bindings and in-flight reads; every access collects again."""
 
     reader: LivestatusReader
     loop: asyncio.AbstractEventLoop
     request_id: str = field(default_factory=lambda: uuid4().hex[:12])
-    cache: dict[tuple, Any] = field(default_factory=dict)
     pending: set[Future] = field(default_factory=set)
     lock: Lock = field(default_factory=Lock)
     closed: bool = False
@@ -129,22 +128,10 @@ class _Request:
             binding = self.component_bindings.get(id(owner))
             if binding is None:
                 raise LiveUnavailable("component is outside this request's snapshot or has no declared binding")
-            key = ("component", id(owner))
-            cached = self.cache.get(key)
-            if isinstance(cached, Exception):
-                raise cached
-            if cached is not None:
-                return cached
-            try:
-                sources = tuple(LiveSource(host_name=s.checkmk_host_name, description=s.checkmk_description,
-                                           check_command=s.check_command or "", observation=self.read(s))
-                                for s in binding.services)
-                result = observe_component(self.reader.catalogue, binding.name, sources, binding.issues)
-                self.cache[key] = result
-                return result
-            except Exception as exc:
-                self.cache[key] = exc
-                raise
+            sources = tuple(LiveSource(host_name=s.checkmk_host_name, description=s.checkmk_description,
+                                       check_command=s.check_command or "", observation=self.read(s))
+                            for s in binding.services)
+            return observe_component(self.reader.catalogue, binding.name, sources, binding.issues)
         binding, spec = self.reader.catalogue.binding(owner)
         arguments = {}
         for name, attribute in spec["owners"][type(owner).__name__].items():
@@ -152,16 +139,9 @@ class _Request:
             if not isinstance(value, str) or not value:
                 raise LiveUnavailable(f"missing live argument binding {attribute}")
             arguments[name] = value
-        key = (binding, tuple(sorted(arguments.items())))
-        cached = self.cache.get(key)
-        if isinstance(cached, Exception):
-            raise cached
-        if cached is not None:
-            logger.debug("TOPOLOGY2 live cache hit request_id=%s binding=%s", self.request_id, binding)
-            return cached
         logger.info("TOPOLOGY2 live collect started request_id=%s binding=%s", self.request_id, binding)
         future = asyncio.run_coroutine_threadsafe(
-            self.reader.run(spec["query"], fresh=spec["fresh"], **arguments), self.loop,
+            self.reader.run(spec["query"], fresh=True, **arguments), self.loop,
         )
         with self.lock:
             if self.closed:
@@ -183,11 +163,9 @@ class _Request:
                 result = self.reader.catalogue.decode(binding, row)
             except ValueError as exc:
                 raise LiveUnavailable(str(exc)) from exc
-            self.cache[key] = result
             logger.info("TOPOLOGY2 live collect completed request_id=%s binding=%s", self.request_id, binding)
             return result
         except Exception as exc:
-            self.cache[key] = exc
             logger.warning("TOPOLOGY2 live collect failed request_id=%s binding=%s arguments=%s error_type=%s reason=%s",
                            self.request_id, binding, arguments, type(exc).__name__, exc)
             raise
@@ -201,7 +179,6 @@ class _Request:
             self.closed = True
             for future in self.pending:
                 future.cancel()
-        self.cache.clear()
         self.component_bindings.clear()
 
 

@@ -55,7 +55,7 @@ def response(monkeypatch, readings, *, catalogue=None, fault=None):
     return reader, calls
 
 
-def test_cpu_property_waits_returns_current_value_and_shares_service_read(monkeypatch):
+def test_cpu_properties_and_service_metrics_collect_on_every_access(monkeypatch):
     snapshot, h = graph([("CPU utilization", "check_mk-kernel_util"), ("CPU load", "check_mk-cpu_loads")])
     readings = {"CPU utilization": {"perf_data": "wait=3.25;;;; util=12.5;;;; user=7;;;;"},
                 "CPU load": {"perf_data": "load1=2.75;;;; load5=1.5;;;; load15=1;;;;"}}
@@ -70,10 +70,10 @@ def test_cpu_property_waits_returns_current_value_and_shares_service_read(monkey
         return value, h.hardware.cpu.load1, h.hardware.cpu.guest
 
     assert asyncio.run(snapshot.request(reader, consume)) == (3.25, 2.75, None)
-    assert len(calls) == 2
+    assert len(calls) == 7
     readings["CPU utilization"]["perf_data"] = "wait=6;;;;"
     assert asyncio.run(snapshot.request(reader, lambda _: h.hardware.cpu.iowait_percent)) == 6.0
-    assert len(calls) == 4
+    assert len(calls) == 9
     assert as_tree(snapshot) == before
     with pytest.raises(LiveContextRequired):
         _ = h.hardware.cpu.iowait_percent
@@ -84,6 +84,52 @@ def test_static_component_access_does_not_collect(monkeypatch):
     reader, calls = response(monkeypatch, {"CPU load": {}})
     assert asyncio.run(snapshot.request(reader, lambda _: h.hardware.cpu.model)) is None
     assert calls == []
+
+
+def test_repeated_component_accesses_and_service_alias_return_new_readings(monkeypatch):
+    snapshot, h = graph([("Memory", "check_mk-mem_linux")])
+    readings = {"Memory": {"perf_data": "mem_total=1000;;;;"}}
+    reader, calls = response(monkeypatch, readings)
+    before = as_tree(snapshot)
+
+    def consume(_):
+        first = h.hardware.memory.live
+        readings["Memory"]["perf_data"] = "mem_total=2000;;;;"
+        second = h.hardware.memory.live
+        assert first is not second
+        assert (first.mem_total, second.mem_total) == (1000, 2000)
+        readings["Memory"]["perf_data"] = "mem_total=3000;;;;"
+        assert h.hardware.memory.mem_total == 3000
+        readings["Memory"]["perf_data"] = "mem_total=4000;;;;"
+        assert h.services["Memory"].metrics["mem_total"].value == Decimal(4000)
+
+    asyncio.run(snapshot.request(reader, consume))
+    assert len(calls) == 4
+    assert as_tree(snapshot) == before
+
+
+def test_component_failure_can_retry_in_the_same_consumer(monkeypatch):
+    snapshot, h = graph([("Memory", "check_mk-mem_linux")])
+    reader, calls = response(monkeypatch, {"Memory": {"perf_data": "mem_total=1000;;;;"}})
+    successful_query = type(reader)._request
+    attempts = []
+
+    async def query(self, lines):
+        attempts.append(tuple(lines))
+        if len(attempts) == 1:
+            raise LivestatusError("temporary failure")
+        return await successful_query(self, lines)
+
+    monkeypatch.setattr(type(reader), "_request", query)
+
+    def consume(_):
+        with pytest.raises(LivestatusError, match="temporary failure"):
+            _ = h.hardware.memory.mem_total
+        return h.hardware.memory.mem_total
+
+    assert asyncio.run(snapshot.request(reader, consume)) == 1000
+    assert len(attempts) == 2
+    assert len(calls) == 1
 
 
 def test_memory_anomaly_and_exact_integer_survive(monkeypatch):
@@ -115,7 +161,7 @@ def test_gpu_checks_join_only_on_reported_pci_and_work_without_host_identity(mon
     gpu = target.hardware.gpus[pci]
     assert gpu.model is None
     assert asyncio.run(snapshot.request(reader, lambda _: (gpu.temp, gpu.gpu_utilization))) == (42.0, 90.0)
-    assert len(calls) == 2
+    assert len(calls) == 4
     assert snapshot.hosts == {}
 
 

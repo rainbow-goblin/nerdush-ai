@@ -126,7 +126,7 @@ def test_first_property_access_waits_and_returns_value_in_that_same_access(snaps
     assert events == ["before property", "event loop remains available", "after property"]
 
 
-def test_request_cache_is_consistent_but_next_request_collects_fresh_and_bypasses_pass_cache(snapshot, reader, monkeypatch):
+def test_each_live_access_collects_fresh_and_bypasses_pass_cache(snapshot, reader, monkeypatch):
     calls, values = transport(monkeypatch, reader)
     key = ("service_live", (("name", "node"), ("service", "Memory")))
     reader._cache[key] = [{"plugin_output": "stale reader cache"}]
@@ -146,7 +146,7 @@ def test_request_cache_is_consistent_but_next_request_collects_fresh_and_bypasse
         assert await snapshot.request(reader, consume) == "new request answer"
 
     asyncio.run(exercise())
-    assert len(calls) == 2
+    assert len(calls) == 10
     assert reader._cache[key][0]["plugin_output"] == "stale reader cache"
     assert as_tree(snapshot) == before
     assert "fresh answer" not in json.dumps(before)
@@ -156,6 +156,47 @@ def test_static_reads_and_dump_never_collect_live_even_inside_a_request(snapshot
     calls, _ = transport(monkeypatch, reader)
     assert asyncio.run(snapshot.request(reader, lambda graph: (host(graph).name, as_tree(graph))))[0] == "node"
     assert calls == []
+
+
+@pytest.mark.parametrize("owner_kind", ["host", "service"])
+def test_direct_named_live_queries_always_collect_without_a_fresh_option(snapshot, reader, monkeypatch, owner_kind):
+    calls, values = transport(monkeypatch, reader)
+    owner = host(snapshot) if owner_kind == "host" else host(snapshot).services["Memory"]
+    _, spec = reader.catalogue.binding(owner)
+    arguments = {name: getattr(owner, attribute) for name, attribute in spec["owners"][type(owner).__name__].items()}
+    key = (spec["query"], tuple(sorted(arguments.items())))
+    reader._cache[key] = [{"plugin_output": "stale pass result"}]
+
+    async def consume():
+        first = await reader.run(spec["query"], **arguments)
+        values["output"] = "changed after the first direct read"
+        second = await reader.run(spec["query"], fresh=False, **arguments)
+        return first[0]["plugin_output"], second[0]["plugin_output"]
+
+    assert asyncio.run(consume()) == ("fresh answer", "changed after the first direct read")
+    assert len(calls) == 2
+    assert reader._cache[key] == [{"plugin_output": "stale pass result"}]
+
+
+@pytest.mark.parametrize("monitoring_target", [False, True])
+def test_repeated_host_and_service_reads_see_changes_in_the_same_consumer(snapshot, reader, monkeypatch, monitoring_target):
+    calls, values = transport(monkeypatch, reader)
+    before = as_tree(snapshot)
+
+    def consume(graph):
+        owner = graph.monitoring_targets["target"] if monitoring_target else host(graph)
+        service = owner.checks["Memory"] if monitoring_target else owner.services["Memory"]
+        assert owner.state == 1
+        values["state"] = 0
+        assert owner.state == 0
+        first = service.plugin_output
+        values["output"] = "changed during the same consumer"
+        second = service.plugin_output
+        assert (first, second) == ("fresh answer", "changed during the same consumer")
+
+    asyncio.run(snapshot.request(reader, consume))
+    assert len(calls) == 4
+    assert as_tree(snapshot) == before
 
 
 def test_monitoring_only_target_and_check_have_the_same_live_properties(snapshot, reader, monkeypatch):

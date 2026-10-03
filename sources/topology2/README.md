@@ -233,7 +233,7 @@ Service descriptors and monitoring-target checks retain their display name,
 groups, labels, check command, and explicit Checkmk host/description binding.
 Collection does not freeze service results into the static snapshot.
 
-Live fields behave as ordinary properties **in the same access**: the first
+Live fields behave as ordinary properties **in the same access**: every
 `service.plugin_output` read starts its collector, waits, and returns the fresh
 string. It never returns a coroutine, background-fill token, or placeholder.
 
@@ -266,10 +266,10 @@ Available host properties (also on monitoring targets): `state`, `plugin_output`
 immutable typed observation with `observed_at`. Output and perfdata are preserved
 as complete source strings; metric interpretation belongs to further collectors.
 
-Repeated fields of one host/service share one completed observation within the
-request, for a consistent answer. Every new request bypasses the reader's
-collection cache and obtains a new observation. Errors propagate from the same
-property access and never fall back to a previous request. Request cancellation
+Every host/service/component live property access runs its collector again, even
+inside the same request. Each call bypasses the reader's collection cache and
+obtains a fresh observation. Neither results nor errors are cached for reuse.
+Errors propagate from the same property access and never fall back to a previous request. Request cancellation
 cancels reads and kills/waits for the socat subprocess. A JSON dump traverses only
 static dataclass fields and never activates live properties.
 
@@ -355,8 +355,7 @@ query catalogue retains version 2 with an additive `components` section.
 
 Ordinary property access runs the source function, waits and returns the value in
 that same access. A synchronous consumer executes inside `snapshot.request`.
-A later access in that request shares the observation; the next request collects
-again. Static identity construction, inspection and JSON serialization never
+Every later access collects again, including within the same request. Static identity construction, inspection and JSON serialization never
 collect live values. No live cache or parent reference is persisted in a host,
 component, Redis or dump.
 
@@ -461,10 +460,41 @@ Validation uses focused topology2 tests and replay of the supplied Checkmk
 samples; it does not claim a production Livestatus connection from this
 workspace. Schema version is 6; query catalogue version 2; static dump format 5.
 
-Release validation: 274 topology2 tests passed. Both supplied samples replayed
+Release 1.0.37 validation (before the per-access freshness correction):
+274 topology2 tests passed. Both supplied samples replayed
 93 host checks and 4356 service checks (4449 unique reads per request), covering
 359 metric names and 19325 numeric observations. All 9 GPUs, 530 filesystem
 items and 2245 reported IPMI sensor statuses remained accessible. Both replays
 left the static dump unchanged. Inventory-only components with no matching
 monitoring check report that absence; it is not a transport failure. Production
 socket connectivity and deployment were not exercised here.
+
+
+## Freshness correction (1.0.38)
+
+Each live property access invokes its collector and returns the newly obtained
+value in that same call. Successes and errors are never reused between accesses,
+even within one synchronous querying function. `snapshot.request` only provides
+safe execution on a worker, access to the event loop, cancellation and static
+component/source bindings; it does not cache live results. All live transport
+calls bypass the collection-pass cache, and a live declaration with `fresh: false`
+is rejected at catalogue loading. Direct named live queries also collect again,
+even if a caller omits the freshness flag or passes `fresh=False`.
+
+```python
+first = host.hardware.memory.mem_total   # invokes collector
+second = host.hardware.memory.mem_total  # invokes collector again
+observation = host.hardware.memory.live  # invokes collector again
+```
+
+A delivered observation is a plain immutable result of that particular function
+call. Reading `observation.mem_total` reads that result; accessing the graph's
+live property again runs the function again. A failed access can be retried in
+the same consumer and executes a new query. No query/schema/dump structure or
+Checkmk/transport setting is changed by this correction.
+
+
+Release 1.0.38 validation: 109 affected tests passed, covering repeated reads of
+hosts, services and components, source changes within a single consumer,
+same-consumer retry after a failed read, direct named queries, stale collection
+cache bypass, cancellation, schema validation and static snapshot preservation.

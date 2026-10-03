@@ -71,7 +71,7 @@ def test_new_live_field_requires_only_query_and_schema_declarations(documents, m
         return service.check_latency, service.plugin_output, service.live.check_latency
 
     assert asyncio.run(graph.request(reader, consumer)) == (0.125, "fresh", 0.125)
-    assert len(calls) == 1
+    assert len(calls) == 3
     assert as_tree(graph) == before
 
 
@@ -84,6 +84,14 @@ def test_live_query_names_and_binding_names_are_not_hardcoded(documents, monkeyp
     calls = responding(monkeypatch, reader)
     assert asyncio.run(snapshot().request(reader, lambda g: g.hosts[ASSET].services["Memory"].plugin_output)) == "fresh"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("binding", ["host", "service"])
+def test_live_declarations_cannot_enable_cached_reads(documents, binding):
+    document = deepcopy(documents[0])
+    document["live"][binding]["fresh"] = False
+    with pytest.raises(ValueError, match="freshness"):
+        compile_catalogue(document)
 
 
 def test_response_ranges_are_enforced_from_schema_not_python(documents, monkeypatch):

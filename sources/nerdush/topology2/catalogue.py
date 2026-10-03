@@ -175,7 +175,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
         if not _identifier(name) or not _identifier(spec.get("record")) or spec.get("query") not in queries:
             raise ValueError(f"{name}: invalid live record or query")
         query = queries[spec["query"]]
-        if type(spec.get("rows")) is not int or spec["rows"] != 1 or type(spec.get("fresh")) is not bool:
+        if type(spec.get("rows")) is not int or spec["rows"] != 1 or spec.get("fresh") is not True:
             raise ValueError(f"{name}: invalid live cardinality or freshness")
         fields = _mapping(spec.get("fields"), f"{name}.fields")
         shape = declaration.kinds.get(spec["record"], {}).get("fields")
