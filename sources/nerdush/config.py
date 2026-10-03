@@ -1393,6 +1393,23 @@ class StaticTopologyPrefixSettings(BaseModel):
     minimum_remaining_tokens: int = Field(default=20_000, ge=1_000, le=1_000_000)
 
 
+class Topology2QuerySettings(BaseModel):
+    """Bounds for graph work, fresh observations and exact result continuation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_work: int = Field(default=200_000, ge=100, le=10_000_000)
+    max_rows: int = Field(default=10_000, ge=1, le=1_000_000)
+    max_depth: int = Field(default=32, ge=4, le=128)
+    max_live_reads: int = Field(default=100, ge=1, le=10_000)
+    timeout_seconds: float = Field(default=45, gt=0, le=600)
+    max_result_bytes: int = Field(default=8_388_608, ge=1024, le=67_108_864)
+    page_size: int = Field(default=50, ge=1, le=1000)
+    page_chars: int = Field(default=12_000, ge=256, le=1_000_000)
+    cursor_ttl_seconds: float = Field(default=300, gt=0, le=3600)
+    max_retained_results: int = Field(default=8, ge=1, le=128)
+
+
 class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -1404,6 +1421,7 @@ class AgentSettings(BaseModel):
     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
     tool_result_encoding: ToolResultEncoding = "compact"
     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
+    topology2_query: Topology2QuerySettings = Field(default_factory=Topology2QuerySettings)
     nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
     response_language: ResponseLanguageSettings = Field(
         default_factory=ResponseLanguageSettings

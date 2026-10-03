@@ -41,6 +41,7 @@ MODEL_VISIBLE_TOOL_NAMES = frozenset(
         "explore_topology",
         "inspect_infrastructure",
         "query_infrastructure",
+        "query_topology2",
         "read_evidence_parts",
         "run_network_diagnostics",
         "search_operational_knowledge",
@@ -104,4 +105,4 @@ def test_tool_count_includes_standard_snmp_collectors() -> None:
     # is worth a human look during the refactor even if the two tests above
     # already passed (e.g. one tool renamed to another tool's old name).
     agent = _agent()
-    assert len(agent._tools_by_name) == 53
+    assert len(agent._tools_by_name) == 54

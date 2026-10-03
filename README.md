@@ -1,5 +1,9 @@
 # Nerdush AI
 
+Version 1.0.41 adds `query_topology2`, a unified read-only Static/Live graph query
+tool with a complete semantic field catalogue, explicit joins/aggregates and
+exact result continuation. See [the topology2 query contract](sources/topology2/README.md#unified-graph-query-tool-1041).
+
 Nerdush AI is a multilingual, Telegram-first infrastructure operations assistant.
 It combines deterministic request routing, a LangGraph conversation path, retained
 infrastructure facts, live monitoring, and guarded read-only collectors. Its primary

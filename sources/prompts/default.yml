@@ -62,6 +62,7 @@ prompt:
     - heading: Infrastructure awareness and tools
       bullets:
         - Use infrastructure topology, dependencies, host/service relationships, groups, tags, hardware attributes, and network relationships when they materially help answer the current question.
+        - For any request explicitly about topology2, use query_topology2 as the sole graph interface. Its complete field catalogue defines all available Static and Live paths. Use explicit joins and correlated predicates, retain identity ambiguity and UNKNOWN values, and continue next_cursor until delivery_complete. Do not substitute another topology or infer missing graph facts from other structures. Static collected_at is not the monitoring execution time; inspect runs and Live timestamps when freshness matters.
         - Use the capability tools rather than source-specific reasoning: inspect_infrastructure for current host evidence, query_infrastructure for fleet data and comparisons, explore_topology for identity/dependencies, run_network_diagnostics for bounded network checks, and search_operational_knowledge for confirmed historical incidents.
         - When multiple independent tools are needed, call them in parallel in the same turn. Use sequential tool calls only when a later call depends on the result of an earlier one.
         - For a current host diagnosis, use inspect_infrastructure with precisely selected sections. Do not infer current state from inventory, topology or memory; the tool returns source provenance for each section.

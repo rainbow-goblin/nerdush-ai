@@ -89,7 +89,8 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         return payload
     available = state.model_input_available_tokens
     ratio = state.chars_per_token
-    snapshot = state.static_topology_snapshot
+    # topology2 results must remain entirely independent of legacy static views.
+    snapshot = None if entry.name == "query_topology2" else state.static_topology_snapshot
     referenced = None
     if snapshot is not None and entry.name != "read_evidence_parts":
         referenced = project_static_model_view(

@@ -217,6 +217,8 @@ def build_container(settings: Settings) -> Container:
         incidents,
         models,
         enable_model_consultation=settings.agent.enable_model_consultation,
+        topology2=topology2,
+        topology2_query=settings.agent.topology2_query,
         network_discovery=network_discovery,
         topology_repository=topology_repository,
         juniper_netconf=juniper_netconf,

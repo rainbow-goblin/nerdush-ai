@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Literal, Sequence
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal
 
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
@@ -9,6 +10,7 @@ from nerdush.config import (
     ToolCacheSettings,
     ToolLoggingSettings,
     ToolResultEncoding,
+    Topology2QuerySettings,
 )
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.discovery.netconf_tools import JuniperNetconfService
@@ -19,6 +21,7 @@ from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
 from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository
 from nerdush.websearch import (
     TavilySearchService,
 )
@@ -43,6 +46,7 @@ from .tool_execution import (
 from .tool_execution import (
     execute_tool as _execute_tool,  # noqa: F401 -- re-exported; tests patch agent_tools._execute_tool directly
 )
+from .topology2_tool import register_topology2_tools
 from .topology_exploration_tool import register_topology_exploration_tools
 from .topology_tools import register_topology_tools
 from .web_search_tool import register_web_search_tools
@@ -113,6 +117,8 @@ def build_agent_tools(
     models: ModelRegistry,
     *,
     enable_model_consultation: bool,
+    topology2: Topology2Repository | None = None,
+    topology2_query: Topology2QuerySettings | None = None,
     network_discovery: NetworkDiscoveryService | None = None,
     topology_repository: TopologyRepository | None = None,
     juniper_netconf: JuniperNetconfService | None = None,
@@ -301,4 +307,11 @@ def build_agent_tools(
             tool_result_encoding=tool_result_encoding,
         )
     )
+    if topology2 is not None:
+        result.extend(register_topology2_tools(
+            topology2,
+            limits=topology2_query or Topology2QuerySettings(),
+            tool_logging=tool_logging,
+            tool_result_encoding=tool_result_encoding,
+        ))
     return result
