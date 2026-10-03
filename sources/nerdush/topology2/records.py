@@ -12,6 +12,7 @@ collection-key shapes; ``tests/test_topology2.py`` checks that the two agree.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
+from decimal import Decimal
 from functools import cache
 from types import UnionType
 from typing import (
@@ -27,7 +28,7 @@ from typing import (
 if TYPE_CHECKING:
     from .schema import Declaration
 
-from .live import HostLiveProperties, ServiceLiveProperties
+from .live import ComponentLiveProperties, HostLiveProperties, ServiceLiveProperties
 
 record = dataclass(frozen=True, slots=True, kw_only=True)
 container = dataclass(slots=True, kw_only=True)
@@ -113,7 +114,8 @@ class Module:
 
 
 @record
-class Cpu:
+class Cpu(ComponentLiveProperties):
+    checkmk_descriptions: tuple[str, ...] = ()
     model: str | None = None
     sockets: int | None = None
     cores_per_socket: int | None = None
@@ -141,7 +143,7 @@ class MemoryDevice(MemoryModule):
 
 
 @record
-class Memory:
+class Memory(ComponentLiveProperties):
     usable_bytes: int | None = None
     installed_bytes: int | None = None
     error_correction: str | None = None
@@ -157,7 +159,7 @@ class Controller:
 
 
 @record
-class Disk:
+class Disk(ComponentLiveProperties):
     type: str | None = None
     size_bytes: int | None = None
     bus: str | None = None
@@ -196,7 +198,7 @@ class LldpNeighbor:
 
 
 @record
-class Port:
+class Port(ComponentLiveProperties):
     mac: str | None = None
     name: str | None = None
     reported_mac: str | None = None
@@ -221,6 +223,45 @@ class Port:
     lldp_neighbors: tuple[LldpNeighbor, ...] = ()
 
 
+@record
+class Gpu(ComponentLiveProperties):
+    pci_address: str
+    model: str | None = None
+    vendor: str | None = None
+    serial: str | None = None
+
+
+@record
+class Sensor(ComponentLiveProperties):
+    name: str
+    kind: str
+
+
+@record
+class Filesystem(ComponentLiveProperties):
+    name: str
+
+
+@record
+class DiskActivity(ComponentLiveProperties):
+    name: str
+
+
+@record
+class NetworkEndpoint(ComponentLiveProperties):
+    name: str
+
+
+@record
+class StorageCheck(ComponentLiveProperties):
+    name: str
+
+
+@record
+class SensorGroup(ComponentLiveProperties):
+    name: str
+
+
 @container
 class Hardware:
     server: Server | None = None
@@ -231,6 +272,9 @@ class Hardware:
     controllers: dict[str, Controller] = field(default_factory=dict)
     disks: dict[str, Disk] = field(default_factory=dict)
     ports: dict[str, Port] = field(default_factory=dict)
+    gpus: dict[str, Gpu] = field(default_factory=dict)
+    sensors: dict[str, Sensor] = field(default_factory=dict)
+    sensor_groups: dict[str, SensorGroup] = field(default_factory=dict)
     power_supplies: tuple[str, ...] = ()
     fans: tuple[str, ...] = ()
     temperature_sensors: tuple[str, ...] = ()
@@ -286,6 +330,9 @@ class Mount:
 
 @container
 class Storage:
+    filesystems: dict[str, Filesystem] = field(default_factory=dict)
+    disk_activity: dict[str, DiskActivity] = field(default_factory=dict)
+    checks: dict[str, StorageCheck] = field(default_factory=dict)
     system_disk: SystemDisk | None = None
     raid: dict[str, RaidArray] = field(default_factory=dict)
     raid_disks: dict[str, RaidPhysicalDisk] = field(default_factory=dict)
@@ -303,7 +350,7 @@ class Address:
 
 
 @record
-class Interface:
+class Interface(ComponentLiveProperties):
     name: str | None = None
     reported_mac: str | None = None
     issues: tuple[str, ...] = ()
@@ -341,7 +388,7 @@ class Vlan:
 
 
 @record
-class Aggregate:
+class Aggregate(ComponentLiveProperties):
     members: tuple[str, ...]
     lacp: str | None = None
     description: str | None = None
@@ -368,6 +415,7 @@ class LldpObservation:
 
 @container
 class NetworkSection:
+    monitored_interfaces: dict[str, NetworkEndpoint] = field(default_factory=dict)
     interfaces: dict[str, Interface] = field(default_factory=dict)
     routes: tuple[Route, ...] = ()
     lldp_unresolved: tuple[LldpObservation, ...] = ()
@@ -460,6 +508,9 @@ class MonitoringTarget(HostLiveProperties):
     checkmk_alias: str | None = None
     reported_checkmk_address: str | None = None
     checks: dict[str, Check] = field(default_factory=dict)
+    hardware: Hardware = field(default_factory=Hardware)
+    storage: Storage = field(default_factory=Storage)
+    network: NetworkSection = field(default_factory=NetworkSection)
 
 
 @record
@@ -475,6 +526,9 @@ BRANCH_TYPES: dict[str, type] = {
     "hardware.cpu": Cpu, "hardware.memory": Memory,
     "hardware.modules": Module, "hardware.controllers": Controller,
     "hardware.disks": Disk, "hardware.ports": Port,
+    "hardware.gpus": Gpu, "hardware.sensors": Sensor, "hardware.sensor_groups": SensorGroup,
+    "storage.filesystems": Filesystem, "storage.disk_activity": DiskActivity, "storage.checks": StorageCheck,
+    "network.monitored_interfaces": NetworkEndpoint,
     "storage": Storage, "storage.system_disk": SystemDisk, "storage.raid": RaidArray,
     "storage.raid_disks": RaidPhysicalDisk, "storage.zfs": ZfsPool, "storage.mounts": Mount,
     "network": NetworkSection, "network.interfaces": Interface, "network.vlans": Vlan,
@@ -486,7 +540,8 @@ KEYED_BRANCHES = {
     "hardware.modules", "hardware.controllers", "hardware.disks", "hardware.ports",
     "storage.raid", "storage.raid_disks", "storage.zfs", "storage.mounts",
     "network.interfaces", "network.vlans", "network.aggregates", "network.routing",
-    "services",
+    "services", "hardware.gpus", "hardware.sensors", "hardware.sensor_groups",
+    "storage.filesystems", "storage.disk_activity", "storage.checks", "network.monitored_interfaces",
 }
 
 
@@ -545,7 +600,7 @@ def _convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
     elif origin is tuple:
         if isinstance(value, (list, tuple)):
             return tuple(_convert(arguments[0], item, owner, name) for item in value)
-    elif annotation is Any or annotation in (str, int, bool, float) and type(value) is annotation:
+    elif annotation is Any or annotation in (str, int, bool, float, Decimal) and type(value) is annotation:
         return value
     raise RecordError(f"{owner}.{name}: expected {annotation}, got {type(value).__name__}")
 

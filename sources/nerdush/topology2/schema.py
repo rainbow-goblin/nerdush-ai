@@ -13,6 +13,7 @@ import math
 import re
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,8 @@ def _is_scalar_ok(kind: str, value: Any) -> bool:
         return isinstance(value, str)
     if kind == "float":
         return type(value) is float and math.isfinite(value)
+    if kind == "decimal":
+        return type(value) is Decimal and value.is_finite()
     if kind == "int":
         return isinstance(value, int) and not isinstance(value, bool)
     if kind == "bool":
@@ -89,6 +92,15 @@ class Declaration:
             if (not isinstance(complete, list) or any(not isinstance(x, str) or x not in fields for x in complete)
                     or len(set(complete)) != len(complete)):
                 raise SchemaError(f"{name}: complete_fields must contain unique declared fields")
+            relations = kind.get("quality_relations", [])
+            if not isinstance(relations, list):
+                raise SchemaError(f"{name}: quality_relations must be a list")
+            for relation in relations:
+                if (not isinstance(relation, dict) or set(relation) != {"left", "right", "issue"}
+                        or any(fields.get(relation.get(side), {}).get("type") not in {"int", "float"}
+                               for side in ("left", "right"))
+                        or not isinstance(relation.get("issue"), str) or not relation["issue"]):
+                    raise SchemaError(f"{name}: invalid quality relation")
         self.normalization = deepcopy(document.get("normalization") or {})
         self._check_normalization()
         self.identity = deepcopy(document.get("identity") or {})

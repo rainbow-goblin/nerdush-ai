@@ -9,26 +9,51 @@ from .catalogue import Catalogue, compile_catalogue, load_catalogue
 from .live import HostLive, LiveContextRequired, LiveUnavailable, ServiceLive
 from .livestatus import LivestatusError, LivestatusReader, build_reader
 from .merge import MergeRejected, merge, read_path
+from .metrics import LiveSource, Metric, MetricSet, SensorReading, Threshold
 from .model import Fragment, Run, Snapshot
-from .records import Host, RecordError, from_mapping, to_mapping
+from .records import (
+    DiskActivity,
+    Filesystem,
+    Gpu,
+    Host,
+    NetworkEndpoint,
+    RecordError,
+    Sensor,
+    SensorGroup,
+    StorageCheck,
+    from_mapping,
+    to_mapping,
+)
 from .schema import Declaration, SchemaError, load_declaration
 
 __all__ = [
     "Catalogue",
     "Declaration",
+    "DiskActivity",
+    "Filesystem",
     "Fragment",
+    "Gpu",
     "Host",
     "HostLive",
     "LiveContextRequired",
+    "LiveSource",
     "LiveUnavailable",
     "LivestatusError",
     "LivestatusReader",
     "MergeRejected",
+    "Metric",
+    "MetricSet",
+    "NetworkEndpoint",
     "RecordError",
     "Run",
     "SchemaError",
+    "Sensor",
+    "SensorGroup",
+    "SensorReading",
     "ServiceLive",
     "Snapshot",
+    "StorageCheck",
+    "Threshold",
     "build_reader",
     "compile_catalogue",
     "from_mapping",

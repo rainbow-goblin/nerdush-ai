@@ -346,5 +346,125 @@ retained as an adapter using the shipped bindings. A selected schema can be
 passed explicitly. The Telegram graph2 dump loads and uses both selected files
 as one validated catalogue. Reload application code/configuration after edits.
 
-Query catalogue version is 2; schema declaration version is 5. Static JSON dump
-format remains 4 because the serialized static object shape has not changed.
+For release 1.0.36, query catalogue version was 2, schema version 5, and static
+JSON dump format 4. Release 1.0.37 uses schema version 6 and dump format 5; the
+query catalogue retains version 2 with an additive `components` section.
+
+
+## Nested component Live (1.0.37)
+
+Ordinary property access runs the source function, waits and returns the value in
+that same access. A synchronous consumer executes inside `snapshot.request`.
+A later access in that request shares the observation; the next request collects
+again. Static identity construction, inspection and JSON serialization never
+collect live values. No live cache or parent reference is persisted in a host,
+component, Redis or dump.
+
+```python
+def describe(graph, asset):
+    host = graph.hosts[asset]
+    cpu = host.hardware.cpu
+    memory = host.hardware.memory
+    return {
+        "iowait_percent": cpu.iowait_percent,
+        "load1": cpu.load1,
+        "available_bytes": memory.mem_available,
+        "cache_bytes": memory.cached,
+        "swap_bytes": memory.swap_used,
+        "gpus": {pci: {"utilization": gpu.gpu_utilization, "temperature": gpu.temp}
+                 for pci, gpu in host.hardware.gpus.items()},
+    }
+
+answer = await snapshot.request(reader, describe, asset)
+```
+
+The graph contains the following typed component objects. Monitoring targets
+without a hardware asset identity receive the same descriptor-based hardware,
+storage and network containers; they remain monitoring targets. A GPU PCI address
+reported in its service item does not create a host hardware identity or invent
+its model/vendor/serial.
+
+| Location | Static class | Request-time record | Main live observations |
+| --- | --- | --- | --- |
+| `hardware.cpu` | `Cpu` | `CpuLive` | user/system/I/O wait/steal/guest/utilization, load1/5/15, context switches, paging |
+| `hardware.memory` | `Memory` | `MemoryLive` | Linux memory categories, cache/slab/huge pages, available/free/used, swap, Windows pagefile |
+| `hardware.gpus[pci]` | `Gpu` | `GpuLive` | utilization, encoder/decoder, framebuffer/BAR1 memory, temperature, power |
+| `storage.disk_activity[item]` | `DiskActivity` | `DiskLive` | throughput, IOPS, latency/wait, queue, request size, utilization |
+| `hardware.disks[key]` | `Disk` | `DiskLive` | same I/O data when the reported identity matches |
+| `storage.filesystems[item]` | `Filesystem` | `FilesystemLive` | size/used/free, percent, inode usage, growth/trend |
+| `network.monitored_interfaces[item]` | `NetworkEndpoint` | `InterfaceLive` | traffic, errors/discards, packet categories, output queue |
+| `hardware.ports[key]`, `network.interfaces[key]`, `network.aggregates[key]` | `Port`, `Interface`, `Aggregate` | `InterfaceLive` | same interface observations on an unambiguous name/index/description match |
+| `hardware.sensors[service]` | `Sensor` | `SensorLive` | temperature where reported, state and original status/detail text |
+| `hardware.sensor_groups[service]` | `SensorGroup` | `SensorGroupLive` | IPMI `sensors` as typed `SensorReading` objects with reported names/statuses |
+| `storage.checks[service]` | `StorageCheck` | `StorageLive` | RAID/BBU/SMART, ZFS pool status/capacity/ARC/L2ARC, NFS mount/export observations |
+| `services[description]`, monitoring target `checks[description]` | `Service`, `Check` | `ServiceLive` | all numeric metric labels, status, outputs, timestamps, acknowledgement/downtime |
+
+`Disk IO SUMMARY` stays an aggregate monitoring item; it is not a fabricated
+physical disk. Filesystem items do not imply ZFS dataset/pool membership. Legacy
+static `fans`, `power_supplies` and `temperature_sensors` label tuples remain
+compatible; typed live sensor objects appear in `hardware.sensors`.
+
+Every host/monitoring target has a typed `metrics` mapping for its host check,
+including ping round-trip/min/max and packet loss. Every service/check has a
+typed `metrics` mapping, including plugins without a
+specialized component projection (databases, processes, HTTP, NTP, Proxmox, etc.).
+For example, `host.services["Memory"].metrics["cached"].value` returns an exact
+`Decimal` parsed from the original `perf_data`, along with its original unit,
+warning/critical `Threshold`, minimum/maximum and raw token. Rounded
+`performance_data` values are not substituted for the original. Thresholds
+support `@`, `~`, unbounded ends and zero; unknown `U` does not become zero.
+Duplicate metric names remain in `MetricSet.observations`; keyed access raises
+an ambiguity error. Invalid numeric fragments stay visible in the live metric
+object's diagnostics and original payload.
+
+`component.live.sources` contains typed `LiveSource` objects with the service
+identity and its complete current observation. `component.metrics` exposes each
+service's distinct metric namespace. No source is chosen arbitrarily when two
+services report the same projected field: that field is `None` with a reason in
+`component.live.issues`. An absent source or label also yields no fabricated
+value. Ambiguous component identity matches are diagnosed and excluded from
+that component's numeric projection; the directly identified monitoring item
+and service remain accessible. Transport/timeout/identity failures raise, so a
+failed read cannot masquerade as an absent metric.
+
+A source value outside a declared quality range remains observable with a
+reason. Memory's `hugetlb > mem_total` relation records a collector scaling
+suspicion while retaining the exact reported integer. A non-integral source
+value cannot be silently truncated into a byte count. IPMI event-derived `ok`
+statuses do not imply temperatures or fan RPM.
+
+Canonical units and ranges belong in `schema.yml`. Filesystem and other fields
+marked `checkmk_native` retain source quantities without a guessed conversion
+into bytes; raw units and thresholds remain accessible on each `Metric`.
+Source-unit selectors and explicit scaling recipes belong to the metric source
+projection in `queries.yml`. The current projections do not apply implicit unit
+scaling. They do not sum overlapping Linux memory categories.
+
+`queries.yml.components` declares source check commands, item regexes, target
+paths/classes, static identity projection and metric-to-property bindings.
+There are 9 component families and 167 declared live properties, including the
+IPMI sensor collection. Adding a scalar live property to an existing component
+requires its typed field in `schema.yml` and its source binding in `queries.yml`;
+Python classes are generated from those declarations. New static component
+classes must also be added to `records.py` and the schema. A selected catalogue
+must be passed to both `build(..., catalogue=catalogue)` and `build_reader`.
+
+Component binding/observation diagnostics can be controlled through
+`logging.topology2.components.components` using the same DEBUG/INFO/etc. levels
+as other topology2 modules; no Checkmk or transport settings change. Static
+component identities and `Cpu.checkmk_descriptions` are the only new persisted
+observations. Unknown extensions from future collectors such as Ansible facts
+require a proposed schema placement and user review before implementing a
+separate storage location.
+
+Validation uses focused topology2 tests and replay of the supplied Checkmk
+samples; it does not claim a production Livestatus connection from this
+workspace. Schema version is 6; query catalogue version 2; static dump format 5.
+
+Release validation: 274 topology2 tests passed. Both supplied samples replayed
+93 host checks and 4356 service checks (4449 unique reads per request), covering
+359 metric names and 19325 numeric observations. All 9 GPUs, 530 filesystem
+items and 2245 reported IPMI sensor statuses remained accessible. Both replays
+left the static dump unchanged. Inventory-only components with no matching
+monitoring check report that absence; it is not a transport failure. Production
+socket connectivity and deployment were not exercised here.

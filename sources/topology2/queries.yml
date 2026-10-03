@@ -82,6 +82,7 @@ queries:
     - name
     - state
     - plugin_output
+    - perf_data
     - last_check
     - next_check
     - last_state_change
@@ -190,6 +191,8 @@ live:
         column: state
       plugin_output:
         column: plugin_output
+      perf_data:
+        column: perf_data
       last_check:
         column: last_check
       next_check:
@@ -239,3 +242,1199 @@ live:
         column: long_plugin_output
       perf_data:
         column: perf_data
+
+# Static descriptors bind components; every value is fetched on live property access.
+components:
+  cpu:
+    record: CpuLive
+    commands:
+    - check_mk-kernel_util
+    - check_mk-cpu_loads
+    - check_mk-kernel_performance
+    - check_mk-wmi_cpuload
+    item: ^(?P<item>.+)$
+    targets:
+    - path: hardware.cpu
+      kind: Cpu
+      create: true
+      keyed: false
+      identity: {checkmk_descriptions: $services}
+      aliases: []
+    fields:
+      context_switches:
+        metric: context_switches
+        commands:
+        - check_mk-kernel_performance
+        units:
+        - ''
+      guest:
+        metric: guest
+        commands:
+        - check_mk-kernel_util
+        units:
+        - ''
+      load1:
+        metric: load1
+        commands:
+        - check_mk-cpu_loads
+        - check_mk-wmi_cpuload
+        units:
+        - ''
+      load15:
+        metric: load15
+        commands:
+        - check_mk-cpu_loads
+        - check_mk-wmi_cpuload
+        units:
+        - ''
+      load5:
+        metric: load5
+        commands:
+        - check_mk-cpu_loads
+        - check_mk-wmi_cpuload
+        units:
+        - ''
+      major_page_faults:
+        metric: major_page_faults
+        commands:
+        - check_mk-kernel_performance
+        units:
+        - ''
+      page_swap_in:
+        metric: page_swap_in
+        commands:
+        - check_mk-kernel_performance
+        units:
+        - ''
+      page_swap_out:
+        metric: page_swap_out
+        commands:
+        - check_mk-kernel_performance
+        units:
+        - ''
+      process_creations:
+        metric: process_creations
+        commands:
+        - check_mk-kernel_performance
+        units:
+        - ''
+      steal:
+        metric: steal
+        commands:
+        - check_mk-kernel_util
+        units:
+        - ''
+      system:
+        metric: system
+        commands:
+        - check_mk-kernel_util
+        units:
+        - ''
+      user:
+        metric: user
+        commands:
+        - check_mk-kernel_util
+        units:
+        - ''
+      util:
+        metric: util
+        commands:
+        - check_mk-kernel_util
+        units:
+        - ''
+      iowait_percent:
+        metric: wait
+        commands:
+        - check_mk-kernel_util
+        units:
+        - ''
+  memory:
+    record: MemoryLive
+    commands:
+    - check_mk-mem_linux
+    - check_mk-mem_win
+    - check_mk-mem_used
+    - check_mk-ucd_mem
+    - check_mk-juniper_mem
+    item: ^(?P<item>.+)$
+    targets:
+    - path: hardware.memory
+      kind: Memory
+      create: true
+      keyed: false
+      identity: {}
+      aliases: []
+    fields:
+      active:
+        metric: active
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      active_anon:
+        metric: active_anon
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      active_file:
+        metric: active_file
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      anon_huge_pages:
+        metric: anon_huge_pages
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      anon_pages:
+        metric: anon_pages
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      balloon:
+        metric: balloon
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      bounce:
+        metric: bounce
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      buffers:
+        metric: buffers
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      cached:
+        metric: cached
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      caches:
+        metric: caches
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      cma_free:
+        metric: cma_free
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      cma_total:
+        metric: cma_total
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      commit_limit:
+        metric: commit_limit
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      dirty:
+        metric: dirty
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      file_huge_pages:
+        metric: file_huge_pages
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      file_pmd_mapped:
+        metric: file_pmd_mapped
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      hardware_corrupted:
+        metric: hardware_corrupted
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      huge_pages_free:
+        metric: huge_pages_free
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      huge_pages_rsvd:
+        metric: huge_pages_rsvd
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      huge_pages_surp:
+        metric: huge_pages_surp
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      huge_pages_total:
+        metric: huge_pages_total
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      hugetlb:
+        metric: hugetlb
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      inactive:
+        metric: inactive
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      inactive_anon:
+        metric: inactive_anon
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      inactive_file:
+        metric: inactive_file
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      kernel_stack:
+        metric: kernel_stack
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      kreclaimable:
+        metric: kreclaimable
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mapped:
+        metric: mapped
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mem_available:
+        metric: mem_available
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mem_free:
+        metric: mem_free
+        commands:
+        - check_mk-mem_linux
+        - check_mk-mem_win
+        units:
+        - ''
+      mem_lnx_committed_as:
+        metric: mem_lnx_committed_as
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mem_lnx_page_tables:
+        metric: mem_lnx_page_tables
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mem_lnx_shmem:
+        metric: mem_lnx_shmem
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mem_lnx_total_used:
+        metric: mem_lnx_total_used
+        commands:
+        - check_mk-mem_used
+        units:
+        - ''
+      mem_total:
+        metric: mem_total
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      mem_used:
+        metric: mem_used
+        commands:
+        - check_mk-mem_linux
+        - check_mk-mem_win
+        - check_mk-mem_used
+        - check_mk-ucd_mem
+        units:
+        - ''
+      mem_used_percent:
+        metric: mem_used_percent
+        commands:
+        - check_mk-mem_linux
+        - check_mk-mem_win
+        - check_mk-mem_used
+        - check_mk-ucd_mem
+        - check_mk-juniper_mem
+        units:
+        - ''
+      mlocked:
+        metric: mlocked
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      nfs_unstable:
+        metric: nfs_unstable
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      pagefile_free:
+        metric: pagefile_free
+        commands:
+        - check_mk-mem_win
+        units:
+        - ''
+      pagefile_used:
+        metric: pagefile_used
+        commands:
+        - check_mk-mem_win
+        units:
+        - ''
+      pagefile_used_percent:
+        metric: pagefile_used_percent
+        commands:
+        - check_mk-mem_win
+        units:
+        - ''
+      pending:
+        metric: pending
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      percpu:
+        metric: percpu
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      sec_page_tables:
+        metric: sec_page_tables
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      shmem_huge_pages:
+        metric: shmem_huge_pages
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      shmem_pmd_mapped:
+        metric: shmem_pmd_mapped
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      slab:
+        metric: slab
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      sreclaimable:
+        metric: sreclaimable
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      sunreclaim:
+        metric: sunreclaim
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      swap_cached:
+        metric: swap_cached
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      swap_free:
+        metric: swap_free
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      swap_total:
+        metric: swap_total
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      swap_used:
+        metric: swap_used
+        commands:
+        - check_mk-mem_linux
+        - check_mk-mem_used
+        - check_mk-ucd_mem
+        units:
+        - ''
+      total_total:
+        metric: total_total
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      total_used:
+        metric: total_used
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      unaccepted:
+        metric: unaccepted
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      unevictable:
+        metric: unevictable
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      writeback:
+        metric: writeback
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      writeback_tmp:
+        metric: writeback_tmp
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      zswap:
+        metric: zswap
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+      zswapped:
+        metric: zswapped
+        commands:
+        - check_mk-mem_linux
+        units:
+        - ''
+  gpu:
+    record: GpuLive
+    commands:
+    - check_mk-nvidia_smi_en_de_coder_util
+    - check_mk-nvidia_smi_gpu_util
+    - check_mk-nvidia_smi_memory_util
+    - check_mk-nvidia_smi_power
+    - check_mk-nvidia_smi_temperature
+    item: ^Nvidia GPU .+ (?P<item>[0-9A-Fa-f]{8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.\d)$
+    targets:
+    - path: hardware.gpus
+      kind: Gpu
+      create: true
+      keyed: true
+      identity:
+        pci_address: $item
+      aliases: []
+    fields:
+      bar1_mem_usage_free:
+        metric: bar1_mem_usage_free
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      bar1_mem_usage_total:
+        metric: bar1_mem_usage_total
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      bar1_mem_usage_used:
+        metric: bar1_mem_usage_used
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      decoder_utilization:
+        metric: decoder_utilization
+        commands:
+        - check_mk-nvidia_smi_en_de_coder_util
+        units:
+        - ''
+      encoder_utilization:
+        metric: encoder_utilization
+        commands:
+        - check_mk-nvidia_smi_en_de_coder_util
+        units:
+        - ''
+      fb_mem_usage_free:
+        metric: fb_mem_usage_free
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      fb_mem_usage_total:
+        metric: fb_mem_usage_total
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      fb_mem_usage_used:
+        metric: fb_mem_usage_used
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      gpu_utilization:
+        metric: gpu_utilization
+        commands:
+        - check_mk-nvidia_smi_gpu_util
+        units:
+        - ''
+      mem_used_percent:
+        metric: mem_used_percent
+        commands:
+        - check_mk-nvidia_smi_memory_util
+        units:
+        - ''
+      power_usage:
+        metric: power_usage
+        commands:
+        - check_mk-nvidia_smi_power
+        units:
+        - ''
+      temp:
+        metric: temp
+        commands:
+        - check_mk-nvidia_smi_temperature
+        units:
+        - ''
+  disk_io:
+    record: DiskLive
+    commands:
+    - check_mk-diskstat
+    - check_mk-ucd_diskio
+    - check_mk-winperf_phydisk
+    item: ^Disk IO (?P<item>.+)$
+    targets:
+    - path: storage.disk_activity
+      kind: DiskActivity
+      create: true
+      keyed: true
+      identity:
+        name: $item
+      aliases: []
+    - path: hardware.disks
+      kind: Disk
+      create: false
+      keyed: true
+      identity: {}
+      aliases:
+      - serial
+      - wwn
+    fields:
+      state:
+        column: state
+      status_text:
+        column: plugin_output
+      detail_text:
+        column: long_plugin_output
+      disk_average_read_request_size:
+        metric: disk_average_read_request_size
+        commands:
+        - check_mk-diskstat
+        units:
+        - ''
+      disk_average_read_wait:
+        metric: disk_average_read_wait
+        commands:
+        - check_mk-diskstat
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_average_request_size:
+        metric: disk_average_request_size
+        commands:
+        - check_mk-diskstat
+        units:
+        - ''
+      disk_average_wait:
+        metric: disk_average_wait
+        commands:
+        - check_mk-diskstat
+        units:
+        - ''
+      disk_average_write_request_size:
+        metric: disk_average_write_request_size
+        commands:
+        - check_mk-diskstat
+        units:
+        - ''
+      disk_average_write_wait:
+        metric: disk_average_write_wait
+        commands:
+        - check_mk-diskstat
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_latency:
+        metric: disk_latency
+        commands:
+        - check_mk-diskstat
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_queue_length:
+        metric: disk_queue_length
+        commands:
+        - check_mk-diskstat
+        units:
+        - ''
+      disk_read_ios:
+        metric: disk_read_ios
+        commands:
+        - check_mk-diskstat
+        - check_mk-ucd_diskio
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_read_ql:
+        metric: disk_read_ql
+        commands:
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_read_throughput:
+        metric: disk_read_throughput
+        commands:
+        - check_mk-diskstat
+        - check_mk-ucd_diskio
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_utilization:
+        metric: disk_utilization
+        commands:
+        - check_mk-diskstat
+        units:
+        - ''
+      disk_write_ios:
+        metric: disk_write_ios
+        commands:
+        - check_mk-diskstat
+        - check_mk-ucd_diskio
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_write_ql:
+        metric: disk_write_ql
+        commands:
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+      disk_write_throughput:
+        metric: disk_write_throughput
+        commands:
+        - check_mk-diskstat
+        - check_mk-ucd_diskio
+        - check_mk-winperf_phydisk
+        units:
+        - ''
+  filesystem:
+    record: FilesystemLive
+    commands:
+    - check_mk-df
+    - check_mk-zfsget
+    - check_mk-hr_fs
+    item: ^Filesystem (?P<item>.+)$
+    targets:
+    - path: storage.filesystems
+      kind: Filesystem
+      create: true
+      keyed: true
+      identity:
+        name: $item
+      aliases: []
+    fields:
+      state:
+        column: state
+      status_text:
+        column: plugin_output
+      detail_text:
+        column: long_plugin_output
+      fs_free:
+        metric: fs_free
+        commands:
+        - check_mk-df
+        - check_mk-zfsget
+        - check_mk-hr_fs
+        units:
+        - ''
+      fs_size:
+        metric: fs_size
+        commands:
+        - check_mk-df
+        - check_mk-zfsget
+        - check_mk-hr_fs
+        units:
+        - ''
+      fs_used:
+        metric: fs_used
+        commands:
+        - check_mk-df
+        - check_mk-zfsget
+        - check_mk-hr_fs
+        units:
+        - ''
+      fs_used_percent:
+        metric: fs_used_percent
+        commands:
+        - check_mk-df
+        - check_mk-zfsget
+        - check_mk-hr_fs
+        units:
+        - ''
+      growth:
+        metric: growth
+        commands:
+        - check_mk-df
+        - check_mk-zfsget
+        - check_mk-hr_fs
+        units:
+        - ''
+      inodes_used:
+        metric: inodes_used
+        commands:
+        - check_mk-df
+        units:
+        - ''
+      trend:
+        metric: trend
+        commands:
+        - check_mk-df
+        - check_mk-zfsget
+        - check_mk-hr_fs
+        units:
+        - ''
+  interface:
+    record: InterfaceLive
+    commands:
+    - check_mk-lnx_if
+    - check_mk-if64
+    - check_mk-interfaces
+    - check_mk-winperf_if
+    - check_mk-pfsense_if
+    - check_mk-bonding
+    item: ^Interface (?P<item>.+)$
+    targets:
+    - path: network.monitored_interfaces
+      kind: NetworkEndpoint
+      create: true
+      keyed: true
+      identity:
+        name: $item
+      aliases: []
+    - path: network.interfaces
+      kind: Interface
+      create: false
+      keyed: true
+      identity: {}
+      aliases:
+      - name
+      - snmp_index
+      - snmp_description
+      - description
+    - path: hardware.ports
+      kind: Port
+      create: false
+      keyed: true
+      identity: {}
+      aliases:
+      - name
+      - snmp_index
+      - snmp_description
+      - description
+    - path: network.aggregates
+      kind: Aggregate
+      create: false
+      keyed: true
+      identity: {}
+      aliases:
+      - snmp_index
+      - description
+    fields:
+      state:
+        column: state
+      status_text:
+        column: plugin_output
+      detail_text:
+        column: long_plugin_output
+      inbound:
+        metric: in
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-interfaces
+        - check_mk-winperf_if
+        units:
+        - ''
+      inbcast:
+        metric: inbcast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        units:
+        - ''
+      indisc:
+        metric: indisc
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-winperf_if
+        units:
+        - ''
+      inerr:
+        metric: inerr
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-winperf_if
+        units:
+        - ''
+      inmcast:
+        metric: inmcast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        units:
+        - ''
+      innucast:
+        metric: innucast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-winperf_if
+        units:
+        - ''
+      inucast:
+        metric: inucast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-interfaces
+        - check_mk-winperf_if
+        units:
+        - ''
+      ip4_in_blocked:
+        metric: ip4_in_blocked
+        commands:
+        - check_mk-pfsense_if
+        units:
+        - ''
+      outbound:
+        metric: out
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-interfaces
+        - check_mk-winperf_if
+        units:
+        - ''
+      outbcast:
+        metric: outbcast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        units:
+        - ''
+      outdisc:
+        metric: outdisc
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-interfaces
+        - check_mk-winperf_if
+        units:
+        - ''
+      outerr:
+        metric: outerr
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-winperf_if
+        units:
+        - ''
+      outmcast:
+        metric: outmcast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        units:
+        - ''
+      outnucast:
+        metric: outnucast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-winperf_if
+        units:
+        - ''
+      outqlen:
+        metric: outqlen
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-winperf_if
+        units:
+        - ''
+      outucast:
+        metric: outucast
+        commands:
+        - check_mk-lnx_if
+        - check_mk-if64
+        - check_mk-interfaces
+        - check_mk-winperf_if
+        units:
+        - ''
+  sensor:
+    record: SensorLive
+    commands:
+    - check_mk-lnx_thermal
+    - check_mk-juniper_temp
+    - check_mk-hp_hh3c_fan
+    - check_mk-hp_hh3c_power
+    - check_mk-juniper_fru_fan
+    item: ^(?P<item>.+)$
+    targets:
+    - path: hardware.sensors
+      kind: Sensor
+      create: true
+      keyed: true
+      identity:
+        name: $item
+        kind: checkmk_sensor
+      aliases: []
+    fields:
+      temp:
+        metric: temp
+        commands:
+        - check_mk-lnx_thermal
+        - check_mk-juniper_temp
+        units:
+        - ''
+      state:
+        column: state
+      status_text:
+        column: plugin_output
+      detail_text:
+        column: long_plugin_output
+  sensor_group:
+    record: SensorGroupLive
+    commands:
+    - check_mk-ipmi
+    item: ^(?P<item>.+)$
+    targets:
+    - path: hardware.sensor_groups
+      kind: SensorGroup
+      create: true
+      keyed: true
+      identity:
+        name: $item
+      aliases: []
+    fields:
+      sensors:
+        parser:
+          column: long_plugin_output
+          split: \\n|\n
+          pattern: ^(?P<name>[^:]+):\s*(?P<status>\S+).*$
+          ignore: ^\d+ sensors (?:in total|ok|skipped)$
+      ambient_temp:
+        metric: ambient_temp
+        commands:
+        - check_mk-ipmi
+        units:
+        - ''
+      state:
+        column: state
+      status_text:
+        column: plugin_output
+      detail_text:
+        column: long_plugin_output
+  storage_status:
+    record: StorageLive
+    commands:
+    - check_mk-md
+    - check_mk-megaraid_bbu
+    - check_mk-megaraid_ldisks
+    - check_mk-megaraid_pdisks
+    - check_mk-zpool_status
+    - check_mk-zfs_arc_cache
+    - check_mk-zfs_arc_cache_l2
+    - check_mk-zpool
+    - check_mk-smart_stats
+    - check_mk-nfsmounts
+    - check_mk-nfsexports
+    item: ^(?P<item>.+)$
+    targets:
+    - path: storage.checks
+      kind: StorageCheck
+      create: true
+      keyed: true
+      identity:
+        name: $item
+      aliases: []
+    fields:
+      CRC_Errors:
+        metric: CRC_Errors
+        commands:
+        - check_mk-smart_stats
+        units:
+        - ''
+      End_to_End_Errors:
+        metric: End-to-End_Errors
+        commands:
+        - check_mk-smart_stats
+        units:
+        - ''
+      Power_Cycles:
+        metric: Power_Cycles
+        commands:
+        - check_mk-smart_stats
+        units:
+        - ''
+      Power_On_Hours:
+        metric: Power_On_Hours
+        commands:
+        - check_mk-smart_stats
+        units:
+        - ''
+      Reallocated_Sectors:
+        metric: Reallocated_Sectors
+        commands:
+        - check_mk-smart_stats
+        units:
+        - ''
+      arc_meta_limit:
+        metric: arc_meta_limit
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      arc_meta_max:
+        metric: arc_meta_max
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      arc_meta_used:
+        metric: arc_meta_used
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      fs_free:
+        metric: fs_free
+        commands:
+        - check_mk-zpool
+        units:
+        - ''
+      fs_size:
+        metric: fs_size
+        commands:
+        - check_mk-zpool
+        units:
+        - ''
+      fs_used:
+        metric: fs_used
+        commands:
+        - check_mk-zpool
+        units:
+        - ''
+      fs_used_percent:
+        metric: fs_used_percent
+        commands:
+        - check_mk-zpool
+        units:
+        - ''
+      growth:
+        metric: growth
+        commands:
+        - check_mk-zpool
+        units:
+        - ''
+      hit_ratio:
+        metric: hit_ratio
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      l2_hit_ratio:
+        metric: l2_hit_ratio
+        commands:
+        - check_mk-zfs_arc_cache_l2
+        units:
+        - ''
+      l2_size:
+        metric: l2_size
+        commands:
+        - check_mk-zfs_arc_cache_l2
+        units:
+        - ''
+      prefetch_data_hit_ratio:
+        metric: prefetch_data_hit_ratio
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      prefetch_metadata_hit_ratio:
+        metric: prefetch_metadata_hit_ratio
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      size:
+        metric: size
+        commands:
+        - check_mk-zfs_arc_cache
+        units:
+        - ''
+      trend:
+        metric: trend
+        commands:
+        - check_mk-zpool
+        units:
+        - ''
+      state:
+        column: state
+      status_text:
+        column: plugin_output
+      detail_text:
+        column: long_plugin_output

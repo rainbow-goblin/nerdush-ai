@@ -15,8 +15,9 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 
-from .catalogue import default_catalogue
+from .catalogue import Catalogue, default_catalogue
 from .collectors import asset_of, clean, host_lldp, host_ports, ipairs
+from .components import project_components
 from .diagnostics import observation
 from .identity import select_identity_port
 from .inventory import EXTRACTORS
@@ -106,15 +107,20 @@ def _default_paths() -> dict[str, Any]:
 
 def build(
     raw: RawData, declaration: Declaration | None = None,
-    *, paths: dict[str, Any] | None = None,
+    *, paths: dict[str, Any] | None = None, catalogue: Catalogue | None = None,
 ) -> Snapshot:
     """Log both completed passes and fatal failures, preserving the traceback."""
 
     started = perf_counter()
+    if catalogue is not None:
+        declaration = declaration or catalogue.declaration
+        paths = catalogue.document["paths"] if paths is None else paths
     logger.info("TOPOLOGY2 build started source_hosts=%s inventories=%s source_failures=%s",
                 len(raw.hosts), len(raw.inventory), len(raw.failures))
     try:
         snapshot = _build(raw, declaration, paths=paths)
+        project_components(snapshot, catalogue or default_catalogue())
+        reindex(snapshot)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
         raise

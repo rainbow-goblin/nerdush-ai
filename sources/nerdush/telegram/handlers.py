@@ -747,7 +747,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     try:
         raw = await collect_graph2(reader)
         snapshot = await asyncio.to_thread(
-            build_graph2, raw, declaration, paths=catalogue.document["paths"]
+            build_graph2, raw, declaration, paths=catalogue.document["paths"], catalogue=catalogue
         )
     except Exception:
         logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)

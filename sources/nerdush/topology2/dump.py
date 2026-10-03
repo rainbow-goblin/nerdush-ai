@@ -99,7 +99,7 @@ def write_graph2_dump(
     """Write graph, run report and comparison into one archive."""
 
     manifest = {
-        "format_version": 4,
+        "format_version": 5,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),

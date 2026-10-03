@@ -1,6 +1,6 @@
-version: 5
+version: 6
 
-scalars: [str, text, int, float, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
+scalars: [str, text, int, float, decimal, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
 
 # Source projection and canonical scalar rules, executed by topology2.normalization.
 # No Python expressions or references to the old topology are allowed.
@@ -179,6 +179,12 @@ kinds:
 
   Hardware:
     fields:
+      sensor_groups:
+        type: map[str -> SensorGroup]
+      sensors:
+        type: map[str -> Sensor]
+      gpus:
+        type: map[str -> Gpu]
       server:              {type: Server}
       chassis:             {type: Chassis}
       modules:             {type: 'map[str -> Module]'}
@@ -238,9 +244,10 @@ kinds:
       serial:        {type: str}
 
   Cpu:
-    require_one_of: [[model, sockets, cores_per_socket, threads_per_core, vcpus]]
+    require_one_of: [[model, sockets, cores_per_socket, threads_per_core, vcpus, checkmk_descriptions]]
     complete_fields: [model]
     fields:
+      checkmk_descriptions: {type: "list[str]"}
       model:             {type: str}
       sockets:           {type: int}
       cores_per_socket:  {type: int}
@@ -360,6 +367,12 @@ kinds:
 
   Storage:
     fields:
+      checks:
+        type: map[str -> StorageCheck]
+      disk_activity:
+        type: map[str -> DiskActivity]
+      filesystems:
+        type: map[str -> Filesystem]
       system_disk:  {type: SystemDisk}
       raid:         {type: 'map[str -> RaidArray]'}
       raid_disks:   {type: 'map[str -> RaidPhysicalDisk]'}
@@ -411,6 +424,8 @@ kinds:
 
   NetworkSection:
     fields:
+      monitored_interfaces:
+        type: map[str -> NetworkEndpoint]
       interfaces:   {type: 'map[str -> Interface]', key: {form: interface_name}}
       routes:       {type: 'list[Route]'}
       lldp_unresolved: {type: 'list[LldpObservation]'}
@@ -500,6 +515,9 @@ kinds:
   MonitoringTarget:
     key: {form: checkmk_name}
     fields:
+      hardware: {type: Hardware}
+      storage: {type: Storage}
+      network: {type: NetworkSection}
       name:           {type: str, required: true}
       checkmk_group:  {type: str}
       checkmk_groups:  {type: 'list[str]'}
@@ -545,6 +563,8 @@ kinds:
         - 0
         - 2
       plugin_output:
+        type: text
+      perf_data:
         type: text
       last_check:
         type: float
@@ -617,3 +637,884 @@ kinds:
         type: text
       perf_data:
         type: text
+
+  # Request-time component observations and static descriptor identities.
+  Gpu:
+    fields:
+      pci_address:
+        type: str
+        required: true
+      model:
+        type: str
+      vendor:
+        type: str
+      serial:
+        type: str
+  Sensor:
+    fields:
+      name:
+        type: str
+        required: true
+      kind:
+        type: str
+        required: true
+  Filesystem:
+    fields:
+      name:
+        type: str
+        required: true
+  DiskActivity:
+    fields:
+      name:
+        type: str
+        required: true
+  NetworkEndpoint:
+    fields:
+      name:
+        type: str
+        required: true
+  StorageCheck:
+    fields:
+      name:
+        type: str
+        required: true
+  SensorGroup:
+    fields:
+      name:
+        type: str
+        required: true
+  LiveSource:
+    fields:
+      host_name:
+        type: str
+        required: true
+      description:
+        type: str
+        required: true
+      check_command:
+        type: text
+        required: true
+      observation:
+        type: ServiceLive
+        required: true
+  CpuLive:
+    fields:
+      context_switches:
+        type: float
+        unit: checkmk_native
+      guest:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      load1:
+        type: float
+        unit: checkmk_native
+      load15:
+        type: float
+        unit: checkmk_native
+      load5:
+        type: float
+        unit: checkmk_native
+      major_page_faults:
+        type: float
+        unit: checkmk_native
+      page_swap_in:
+        type: float
+        unit: checkmk_native
+      page_swap_out:
+        type: float
+        unit: checkmk_native
+      process_creations:
+        type: float
+        unit: checkmk_native
+      steal:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      system:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      user:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      util:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      iowait_percent:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  MemoryLive:
+    fields:
+      active:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      active_anon:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      active_file:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      anon_huge_pages:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      anon_pages:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      balloon:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      bounce:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      buffers:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      cached:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      caches:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      cma_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      cma_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      commit_limit:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      dirty:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      file_huge_pages:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      file_pmd_mapped:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      hardware_corrupted:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      huge_pages_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      huge_pages_rsvd:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      huge_pages_surp:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      huge_pages_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      hugetlb:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      inactive:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      inactive_anon:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      inactive_file:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      kernel_stack:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      kreclaimable:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mapped:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_available:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_lnx_committed_as:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_lnx_page_tables:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_lnx_shmem:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_lnx_total_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      mem_used_percent:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      mlocked:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      nfs_unstable:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      pagefile_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      pagefile_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      pagefile_used_percent:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      pending:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      percpu:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      sec_page_tables:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      shmem_huge_pages:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      shmem_pmd_mapped:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      slab:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      sreclaimable:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      sunreclaim:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      swap_cached:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      swap_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      swap_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      swap_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      total_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      total_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      unaccepted:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      unevictable:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      writeback:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      writeback_tmp:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      zswap:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      zswapped:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+    quality_relations:
+    - left: hugetlb
+      right: mem_total
+      issue: hugetlb exceeds mem_total in the reported source; check collector scaling
+  GpuLive:
+    fields:
+      bar1_mem_usage_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      bar1_mem_usage_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      bar1_mem_usage_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      decoder_utilization:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      encoder_utilization:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      fb_mem_usage_free:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      fb_mem_usage_total:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      fb_mem_usage_used:
+        type: int
+        unit: byte
+        range:
+        - 0
+        - null
+      gpu_utilization:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      mem_used_percent:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      power_usage:
+        type: float
+        unit: watt
+      temp:
+        type: float
+        unit: degree_celsius
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  DiskLive:
+    fields:
+      state: {type: int, range: [0, 3]}
+      status_text: {type: text}
+      detail_text: {type: text}
+      disk_average_read_request_size:
+        type: float
+        unit: checkmk_native
+      disk_average_read_wait:
+        type: float
+        unit: checkmk_native
+      disk_average_request_size:
+        type: float
+        unit: checkmk_native
+      disk_average_wait:
+        type: float
+        unit: checkmk_native
+      disk_average_write_request_size:
+        type: float
+        unit: checkmk_native
+      disk_average_write_wait:
+        type: float
+        unit: checkmk_native
+      disk_latency:
+        type: float
+        unit: checkmk_native
+      disk_queue_length:
+        type: float
+        unit: checkmk_native
+      disk_read_ios:
+        type: float
+        unit: checkmk_native
+      disk_read_ql:
+        type: float
+        unit: checkmk_native
+      disk_read_throughput:
+        type: float
+        unit: checkmk_native
+      disk_utilization:
+        type: float
+        unit: checkmk_native
+      disk_write_ios:
+        type: float
+        unit: checkmk_native
+      disk_write_ql:
+        type: float
+        unit: checkmk_native
+      disk_write_throughput:
+        type: float
+        unit: checkmk_native
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  FilesystemLive:
+    fields:
+      state: {type: int, range: [0, 3]}
+      status_text: {type: text}
+      detail_text: {type: text}
+      fs_free:
+        type: float
+        unit: checkmk_native
+      fs_size:
+        type: float
+        unit: checkmk_native
+      fs_used:
+        type: float
+        unit: checkmk_native
+      fs_used_percent:
+        type: float
+        unit: percent
+        range:
+        - 0
+        - 100
+      growth:
+        type: float
+        unit: checkmk_native
+      inodes_used:
+        type: float
+        unit: checkmk_native
+      trend:
+        type: float
+        unit: checkmk_native
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  InterfaceLive:
+    fields:
+      state: {type: int, range: [0, 3]}
+      status_text: {type: text}
+      detail_text: {type: text}
+      inbound:
+        type: float
+        unit: checkmk_native
+      inbcast:
+        type: float
+        unit: checkmk_native
+      indisc:
+        type: float
+        unit: checkmk_native
+      inerr:
+        type: float
+        unit: checkmk_native
+      inmcast:
+        type: float
+        unit: checkmk_native
+      innucast:
+        type: float
+        unit: checkmk_native
+      inucast:
+        type: float
+        unit: checkmk_native
+      ip4_in_blocked:
+        type: float
+        unit: checkmk_native
+      outbound:
+        type: float
+        unit: checkmk_native
+      outbcast:
+        type: float
+        unit: checkmk_native
+      outdisc:
+        type: float
+        unit: checkmk_native
+      outerr:
+        type: float
+        unit: checkmk_native
+      outmcast:
+        type: float
+        unit: checkmk_native
+      outnucast:
+        type: float
+        unit: checkmk_native
+      outqlen:
+        type: float
+        unit: checkmk_native
+      outucast:
+        type: float
+        unit: checkmk_native
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  SensorLive:
+    fields:
+      temp:
+        type: float
+        unit: degree_celsius
+      state:
+        type: int
+        range:
+        - 0
+        - 3
+      status_text:
+        type: text
+      detail_text:
+        type: text
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  SensorGroupLive:
+    fields:
+      sensors: {type: "list[SensorReading]"}
+      ambient_temp:
+        type: float
+        unit: checkmk_native
+      state:
+        type: int
+        range:
+        - 0
+        - 3
+      status_text:
+        type: text
+      detail_text:
+        type: text
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+  StorageLive:
+    fields:
+      CRC_Errors:
+        type: float
+        unit: checkmk_native
+      End_to_End_Errors:
+        type: float
+        unit: checkmk_native
+      Power_Cycles:
+        type: float
+        unit: checkmk_native
+      Power_On_Hours:
+        type: float
+        unit: checkmk_native
+      Reallocated_Sectors:
+        type: float
+        unit: checkmk_native
+      arc_meta_limit:
+        type: float
+        unit: checkmk_native
+      arc_meta_max:
+        type: float
+        unit: checkmk_native
+      arc_meta_used:
+        type: float
+        unit: checkmk_native
+      fs_free:
+        type: float
+        unit: checkmk_native
+      fs_size:
+        type: float
+        unit: checkmk_native
+      fs_used:
+        type: float
+        unit: checkmk_native
+      fs_used_percent:
+        type: float
+        unit: checkmk_native
+      growth:
+        type: float
+        unit: checkmk_native
+      hit_ratio:
+        type: float
+        unit: checkmk_native
+      l2_hit_ratio:
+        type: float
+        unit: checkmk_native
+      l2_size:
+        type: float
+        unit: checkmk_native
+      prefetch_data_hit_ratio:
+        type: float
+        unit: checkmk_native
+      prefetch_metadata_hit_ratio:
+        type: float
+        unit: checkmk_native
+      size:
+        type: float
+        unit: checkmk_native
+      trend:
+        type: float
+        unit: checkmk_native
+      state:
+        type: int
+        range:
+        - 0
+        - 3
+      status_text:
+        type: text
+      detail_text:
+        type: text
+      sources:
+        type: list[LiveSource]
+        required: true
+      issues:
+        type: list[str]
+        required: true
+
+  SensorReading:
+    fields:
+      name: {type: str, required: true}
+      status: {type: str, required: true}
+      text: {type: text, required: true}
+      source_service: {type: str, required: true}
+
+  # Exact performance numbers are transient Decimal objects, not rounded JSON floats.
+  Threshold:
+    fields:
+      raw: {type: text, required: true}
+      lower: {type: decimal}
+      upper: {type: decimal}
+      inverted: {type: bool, required: true}
+
+  Metric:
+    fields:
+      name: {type: str, required: true}
+      value: {type: decimal}
+      unit: {type: text, required: true}
+      warning: {type: Threshold}
+      critical: {type: Threshold}
+      minimum: {type: decimal}
+      maximum: {type: decimal}
+      raw: {type: text, required: true}
+      issues: {type: 'list[str]'}

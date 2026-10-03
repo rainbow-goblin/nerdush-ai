@@ -293,3 +293,24 @@ def test_cancellation_kills_and_waits_for_the_live_socat_process(snapshot, reade
 def test_new_live_module_verbosity_can_be_configured():
     from nerdush.config import Topology2LoggingSettings
     assert Topology2LoggingSettings(components={"live": "DEBUG"}).components == {"live": "DEBUG"}
+
+
+def test_host_ping_metrics_are_typed_same_access_and_request_local(snapshot, reader, monkeypatch):
+    calls, values = transport(monkeypatch, reader)
+    values['perf_data'] = 'rta=0.284ms;200;500;0; rtmin=0ms;;;; rtmax=0.650ms;;;; pl=0%;80;100;0;100'
+    before = as_tree(snapshot)
+
+    def consume(graph):
+        observation = host(graph).metrics
+        assert observation['rta'].unit == 'ms'
+        assert observation['pl'].unit == '%'
+        assert observation['rta'].warning.upper == 200
+        return observation['rta'].value
+
+    from decimal import Decimal
+    assert asyncio.run(snapshot.request(reader, consume)) == Decimal('0.284')
+    assert len(calls) == 1
+    values['perf_data'] = values['perf_data'].replace('rta=0.284ms', 'rta=1.234ms')
+    assert asyncio.run(snapshot.request(reader, consume)) == Decimal('1.234')
+    assert len(calls) == 2
+    assert as_tree(snapshot) == before

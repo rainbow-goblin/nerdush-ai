@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from .metrics import PerformanceProperties
 from .schema import Declaration, load_declaration
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -51,6 +52,8 @@ class Catalogue:
     owners: dict[str, str]
     headers: dict[str, str]
     declaration: Declaration
+    components: dict[str, dict[str, Any]]
+    component_classes: dict[str, type]
 
     def binding(self, owner: Any) -> tuple[str, dict[str, Any]]:
         """Look up the live declaration for an owner's concrete record type."""
@@ -63,7 +66,10 @@ class Catalogue:
         """Determine whether a missing attribute is a declared live property."""
         name = self.owners.get(type(owner).__name__)
         spec = self.live.get(name, {}).get("fields", {}).get(field_name)
-        return bool(spec and spec.get("expose", True))
+        if spec and spec.get("expose", True):
+            return True
+        return any(field_name in spec["fields"] for spec in self.components.values()
+                   if any(t["kind"] == type(owner).__name__ for t in spec["targets"]))
 
     def decode(self, binding: str, row: dict[str, Any]) -> Any:
         """Project query columns, then validate the result through schema.yml."""
@@ -103,7 +109,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
     """Validate references and generate typed live records from a full declaration."""
     declaration = declaration or default_query_schema()
     doc = deepcopy(_mapping(document, "catalogue"))
-    if set(doc) - {"version", "protocol", "queries", "collection", "paths", "live"}:
+    if set(doc) - {"version", "protocol", "queries", "collection", "paths", "live", "components"}:
         raise ValueError("unknown query catalogue section")
     if doc.get("version") != 2:
         raise ValueError("unsupported topology2 query catalogue version")
@@ -211,7 +217,10 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
         classes[name] = _observation_class(spec["record"], tuple(
             (prop, shape[prop]["type"]) for prop in fields
         ))
-    return Catalogue(doc, queries, collection, live, classes, owners, dict(headers), declaration)
+    from .components import validate_components
+    components, component_classes = validate_components(doc.get("components", {}), declaration, _TYPES)
+    return Catalogue(doc, queries, collection, live, classes, owners, dict(headers), declaration,
+                     components, component_classes)
 
 
 @cache
@@ -241,4 +250,5 @@ def _observation_class(name: str, fields: tuple[tuple[str, str], ...]) -> type:
     """Reuse a record type for identical schema shapes across compiled readers."""
     return make_dataclass(name, [
         (prop, _TYPES[scalar] | None, field(default=None)) for prop, scalar in fields
-    ], frozen=True, slots=True, kw_only=True)
+    ], bases=(PerformanceProperties,) if any(p == "perf_data" for p, _ in fields) else (),
+       frozen=True, slots=True, kw_only=True)

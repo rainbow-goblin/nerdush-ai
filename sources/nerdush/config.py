@@ -1434,7 +1434,7 @@ class ToolLoggingSettings(BaseModel):
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 Topology2LogComponent = Literal[
-    "build", "catalogue", "collectors", "dump", "identity", "inventory", "livestatus", "live",
+    "build", "catalogue", "collectors", "components", "dump", "identity", "inventory", "livestatus", "live",
     "merge", "normalization", "schema", "sources",
 ]
 
