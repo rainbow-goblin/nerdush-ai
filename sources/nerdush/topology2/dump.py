@@ -7,7 +7,7 @@ import json
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from nerdush import __version__
@@ -16,6 +16,9 @@ from .merge import default_declaration, read_path
 from .model import Snapshot
 from .records import BRANCH_TYPES, to_mapping
 from .schema import Declaration
+
+if TYPE_CHECKING:
+    from .repository import ResidentGraph
 
 
 def as_tree(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[str, Any]:
@@ -122,9 +125,12 @@ def compare(snapshot: Snapshot, reference: dict[str, Any] | None) -> dict[str, A
 
 def write_graph2_dump(
     snapshot: Snapshot, reference: dict[str, Any] | None, output: BinaryIO,
-    *, declaration: Declaration | None = None,
+    *, declaration: Declaration | None = None, resident: ResidentGraph | None = None,
 ) -> dict[str, Any]:
-    """Write graph, run report and comparison into one archive."""
+    """Write a pinned graph and its collection metadata without activating Live properties."""
+
+    if resident is not None and resident.snapshot is not snapshot:
+        raise ValueError("resident metadata belongs to another graph")
 
     manifest = {
         "format_version": 6,
@@ -138,6 +144,9 @@ def write_graph2_dump(
         "component_unmatched": len(snapshot.component_report.gaps),
         "comparison": compare(snapshot, reference),
     }
+    if resident is not None:
+        manifest.update(source="process_memory", generation=resident.generation,
+                        collected_at=resident.collected_at)
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for name, payload in (
             ("manifest.json", manifest),

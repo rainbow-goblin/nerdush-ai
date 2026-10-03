@@ -125,7 +125,7 @@ logging:
 ```
 
 `level` is the package default; `components` overrides selected module levels.
-Available modules are build, collectors, dump, identity, inventory, livestatus,
+Available modules are build, collectors, dump, identity, inventory, livestatus, repository,
 merge, normalization, schema and sources. Levels are DEBUG, INFO, WARNING, ERROR
 and CRITICAL; invalid module names/levels and unknown topology2 options fail
 configuration validation. Unlisted modules inherit the package level. Configure
@@ -576,3 +576,56 @@ model/serial plus malformed interface/port MACs on `qfx5110-02`. Previously abse
 QFX chassis inventory now retains the known manufacturer, so its missing model
 and serial are explicitly visible. These are evidence gaps or conflicts, not
 silently rejected rows.
+
+## Process-resident graph (1.0.40)
+
+The bot owns one `Topology2Repository` in `container.topology2`. Telegram's
+startup callback awaits its collection and build before initializing the agent
+or beginning polling. Static hosts, branches, monitoring objects and indexes
+stay in process memory for the lifetime of the bot. Initialization is idempotent,
+including concurrent calls. This does not replace the legacy topology used by
+existing agent tools.
+
+Query functions reuse the resident objects:
+
+```python
+snapshot = container.topology2.snapshot  # immediate static access; no collection
+
+def describe_memory(graph, asset):
+    memory = graph.hosts[asset].hardware.memory
+    return {"installed_bytes": memory.installed_bytes, "available_bytes": memory.mem_available}
+
+answer = await container.topology2.request(describe_memory, asset)
+```
+
+Live properties retain their existing same-access behavior: each property read
+executes its declared query, waits, and returns that result. Static startup
+collection, graph inspection and dumps do not prefetch Live properties.
+
+`/graph2_dump` exports the current graph from memory without running collection
+again. Its manifest adds `source: process_memory`, `generation`, and
+`collected_at`; `generated_at` remains the export time. The INFO event
+`TOPOLOGY2 resident ready` reports the same generation and collection time,
+object counts, source failures, component gaps and elapsed time.
+`logging.topology2.components.repository` can adjust these lifecycle logs.
+
+A required-source failure, an empty collection or a build exception prevents
+publication and propagates through startup; the bot cannot falsely report a
+ready graph. Optional-source failures remain visible in the published graph,
+following the policy in `queries.yml.collection`. The transient raw collection
+cache is cleared after each attempt.
+
+An explicit `await container.topology2.refresh()` builds a replacement while
+requests continue using the previous generation, then swaps it only after a
+successful build. Existing callers keep their captured generation; a failed or
+cancelled refresh preserves it. There is no periodic recollection or TTL.
+Schema version 7, query catalogue version 2 and dump format 6 remain unchanged.
+
+Release 1.0.40 validation: 323 topology2 tests and the logging configuration test
+passed. Coverage includes the actual Telegram startup/dump callback bodies,
+concurrent initialization, failed startup, optional-source degradation, atomic
+refresh with continuing queries, failure/cancellation preservation, dump reuse,
+and fresh Live reads without static mutation. Ruff passed on the changed
+topology2, configuration, bootstrap and test modules; existing Telegram lint
+diagnostics were unchanged. The production startup is verified after updating
+and restarting the bot, using `TOPOLOGY2 resident ready` and the dump manifest.

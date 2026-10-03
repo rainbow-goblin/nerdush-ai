@@ -40,6 +40,7 @@ from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
 from nerdush.semantic_catalog import SemanticFieldCatalog
 from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository, build_repository
 from nerdush.websearch import TavilySearchService
 
 
@@ -59,6 +60,7 @@ class Container:
     topology: TopologyService
     network_discovery: NetworkDiscoveryService
     topology_repository: TopologyRepository
+    topology2: Topology2Repository
     juniper_netconf: JuniperNetconfService | None
     snmp_interfaces: SnmpInterfaceService | None
     linux_proc: LinuxProcService | None
@@ -85,6 +87,7 @@ def build_container(settings: Settings) -> Container:
         settings.agent.context_broker.semantic_catalog.file
     )
     topology_repository = TopologyRepository(redis.runtime, settings.topology)
+    topology2 = build_repository(settings.checkmk)
     models = ModelRegistry(
         settings.llm.connections,
         settings.llm.models,
@@ -280,6 +283,7 @@ def build_container(settings: Settings) -> Container:
         topology=topology,
         network_discovery=network_discovery,
         topology_repository=topology_repository,
+        topology2=topology2,
         juniper_netconf=juniper_netconf,
         snmp_interfaces=snmp_interfaces,
         linux_proc=linux_proc,

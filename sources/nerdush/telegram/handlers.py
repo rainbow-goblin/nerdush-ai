@@ -12,7 +12,6 @@ import logging
 import re
 import tempfile
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from nerdush import __version__
 from nerdush.bootstrap import Container
@@ -20,12 +19,8 @@ from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionPropo
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
 from nerdush.topology.resident_dump import write_resident_dump
-from nerdush.topology2.build import build as build_graph2
-from nerdush.topology2.build import collect as collect_graph2
-from nerdush.topology2.catalogue import load_catalogue
 from nerdush.topology2.dump import write_graph2_dump
-from nerdush.topology2.livestatus import build_reader
-from nerdush.topology2.schema import SchemaError, load_declaration
+from nerdush.topology2.repository import Topology2Unavailable
 from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter, TimedOut
@@ -706,11 +701,7 @@ def _first_generation_reference(container: Container) -> dict[str, object]:
 
 # Export the second-generation topology graph next to the first one for comparison.
 async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Build the declared-schema graph in this process and send it to a private chat.
-
-    The pass reads Livestatus and the Check_MK HW/SW inventory only. The old
-    graph supplies comparison counts, never data for the new graph.
-    """
+    """Export this process's resident topology2 graph without recollecting static or Live data."""
 
     container = _container(context)
     message = update.effective_message
@@ -728,45 +719,23 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     if message is None:
         return
 
-    config_dir = Path(__file__).resolve().parents[2] / "topology2"
     try:
-        declaration = await asyncio.to_thread(load_declaration, config_dir / "schema.yml")
-        catalogue = await asyncio.to_thread(load_catalogue, config_dir / "queries.yml", declaration)
-        reader = build_reader(
-            container.settings.checkmk.livestatus_socket,
-            catalogue,
-            declaration=declaration,
-            timeout_seconds=container.settings.checkmk.query_timeout_seconds,
-            max_concurrent=container.settings.checkmk.max_concurrent_queries,
-        )
-    except (OSError, SchemaError, ValueError) as exc:
-        await message.reply_text(f"Объявление схемы или запросов не загрузилось: {exc}")
+        resident = container.topology2.capture()
+    except Topology2Unavailable:
+        await message.reply_text("Резидентный topology2 ещё не готов. Проверьте журнал запуска бота.")
         return
-
-    await message.reply_text("Собираю граф второго поколения из Livestatus и inventory.")
-    try:
-        raw = await collect_graph2(reader)
-        snapshot = await asyncio.to_thread(
-            build_graph2, raw, declaration, paths=catalogue.document["paths"], catalogue=catalogue
-        )
-    except Exception:
-        logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)
-        await message.reply_text("Сборка не удалась. Проверьте журнал бота.")
-        return
-    if not snapshot.hosts and not snapshot.monitoring_targets:
-        detail = ", ".join(f"{key}: {value}" for key, value in raw.failures.items())
-        await message.reply_text(f"Граф пуст. Источники: {detail or 'без ошибок'}.")
-        return
-
+    snapshot = resident.snapshot
+    declaration = container.topology2.reader.catalogue.declaration
+    await message.reply_text("Выгружаю резидентный граф topology2 из памяти.")
     reference = _first_generation_reference(container)
     try:
         with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
             manifest = await asyncio.to_thread(
-                write_graph2_dump, snapshot, reference, output, declaration=declaration
+                write_graph2_dump, snapshot, reference, output, declaration=declaration, resident=resident
             )
             comparison = manifest["comparison"]
             caption = (
-                f"Граф второго поколения: {manifest['hosts']} хостов, "
+                f"Резидентный граф второго поколения: {manifest['hosts']} хостов, "
                 f"{comparison['ports']['new']} портов, "
                 f"{comparison['lldp_links']} связей LLDP. "
                 f"Объектов мониторинга без регистрации хоста: {manifest['monitoring_targets']}. "
@@ -784,8 +753,8 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
                 pool_timeout=10.0,
             )
             logger.info(
-                "GRAPH2_DUMP sent user_id=%s hosts=%s runs=%s",
-                user.id, manifest["hosts"], manifest["runs"],
+                "GRAPH2_DUMP sent source=process_memory generation=%s user_id=%s hosts=%s runs=%s",
+                resident.generation, user.id, manifest["hosts"], manifest["runs"],
             )
     except Exception:
         logger.exception("GRAPH2_DUMP failed user_id=%s", user.id)

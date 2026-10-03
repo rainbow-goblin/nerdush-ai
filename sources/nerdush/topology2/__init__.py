@@ -25,6 +25,7 @@ from .records import (
     from_mapping,
     to_mapping,
 )
+from .repository import ResidentGraph, Topology2Repository, Topology2Unavailable
 from .schema import Declaration, SchemaError, load_declaration
 
 __all__ = [
@@ -47,6 +48,7 @@ __all__ = [
     "MetricSet",
     "NetworkEndpoint",
     "RecordError",
+    "ResidentGraph",
     "Run",
     "SchemaError",
     "Sensor",
@@ -56,6 +58,8 @@ __all__ = [
     "Snapshot",
     "StorageCheck",
     "Threshold",
+    "Topology2Repository",
+    "Topology2Unavailable",
     "build_reader",
     "compile_catalogue",
     "from_mapping",

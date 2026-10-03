@@ -46,6 +46,7 @@ def build_telegram_application(container: Container) -> Application:
     # Warm shared dependencies and register the operator-facing command list.
     async def post_init(application: Application) -> None:
         await container.redis.ping()
+        await container.topology2.initialize()
         await container.topology_repository.initialize()
         card_refresh = container.settings.topology.host_card_refresh_seconds
         if application.job_queue is not None:

@@ -22,7 +22,6 @@ from nerdush.topology2.livestatus import LivestatusError, LivestatusReader
 from nerdush.topology2.merge import MergeRejected, merge
 from nerdush.topology2.model import Fragment, Snapshot
 from nerdush.topology2.records import from_mapping
-from nerdush.topology2.schema import SchemaError, load_declaration
 from nerdush.topology2.sources import RawData
 
 ASSET = "asset:sha256:" + "0" * 64
@@ -309,10 +308,11 @@ def test_invalid_uuid_does_not_become_an_identity_anchor(uuid):
     assert asset_of(tree, {}) is None
 
 
-@pytest.mark.parametrize("chat_type,user_id,sent", [
-    ("private", 1, True), ("group", 1, False), ("private", 2, False),
+@pytest.mark.parametrize("chat_type,user_id,initialized,sent", [
+    ("private", 1, True, True), ("group", 1, True, False), ("private", 2, True, False),
+    ("private", 1, False, False),
 ])
-def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_type, user_id, sent):
+def test_graph2_dump_handler_exports_resident_graph_without_recollection(chat_type, user_id, initialized, sent, monkeypatch):
     """Execute the actual handler body, isolating unrelated Telegram imports."""
 
     handler_path = Path(__file__).resolve().parents[1] / "nerdush" / "telegram" / "handlers.py"
@@ -331,7 +331,14 @@ def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_
         checkmk=SimpleNamespace(livestatus_socket="/unused", query_timeout_seconds=1,
                                 max_concurrent_queries=1),
     )
-    container = SimpleNamespace(settings=settings)  # deliberately no Redis/repository attributes
+    from nerdush.topology2 import repository as resident_module
+    from nerdush.topology2.catalogue import default_catalogue
+    from nerdush.topology2.livestatus import build_reader
+    from nerdush.topology2.repository import Topology2Repository, Topology2Unavailable
+
+    resident_repository = Topology2Repository(build_reader("/unused", default_catalogue()))
+    container = SimpleNamespace(settings=settings, topology2=resident_repository)  # no Redis/old graph
+    collections = []
     documents = []
     messages = []
 
@@ -345,18 +352,16 @@ def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_
             assert options["filename"].startswith("nerdush-graph2-")
 
     async def collect_reader(_):
+        collections.append(True)
         return _raw()
 
     from datetime import UTC, datetime
 
-    from nerdush.topology2.catalogue import load_catalogue
+    monkeypatch.setattr(resident_module, "collect", collect_reader)
 
     namespace = {
         "__file__": str(handler_path), "_container": lambda _: container,
-        "asyncio": asyncio, "Path": Path, "load_catalogue": load_catalogue,
-        "load_declaration": load_declaration,
-        "build_reader": lambda *_, **__: object(), "SchemaError": SchemaError,
-        "collect_graph2": collect_reader, "build_graph2": build,
+        "asyncio": asyncio, "Topology2Unavailable": Topology2Unavailable,
         "write_graph2_dump": write_graph2_dump, "logger": logging.getLogger("test_graph2"),
         "tempfile": tempfile, "datetime": datetime, "UTC": UTC,
     }
@@ -364,10 +369,18 @@ def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_
     update = SimpleNamespace(effective_message=Message(),
                              effective_chat=SimpleNamespace(type=chat_type),
                              effective_user=SimpleNamespace(id=user_id))
-    asyncio.run(namespace["graph2_dump_command"](update, None))
+    async def exercise():
+        if initialized:
+            await resident_repository.initialize()
+        for _ in range(2):
+            await namespace["graph2_dump_command"](update, None)
+
+    asyncio.run(exercise())
+    assert len(collections) == int(initialized)
     assert bool(documents) is sent
     if sent:
+        assert len(documents) == 2
         host = next(iter(documents[0]["root"]["hosts"].values()))
         assert host["hardware"]["memory"]["installed_bytes"] == 8192
     else:
-        assert len(messages) == 1
+        assert len(messages) == 2
