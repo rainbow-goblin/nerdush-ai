@@ -862,16 +862,16 @@ logging:
   level: INFO
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
-    level: DEBUG
+    level: INFO
     components:
-      inventory: DEBUG
-      collectors: DEBUG
+      inventory: INFO
+      collectors: INFO
     # Explain individual incomplete/rejected observations.
-    row_details: true
+    row_details: false
     # Also trace accepted/expected-skipped rows when investigating collection.
-    accepted_rows: true
+    accepted_rows: false
     # Only allow-listed inventory fields; never transport payloads or stderr.
-    row_values: true
+    row_values: false
     max_value_chars: 256
   llm:
     enabled: true
