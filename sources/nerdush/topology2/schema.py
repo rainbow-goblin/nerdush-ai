@@ -9,6 +9,7 @@ applicability. A fragment that fails is never merged.
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from copy import deepcopy
 from dataclasses import dataclass
@@ -38,6 +39,10 @@ class Violation:
 def _is_scalar_ok(kind: str, value: Any) -> bool:
     if kind == "str":
         return isinstance(value, str) and value != ""
+    if kind == "text":
+        return isinstance(value, str)
+    if kind == "float":
+        return type(value) is float and math.isfinite(value)
     if kind == "int":
         return isinstance(value, int) and not isinstance(value, bool)
     if kind == "bool":
@@ -193,6 +198,14 @@ class Declaration:
         if not isinstance(spec, dict) or "type" not in spec:
             raise SchemaError(f"{kind}.{field}: no type")
         declared = str(spec["type"])
+        bounds = spec.get("range")
+        if bounds is not None and (
+            declared not in {"int", "float"} or not isinstance(bounds, list) or len(bounds) != 2
+            or all(x is None for x in bounds)
+            or any(x is not None and (type(x) not in {int, float} or not math.isfinite(x)) for x in bounds)
+            or (all(x is not None for x in bounds) and bounds[0] > bounds[1])
+        ):
+            raise SchemaError(f"{kind}.{field}: invalid numeric range")
         if declared in self.scalars or declared == "enum":
             return
         inner = re.fullmatch(r"(?:list|map)\[(?:str -> )?([A-Za-z_0-9]+)\]", declared)
@@ -311,7 +324,8 @@ class Declaration:
         if spec.get("pattern") and not re.fullmatch(spec["pattern"], str(value)):
             return [Violation(path, "value does not match the declared form")]
         bounds = spec.get("range")
-        if bounds and not bounds[0] <= value <= bounds[1]:
+        if bounds and ((bounds[0] is not None and value < bounds[0])
+                       or (bounds[1] is not None and value > bounds[1])):
             return [Violation(path, f"outside {bounds}")]
         return []
 

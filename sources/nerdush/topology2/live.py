@@ -11,16 +11,15 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import math
 from collections.abc import Callable
 from concurrent.futures import Future, TimeoutError
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from threading import Lock
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
+from .catalogue import default_catalogue
 from .livestatus import LivestatusError
 
 if TYPE_CHECKING:
@@ -39,117 +38,50 @@ class LiveUnavailable(LivestatusError):
     """The current request could not obtain a usable observation."""
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HostLive:
-    """One freshly observed host row; missing fields remain None, including state."""
-
-    observed_at: str
-    state: int | None = None
-    plugin_output: str | None = None
-    last_check: float | None = None
-    next_check: float | None = None
-    last_state_change: float | None = None
-    acknowledged: int | None = None
-    scheduled_downtime_depth: int | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ServiceLive(HostLive):
-    """One fresh service result with its complete, unparsed text and perfdata."""
-
-    hard_state: int | None = None
-    long_plugin_output: str | None = None
-    perf_data: str | None = None
-
+# Observation shapes are generated from schema.yml and named by queries.yml.
+# Export the generated classes for compatibility without duplicating fields here.
+globals().update({cls.__name__: cls for cls in default_catalogue().classes.values()})
 
 _CONTEXT: ContextVar[_Request | None] = ContextVar("topology2_live_request", default=None)
 
 
 def current_request() -> _Request:
     """Reject context-free reads rather than returning stale or fabricated values."""
-
     context = _CONTEXT.get()
     if context is None or context.closed:
         raise LiveContextRequired("live properties require await snapshot.request(reader, consumer)")
     return context
 
 
-def _property(name: str) -> property:
-    """Delegate ordinary field access to the object's request-local live record."""
-
-    def read(owner: Any) -> Any:
-        """Resolve the live branch lazily and return a plain typed field."""
-        return getattr(owner.live, name)
-
-    return property(read, doc=f"Current Checkmk {name}, collected on demand within this request.")
-
-
-class HostLiveProperties:
-    """Common properties for identified hosts and monitoring-only targets."""
+class LiveProperties:
+    """Expose declared live attributes through the same ordinary property access."""
 
     __slots__ = ()
 
     @property
-    def live(self) -> HostLive:
-        """Collect this host only when a monitoring property is requested."""
-        return current_request().host(self.name)
+    def live(self) -> Any:
+        """Resolve the owner's YAML-bound observation in this same access."""
+        return current_request().read(self)
 
-    state = _property("state")
-    plugin_output = _property("plugin_output")
-    last_check = _property("last_check")
-    next_check = _property("next_check")
-    last_state_change = _property("last_state_change")
-    acknowledged = _property("acknowledged")
-    scheduled_downtime_depth = _property("scheduled_downtime_depth")
+    def __getattr__(self, name: str) -> Any:
+        """Handle only declared live properties; all other missing names stay absent."""
+        context = _CONTEXT.get()
+        catalogue = context.reader.catalogue if context is not None else default_catalogue()
+        if not catalogue.exposed(self, name):
+            raise AttributeError(name)
+        return getattr(self.live, name)
 
 
-class ServiceLiveProperties:
-    """Lazy service properties without transport handles on persisted records."""
+class HostLiveProperties(LiveProperties):
+    """Compatibility mixin for host records; bindings are wholly declarative."""
 
     __slots__ = ()
 
-    @property
-    def live(self) -> ServiceLive:
-        """Resolve the explicitly bound Checkmk host/service pair on demand."""
-        if not self.checkmk_host_name or not self.checkmk_description:
-            raise LiveUnavailable("service has no Checkmk host/description binding")
-        return current_request().service(self.checkmk_host_name, self.checkmk_description)
 
-    state = _property("state")
-    hard_state = _property("hard_state")
-    plugin_output = _property("plugin_output")
-    long_plugin_output = _property("long_plugin_output")
-    perf_data = _property("perf_data")
-    last_check = _property("last_check")
-    next_check = _property("next_check")
-    last_state_change = _property("last_state_change")
-    acknowledged = _property("acknowledged")
-    scheduled_downtime_depth = _property("scheduled_downtime_depth")
+class ServiceLiveProperties(LiveProperties):
+    """Compatibility mixin for service/check records; no query names live here."""
 
-
-def _decode(cls: type[T], row: dict[str, Any]) -> T:
-    """Validate each advertised live field, preserving empty strings and zeros."""
-
-    values: dict[str, Any] = {"observed_at": datetime.now(UTC).isoformat()}
-    for name in ("state", "hard_state", "acknowledged", "scheduled_downtime_depth"):
-        if name not in row:
-            continue
-        value = row[name]
-        if type(value) is not int or value < 0 or (name in {"state", "hard_state"} and value > (2 if cls is HostLive else 3)):
-            raise LiveUnavailable(f"invalid live field {name}")
-        values[name] = value
-    for name in ("last_check", "next_check", "last_state_change"):
-        if name in row:
-            value = row[name]
-            if type(value) not in {int, float} or value < 0 or not math.isfinite(value):
-                raise LiveUnavailable(f"invalid live field {name}")
-            values[name] = float(value)
-    for name in ("plugin_output", "long_plugin_output", "perf_data"):
-        if name in row:
-            if not isinstance(row[name], str):
-                raise LiveUnavailable(f"invalid live field {name}")
-            values[name] = row[name]
-    return cls(**values)
+    __slots__ = ()
 
 
 @dataclass(slots=True)
@@ -159,28 +91,32 @@ class _Request:
     reader: LivestatusReader
     loop: asyncio.AbstractEventLoop
     request_id: str = field(default_factory=lambda: uuid4().hex[:12])
-    cache: dict[tuple[str, str], HostLive | ServiceLive | Exception] = field(default_factory=dict)
+    cache: dict[tuple, Any] = field(default_factory=dict)
     pending: set[Future] = field(default_factory=set)
     lock: Lock = field(default_factory=Lock)
     closed: bool = False
 
-    def _read(self, host: str, service: str = "") -> HostLive | ServiceLive:
-        """Read each requested branch once; bypass the reader's collection cache."""
+    def read(self, owner: Any) -> Any:
+        """Execute the owner's declared query and validate its schema-defined result."""
         if self.closed:
             raise LiveContextRequired("live request is closed")
-        key = (host, service)
+        binding, spec = self.reader.catalogue.binding(owner)
+        arguments = {}
+        for name, attribute in spec["owners"][type(owner).__name__].items():
+            value = getattr(owner, attribute, None)
+            if not isinstance(value, str) or not value:
+                raise LiveUnavailable(f"missing live argument binding {attribute}")
+            arguments[name] = value
+        key = (binding, tuple(sorted(arguments.items())))
         cached = self.cache.get(key)
         if isinstance(cached, Exception):
             raise cached
         if cached is not None:
-            logger.debug("TOPOLOGY2 live cache hit request_id=%s scope=%s", self.request_id,
-                         "service" if service else "host")
+            logger.debug("TOPOLOGY2 live cache hit request_id=%s binding=%s", self.request_id, binding)
             return cached
-        logger.info("TOPOLOGY2 live collect started request_id=%s scope=%s", self.request_id,
-                    "service" if service else "host")
-        arguments = {"name": host, **({"service": service} if service else {})}
+        logger.info("TOPOLOGY2 live collect started request_id=%s binding=%s", self.request_id, binding)
         future = asyncio.run_coroutine_threadsafe(
-            self.reader.run("service_live" if service else "host_live", fresh=True, **arguments), self.loop,
+            self.reader.run(spec["query"], fresh=spec["fresh"], **arguments), self.loop,
         )
         with self.lock:
             if self.closed:
@@ -193,17 +129,17 @@ class _Request:
             except TimeoutError as exc:
                 future.cancel()
                 raise LiveUnavailable("live request exceeded its deadline") from exc
-            if len(rows) != 1:
-                raise LiveUnavailable("live query did not return exactly one matching object")
+            if len(rows) != spec["rows"]:
+                raise LiveUnavailable("live query did not return its declared number of matching objects")
             row = rows[0]
-            if row.get("name" if not service else "host_name") != host or (
-                service and row.get("description") != service
-            ):
-                raise LiveUnavailable("live query returned a different host or service")
-            result = _decode(ServiceLive if service else HostLive, row)
+            if any(row.get(column) != arguments[value[1:]] for column, value in spec["identity"].items()):
+                raise LiveUnavailable("live query returned a different bound object")
+            try:
+                result = self.reader.catalogue.decode(binding, row)
+            except ValueError as exc:
+                raise LiveUnavailable(str(exc)) from exc
             self.cache[key] = result
-            logger.info("TOPOLOGY2 live collect completed request_id=%s scope=%s", self.request_id,
-                        "service" if service else "host")
+            logger.info("TOPOLOGY2 live collect completed request_id=%s binding=%s", self.request_id, binding)
             return result
         except Exception as exc:
             self.cache[key] = exc
@@ -213,14 +149,6 @@ class _Request:
         finally:
             with self.lock:
                 self.pending.discard(future)
-
-    def host(self, name: str) -> HostLive:
-        """Resolve the host-status branch of this request."""
-        return self._read(name)
-
-    def service(self, name: str, description: str) -> ServiceLive:
-        """Resolve a particular service-status branch of this request."""
-        return self._read(name, description)
 
     def close(self) -> None:
         """Stop in-flight reads and prevent inherited contexts from outliving a request."""

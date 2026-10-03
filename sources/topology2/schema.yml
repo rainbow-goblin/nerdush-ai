@@ -1,6 +1,6 @@
-version: 4
+version: 5
 
-scalars: [str, int, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
+scalars: [str, text, int, float, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
 
 # Source projection and canonical scalar rules, executed by topology2.normalization.
 # No Python expressions or references to the old topology are allowed.
@@ -532,3 +532,88 @@ kinds:
       cidr:         {type: ip_network, required: true}
       dns_servers:  {type: 'list[ipv4]'}
       declaration:  {type: enum, values: [configured, discovered], required: true}
+
+  # Live response types and validity rules; query bindings belong in queries.yml.
+
+  HostLive:
+    fields:
+      observed_at:
+        type: iso8601
+      state:
+        type: int
+        range:
+        - 0
+        - 2
+      plugin_output:
+        type: text
+      last_check:
+        type: float
+        range:
+        - 0
+        - null
+      next_check:
+        type: float
+        range:
+        - 0
+        - null
+      last_state_change:
+        type: float
+        range:
+        - 0
+        - null
+      acknowledged:
+        type: int
+        range:
+        - 0
+        - 1
+      scheduled_downtime_depth:
+        type: int
+        range:
+        - 0
+        - null
+
+  ServiceLive:
+    fields:
+      observed_at:
+        type: iso8601
+      state:
+        type: int
+        range:
+        - 0
+        - 3
+      plugin_output:
+        type: text
+      last_check:
+        type: float
+        range:
+        - 0
+        - null
+      next_check:
+        type: float
+        range:
+        - 0
+        - null
+      last_state_change:
+        type: float
+        range:
+        - 0
+        - null
+      acknowledged:
+        type: int
+        range:
+        - 0
+        - 1
+      scheduled_downtime_depth:
+        type: int
+        range:
+        - 0
+        - null
+      hard_state:
+        type: int
+        range:
+        - 0
+        - 3
+      long_plugin_output:
+        type: text
+      perf_data:
+        type: text

@@ -11,15 +11,8 @@ import json
 import logging
 import re
 import tempfile
-
-import yaml
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
-from telegram.constants import ParseMode
-from telegram.error import BadRequest, RetryAfter, TimedOut
-from telegram.ext import ContextTypes
 
 from nerdush import __version__
 from nerdush.bootstrap import Container
@@ -27,10 +20,16 @@ from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionPropo
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
 from nerdush.topology.resident_dump import write_resident_dump
-from nerdush.topology2.build import build as build_graph2, collect as collect_graph2
+from nerdush.topology2.build import build as build_graph2
+from nerdush.topology2.build import collect as collect_graph2
+from nerdush.topology2.catalogue import load_catalogue
 from nerdush.topology2.dump import write_graph2_dump
 from nerdush.topology2.livestatus import build_reader
 from nerdush.topology2.schema import SchemaError, load_declaration
+from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, RetryAfter, TimedOut
+from telegram.ext import ContextTypes
 
 from .activity import TelegramActivity
 from .formatting import (
@@ -732,12 +731,11 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     config_dir = Path(__file__).resolve().parents[2] / "topology2"
     try:
         declaration = await asyncio.to_thread(load_declaration, config_dir / "schema.yml")
-        catalogue = await asyncio.to_thread(
-            lambda: yaml.safe_load((config_dir / "queries.yml").read_text(encoding="utf-8"))
-        )
+        catalogue = await asyncio.to_thread(load_catalogue, config_dir / "queries.yml", declaration)
         reader = build_reader(
             container.settings.checkmk.livestatus_socket,
-            (catalogue or {}).get("queries") or {},
+            catalogue,
+            declaration=declaration,
             timeout_seconds=container.settings.checkmk.query_timeout_seconds,
             max_concurrent=container.settings.checkmk.max_concurrent_queries,
         )
@@ -749,7 +747,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     try:
         raw = await collect_graph2(reader)
         snapshot = await asyncio.to_thread(
-            build_graph2, raw, declaration, paths=(catalogue or {}).get("paths") or {}
+            build_graph2, raw, declaration, paths=catalogue.document["paths"]
         )
     except Exception:
         logger.exception("GRAPH2_DUMP build failed user_id=%s", user.id)

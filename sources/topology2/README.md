@@ -286,3 +286,65 @@ logging:
 
 This adds a topology2 request API. The first-generation planner is not switched
 to topology2 by this release.
+
+## Declaration responsibilities (1.0.36)
+
+`queries.yml` is the single catalogue of requests and their bindings:
+
+- `protocol`: Livestatus headers, with the request timeout supplied at execution;
+- `queries`: tables, columns, filters, ordering and result limits;
+- `collection`: named queries, projection keys, inventory payload columns and
+  required-source policy for the static collection pass;
+- `paths`: static graph paths and the collectors consuming their observations;
+- `live`: owner-to-argument bindings, query references, result identity and
+  cardinality, freshness, column-to-property mappings and generated timestamps.
+
+`schema.yml` owns record shapes, scalar types and validity rules, including the
+`HostLive` and `ServiceLive` response records. Live text fields accept complete
+empty strings without stripping them. Numeric timestamp fields are finite
+floats; open numeric range bounds are written as `null`. Types and ranges must
+not be placed in the query catalogue.
+
+Python supplies only safe compilation, named-query transport, structural
+projection, schema validation, request lifetime and property dispatch. The
+live observation classes are generated from the declared response schema;
+there is no second handwritten field list or query-name switch in live.py.
+No YAML expression or import path is executed. Invalid field links, owner
+bindings, query references or scalar constraints fail before a socket request.
+
+For example, to expose the existing service execution-time column as a new
+ordinary property, add the column and binding in `queries.yml`:
+
+```yaml
+queries:
+  service_live:
+    # Keep the existing columns and append execution_time.
+    columns: [..., execution_time]
+live:
+  service:
+    fields:
+      # Keep existing mappings; add this one.
+      check_latency: {column: execution_time}
+```
+
+Declare its type and validity in `schema.yml`:
+
+```yaml
+kinds:
+  ServiceLive:
+    fields:
+      # Keep existing fields; add this one.
+      check_latency: {type: float, range: [0, null]}
+```
+
+These are illustrative additions, not complete replacement documents. The
+requesting function can then read `service.check_latency` in the same access
+without a Python field declaration or collector-specific query switch.
+
+Pass the compiled catalogue to `build_reader`; the old query-only argument is
+retained as an adapter using the shipped bindings. A selected schema can be
+passed explicitly. The Telegram graph2 dump loads and uses both selected files
+as one validated catalogue. Reload application code/configuration after edits.
+
+Query catalogue version is 2; schema declaration version is 5. Static JSON dump
+format remains 4 because the serialized static object shape has not changed.

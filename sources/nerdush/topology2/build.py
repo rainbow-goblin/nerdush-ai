@@ -12,12 +12,10 @@ import logging
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-import yaml
-
+from .catalogue import default_catalogue
 from .collectors import asset_of, clean, host_lldp, host_ports, ipairs
 from .diagnostics import observation
 from .identity import select_identity_port
@@ -103,8 +101,7 @@ async def collect(reader: LivestatusReader) -> RawData:
 def _default_paths() -> dict[str, Any]:
     """Read the shipped branch catalogue for standalone builders and tests."""
 
-    path = Path(__file__).resolve().parents[2] / "topology2" / "queries.yml"
-    return yaml.safe_load(path.read_text(encoding="utf-8"))["paths"]
+    return default_catalogue().document["paths"]
 
 
 def build(
@@ -122,7 +119,7 @@ def build(
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
         raise
     states = Counter(run.state for run in snapshot.runs.values())
-    outcome = ("failed" if any(name in snapshot.source_failures for name in ("all_hosts", "all_inventory"))
+    outcome = ("failed" if any(name in snapshot.source_failures for name in raw.required_queries)
                else "degraded" if snapshot.source_failures or snapshot.skipped_hosts
                or states["partial"] or states["failed"] else "ok")
     logger.log(
@@ -162,8 +159,9 @@ def _build(
                      name, platform, machine, inventory is not None,
                      len(ports_fragment.value or {}), ports_fragment.state, ports_fragment.rejected)
         if anchor is None:
-            if "all_inventory" in raw.failures:
-                reason = "inventory source read failed (all_inventory); hardware identity not evaluated"
+            inventory_query = raw.source_queries["inventory"]
+            if inventory_query in raw.failures:
+                reason = f"inventory source read failed ({inventory_query}); hardware identity not evaluated"
             elif f"inventory:{name}" in raw.failures:
                 reason = "inventory parse failed; hardware identity not evaluated"
             elif inventory is None:
@@ -237,14 +235,14 @@ def _build(
             if path == "hardware.ports" and function == "ports":
                 value = dict(ports_fragment.value or {})
                 fragment = replace(ports_fragment, asset=asset, value=value)
-            elif function == "services" and spec.get("query") == "all_services":
+            elif function == "services" and spec.get("query") == raw.source_queries["services"]:
                 services = _services(name, raw.services.get(name, []))
-                failed = raw.failures.get("all_services")
+                failed = raw.failures.get(raw.source_queries["services"])
                 fragment = Fragment(
                     asset=asset, path=path, state="failed" if failed else "ok",
                     function=function, observed_at=attempted_at, value=services, reason=failed or "",
                 )
-            elif function in EXTRACTORS and spec.get("query") == "all_inventory":
+            elif function in EXTRACTORS and spec.get("query") == raw.source_queries["inventory"]:
                 with observation(host=name, asset=asset, path=path):
                     result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""), declaration, platform)
                 fragment = Fragment(

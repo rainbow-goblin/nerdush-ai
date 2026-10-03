@@ -21,6 +21,9 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
+from .catalogue import Catalogue, Query, compile_catalogue, default_catalogue
+from .schema import Declaration
+
 logger = logging.getLogger(__name__)
 # Socat's guards are independent of the configured total request deadline.
 _SOCAT_CLOSE_TIMEOUT_SECONDS = 10
@@ -54,18 +57,6 @@ class LivestatusError(RuntimeError):
     """The socket refused, timed out or answered something unusable."""
 
 
-@dataclass(frozen=True, slots=True)
-class Query:
-    """One named request template."""
-
-    table: str
-    columns: tuple[str, ...]
-    filters: tuple[str, ...] = ()
-    filter_or: int | None = None
-    order_by: tuple[str, ...] = ()
-    limit: int | None = None
-
-
 @dataclass(slots=True)
 class LivestatusReader:
     """Executes named queries and remembers answers for the length of one pass."""
@@ -75,12 +66,15 @@ class LivestatusReader:
     timeout_seconds: float = 30.0
     max_concurrent: int = 4
     queries: dict[str, Query] = field(default_factory=dict)
+    catalogue: Catalogue = field(default_factory=default_catalogue)
     _cache: dict[tuple[str, tuple[tuple[str, str], ...]], list[dict[str, Any]]] = field(
         default_factory=dict, init=False, repr=False
     )
     _semaphore: asyncio.Semaphore | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if not self.queries:
+            self.queries = dict(self.catalogue.queries)
         for name, query in self.queries.items():
             self._validate(name, query)
 
@@ -123,9 +117,8 @@ class LivestatusReader:
             *((f"Or: {query.filter_or}",) if query.filter_or is not None else ()),
             *(f"OrderBy: {item}" for item in query.order_by),
             *((f"Limit: {query.limit}",) if query.limit is not None else ()),
-            f"Timelimit: {max(1, math.ceil(self.timeout_seconds))}",
-            "OutputFormat: json",
-            "ResponseHeader: fixed16",
+            *(f"{header}: {value.replace('$timeout_seconds', str(max(1, math.ceil(self.timeout_seconds))))}"
+              for header, value in self.catalogue.headers.items()),
             "",
             "",
         ]
@@ -283,16 +276,13 @@ class LivestatusReader:
 
 
 # Produce the reader described by the query catalogue.
-def build_reader(socket_path: str, catalogue: dict[str, Any], **options: Any) -> LivestatusReader:
-    queries = {
-        name: Query(
-            table=str(spec["table"]),
-            columns=tuple(spec["columns"]),
-            filters=tuple(spec.get("filters") or ()),
-            filter_or=spec.get("filter_or"),
-            order_by=tuple(spec.get("order_by") or ()),
-            limit=spec.get("limit"),
-        )
-        for name, spec in (catalogue or {}).items()
-    }
-    return LivestatusReader(socket_path=socket_path, queries=queries, **options)
+def build_reader(socket_path: str, catalogue: dict[str, Any] | Catalogue,
+                 *, declaration: Declaration | None = None, **options: Any) -> LivestatusReader:
+    """Compile a complete query catalogue; accept the old query-only API as an adapter."""
+    if not isinstance(catalogue, Catalogue):
+        if "queries" not in catalogue:
+            document = {**default_catalogue().document, "queries": catalogue}
+        else:
+            document = catalogue
+        catalogue = compile_catalogue(document, declaration)
+    return LivestatusReader(socket_path=socket_path, queries=dict(catalogue.queries), catalogue=catalogue, **options)

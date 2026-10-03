@@ -1,51 +1,134 @@
-version: 1
-
+version: 2
+protocol:
+  headers:
+    OutputFormat: json
+    ResponseHeader: fixed16
+    Timelimit: $timeout_seconds
 queries:
   all_hosts:
     table: hosts
-    columns: [name, alias, address, groups, labels, parents]
-    order_by: [name]
+    columns:
+    - name
+    - alias
+    - address
+    - groups
+    - labels
+    - parents
+    order_by:
+    - name
   all_inventory:
     table: hosts
-    columns: [name, mk_inventory]
-    order_by: [name]
+    columns:
+    - name
+    - mk_inventory
+    order_by:
+    - name
   all_services:
     table: services
-    columns: [host_name, description, display_name, groups, labels, check_command]
+    columns:
+    - host_name
+    - description
+    - display_name
+    - groups
+    - labels
+    - check_command
   host_row:
     table: hosts
-    columns: [name, alias, address, groups, labels, parents]
-    filters: ["name = $name"]
+    columns:
+    - name
+    - alias
+    - address
+    - groups
+    - labels
+    - parents
+    filters:
+    - name = $name
     limit: 1
   host_inventory:
     table: hosts
-    columns: [name, mk_inventory]
-    filters: ["name = $name"]
+    columns:
+    - name
+    - mk_inventory
+    filters:
+    - name = $name
     limit: 1
   host_services:
     table: services
-    columns: [host_name, description, display_name, groups, labels, check_command]
-    filters: ["host_name = $name"]
+    columns:
+    - host_name
+    - description
+    - display_name
+    - groups
+    - labels
+    - check_command
+    filters:
+    - host_name = $name
   service_detail:
     table: services
-    columns: [host_name, description, check_command, plugin_output, long_plugin_output, perf_data]
-    filters: ["host_name = $name", "description = $service"]
+    columns:
+    - host_name
+    - description
+    - check_command
+    - plugin_output
+    - long_plugin_output
+    - perf_data
+    filters:
+    - host_name = $name
+    - description = $service
     limit: 1
-
   host_live:
     table: hosts
-    columns: [name, state, plugin_output, last_check, next_check, last_state_change, acknowledged, scheduled_downtime_depth]
-    filters: ["name = $name"]
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_check
+    - next_check
+    - last_state_change
+    - acknowledged
+    - scheduled_downtime_depth
+    filters:
+    - name = $name
     limit: 2
   service_live:
     table: services
-    columns: [host_name, description, state, hard_state, plugin_output, long_plugin_output, perf_data, last_check, next_check, last_state_change, acknowledged, scheduled_downtime_depth]
-    filters: ["host_name = $name", "description = $service"]
+    columns:
+    - host_name
+    - description
+    - state
+    - hard_state
+    - plugin_output
+    - long_plugin_output
+    - perf_data
+    - last_check
+    - next_check
+    - last_state_change
+    - acknowledged
+    - scheduled_downtime_depth
+    filters:
+    - host_name = $name
+    - description = $service
     limit: 2
-
-paths:
-  "":
+collection:
+  hosts:
     query: all_hosts
+    mode: keyed
+    key: name
+    required: true
+  services:
+    query: all_services
+    mode: grouped
+    key: host_name
+    required: false
+  inventory:
+    query: all_inventory
+    mode: inventory
+    key: name
+    payload: mk_inventory
+    required: true
+paths:
+  ? ''
+  : query: all_hosts
     extract: host_header
   os:
     query: all_inventory
@@ -86,3 +169,73 @@ paths:
     query: all_inventory
     subtree: networking/lldp_cache/neighbors
     extract: lldp
+live:
+  host:
+    record: HostLive
+    query: host_live
+    owners:
+      Host:
+        name: name
+      MonitoringTarget:
+        name: name
+    identity:
+      name: $name
+    rows: 1
+    fresh: true
+    fields:
+      observed_at:
+        generated: observation_time
+        expose: false
+      state:
+        column: state
+      plugin_output:
+        column: plugin_output
+      last_check:
+        column: last_check
+      next_check:
+        column: next_check
+      last_state_change:
+        column: last_state_change
+      acknowledged:
+        column: acknowledged
+      scheduled_downtime_depth:
+        column: scheduled_downtime_depth
+  service:
+    record: ServiceLive
+    query: service_live
+    owners:
+      Service:
+        name: checkmk_host_name
+        service: checkmk_description
+      Check:
+        name: checkmk_host_name
+        service: checkmk_description
+    identity:
+      host_name: $name
+      description: $service
+    rows: 1
+    fresh: true
+    fields:
+      observed_at:
+        generated: observation_time
+        expose: false
+      state:
+        column: state
+      plugin_output:
+        column: plugin_output
+      last_check:
+        column: last_check
+      next_check:
+        column: next_check
+      last_state_change:
+        column: last_state_change
+      acknowledged:
+        column: acknowledged
+      scheduled_downtime_depth:
+        column: scheduled_downtime_depth
+      hard_state:
+        column: hard_state
+      long_plugin_output:
+        column: long_plugin_output
+      perf_data:
+        column: perf_data

@@ -349,11 +349,12 @@ def test_graph2_dump_handler_works_without_a_redis_or_old_graph_dependency(chat_
 
     from datetime import UTC, datetime
 
-    import yaml
+    from nerdush.topology2.catalogue import load_catalogue
 
     namespace = {
         "__file__": str(handler_path), "_container": lambda _: container,
-        "asyncio": asyncio, "Path": Path, "yaml": yaml, "load_declaration": load_declaration,
+        "asyncio": asyncio, "Path": Path, "load_catalogue": load_catalogue,
+        "load_declaration": load_declaration,
         "build_reader": lambda *_, **__: object(), "SchemaError": SchemaError,
         "collect_graph2": collect_reader, "build_graph2": build,
         "write_graph2_dump": write_graph2_dump, "logger": logging.getLogger("test_graph2"),

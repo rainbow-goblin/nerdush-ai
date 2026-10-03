@@ -5,6 +5,7 @@ is imported from here, so the first-generation packages can be removed without
 touching anything in it.
 """
 
+from .catalogue import Catalogue, compile_catalogue, load_catalogue
 from .live import HostLive, LiveContextRequired, LiveUnavailable, ServiceLive
 from .livestatus import LivestatusError, LivestatusReader, build_reader
 from .merge import MergeRejected, merge, read_path
@@ -13,6 +14,7 @@ from .records import Host, RecordError, from_mapping, to_mapping
 from .schema import Declaration, SchemaError, load_declaration
 
 __all__ = [
+    "Catalogue",
     "Declaration",
     "Fragment",
     "Host",
@@ -28,7 +30,9 @@ __all__ = [
     "ServiceLive",
     "Snapshot",
     "build_reader",
+    "compile_catalogue",
     "from_mapping",
+    "load_catalogue",
     "load_declaration",
     "merge",
     "read_path",
