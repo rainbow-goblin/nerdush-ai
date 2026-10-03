@@ -8,10 +8,16 @@ from zipfile import ZipFile
 import pytest
 from nerdush.topology2.build import build
 from nerdush.topology2.collectors import asset_of, host_lldp, host_ports
-from nerdush.topology2.dump import compare, write_graph2_dump
+from nerdush.topology2.dump import compare, runs_report, write_graph2_dump
 from nerdush.topology2.inventory import network
 from nerdush.topology2.merge import default_declaration
-from nerdush.topology2.records import Host, from_mapping, to_mapping
+from nerdush.topology2.records import (
+    Host,
+    ManagementAddress,
+    RecordError,
+    from_mapping,
+    to_mapping,
+)
 from nerdush.topology2.sources import RawData
 
 
@@ -207,7 +213,7 @@ def test_lldp_preserves_non_mac_chassis_ids_remote_port_macs_and_all_management_
     neighbor = host.network.interfaces["eno1"].lldp_neighbors[0]
     assert neighbor.chassis_id is None and neighbor.reported_chassis_id == "vendor-chassis-01"
     assert neighbor.port == "02:00:00:00:00:02"
-    assert neighbor.management_addresses == ("192.0.2.1", "2001:db8::1")
+    assert [(a.family, a.value) for a in neighbor.management_addresses] == [("ipv4", "192.0.2.1"), ("ipv6", "2001:db8::1")]
 
 
 @pytest.mark.parametrize("description", ["Linux node 5.10 x86_64", "FreeBSD node 14", "Windows Server 2022", "pfSense node 2.7", "TrueNAS-13.0"])
@@ -217,7 +223,7 @@ def test_os_description_moves_to_os_while_other_hardware_fields_remain(descripti
     assert host.hardware.server.model is None and host.hardware.server.vendor == "Vendor"
 
 
-def test_lldp_collection_is_independent_of_branch_order_and_dump_uses_format_three():
+def test_lldp_collection_is_independent_of_branch_order_and_dump_uses_current_format():
     inventory = tree(interfaces=[{"name": "eno1", "index": 1}], lldp=[{"local_port": "1", "neighbor_name": "switch"}])
     paths = {"network.interfaces.*.lldp_neighbors": {"query": "all_inventory", "extract": "lldp"},
              "hardware.ports": {"query": "all_inventory", "extract": "ports"},
@@ -227,7 +233,7 @@ def test_lldp_collection_is_independent_of_branch_order_and_dump_uses_format_thr
     output = io.BytesIO()
     write_graph2_dump(result, None, output)
     with ZipFile(output) as archive:
-        assert json.loads(archive.read("manifest.json"))["format_version"] == 5
+        assert json.loads(archive.read("manifest.json"))["format_version"] == 6
         exported = json.loads(archive.read("graph2.json"))["root"]["hosts"][host.asset]
     assert to_mapping(from_mapping(Host, exported)) == exported
 
@@ -249,3 +255,100 @@ def test_refresh_replaces_neighbors_without_mutating_previous_interface_lists():
     neighbors = fragment.value["interfaces"]["eno1"]["lldp_neighbors"]
     assert [neighbor["system"] for neighbor in neighbors] == ["current"]
     assert interfaces == original
+
+
+@pytest.mark.parametrize("address,expected", [
+    ("DC:68:0C:B2:97:9D", [("mac", "dc:68:0c:b2:97:9d")]),
+    ("2001:0db8::1,192.0.2.1,DC:68:0C:B2:97:9D",
+     [("ipv6", "2001:db8::1"), ("ipv4", "192.0.2.1"), ("mac", "dc:68:0c:b2:97:9d")]),
+    ("", []),
+])
+def test_lldp_typed_addresses_preserve_source_and_do_not_require_neighbor_ip(address, expected):
+    result, host = snapshot(tree(interfaces=[{"name": "eno1", "index": 1}], lldp=[
+        {"local_port": "1", "neighbor_name": "switch", "neighbor_port": "Gi0/1",
+         "neighbor_address": address},
+    ]))
+    neighbor = host.network.interfaces["eno1"].lldp_neighbors[0]
+    assert [(a.family, a.value) for a in neighbor.management_addresses] == expected
+    assert neighbor.reported_management_address == (address or None)
+    assert neighbor.management_address == ("192.0.2.1" if "192.0.2.1" in address else None)
+    assert not neighbor.issues
+    assert result.runs[(host.asset, "host_lldp")].state == "ok"
+    assert "subtype" not in to_mapping(neighbor)
+
+
+@pytest.mark.parametrize("family,value", [("ipv4", "2001:db8::1"), ("ipv6", "192.0.2.1"),
+                                          ("mac", "dc:68:0c:b2:97"), ("unknown", "192.0.2.1")])
+def test_management_address_rejects_value_that_disagrees_with_family(family, value):
+    with pytest.raises(RecordError):
+        ManagementAddress(family=family, value=value)
+    assert default_declaration().check_record("ManagementAddress", {"family": family, "value": value})
+
+
+def test_lldp_bad_address_preserves_valid_siblings_and_reports_exact_value():
+    result, host = snapshot(tree(interfaces=[{"name": "eno1", "index": 1}], lldp=[
+        {"local_port": "1", "neighbor_name": "switch", "neighbor_address": "192.0.2.1,bad,dc:68:0c:b2:97:9d"},
+    ]))
+    neighbor = host.network.interfaces["eno1"].lldp_neighbors[0]
+    assert [(a.family, a.value) for a in neighbor.management_addresses] == [
+        ("ipv4", "192.0.2.1"), ("mac", "dc:68:0c:b2:97:9d")]
+    assert "'bad'" in neighbor.issues[0]
+    assert result.runs[(host.asset, "host_lldp")].rejected == 0
+
+
+@pytest.mark.parametrize("description,platform,expected", [
+    ("pfSense pf01.hpc.ocp4.internal 2.7.2-RELEASE FreeBSD 14.0-CURRENT amd64", "pfsense",
+     {"product": "pfSense", "version": "2.7.2-RELEASE", "base": "FreeBSD", "base_version": "14.0-CURRENT"}),
+    ("TrueNAS-13.0-U6.8 (5021f909d2). Hardware: amd64 Xeon. Software: FreeBSD 13.1-RELEASE-p9 (revision 199506)",
+     "freebsd", {"product": "TrueNAS", "version": "13.0-U6.8", "base": "FreeBSD", "base_version": "13.1-RELEASE-p9"}),
+    ("FreeBSD vmstore 14.1-RELEASE-p3 FreeBSD 14.1-RELEASE-p3 GENERIC amd64", "freebsd",
+     {"product": "FreeBSD", "version": "14.1-RELEASE-p3", "base": "FreeBSD"}),
+])
+def test_known_os_descriptions_fill_product_without_mixing_base_system_version(description, platform, expected):
+    inventory = tree(product=description)
+    inventory["Nodes"]["software"]["Nodes"]["os"]["Attributes"]["Pairs"] = {}
+    result, host = snapshot(inventory, platform)
+    assert to_mapping(host.os) == {"description": description, **expected}
+    run = result.runs[(host.asset, "os")]
+    assert run.state == "ok" and not run.missing_fields
+
+
+def test_linux_description_fills_kernel_without_inventing_debian_release():
+    description = "Linux hamutale-vm 6.1.0-43-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.162-1 x86_64"
+    inventory = tree(product=description)
+    inventory["Nodes"]["software"]["Nodes"]["os"]["Attributes"]["Pairs"] = {}
+    result, host = snapshot(inventory)
+    assert host.os.kernel == "6.1.0-43-amd64"
+    assert host.os.product is None and host.os.version is None
+    report = runs_report(result)
+    assert {"host": "node", "path": "os", "fields": ["product", "version"]} in report["quality"]["missing_fields"]
+
+
+def test_juniper_vendor_comes_from_declared_format_and_original_description_survives():
+    description = "Juniper Networks, Inc. ex4550-32f Ethernet Switch, kernel JUNOS 15.1R7.9, Build date: 2018-09-11"
+    inventory = tree(product=description)
+    pairs = inventory["Nodes"]["hardware"]["Nodes"]["system"]["Attributes"]["Pairs"]
+    pairs.pop("manufacturer")
+    pairs.update(model_name="Juniper EX4550-32F Ethernet Switch", serial="LX0214482530")
+    result, host = snapshot(inventory, "junos")
+    assert host.hardware.chassis.vendor == "Juniper Networks, Inc."
+    assert host.hardware.chassis.description == description
+    assert result.runs[(host.asset, "chassis")].state == "ok"
+
+
+def test_structured_os_fields_take_priority_and_unknown_text_does_not_guess_metadata():
+    _, host = snapshot(tree(product="pfSense pf01 2.7.2-RELEASE FreeBSD 14.0-CURRENT amd64"))
+    assert host.os.product == "Debian" and host.os.version == "13"
+    inventory = tree(product="TrueNAS future unknown format")
+    inventory["Nodes"]["software"]["Nodes"]["os"]["Attributes"]["Pairs"] = {}
+    _, host = snapshot(inventory)
+    assert host.os.description == "TrueNAS future unknown format"
+    assert host.os.product is None and host.os.version is None
+
+
+def test_malformed_mac_is_reported_separately_from_missing_metadata():
+    result, host = snapshot(tree(interfaces=[{"name": "eno1", "index": 1, "phys_address": "38:4F:49:60:4B"}]))
+    quality = runs_report(result)["quality"]
+    issue = next(i for i in quality["observation_issues"] if i["path"] == "hardware.ports.eno1")
+    assert issue["host"] == "node" and "incomplete or malformed format" in issue["issues"][0]
+    assert host.hardware.ports["eno1"].reported_mac == "38:4F:49:60:4B"

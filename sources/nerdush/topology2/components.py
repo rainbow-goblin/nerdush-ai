@@ -25,6 +25,36 @@ class ComponentBinding:
     name: str
     services: tuple[Any, ...]
     issues: tuple[str, ...] = ()
+    host: str = ""
+    path: str = ""
+    key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SelectorGap:
+    """A declared source command whose description did not identify a component."""
+
+    host: str
+    component: str
+    service: str
+    command: str
+    item_pattern: str
+
+
+@dataclass(slots=True)
+class SelectorCoverage:
+    selected: int = 0
+    matched: int = 0
+    unmatched: int = 0
+
+
+@dataclass(slots=True)
+class ComponentReport:
+    """Static selector coverage; no monitoring values or request-local bindings are stored."""
+
+    created: int = 0
+    coverage: dict[str, SelectorCoverage] = field(default_factory=dict)
+    gaps: list[SelectorGap] = field(default_factory=list)
 
 
 def validate_components(document: dict, declaration, scalar_types: dict) -> tuple[dict, dict]:
@@ -121,7 +151,7 @@ def _component_class(name: str, shape: tuple) -> type:
     return make_dataclass(name, fields, bases=(ComponentObservation,), frozen=True, slots=True, kw_only=True)
 
 
-def _selected(host, spec: dict) -> list[tuple[str, Any]]:
+def _selected(host, spec: dict, *, component: str = "", report: ComponentReport | None = None) -> list[tuple[str, Any]]:
     pattern = re.compile(spec.get("item", r"^(?P<item>.+)$"))
     result = []
     services = getattr(host, "services", None)
@@ -131,10 +161,19 @@ def _selected(host, spec: dict) -> list[tuple[str, Any]]:
         command = (service.check_command or "").split("!", 1)[0]
         if command not in spec["commands"]:
             continue
+        coverage = report.coverage.setdefault(component, SelectorCoverage()) if report is not None else None
+        if coverage is not None:
+            coverage.selected += 1
         match = pattern.fullmatch(service.checkmk_description or "")
         if match and match["item"]:
             result.append((match["item"], service))
+            if coverage is not None:
+                coverage.matched += 1
         else:
+            if coverage is not None:
+                coverage.unmatched += 1
+                report.gaps.append(SelectorGap(host.name, component, service.checkmk_description,
+                                              command, pattern.pattern))
             logger.warning("TOPOLOGY2 component binding unmatched host=%s service=%s command=%s item_pattern=%s",
                            host.name, service.checkmk_description, command, pattern.pattern)
     return result
@@ -148,14 +187,14 @@ def _parent(host, path: str) -> tuple[Any, str]:
     return parent, segments[-1]
 
 
-def project_components(snapshot: Snapshot, catalogue: Catalogue) -> None:
+def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentReport:
     """Create only identities witnessed in static service descriptors; never query metrics."""
     from . import records
 
-    count = 0
+    report = ComponentReport(coverage={name: SelectorCoverage() for name in catalogue.components})
     for host in (*snapshot.hosts.values(), *snapshot.monitoring_targets.values()):
-        for spec in catalogue.components.values():
-            selected = _selected(host, spec)
+        for name, spec in catalogue.components.items():
+            selected = _selected(host, spec, component=name, report=report)
             for target in spec["targets"]:
                 if not target["create"] or not selected:
                     continue
@@ -176,8 +215,14 @@ def project_components(snapshot: Snapshot, catalogue: Catalogue) -> None:
                     else:
                         setattr(parent, attribute, record)
                         collection = record
-                    count += 1
-    logger.info("TOPOLOGY2 component identities projected created=%s", count)
+                    report.created += 1
+    logger.info("TOPOLOGY2 component identities projected created=%s selected=%s matched=%s unmatched=%s",
+                report.created, sum(c.selected for c in report.coverage.values()),
+                sum(c.matched for c in report.coverage.values()), len(report.gaps))
+    for name, coverage in report.coverage.items():
+        logger.info("TOPOLOGY2 component coverage component=%s selected=%s matched=%s unmatched=%s",
+                    name, coverage.selected, coverage.matched, coverage.unmatched)
+    return report
 
 
 def bind_components(snapshot: Snapshot, catalogue: Catalogue) -> dict[int, ComponentBinding]:
@@ -210,7 +255,7 @@ def bind_components(snapshot: Snapshot, catalogue: Catalogue) -> dict[int, Compo
                     ambiguous = tuple(s for s in sources if len(matches[id(s)]) > 1)
                     issues = tuple(f"ambiguous component identity for service {s.checkmk_description}" for s in ambiguous)
                     sources = tuple(s for s in sources if len(matches[id(s)]) == 1)
-                    index[id(owner)] = ComponentBinding(name, sources, issues)
+                    index[id(owner)] = ComponentBinding(name, sources, issues, host.name, target["path"], key)
                     if issues:
                         logger.warning("TOPOLOGY2 component binding ambiguous host=%s path=%s key=%s reasons=%s",
                                        host.name, target["path"], key, issues)

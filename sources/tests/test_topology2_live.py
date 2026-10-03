@@ -355,3 +355,43 @@ def test_host_ping_metrics_are_typed_same_access_and_request_local(snapshot, rea
     assert asyncio.run(snapshot.request(reader, consume)) == Decimal('1.234')
     assert len(calls) == 2
     assert as_tree(snapshot) == before
+
+
+def test_probe_reads_twice_and_correlates_each_access_with_transport(snapshot, reader, monkeypatch, caplog):
+    import logging
+    import re
+
+    from nerdush.topology2.probe_live import probe_live
+
+    calls, _ = transport(monkeypatch, reader)
+    with caplog.at_level(logging.INFO):
+        result = asyncio.run(probe_live(snapshot, reader, "node", "Memory"))
+    assert len(calls) == 2
+    assert len(result["reads"]) == 2 and result["static_graph_unchanged"]
+    starts = [r.message for r in caplog.records if "live read started" in r.message]
+    done = [r.message for r in caplog.records if "live read completed" in r.message]
+    queries = [r.message for r in caplog.records if "query started" in r.message]
+    ids = [re.search(r"read_id=([a-f0-9]+)", line)[1] for line in starts]
+    assert len(ids) == len(set(ids)) == 2
+    for read_id in ids:
+        assert any(f"request_id={read_id}" in line for line in queries)
+        assert any(f"read_id={read_id}" in line and '"last_check": 123.5' in line for line in done)
+    assert '"host": "node"' in starts[0] and '"service": "Memory"' in starts[0]
+
+
+def test_probe_cli_reads_only_selected_service_and_saves_results_under_requested_directory(reader, monkeypatch, tmp_path):
+    from nerdush.topology2.probe_live import main
+
+    config = tmp_path / "config.yml"
+    config.write_text("checkmk:\n  livestatus_socket: /unused\n  query_timeout_seconds: 2\n")
+    original = config.read_bytes()
+    output = tmp_path / "probe.json"
+    calls, _ = transport(monkeypatch, reader)
+    assert main(["--config", str(config), "--host", "node", "--service", "Memory", "--output", str(output)]) == 0
+    report = json.loads(output.read_text())
+    assert len(calls) == 2
+    assert all(lines[0] == "GET services" for lines in calls)
+    assert report["static_graph_unchanged"]
+    assert [r["observation"]["last_check"] for r in report["reads"]] == [123.5, 123.5]
+    assert output.with_suffix(".log").read_text().count("live read completed") == 2
+    assert config.read_bytes() == original

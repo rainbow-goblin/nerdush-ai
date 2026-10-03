@@ -119,7 +119,7 @@ def build(
                 len(raw.hosts), len(raw.inventory), len(raw.failures))
     try:
         snapshot = _build(raw, declaration, paths=paths)
-        project_components(snapshot, catalogue or default_catalogue())
+        snapshot.component_report = project_components(snapshot, catalogue or default_catalogue())
         reindex(snapshot)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
@@ -127,16 +127,16 @@ def build(
     states = Counter(run.state for run in snapshot.runs.values())
     outcome = ("failed" if any(name in snapshot.source_failures for name in raw.required_queries)
                else "degraded" if snapshot.source_failures or snapshot.skipped_hosts
-               or states["partial"] or states["failed"] else "ok")
+               or states["partial"] or states["failed"] or snapshot.component_report.gaps else "ok")
     logger.log(
         logging.ERROR if outcome == "failed" else logging.WARNING if outcome == "degraded" else logging.INFO,
         "TOPOLOGY2 build completed outcome=%s elapsed_s=%.3f hosts=%s monitoring_targets=%s "
         "skipped=%s source_failures=%s ok=%s partial=%s failed=%s absent=%s "
-        "not_applicable=%s skipped_by_reason=%s",
+        "not_applicable=%s component_unmatched=%s skipped_by_reason=%s",
         outcome, perf_counter() - started, len(snapshot.hosts), len(snapshot.monitoring_targets),
         len(snapshot.skipped_hosts), len(snapshot.source_failures),
         states["ok"], states["partial"], states["failed"],
-        states["absent"], states["not_applicable"],
+        states["absent"], states["not_applicable"], len(snapshot.component_report.gaps),
         dict(Counter(_skip_category(reason) for reason in snapshot.skipped_hosts.values())),
     )
     return snapshot
@@ -250,11 +250,13 @@ def _build(
                 )
             elif function in EXTRACTORS and spec.get("query") == raw.source_queries["inventory"]:
                 with observation(host=name, asset=asset, path=path):
-                    result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""), declaration, platform)
+                    options = {"description_spec": spec.get("description", {})} if function in {"os", "chassis"} else {}
+                    result = EXTRACTORS[function](inventory, str(spec.get("subtree") or ""),
+                                                  declaration, platform, **options)
                 fragment = Fragment(
                     asset=asset, path=path, state=result.state, function=function,
                     observed_at=attempted_at, value=result.value,
-                    reason=result.reason, rejected=result.rejected,
+                    reason=result.reason, rejected=result.rejected, missing_fields=result.missing_fields,
                 )
             else:
                 fragment = Fragment(

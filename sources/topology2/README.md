@@ -498,3 +498,81 @@ Release 1.0.38 validation: 109 affected tests passed, covering repeated reads of
 hosts, services and components, source changes within a single consumer,
 same-consumer retry after a failed read, direct named queries, stale collection
 cache bypass, cancellation, schema validation and static snapshot preservation.
+
+## Source completeness and per-access traces (1.0.39)
+
+Schema version 7 and dump format 6 change LLDP `management_addresses` from IP
+strings to `ManagementAddress(family, value)` objects. Families are `ipv4`,
+`ipv6`, and `mac`; schema `typed_fields` validates each value against its family.
+`reported_management_address` retains the original text. Empty source addresses
+produce no typed values, and malformed items keep their exact diagnostic while
+valid sibling addresses survive. `management_address` remains the first IPv4
+compatibility value and is absent for MAC-only or IPv6-only lists. No absent TLV
+subtype is invented. Readers of format 5 must adapt their address-list handling;
+new exports explicitly identify format 6.
+
+Interface selectors in `queries.yml` recognize `Interface`, `Bonding Interface`
+and `Firewall Interface`. `runs.json.components` reports each selector's
+selected/matched/unmatched source counts and explicit gaps (host, component,
+service, command, pattern). Counts describe source-selector coverage, not a
+claim that every inventory object has a monitoring check. Component bindings
+remain request-local; known-command selector misses degrade the build and are
+included in the final log and manifest.
+
+Known text formats are declared in `queries.yml.paths.*.description`, including
+source subtree/field, full-match patterns and named-group output bindings.
+Python executes those rules and schema.yml declares the destination fields.
+Structured inventory fields take priority; conflicting description values are
+reported. OS descriptions keep pfSense/TrueNAS product versions separate from
+`Os.base` and `Os.base_version`. Linux uname text can populate the kernel without
+inventing a distribution version. A declared Juniper vendor prefix fills the
+chassis vendor and retains the original text in `Chassis.description`. Unknown
+formats are not assigned invented metadata. Missing product/version/model fields
+remain visible, even when a new collector can eventually supply them.
+
+`Run.missing_fields` and `runs.json.quality.missing_fields` describe missing
+metadata separately from retained record issues in
+`runs.json.quality.observation_issues`. The latter includes exact graph paths,
+including mirrored views when an issue is present in both port and interface
+objects. Partial status is not suppressed to manufacture completeness.
+
+Every graph live access logs a unique `read_id`, owner/property, identity,
+duration and outcome. A component's source reads identify their parent access;
+each source `read_id` is also the Livestatus transport `request_id`. Small trace
+fields, currently `last_check`, are selected with `trace: true` in queries.yml.
+The existing `logging.topology2.components.live` and `.livestatus` levels control
+these events. Output text, performance payloads and credentials are not added to
+trace events.
+
+To verify the same-access path against the deployed socket, run inside the
+application container (or its Python environment):
+
+```sh
+python -m nerdush.topology2.probe_live --host node1 --service Memory
+```
+
+The diagnostic reads only the selected check twice through `.live`, using
+ordinary typed Check/Snapshot objects and declared named queries. It loads only
+the `checkmk` section of the existing config; it needs no Telegram token and
+performs no all-host inventory collection. Results and correlated logs go to
+`/opt/nerdush/topology2-live-probe-<timestamp>.json` and `.log`. Use `--config`,
+`--catalogue`, or `--output` to select explicit paths. Existing outputs are never
+overwritten. Each access obtains a new Livestatus response, which can still have
+the same `last_check` and measured value: querying Livestatus does not force a
+new monitoring check. This diagnostic does not change Checkmk or the graph.
+
+Release 1.0.39 validation: 308 affected topology2 tests passed; Ruff and diff
+whitespace checks passed. The supplied 03:06 UTC sample replay retained 93
+monitoring owners and 4356 services, covered all 412 interface source selectors,
+all 359 metric names and 19325 raw metric observations, and performed 11278
+transport invocations for 4449 unique query identities without modifying the
+static graph. Repeated reads intentionally cause repeated invocations. The
+transport in this replay was replaced by supplied data; production socket
+freshness is verified separately with the diagnostic command above.
+
+The replay still reports five partial branches: missing OS product/version on
+`hamutale-vm`, conflicting kernel observations on `evobmc`, and missing chassis
+model/serial plus malformed interface/port MACs on `qfx5110-02`. Previously absent
+QFX chassis inventory now retains the known manufacturer, so its missing model
+and serial are explicitly visible. These are evidence gaps or conflicts, not
+silently rejected rows.

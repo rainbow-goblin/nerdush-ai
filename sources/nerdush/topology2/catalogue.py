@@ -24,7 +24,7 @@ from .schema import Declaration, load_declaration
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _ARGUMENT = re.compile(r"\$([A-Za-z][A-Za-z0-9_]*)")
 _TYPES = {"int": int, "float": float, "bool": bool, **{
-    name: str for name in ("str", "text", "iso8601", "mac", "ipv4", "ip", "cidr", "ip_network", "path", "url")
+    name: str for name in ("str", "text", "iso8601", "mac", "ipv4", "ipv6", "ip", "cidr", "ip_network", "path", "url")
 }}
 
 
@@ -91,6 +91,12 @@ class Catalogue:
         if violations:
             raise ValueError("; ".join(f"{v.path}: {v.reason}" for v in violations))
         return self.classes[binding](**values)
+
+    def trace_values(self, observation: Any) -> dict[str, Any]:
+        """Log only small metadata fields explicitly selected in queries.yml."""
+        binding = next((name for name, cls in self.classes.items() if type(observation) is cls), None)
+        return {name: getattr(observation, name) for name, rule in self.live.get(binding, {}).get("fields", {}).items()
+                if rule.get("trace", False)}
 
 
 def _identifier(value: Any) -> bool:
@@ -166,6 +172,14 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
     for path, spec in _mapping(doc.get("paths"), "paths").items():
         if spec.get("query") not in queries:
             raise ValueError(f"{path}: unknown path query")
+        if "description" in spec:
+            from .descriptions import validate_description
+            record = "Host"
+            for segment in path.split("."):
+                record = declaration.kinds.get(record, {}).get("fields", {}).get(segment, {}).get("type")
+            if record not in declaration.kinds:
+                raise ValueError(f"{path}: description needs a declared record path")
+            validate_description(spec["description"], declaration, record=record)
     live = _mapping(doc.get("live"), "live")
     owners, classes = {}, {}
     for name, spec in live.items():
@@ -183,7 +197,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
             raise ValueError(f"{name}: query fields must match the declared response schema")
         for prop, definition in fields.items():
             definition = _mapping(definition, f"{name}.{prop}")
-            if set(definition) - {"column", "generated", "expose"}:
+            if set(definition) - {"column", "generated", "expose", "trace"}:
                 raise ValueError(f"{name}.{prop}: types and validity rules belong in schema.yml")
             scalar = shape[prop]["type"]
             if not _identifier(prop) or prop == "live" or scalar not in _TYPES:
@@ -195,6 +209,9 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
                 raise ValueError(f"{name}.{prop}: undeclared result column")
             if "expose" in definition and type(definition["expose"]) is not bool:
                 raise ValueError(f"{name}.{prop}: expose must be a boolean")
+            if "trace" in definition and (type(definition["trace"]) is not bool
+                    or scalar not in {"int", "float", "bool", "iso8601"}):
+                raise ValueError(f"{name}.{prop}: trace must select scalar monitoring metadata")
         identity = _mapping(spec.get("identity"), f"{name}.identity")
         if not identity or any(c not in query.columns for c in identity):
             raise ValueError(f"{name}: invalid live identity columns")

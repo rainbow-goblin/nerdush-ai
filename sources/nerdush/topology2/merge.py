@@ -93,6 +93,7 @@ def merge(
         state=fragment.state,
         reason=fragment.reason,
         rejected=fragment.rejected,
+        missing_fields=fragment.missing_fields,
     )
     if fragment.state in {"failed", "absent", "not_applicable"}:
         if fragment.state == "not_applicable":

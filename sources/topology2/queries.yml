@@ -135,6 +135,19 @@ paths:
     query: all_inventory
     subtree: software/os
     extract: os
+    description:
+      record: Os
+      subtree: hardware/system
+      field: product
+      rules:
+      - pattern: '^pfSense\s+\S+\s+(?P<version>\d[\w.+-]*)\s+FreeBSD\s+(?P<base_version>\d[\w.+-]*)\s+.*$'
+        fields: {product: pfSense, version: '$version', base: FreeBSD, base_version: '$base_version'}
+      - pattern: '^TrueNAS-(?P<version>\d[\w.+-]*)\s+.*?Software:\s+FreeBSD\s+(?P<base_version>\d[\w.+-]*)(?:\s+.*)?$'
+        fields: {product: TrueNAS, version: '$version', base: FreeBSD, base_version: '$base_version'}
+      - pattern: '^FreeBSD\s+\S+\s+(?P<version>\d[\w.+-]*)\s+FreeBSD\s+.*$'
+        fields: {product: FreeBSD, version: '$version', base: FreeBSD}
+      - pattern: '^Linux\s+\S+\s+(?P<kernel>\d[\w.+-]*)(?:\s+.*)?$'
+        fields: {kernel: '$kernel'}
   hardware.server:
     query: all_inventory
     subtree: hardware/system
@@ -143,6 +156,13 @@ paths:
     query: all_inventory
     subtree: hardware/system
     extract: chassis
+    description:
+      record: Chassis
+      subtree: hardware/system
+      field: product
+      rules:
+      - pattern: '^(?P<vendor>Juniper Networks, Inc\.)\s+.+$'
+        fields: {vendor: '$vendor'}
   hardware.cpu:
     query: all_inventory
     subtree: hardware/cpu
@@ -195,6 +215,7 @@ live:
         column: perf_data
       last_check:
         column: last_check
+        trace: true
       next_check:
         column: next_check
       last_state_change:
@@ -228,6 +249,7 @@ live:
         column: plugin_output
       last_check:
         column: last_check
+        trace: true
       next_check:
         column: next_check
       last_state_change:
@@ -1053,7 +1075,7 @@ components:
     - check_mk-winperf_if
     - check_mk-pfsense_if
     - check_mk-bonding
-    item: ^Interface (?P<item>.+)$
+    item: ^(?:Bonding |Firewall )?Interface (?P<item>.+)$
     targets:
     - path: network.monitored_interfaces
       kind: NetworkEndpoint

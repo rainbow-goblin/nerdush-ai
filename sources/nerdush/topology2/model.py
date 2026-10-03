@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from .components import ComponentReport
 from .records import Host, MonitoringTarget, Subnet
 
 FragmentState = Literal["ok", "partial", "absent", "not_applicable", "failed"]
@@ -29,6 +30,7 @@ class Fragment:
     incomplete: tuple[str, ...] = ()
     reason: str = ""
     rejected: int = 0
+    missing_fields: tuple[str, ...] = ()
 
 
 @dataclass(slots=True, kw_only=True)
@@ -43,6 +45,7 @@ class Run:
     state: FragmentState = "failed"
     reason: str = ""
     rejected: int = 0
+    missing_fields: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -55,6 +58,7 @@ class Snapshot:
     source_failures: dict[str, str] = field(default_factory=dict)
     skipped_hosts: dict[str, str] = field(default_factory=dict)
     runs: dict[tuple[str, str], Run] = field(default_factory=dict)
+    component_report: ComponentReport = field(default_factory=ComponentReport)
     by_name: dict[str, set[str]] = field(default_factory=dict)
     by_ip: dict[str, set[str]] = field(default_factory=dict)
     by_mac: dict[str, set[str]] = field(default_factory=dict)

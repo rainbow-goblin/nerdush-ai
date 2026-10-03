@@ -298,3 +298,43 @@ def test_unknown_value_and_fractional_memory_do_not_fabricate_zero(monkeypatch):
         assert value.metrics["Memory"]["mem_total"].value == Decimal("1.5")
 
     asyncio.run(snapshot.request(reader, consume))
+
+
+@pytest.mark.parametrize("description,command,key", [
+    ("Interface eno1", "check_mk-lnx_if", "eno1"),
+    ("Bonding Interface bond0", "check_mk-bonding", "bond0"),
+    ("Firewall Interface ix0", "check_mk-pfsense_if", "ix0"),
+])
+def test_interface_families_project_and_read_current_values_on_every_access(monkeypatch, description, command, key):
+    snapshot, host = graph([(description, command)])
+    coverage = snapshot.component_report.coverage["interface"]
+    assert (coverage.selected, coverage.matched, coverage.unmatched) == (1, 1, 0)
+    readings = {description: {"perf_data": "in=100;;;; out=200;;;;", "plugin_output": "first"}}
+    reader, calls = response(monkeypatch, readings)
+    endpoint = host.network.monitored_interfaces[key]
+
+    def consume(_):
+        first = endpoint.status_text
+        readings[description]["plugin_output"] = "second"
+        return first, endpoint.status_text
+
+    assert asyncio.run(snapshot.request(reader, consume)) == ("first", "second")
+    assert len(calls) == 2
+    assert not snapshot.component_report.gaps
+
+
+def test_declared_command_with_unknown_description_is_visible_in_final_report(caplog):
+    import logging
+
+    from nerdush.topology2.dump import runs_report
+
+    with caplog.at_level(logging.INFO):
+        snapshot, host = graph([("Unexpected bonding format", "check_mk-bonding")])
+    assert "Unexpected bonding format" in host.services
+    assert not host.network.monitored_interfaces
+    coverage = snapshot.component_report.coverage["interface"]
+    assert (coverage.selected, coverage.matched, coverage.unmatched) == (1, 0, 1)
+    gap = runs_report(snapshot)["components"]["gaps"][0]
+    assert gap["host"] == "node" and gap["component"] == "interface"
+    assert gap["service"] == "Unexpected bonding format"
+    assert "component_unmatched=1" in caplog.text

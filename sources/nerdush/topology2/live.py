@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 from collections.abc import Callable
 from concurrent.futures import Future, TimeoutError
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Lock
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
@@ -30,6 +32,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+
+def _static_attribute(owner: Any, name: str) -> Any:
+    """Read trace identity without activating another live property as a logging side effect."""
+    try:
+        return object.__getattribute__(owner, name)
+    except AttributeError:
+        return None
 
 
 class LiveContextRequired(RuntimeError):
@@ -73,7 +83,7 @@ class LiveProperties:
         catalogue = context.reader.catalogue if context is not None else default_catalogue()
         if not catalogue.exposed(self, name):
             raise AttributeError(name)
-        return getattr(self.live, name)
+        return getattr(current_request().read(self, property_name=name), name)
 
 
 class HostLiveProperties(LiveProperties):
@@ -84,7 +94,7 @@ class HostLiveProperties(LiveProperties):
     @property
     def metrics(self):
         """Return the host check's typed measurements, including ping metrics."""
-        return self.live.metrics
+        return current_request().read(self, property_name="metrics").metrics
 
 
 class ServiceLiveProperties(LiveProperties):
@@ -95,7 +105,7 @@ class ServiceLiveProperties(LiveProperties):
     @property
     def metrics(self):
         """Collect and return the typed performance metrics in this same access."""
-        return self.live.metrics
+        return current_request().read(self, property_name="metrics").metrics
 
 
 class ComponentLiveProperties(LiveProperties):
@@ -105,7 +115,7 @@ class ComponentLiveProperties(LiveProperties):
 
     @property
     def metrics(self):
-        return self.live.metrics
+        return current_request().read(self, property_name="metrics").metrics
 
 
 @dataclass(slots=True)
@@ -120,7 +130,36 @@ class _Request:
     closed: bool = False
     component_bindings: dict[int, ComponentBinding] = field(default_factory=dict)
 
-    def read(self, owner: Any) -> Any:
+    def read(self, owner: Any, *, property_name: str = "live", parent_read_id: str = "") -> Any:
+        """Give every property access its own trace and execute a new collection."""
+        read_id = uuid4().hex[:12]
+        started = perf_counter()
+        component = self.component_bindings.get(id(owner))
+        identity = ({"host": component.host, "path": component.path, "key": component.key}
+                    if component else {"host": _static_attribute(owner, "checkmk_host_name") or _static_attribute(owner, "name"),
+                                       "service": _static_attribute(owner, "checkmk_description")})
+        identity_text = json.dumps(identity, ensure_ascii=False)
+        logger.info("TOPOLOGY2 live read started request_id=%s read_id=%s parent_read_id=%s owner=%s "
+                    "property=%s identity=%s fresh=True", self.request_id, read_id, parent_read_id or "none",
+                    type(owner).__name__, property_name, identity_text)
+        try:
+            result = self._read(owner, read_id)
+            checks = ([{"host": s.host_name, "service": s.description,
+                        **self.reader.catalogue.trace_values(s.observation)}
+                       for s in result.sources] if component else [self.reader.catalogue.trace_values(result)])
+            logger.info("TOPOLOGY2 live read completed request_id=%s read_id=%s owner=%s property=%s "
+                        "identity=%s elapsed_s=%.3f source_checks=%s", self.request_id, read_id,
+                        type(owner).__name__, property_name, identity_text, perf_counter() - started,
+                        json.dumps(checks, ensure_ascii=False))
+            return result
+        except Exception as exc:
+            logger.warning("TOPOLOGY2 live read failed request_id=%s read_id=%s owner=%s property=%s "
+                           "identity=%s elapsed_s=%.3f error_type=%s reason=%s", self.request_id, read_id,
+                           type(owner).__name__, property_name, identity_text, perf_counter() - started,
+                           type(exc).__name__, exc)
+            raise
+
+    def _read(self, owner: Any, read_id: str) -> Any:
         """Execute the owner's declared query and validate its schema-defined result."""
         if self.closed:
             raise LiveContextRequired("live request is closed")
@@ -129,7 +168,8 @@ class _Request:
             if binding is None:
                 raise LiveUnavailable("component is outside this request's snapshot or has no declared binding")
             sources = tuple(LiveSource(host_name=s.checkmk_host_name, description=s.checkmk_description,
-                                       check_command=s.check_command or "", observation=self.read(s))
+                                       check_command=s.check_command or "",
+                                       observation=self.read(s, parent_read_id=read_id))
                             for s in binding.services)
             return observe_component(self.reader.catalogue, binding.name, sources, binding.issues)
         binding, spec = self.reader.catalogue.binding(owner)
@@ -139,9 +179,8 @@ class _Request:
             if not isinstance(value, str) or not value:
                 raise LiveUnavailable(f"missing live argument binding {attribute}")
             arguments[name] = value
-        logger.info("TOPOLOGY2 live collect started request_id=%s binding=%s", self.request_id, binding)
         future = asyncio.run_coroutine_threadsafe(
-            self.reader.run(spec["query"], fresh=True, **arguments), self.loop,
+            self.reader.run(spec["query"], fresh=True, _read_id=read_id, **arguments), self.loop,
         )
         with self.lock:
             if self.closed:
@@ -163,12 +202,7 @@ class _Request:
                 result = self.reader.catalogue.decode(binding, row)
             except ValueError as exc:
                 raise LiveUnavailable(str(exc)) from exc
-            logger.info("TOPOLOGY2 live collect completed request_id=%s binding=%s", self.request_id, binding)
             return result
-        except Exception as exc:
-            logger.warning("TOPOLOGY2 live collect failed request_id=%s binding=%s arguments=%s error_type=%s reason=%s",
-                           self.request_id, binding, arguments, type(exc).__name__, exc)
-            raise
         finally:
             with self.lock:
                 self.pending.discard(future)

@@ -49,6 +49,7 @@ class Os:
     codename: str | None = None
     kernel: str | None = None
     base: str | None = None
+    base_version: str | None = None
 
 
 @record
@@ -97,6 +98,7 @@ class Chassis:
     vendor: str | None = None
     model: str | None = None
     serial: str | None = None
+    description: str | None = None
 
     def __post_init__(self) -> None:
         if not (self.vendor or self.model or self.serial):
@@ -179,13 +181,29 @@ class Transceiver:
 
 
 @record
+class ManagementAddress:
+    """A typed LLDP address; family describes the value, not an invented TLV subtype."""
+
+    family: str
+    value: str
+
+    def __post_init__(self) -> None:
+        from .merge import default_declaration
+        violations = default_declaration().check_record("ManagementAddress", {
+            "family": self.family, "value": self.value,
+        })
+        if violations:
+            raise RecordError("; ".join(f"{v.path}: {v.reason}" for v in violations))
+
+
+@record
 class LldpNeighbor:
     system: str | None = None
     chassis_id: str | None = None
     port: str | None = None
     port_label: str | None = None
     management_address: str | None = None
-    management_addresses: tuple[str, ...] = ()
+    management_addresses: tuple[ManagementAddress, ...] = ()
     reported_system: str | None = None
     reported_chassis_id: str | None = None
     reported_management_address: str | None = None

@@ -50,6 +50,15 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
         "not_applicable": groups["not_applicable"],
         "source_failures": snapshot.source_failures,
         "skipped_hosts": snapshot.skipped_hosts,
+        "components": asdict(snapshot.component_report),
+        "quality": {
+            "missing_fields": [
+                {"host": snapshot.hosts[run.asset].name, "path": run.path,
+                 "fields": list(run.missing_fields)}
+                for run in snapshot.runs.values() if run.missing_fields
+            ],
+            "observation_issues": _observation_issues(snapshot, declaration),
+        },
         "unfilled_branches": {
             host.name: [path for path in BRANCH_TYPES
                         if path not in {"hardware", "storage", "network"}
@@ -59,6 +68,25 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
         },
         "timestamp_note": "Run timestamps describe this read/build; original inventory age is unknown.",
     }
+
+
+def _observation_issues(snapshot: Snapshot, declaration: Declaration) -> list[dict[str, Any]]:
+    """Expose retained record issues separately from missing metadata fields."""
+    result = []
+
+    def visit(value: Any, host: str, path: str) -> None:
+        if isinstance(value, dict):
+            if value.get("issues"):
+                result.append({"host": host, "path": path, "issues": value["issues"]})
+            for name, item in value.items():
+                visit(item, host, f"{path}.{name}" if path else name)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                visit(item, host, f"{path}[{index}]")
+
+    for host in (*snapshot.hosts.values(), *snapshot.monitoring_targets.values()):
+        visit(to_mapping(host, declaration), host.name, "")
+    return result
 
 
 # Produce a side-by-side count against whatever the first generation reported.
@@ -99,7 +127,7 @@ def write_graph2_dump(
     """Write graph, run report and comparison into one archive."""
 
     manifest = {
-        "format_version": 5,
+        "format_version": 6,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),
@@ -107,6 +135,7 @@ def write_graph2_dump(
         "skipped_hosts": len(snapshot.skipped_hosts),
         "source_failures": snapshot.source_failures,
         "runs": len(snapshot.runs),
+        "component_unmatched": len(snapshot.component_report.gaps),
         "comparison": compare(snapshot, reference),
     }
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:

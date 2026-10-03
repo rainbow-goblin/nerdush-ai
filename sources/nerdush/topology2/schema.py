@@ -52,11 +52,12 @@ def _is_scalar_ok(kind: str, value: Any) -> bool:
         return isinstance(value, bool)
     if kind == "mac":
         return isinstance(value, str) and normalize_mac(value) == value
-    if kind in {"ipv4", "ip"}:
+    if kind in {"ipv4", "ipv6", "ip"}:
         if not isinstance(value, str):
             return False
         try:
-            (ipaddress.IPv4Address if kind == "ipv4" else ipaddress.ip_address)(value)
+            {"ipv4": ipaddress.IPv4Address, "ipv6": ipaddress.IPv6Address,
+             "ip": ipaddress.ip_address}[kind](value)
         except (ValueError, TypeError):
             return False
         return True
@@ -92,6 +93,18 @@ class Declaration:
             if (not isinstance(complete, list) or any(not isinstance(x, str) or x not in fields for x in complete)
                     or len(set(complete)) != len(complete)):
                 raise SchemaError(f"{name}: complete_fields must contain unique declared fields")
+            typed_fields = kind.get("typed_fields", {})
+            if not isinstance(typed_fields, dict):
+                raise SchemaError(f"{name}: typed_fields must be a mapping")
+            for field_name, selector in typed_fields.items():
+                if (field_name not in fields or not isinstance(selector, dict)
+                        or set(selector) != {"by", "types"}
+                        or not isinstance(selector["by"], str)
+                        or fields.get(selector.get("by"), {}).get("type") != "enum"
+                        or not isinstance(selector.get("types"), dict)
+                        or set(selector["types"]) != set(fields[selector["by"]].get("values", []))
+                        or any(t not in self.scalars for t in selector["types"].values())):
+                    raise SchemaError(f"{name}.{field_name}: invalid family-dependent type")
             relations = kind.get("quality_relations", [])
             if not isinstance(relations, list):
                 raise SchemaError(f"{name}: quality_relations must be a list")
@@ -281,6 +294,12 @@ class Declaration:
         for group in spec.get("require_one_of") or []:
             if not any(name in value for name in group):
                 out.append(Violation(path, f"one of {sorted(group)} is required"))
+        for name, selector in spec.get("typed_fields", {}).items():
+            family = value.get(selector["by"])
+            selected_type = selector["types"].get(family) if isinstance(family, str) else None
+            if name in value and selected_type:
+                out.extend(self._check_value({"type": selected_type}, value[name],
+                                             f"{path}.{name}".lstrip("."), platform))
         return out
 
     # Produce the violations of a branch against the field that declares it.

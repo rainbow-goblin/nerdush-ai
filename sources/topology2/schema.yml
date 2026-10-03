@@ -1,6 +1,6 @@
-version: 6
+version: 7
 
-scalars: [str, text, int, float, decimal, bool, mac, ipv4, cidr, ip, ip_network, path, url, iso8601]
+scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
 # Source projection and canonical scalar rules, executed by topology2.normalization.
 # No Python expressions or references to the old topology are allowed.
@@ -165,6 +165,7 @@ kinds:
       codename:  {type: str}
       kernel:    {type: str}
       base:      {type: str}
+      base_version: {type: str}
 
   Timezone:
     platforms: [linux, freebsd]
@@ -231,6 +232,7 @@ kinds:
       vendor:  {type: str}
       model:   {type: str}
       serial:  {type: str, placeholder_reject: true}
+      description: {type: str}
 
   Module:
     platforms: [junos]
@@ -343,6 +345,13 @@ kinds:
       serial:  {type: str}
       vendor:  {type: str}
 
+  ManagementAddress:
+    typed_fields:
+      value: {by: family, types: {ipv4: ipv4, ipv6: ipv6, mac: mac}}
+    fields:
+      family: {type: enum, values: [ipv4, ipv6, mac], required: true}
+      value: {type: str, required: true}
+
   LldpNeighbor:
     require_one_of: [[system, chassis_id, reported_chassis_id, port, reported_system]]
     fields:
@@ -354,7 +363,7 @@ kinds:
       reported_system:     {type: str}
       reported_chassis_id: {type: str}
       reported_management_address: {type: str}
-      management_addresses: {type: 'list[ip]'}
+      management_addresses: {type: 'list[ManagementAddress]'}
       source_row:          {type: int}
       issues:              {type: 'list[str]'}
 

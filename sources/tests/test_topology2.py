@@ -245,7 +245,7 @@ def test_lldp_maps_a_junos_unit_index_onto_the_physical_port():
     neighbor = neighbours["interfaces"]["xe-0/0/1"]["lldp_neighbors"][0]
     assert neighbor["system"] == "kvmk8s-1" and neighbor["port"] == "ens2f0"
     assert neighbor["chassis_id"] == "d4:f5:ef:72:84:0c"
-    assert neighbor["management_addresses"] == ["192.168.75.168"]
+    assert neighbor["management_addresses"] == [{"family": "ipv4", "value": "192.168.75.168"}]
 
 
 

@@ -26,6 +26,7 @@ class Collection:
     rejected: int = 0
     reason: str = ""
     invalid: bool = False
+    missing_fields: tuple[str, ...] = ()
 
     @property
     def state(self) -> str:
@@ -40,26 +41,34 @@ def _integer(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
-def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Declaration | None) -> Collection:
+def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Declaration | None,
+             *, supplement: dict | None = None, supplement_issues: tuple[str, ...] = ()) -> Collection:
     """Delegate source field names and transformations to the shared normalizer."""
 
     result = normalize(ipairs(tree, subtree), kind, declaration, source=profile)
     if declaration is None:
         from .merge import default_declaration
         declaration = default_declaration()
-    violations = declaration.check_record(kind, result.value) if result.value else []
+    value = {**(supplement or {}), **result.value}
+    violations = declaration.check_record(kind, value) if value else []
     issues = [*(issue for issue in result.issues if issue not in result.excluded),
+              *supplement_issues,
               *(f"{v.path}: {v.reason}" for v in violations)]
-    if result.value:
+    issues.extend(f"{kind}.{name}: structured inventory differs from parsed description"
+                  for name in result.value if name in (supplement or {})
+                  and result.value[name] != supplement[name])
+    missing = []
+    if value:
         missing = [name for name in declaration.kinds[kind].get("complete_fields", [])
-                   if name not in result.value]
+                   if name not in value]
         if missing:
             issues.append(f"{kind}: fields absent: {', '.join(missing)}")
     trace("inventory", subtree, None, kind, "record_projection", "; ".join(issues),
           ipairs(tree, subtree), outcome="partial" if issues else "accepted")
-    return Collection(None if violations else result.value or None,
-                      reason="; ".join(issues) or ("" if result.value else f"no {kind} inventory"),
-                      invalid=bool(violations or set(result.issues) - set(result.excluded)))
+    return Collection(None if violations else value or None,
+                      reason="; ".join(issues) or ("" if value else f"no {kind} inventory"),
+                      invalid=bool(violations or set(result.issues) - set(result.excluded)),
+                      missing_fields=tuple(missing))
 
 
 def server(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
@@ -75,32 +84,41 @@ def server(tree: Any, subtree: str, declaration: Declaration | None = None, plat
                       invalid=result.invalid or bios.invalid)
 
 
-def chassis(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
-    """Project explicit chassis identity without inferring a vendor from prose."""
+def _description(tree: Any, path: str, description_spec: dict | None):
+    """Read the caller's catalogue rules; standalone collectors use the shipped declaration."""
+    from .descriptions import DescriptionProjection, project_description
 
-    return _project(tree, subtree, "Chassis", "checkmk.chassis", declaration)
+    if description_spec is None:
+        from .catalogue import default_catalogue
+        description_spec = default_catalogue().document["paths"][path].get("description", {})
+    return project_description(tree, description_spec) if description_spec else DescriptionProjection({})
 
 
-def os(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
-    """Project the declared OS attributes."""
+def chassis(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "",
+            *, description_spec: dict | None = None) -> Collection:
+    """Use explicit fields first, then only the declared known manufacturer formats."""
 
-    result = _project(tree, subtree, "Os", "checkmk.os", declaration)
+    description = _description(tree, "hardware.chassis", description_spec)
+    return _project(tree, subtree, "Chassis", "checkmk.chassis", declaration,
+                    supplement=description.values, supplement_issues=description.issues)
+
+
+def os(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "",
+       *, description_spec: dict | None = None) -> Collection:
+    """Keep structured OS attributes authoritative and parse only declared text formats."""
+
     if declaration is None:
         from .merge import default_declaration
         declaration = default_declaration()
     # The same declared prefixes prevent OS text becoming a hardware model.
     prefixes = declaration.normalization["profiles"]["checkmk.server"]["fields"]["model"]["steps"][0]["prefixes"]
     description = clean(ipairs(tree, "hardware/system").get("product"))
-    value = dict(result.value or {})
+    projected = _description(tree, "os", description_spec)
+    value = dict(projected.values)
     if description and any(description.startswith(prefix) for prefix in prefixes):
         value["description"] = description
-    if value and not result.value:
-        missing = [field for field in declaration.kinds["Os"].get("complete_fields", []) if field not in value]
-        reasons = [result.reason] if result.invalid else []
-        if missing:
-            reasons.append(f"Os: fields absent: {', '.join(missing)}")
-        return Collection(value, reason="; ".join(reasons))
-    return Collection(value or None, result.rejected, result.reason, result.invalid)
+    return _project(tree, subtree, "Os", "checkmk.os", declaration,
+                    supplement=value, supplement_issues=projected.issues)
 
 
 def cpu(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:

@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -185,3 +186,38 @@ def test_request_names_and_property_lists_are_absent_from_execution_code():
     assert not {"state", "plugin_output", "perf_data", "last_check"}.intersection(
         n.value for n in ast.walk(live_tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
     )
+
+
+@pytest.mark.parametrize("change", ["unknown_field", "unknown_group", "wrong_record", "bad_regex"])
+def test_description_projection_rejects_invalid_declarations_before_collection(documents, change):
+    query_doc, schema_doc = documents
+    spec = query_doc["paths"]["os"]["description"]
+    if change == "unknown_field":
+        spec["rules"][0]["fields"]["undocumented_extension"] = "value"
+    elif change == "unknown_group":
+        spec["rules"][0]["fields"]["version"] = "$missing_group"
+    elif change == "wrong_record":
+        spec["record"] = "Chassis"
+    else:
+        spec["rules"][0]["pattern"] = "["
+    with pytest.raises((ValueError, re.error)):
+        compile_catalogue(query_doc, Declaration(schema_doc))
+
+
+def test_description_rules_can_be_changed_without_python_changes(documents):
+    from nerdush.topology2.build import build
+    from nerdush.topology2.sources import RawData
+
+    query_doc, schema_doc = documents
+    query_doc["paths"]["os"]["description"]["rules"] = [{
+        "pattern": r"^VendorOS (?P<release>\d+)$", "fields": {"product": "VendorOS", "version": "$release"},
+    }]
+    inventory = {"Nodes": {"hardware": {"Nodes": {"system": {"Attributes": {"Pairs": {
+        "uuid": "00000000-0000-0000-0000-000000000001", "product": "VendorOS 7",
+    }}}}}}}
+    catalogue = compile_catalogue(query_doc, Declaration(schema_doc))
+    snapshot = build(RawData(hosts={"node": {"labels": {"cmk/os_family": "linux"}}},
+                             inventory={"node": inventory}), catalogue=catalogue)
+    host = next(iter(snapshot.hosts.values()))
+    assert host.os.product == "VendorOS" and host.os.version == "7"
+    assert host.os.description == "VendorOS 7"

@@ -95,7 +95,8 @@ class LivestatusReader:
         logger.debug("TOPOLOGY2 query cache cleared entries=%s", len(self._cache))
         self._cache.clear()
 
-    async def run(self, query_name: str, *, fresh: bool = False, **arguments: str) -> list[dict[str, Any]]:
+    async def run(self, query_name: str, *, fresh: bool = False,
+                  _read_id: str | None = None, **arguments: str) -> list[dict[str, Any]]:
         """Execute a named query and return its rows as dictionaries."""
 
         name = query_name
@@ -123,7 +124,7 @@ class LivestatusReader:
             "",
             "",
         ]
-        request_id = uuid4().hex[:12]
+        request_id = _read_id or uuid4().hex[:12]
         started = perf_counter()
         token = _REQUEST_CONTEXT.set((name, request_id))
         logger.info(

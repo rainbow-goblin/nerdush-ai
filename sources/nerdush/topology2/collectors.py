@@ -197,12 +197,18 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
             addresses = []
             for item in reported_address.split(","):
                 try:
-                    addresses.append(str(ipaddress.ip_address(item.strip())))
+                    address = ipaddress.ip_address(item.strip())
+                    addresses.append({"family": f"ipv{address.version}", "value": str(address)})
                 except ValueError:
-                    neighbour.setdefault("issues", []).append("management address is not a valid IP value")
+                    mac = normalize_mac(item.strip())
+                    if mac:
+                        addresses.append({"family": "mac", "value": mac})
+                    else:
+                        neighbour.setdefault("issues", []).append(
+                            f"management address is not a valid IPv4, IPv6 or MAC value: {item.strip()!r}")
             if addresses:
                 neighbour["management_addresses"] = addresses
-                ipv4 = [address for address in addresses if ipaddress.ip_address(address).version == 4]
+                ipv4 = [address["value"] for address in addresses if address["family"] == "ipv4"]
                 if ipv4:
                     neighbour["management_address"] = ipv4[0]
         if not neighbour.keys() & {"system", "reported_system", "reported_chassis_id", "port"}:
