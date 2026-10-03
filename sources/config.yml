@@ -519,9 +519,9 @@ agent:
     # inventory/topology reads without Checkmk, SNMP/NETCONF or SSH probes.
     collector_sources:
       cache: true
-      redis: false
-      checkmk: false
-      snmp_netconf: false
+      redis: true
+      checkmk: true
+      snmp_netconf: true
       ssh: false
       network_discovery: false
       network_probe: false
@@ -864,6 +864,7 @@ agent:
       - get_linux_diagnostics
       - search_linux_log_anomalies
       - get_pfsense_config
+      - query_topology2
   hitl:
     enabled: true
     allowed_user_ids: []
