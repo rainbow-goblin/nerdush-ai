@@ -867,17 +867,17 @@ logging:
       inventory: INFO
       collectors: INFO
     # Explain individual incomplete/rejected observations.
-    row_details: false
+    row_details: true
     # Also trace accepted/expected-skipped rows when investigating collection.
-    accepted_rows: false
+    accepted_rows: true
     # Only allow-listed inventory fields; never transport payloads or stderr.
-    row_values: false
+    row_values: true
     max_value_chars: 256
   llm:
     enabled: true
-    content: false
+    content: true
     max_content_chars: 4000
   tools:
     enabled: true
-    content: false
+    content: true
     max_content_chars: 20000
