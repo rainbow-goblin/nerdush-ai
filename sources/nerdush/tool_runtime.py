@@ -90,7 +90,6 @@ class ToolRequestState:
     evidence_data_paths: tuple[str, ...] = ()
     evidence_sections: tuple[str, ...] = ()
     model_input_available_tokens: int | None = None
-    static_topology_snapshot: Any = None
     evidence_part_tokens: int = 4096
     chars_per_token: float = 3.0
     enabled_collector_sources: frozenset[str] | None = None
@@ -120,15 +119,7 @@ _COLLECTOR_TO_SOURCE: dict[str, str] = {
         "find_monitored_objects", "get_group_problems", "get_host_context",
         "get_service_context",
     ), "checkmk"),
-    **dict.fromkeys((
-        "search_confirmed_incidents", "get_topology_asset",
-        "search_topology_assets", "get_topology_subgraph",
-        "get_topology_blast_radius", "get_unaccounted_hosts",
-        "get_topology_changes", "get_host_details",
-        "list_hardware_inventory", "get_hardware_inventory",
-        "query_hardware_inventory", "search_infrastructure_inventory",
-        "get_network_inventory",
-    ), "redis"),
+    "search_confirmed_incidents": "redis",
     **dict.fromkeys((
         "get_junos_system", "get_junos_chassis", "get_snmp_inventory",
         "get_snmp_interfaces", "get_snmp_standard", "get_snmp_subtree",
@@ -143,16 +134,12 @@ _COLLECTOR_TO_SOURCE: dict[str, str] = {
     "discover_network_hosts": "network_discovery",
     "run_network_probe": "network_probe",
     "search_web": "web_search",
-    # Identity lookup can use the resident graph without a Redis read.
-    "resolve_host_identity": "cache",
 }
 
 
 def collector_source(name: str) -> str:
     """Return the source class for a leaf collector, or empty for an aggregator."""
 
-    if name == "resolve_host_identity":
-        return "cache" if cache_source_enabled() else "redis"
     return _COLLECTOR_TO_SOURCE.get(name, "")
 
 

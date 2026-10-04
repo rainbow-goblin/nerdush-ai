@@ -163,7 +163,7 @@ def test_raw_reference_cannot_be_paged_even_after_attempt_to_mark_visible():
     reader = tools[0]
     with tool_request_scope("isolated") as state:
         raw = remember_entry(
-            name="query_hardware_inventory", arguments={"hosts": "dev-vm"},
+            name="get_linux_hardware", arguments={"hosts": "dev-vm"},
             payload='{"secret":"entire collector result"}',
             payload_chars=36, baseline_chars=36, encoding="json",
             visible_to_model=False,

@@ -92,6 +92,36 @@ class Topology2Repository:
                     matches.update(asset for asset in assets if asset in snapshot.hosts)
         return sorted(matches)
 
+    async def resolve_host_identity(self, selector: str) -> dict[str, Any]:
+        """Resolve source locators from the current resident generation only."""
+        if not self.ready:
+            return {"status": "unavailable", "error": "topology2_unavailable"}
+        resident = self.capture()
+        assets = self.resolve_reference(selector)
+        if len(assets) != 1:
+            # Logical monitoring objects may be queried through Checkmk, but
+            # must never be treated as connectable physical inventory hosts.
+            targets = [target for name, target in resident.snapshot.monitoring_targets.items()
+                       if name.casefold() == selector.strip().casefold()]
+            if not assets and len(targets) == 1:
+                target = targets[0]
+                return {"status": "verified", "canonical_name": target.name,
+                        "locators": {"checkmk_host": target.name},
+                        "generation": resident.generation}
+            return {"status": "ambiguous" if assets else "not_found",
+                    "error": "host_identity_ambiguous" if assets else "host_identity_not_found",
+                    "asset_ids": assets}
+        host = resident.snapshot.hosts[assets[0]]
+        return {"status": "verified", "canonical_name": host.name,
+                "platform_family": host.platform, "asset_id": host.asset,
+                "identity": {"aliases": list(host.aliases),
+                             "product_uuid": host.hardware.server.product_uuid if host.hardware.server else "",
+                             "ipv4": sorted(ip for ip, members in resident.snapshot.by_ip.items()
+                                            if host.asset in members and ":" not in ip)},
+                "locators": {"inventory_host": host.name, "checkmk_host": host.name,
+                             "address": host.checkmk_address or host.reported_checkmk_address or ""},
+                "generation": resident.generation}
+
     async def is_known_host_reference(self, selector: str) -> bool:
         return self.ready and len(self.resolve_reference(selector)) == 1
 

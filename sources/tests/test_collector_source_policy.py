@@ -13,7 +13,6 @@ from nerdush.tool_runtime import (
     collector_source_enabled,
     tool_request_scope,
 )
-from nerdush.topology.repository import TopologyRepository
 
 
 def test_every_runtime_collector_has_a_source_class() -> None:
@@ -41,9 +40,9 @@ def test_cache_only_blocks_collectors_before_operations_run() -> None:
             "cache-only",
             enabled_collector_sources=frozenset({"cache"}),
         ):
-            assert collector_source("resolve_host_identity") == "cache"
+            assert collector_source("search_confirmed_incidents") == "redis"
             result = await execute_tool(
-                "get_network_inventory", {}, collect,
+                "search_confirmed_incidents", {}, collect,
                 ToolLoggingSettings(enabled=False), "compact",
             )
             assert json.loads(result)["error"] == "collector_source_disabled"
@@ -61,9 +60,9 @@ def test_redis_only_allows_redis_and_blocks_ssh() -> None:
             "redis-only",
             enabled_collector_sources=frozenset({"redis"}),
         ):
-            assert collector_source("resolve_host_identity") == "redis"
+            assert collector_source("search_confirmed_incidents") == "redis"
             redis_result = await execute_tool(
-                "get_network_inventory", {}, lambda: called.append("redis") or {"ok": True},
+                "search_confirmed_incidents", {}, lambda: called.append("redis") or {"ok": True},
                 ToolLoggingSettings(enabled=False), "compact",
             )
             ssh_result = await execute_tool(
@@ -75,26 +74,3 @@ def test_redis_only_allows_redis_and_blocks_ssh() -> None:
 
     asyncio.run(run())
     assert called == ["redis"]
-
-
-def test_cache_only_still_reads_redis_generation_for_resident_refresh() -> None:
-    class Redis:
-        calls = 0
-
-        async def get(self, key):
-            self.calls += 1
-            return "generation-2"
-
-    repository = TopologyRepository.__new__(TopologyRepository)
-    repository.redis = Redis()
-    repository.prefix = "topology"
-
-    async def run():
-        with tool_request_scope(
-            "cache-only",
-            enabled_collector_sources=frozenset({"cache"}),
-        ):
-            assert await repository.current_generation() == "generation-2"
-
-    asyncio.run(run())
-    assert repository.redis.calls == 1

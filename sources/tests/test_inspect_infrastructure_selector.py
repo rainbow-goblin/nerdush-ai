@@ -136,7 +136,7 @@ def test_problems_empty_list_gets_ok_state_hint_not_silence() -> None:
 
 # Regression case: sections without selector semantics pass through unchanged.
 def test_sections_without_selector_semantics_pass_through_unchanged() -> None:
-    outcome = {"source_tool": "get_topology_subgraph", "result": {"nodes": []}}
+    outcome = {"source_tool": "query_topology2", "result": {"nodes": []}}
 
     filtered = _apply_selector_to_outcome("topology", outcome, "Memory")
 

@@ -15,8 +15,9 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.42 uses the [topology2 E0 architecture](architecture.md). The
-[release notes](releases/1.0.42.md) describe coverage limits and manual deployment.
+Version 1.0.43 uses the [topology2 E0 architecture](architecture.md). The
+[cleanup notes](releases/1.0.43.md) describe the removed graph components;
+[1.0.42](releases/1.0.42.md) describes coverage limits and manual deployment.
 Older collector/discovery guides below are historical operator references; those
 paths are not part of the active E0 bot.
 
@@ -43,4 +44,3 @@ paths are not part of the active E0 bot.
 
 The container recompiles the NLP catalogue on every normal startup. Its generated
 files are runtime data under `/data/nerdush/nlp-routing/`, not tracked source files.
-

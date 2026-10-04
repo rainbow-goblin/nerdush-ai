@@ -23,7 +23,7 @@ from langchain_core.tools import tool
 from nerdush.checkmk import TopologyService
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.memory import IncidentMemory
-from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository
 
 from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool
@@ -39,7 +39,7 @@ def register_checkmk_tools(
     tool_logging: ToolLoggingSettings,
     tool_result_encoding: ToolResultEncoding,
     tool_cache: ToolCacheSettings,
-    topology_repository: TopologyRepository | None = None,
+    topology_repository: Topology2Repository | None = None,
 ) -> list:
     # Produce problem service result for the agent's evidence workflow.
     def _problem_service_result(

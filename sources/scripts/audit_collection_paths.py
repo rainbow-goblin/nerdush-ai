@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit passport paths; optionally exercise live collectors on explicit hosts.
+"""Audit collector paths; optionally exercise live collectors on explicit hosts.
 
 Offline: PYTHONPATH=sources python sources/scripts/audit_collection_paths.py
 Live:    PYTHONPATH=sources python sources/scripts/audit_collection_paths.py --live --host ex4550-01
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
 
-from nerdush.topology.card import build_host_passport, passport_fetch_contracts
+from nerdush.agent.collector_contracts import build_collection_contract, contract_fetch_contracts
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "nerdush" / "agent"
@@ -118,14 +118,9 @@ def offline() -> dict[str, Any]:
     errors: list[str] = []
     for family in ("linux", "freebsd", "junos", "pfsense", "snmp", "windows", "unclassified"):
         host = f"audit-{family}"
-        passport = build_host_passport({
-            "name": host, "type": "host", "id": f"host:{host}",
-            "attributes": {
-                "nerdush": {"platform": family},
-                "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense", "freebsd", "linux"}}},
-            },
-        })
-        contracts = passport_fetch_contracts(passport)
+        passport = build_collection_contract(host, family, attributes={
+            "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense", "freebsd", "linux"}}}})
+        contracts = contract_fetch_contracts(passport)
         families[family] = sorted(contracts)
         for path, contract in contracts.items():
             for candidate in contract.get("candidates") or []:
@@ -143,7 +138,7 @@ def offline() -> dict[str, Any]:
         for path in junos_paths if path.startswith("junos.diagnostics.")
     }
     for missing in sorted(declared_operations - advertised_operations):
-        errors.append(f"junos operation {missing} has no passport path")
+        errors.append(f"junos operation {missing} has no collector path")
     for extra in sorted(advertised_operations - declared_operations):
         errors.append(f"junos passport operation {extra} has no NETCONF implementation")
     profiles = literal_mapping_keys(ROOT / "nerdush" / "discovery" / "snmp_tools.py", "SNMP_PROFILES")
@@ -151,7 +146,7 @@ def offline() -> dict[str, Any]:
     expected_subtrees.add("diagnostics.snmp_subtree")
     for family in ("junos", "linux", "freebsd", "snmp", "pfsense"):
         for missing in sorted(expected_subtrees - set(families[family])):
-            errors.append(f"{family} SNMP subtree {missing} has no passport path")
+            errors.append(f"{family} SNMP subtree {missing} has no collector path")
     expected_snmp = {"system", "sensors", "storage", "neighbors", "vlan_names", "mac_table"}
     snmp_paths = {
         "system.summary", "hardware.live", "network.interfaces", "storage.summary",
@@ -162,19 +157,16 @@ def offline() -> dict[str, Any]:
         "diagnostics.vlan_names", "diagnostics.mac_table",
     }
     for missing in sorted(snmp_paths - set(families["snmp"])):
-        errors.append(f"SNMP capability {missing} has no passport path")
-    snmp_passport = build_host_passport({
-        "name": "audit-snmp", "type": "host", "id": "host:audit-snmp",
-        "attributes": {"nerdush": {"platform": "snmp"}},
-    })
+        errors.append(f"SNMP capability {missing} has no collector path")
+    snmp_passport = build_collection_contract("audit-snmp", "snmp")
     actual_snmp = {
         candidate.get("arguments", {}).get("operation")
-        for contract in passport_fetch_contracts(snmp_passport).values()
+        for contract in contract_fetch_contracts(snmp_passport).values()
         for candidate in contract.get("candidates") or []
         if candidate.get("tool") == "get_snmp_standard"
     }
     for missing in sorted(expected_snmp - actual_snmp):
-        errors.append(f"SNMP operation {missing} has no passport path")
+        errors.append(f"SNMP operation {missing} has no collector path")
     return {"ok": not errors, "families": families, "errors": errors}
 
 
@@ -216,17 +208,15 @@ async def live(
     container = build_container(load_settings(config))
     checks: list[dict[str, Any]] = []
     try:
+        await container.topology2.initialize()
         for host in hosts:
-            identity = await container.topology_repository.resolve_host_identity(host)
+            identity = await container.topology2.resolve_host_identity(host)
             if identity.get("status") != "verified":
                 checks.append({"host": host, "status": "unverified_identity"})
                 continue
             canonical = identity["canonical_name"]
-            passport = await container.topology_repository.host_card(canonical)
-            if not isinstance(passport, dict):
-                checks.append({"host": canonical, "status": "passport_unavailable"})
-                continue
-            for path, contract in sorted(passport_fetch_contracts(passport).items()):
+            passport = build_collection_contract(canonical, identity.get("platform_family", "unknown"))
+            for path, contract in sorted(contract_fetch_contracts(passport).items()):
                 for candidate in contract.get("candidates") or []:
                     name = candidate.get("tool")
                     arguments = dict(candidate.get("arguments") or {})

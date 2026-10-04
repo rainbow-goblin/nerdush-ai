@@ -8,7 +8,7 @@ from langchain_core.tools import tool
 
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.discovery.snmp_tools import SnmpInterfaceService
-from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository
 
 from .tool_execution import execute_tool
 
@@ -22,7 +22,7 @@ def register_snmp_tools(
     tool_logging: ToolLoggingSettings,
     tool_result_encoding: ToolResultEncoding,
     tool_cache: ToolCacheSettings,
-    topology_repository: TopologyRepository | None,
+    topology_repository: Topology2Repository | None,
 ) -> list:
     # Produce resolved address for the agent's evidence workflow.
     async def resolved_address(host: str):

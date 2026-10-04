@@ -20,7 +20,6 @@ from nerdush.discovery.snmp_tools import SnmpInterfaceService
 from nerdush.memory import IncidentMemory
 from nerdush.models import ModelRegistry
 from nerdush.network import NetworkDiscoveryService
-from nerdush.topology import TopologyRepository
 from nerdush.topology2.repository import Topology2Repository
 from nerdush.websearch import (
     TavilySearchService,
@@ -47,8 +46,6 @@ from .tool_execution import (
     execute_tool as _execute_tool,  # noqa: F401 -- re-exported; tests patch agent_tools._execute_tool directly
 )
 from .topology2_tool import register_topology2_tools
-from .topology_exploration_tool import register_topology_exploration_tools
-from .topology_tools import register_topology_tools
 from .web_search_tool import register_web_search_tools
 
 if TYPE_CHECKING:
@@ -73,19 +70,6 @@ INTERNAL_RUNTIME_TOOL_NAMES = frozenset(
         "get_service_context",
         "search_confirmed_incidents",
         "discover_network_hosts",
-        "resolve_host_identity",
-        "get_topology_asset",
-        "search_topology_assets",
-        "get_topology_subgraph",
-        "get_topology_blast_radius",
-        "get_unaccounted_hosts",
-        "get_topology_changes",
-        "get_host_details",
-        "list_hardware_inventory",
-        "get_hardware_inventory",
-        "query_hardware_inventory",
-        "search_infrastructure_inventory",
-        "get_network_inventory",
         "get_junos_system",
         "get_junos_chassis",
         "get_snmp_inventory",
@@ -120,7 +104,7 @@ def build_agent_tools(
     topology2: Topology2Repository | None = None,
     topology2_query: Topology2QuerySettings | None = None,
     network_discovery: NetworkDiscoveryService | None = None,
-    topology_repository: TopologyRepository | None = None,
+    topology_repository: Topology2Repository | None = None,
     juniper_netconf: JuniperNetconfService | None = None,
     snmp_interfaces: SnmpInterfaceService | None = None,
     linux_proc: LinuxProcService | None = None,
@@ -134,6 +118,7 @@ def build_agent_tools(
     delegation: DelegationSettings | None = None,
     evidence_source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
 ) -> list:
+    topology_repository = topology2 or topology_repository
     tool_logging = tool_logging or ToolLoggingSettings()
     tool_cache = tool_cache or ToolCacheSettings()
 
@@ -170,15 +155,6 @@ def build_agent_tools(
         else []
     )
 
-    topology_tools = (
-        register_topology_tools(
-            topology_repository,
-            tool_logging=tool_logging,
-            tool_result_encoding=tool_result_encoding,
-        )
-        if topology_repository is not None
-        else []
-    )
 
     junos_tools = (
         register_junos_tools(
@@ -230,7 +206,6 @@ def build_agent_tools(
 
     result = list(checkmk_tools)
     result.extend(network_discovery_tools)
-    result.extend(topology_tools)
     result.extend(junos_tools)
     if snmp_interfaces is not None:
         result.extend(register_snmp_tools(
@@ -272,11 +247,6 @@ def build_agent_tools(
         tool_result_encoding=tool_result_encoding,
     )
 
-    topology_exploration_tools = register_topology_exploration_tools(
-        internal_tools,
-        tool_logging=tool_logging,
-        tool_result_encoding=tool_result_encoding,
-    )
     network_diagnostics_tools = register_network_diagnostics_tools(
         internal_tools,
         tool_logging=tool_logging,
@@ -296,7 +266,6 @@ def build_agent_tools(
 
     result.extend(infrastructure_inspection_tools)
     result.extend(infrastructure_query_tools)
-    result.extend(topology_exploration_tools)
     result.extend(network_diagnostics_tools)
     result.extend(evidence_reading_tools)
     result.extend(web_search_tools)

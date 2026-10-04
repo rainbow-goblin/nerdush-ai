@@ -8,17 +8,6 @@ fields:
     unit: count
     information_kinds: [hardware, current_state]
     bindings:
-      redis:
-        collector: get_network_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [fields]
-        arguments:
-          fields: processor_vcpus
-          offset: 0
-          limit: 500
-        result_paths: [processor_vcpus, facts.ansible_processor_vcpus, summary.processor_vcpus]
-        bootstrap_paths: [processor_vcpus, facts.ansible_processor_vcpus, summary.processor_vcpus]
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:
@@ -32,17 +21,6 @@ fields:
     unit: source_native
     information_kinds: [hardware, current_state]
     bindings:
-      redis:
-        collector: get_network_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [fields]
-        arguments:
-          fields: memory_mb
-          offset: 0
-          limit: 500
-        result_paths: [memory_mb, facts.ansible_memtotal_mb, summary.memory_mb]
-        bootstrap_paths: [memory_mb, facts.ansible_memtotal_mb, summary.memory_mb]
       checkmk:
         data_paths: [host.volatile.memory_usage]
       snmp_netconf:
@@ -61,17 +39,6 @@ fields:
     dimensions: [host, mount, device, fstype]
     information_kinds: [hardware, current_state]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_mounts.*.mount,ansible_mounts.*.device,ansible_mounts.*.fstype,ansible_mounts.*.size_total,ansible_mounts.*.size_available
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_mounts.*.mount, facts.ansible_mounts.*.device, facts.ansible_mounts.*.fstype, facts.ansible_mounts.*.size_total, facts.ansible_mounts.*.size_available]
-        bootstrap_paths: [facts.ansible_mounts.*.mount, facts.ansible_mounts.*.device, facts.ansible_mounts.*.fstype, facts.ansible_mounts.*.size_total, facts.ansible_mounts.*.size_available]
       checkmk:
         data_paths: [host.volatile.filesystem_usage]
       snmp_netconf:
@@ -87,17 +54,6 @@ fields:
     unit: ipv4_or_ipv6
     information_kinds: [hardware, current_state, configuration]
     bindings:
-      redis:
-        collector: get_network_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [fields]
-        arguments:
-          fields: primary_ip
-          offset: 0
-          limit: 500
-        result_paths: [primary_ip, address, host.address, facts.ansible_default_ipv4.address]
-        bootstrap_paths: [primary_ip, address, host.address, facts.ansible_default_ipv4.address, facts.ansible_default_ipv6.address]
       snmp_netconf:
         data_paths: [network.snmp_interfaces]
       ssh:
@@ -111,16 +67,6 @@ fields:
     unit: name
     information_kinds: [hardware, configuration]
     bindings:
-      redis:
-        collector: get_network_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [fields]
-        arguments:
-          offset: 0
-          limit: 500
-        result_paths: [canonical_host, name, facts.ansible_hostname, facts.ansible_fqdn, facts.ansible_nodename, host.name]
-        bootstrap_paths: [canonical_host, name, facts.ansible_hostname, facts.ansible_fqdn, facts.ansible_nodename, host.name]
       ssh:
         data_paths: [system.summary]
     coverage:
@@ -149,17 +95,6 @@ fields:
     unit: name
     information_kinds: [hardware, configuration]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_os_family,ansible_distribution,ansible_distribution_version,ansible_system
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_os_family, facts.ansible_distribution, facts.ansible_distribution_version, facts.ansible_system]
-        bootstrap_paths: [facts.ansible_os_family, facts.ansible_distribution, facts.ansible_distribution_version, facts.ansible_system]
       snmp_netconf:
         data_paths: [system.snmp]
       ssh:
@@ -173,17 +108,6 @@ fields:
     unit: name
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: get_network_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [fields]
-        arguments:
-          fields: model
-          offset: 0
-          limit: 500
-        result_paths: [model, facts.ansible_product_name, summary.product_name]
-        bootstrap_paths: [model, facts.ansible_product_name, summary.product_name]
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:
@@ -197,17 +121,6 @@ fields:
     unit: name
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: get_network_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [fields]
-        arguments:
-          fields: vendor
-          offset: 0
-          limit: 500
-        result_paths: [vendor, facts.ansible_system_vendor, summary.system_vendor]
-        bootstrap_paths: [vendor, facts.ansible_system_vendor, summary.system_vendor]
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:
@@ -270,17 +183,6 @@ fields:
     dimensions: [host, interface, address_family]
     information_kinds: [hardware, current_state, configuration]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_*.ipv4.address,ansible_*.ipv4_secondaries.*.address,ansible_*.ipv6.*.address
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_*.ipv4.address, facts.ansible_*.ipv4_secondaries.*.address, facts.ansible_*.ipv6.*.address]
-        bootstrap_paths: [facts.ansible_*.ipv4.address, facts.ansible_*.ipv4_secondaries.*.address, facts.ansible_*.ipv6.*.address]
       snmp_netconf:
         data_paths: [network.snmp_interfaces]
       ssh:
@@ -296,17 +198,6 @@ fields:
     dimensions: [host, interface]
     information_kinds: [hardware, current_state, configuration]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_*.macaddress
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_*.macaddress]
-        bootstrap_paths: [facts.ansible_*.macaddress]
       snmp_netconf:
         data_paths: [network.snmp_interfaces]
       ssh:
@@ -322,17 +213,6 @@ fields:
     dimensions: [host, interface]
     information_kinds: [hardware, configuration]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_interfaces.*
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_interfaces.*]
-        bootstrap_paths: [facts.ansible_interfaces.*]
       snmp_netconf:
         data_paths: [network.snmp_interfaces]
       ssh:
@@ -348,17 +228,6 @@ fields:
     dimensions: [host, device]
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_devices.*.model
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_devices.*.model]
-        bootstrap_paths: [facts.ansible_devices.*.model]
       snmp_netconf:
         data_paths: [storage.snmp, junos.diagnostics.storage]
       ssh:
@@ -374,17 +243,6 @@ fields:
     dimensions: [host, device]
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_devices.*.model
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_devices.*.model]
-        bootstrap_paths: [facts.ansible_devices.*.model]
       snmp_netconf:
         data_paths: [storage.snmp, junos.diagnostics.storage]
       ssh:
@@ -400,17 +258,6 @@ fields:
     dimensions: [host, device]
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_devices.*.vendor
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_devices.*.vendor]
-        bootstrap_paths: [facts.ansible_devices.*.vendor]
       snmp_netconf:
         data_paths: [storage.snmp, junos.diagnostics.storage]
       ssh:
@@ -426,17 +273,6 @@ fields:
     dimensions: [host, device]
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_devices.*.size
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_devices.*.size]
-        bootstrap_paths: [facts.ansible_devices.*.size]
       snmp_netconf:
         data_paths: [storage.snmp, junos.diagnostics.storage]
       ssh:
@@ -452,17 +288,6 @@ fields:
     dimensions: [host, component]
     information_kinds: [hardware]
     bindings:
-      redis:
-        collector: query_hardware_inventory
-        target_mode: batch
-        batch_size: 500
-        merge_arguments: [paths]
-        arguments:
-          paths: ansible_net_chassis_inventory.*.name
-          offset: 0
-          limit: 500
-        result_paths: [facts.ansible_net_chassis_inventory.*.name]
-        bootstrap_paths: [facts.ansible_net_chassis_inventory.*.name]
       snmp_netconf:
         data_paths: [hardware.live, hardware.snmp]
       ssh:

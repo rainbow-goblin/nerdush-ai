@@ -586,17 +586,13 @@ async def test_model_tool_registration_source_policy_and_continuation_budget(
     assert "mem_used_percent" in tool.description
     assert "TopologyRepository" not in tool.description
 
-    def legacy_projection(*args, **kwargs):
-        raise AssertionError("topology2 evidence must never consult another topology")
-
-    monkeypatch.setattr(tool_execution, "project_static_model_view", legacy_projection)
+    assert not hasattr(tool_execution, "project_static_model_view")
     with tool_request_scope(
         "turn",
         max_model_tool_calls=10,
         max_identical_model_tool_calls=1,
         enabled_collector_sources=frozenset({"cache"}),
     ) as state:
-        state.static_topology_snapshot = object()
         state.model_input_available_tokens = 10000
         first = json.loads(
             await tool.ainvoke(

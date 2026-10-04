@@ -17,7 +17,7 @@ import re
 import shutil
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -475,61 +475,6 @@ def _flatten_paths(value: Any, prefix: str = "") -> list[tuple[str, str]]:
 
 
 # Produce redis census for this module's workflow.
-async def _redis_census(config: Mapping[str, Any]) -> dict[str, Any]:
-    import redis.asyncio as redis
-
-    redis_config = dict(config.get("redis") or {})
-    topology = dict(config.get("topology") or {})
-    semantic = (
-        ((config.get("agent") or {}).get("context_broker") or {}).get(
-            "semantic_catalog"
-        )
-        or {}
-    )
-    client = redis.from_url(
-        str(redis_config.get("url") or "redis://localhost:6379"),
-        db=int(redis_config.get("runtime_db", 1)),
-        decode_responses=True,
-    )
-    prefix = str(topology.get("redis_prefix") or "nerdush:topology:v1").rstrip(":")
-    path_hosts: dict[str, set[str]] = defaultdict(set)
-    path_types: dict[str, Counter[str]] = defaultdict(Counter)
-    documents = 0
-    try:
-        async for key in client.scan_iter(
-            match=f"{prefix}:hardware:current:*",
-            count=int(semantic.get("redis_scan_count", 500)),
-        ):
-            if str(key).endswith(":index") or str(key).endswith(":field-catalog"):
-                continue
-            raw = await client.get(key)
-            if not raw:
-                continue
-            try:
-                document = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(document, Mapping):
-                continue
-            documents += 1
-            host = str((document.get("host") or {}).get("name") or key)
-            for path, type_name in _flatten_paths(document):
-                path_hosts[path].add(host)
-                path_types[path][type_name] += 1
-        return {
-            "status": "ok",
-            "documents": documents,
-            "fields": [
-                {
-                    "path": path,
-                    "host_count": len(path_hosts[path]),
-                    "types": dict(sorted(path_types[path].items())),
-                }
-                for path in sorted(path_hosts)
-            ],
-        }
-    finally:
-        await client.aclose()
 
 
 # Produce checkmk census for this module's workflow.
@@ -568,76 +513,24 @@ async def _checkmk_census(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _passport_capability_census(
+async def _collector_capability_census(
     config: Mapping[str, Any], source: SourceTier
 ) -> dict[str, Any]:
-    """Enumerate source capabilities actually declared by current passports."""
+    """Describe installed source contracts without retained host cards or probes."""
+    from nerdush.agent.collector_contracts import build_collection_contract, contract_fetch_contracts
 
-    import redis.asyncio as redis
-
-    from nerdush.config import TopologySettings
-    from nerdush.topology import TopologyRepository
-
-    redis_config = dict(config.get("redis") or {})
-    client = redis.from_url(
-        str(redis_config.get("url") or "redis://localhost:6379"),
-        db=int(redis_config.get("runtime_db", 1)),
-        decode_responses=True,
-    )
-    repository = TopologyRepository(
-        client,
-        TopologySettings.model_validate(config.get("topology") or {}),
-    )
-    contracts: dict[tuple[str, str], set[str]] = defaultdict(set)
-
-    # Produce tier for this module's workflow.
-    def tier(candidate_source: object) -> str:
-        value = str(candidate_source or "").casefold()
-        if value in {"redis", "graph"}:
-            return "redis"
-        if value.startswith("checkmk"):
-            return "checkmk"
-        if "snmp" in value or "netconf" in value:
-            return "snmp_netconf"
-        if "ssh" in value:
-            return "ssh"
-        return ""
-
-    # Produce walk for this module's workflow.
-    def walk(node: Any, host: str) -> None:
-        if not isinstance(node, Mapping):
-            return
-        if node.get("state") == "fetch" and node.get("data_path"):
-            data_path = str(node["data_path"])
-            for candidate in node.get("candidates") or []:
-                if isinstance(candidate, Mapping) and tier(candidate.get("source")) == source:
-                    contracts[(data_path, str(candidate.get("tool") or ""))].add(host)
-            return
-        for value in node.values():
-            walk(value, host)
-
-    try:
-        passports = await repository.fleet_host_passports()
-        for passport in passports:
-            walk(passport, str(passport.get("host") or ""))
-        return {
-            "status": "capability_only",
-            "note": (
-                "Capabilities were read from current host passports; no fleet "
-                "SNMP, NETCONF, or SSH probe was executed."
-            ),
-            "passports": len(passports),
-            "fields": [
-                {
-                    "data_path": data_path,
-                    "tool": tool,
-                    "host_count": len(hosts),
-                }
-                for (data_path, tool), hosts in sorted(contracts.items())
-            ],
-        }
-    finally:
-        await client.aclose()
+    fields: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for platform in ("linux", "freebsd", "junos", "pfsense", "snmp", "windows", "unknown"):
+        contract = build_collection_contract("", platform)
+        for path, binding in contract_fetch_contracts(contract).items():
+            for candidate in binding.get("candidates", []):
+                name = str(candidate.get("source") or "")
+                tier = "snmp_netconf" if "snmp" in name or "netconf" in name else "ssh" if "ssh" in name else ""
+                if tier == source:
+                    fields[(path, str(candidate.get("tool") or ""))].add(platform)
+    return {"status": "capability_only", "note": "Installed collector declarations; no host census or device probe.",
+            "fields": [{"data_path": path, "tool": tool, "platforms": sorted(platforms)}
+                       for (path, tool), platforms in sorted(fields.items())]}
 
 
 # Load raw config.
@@ -686,11 +579,12 @@ async def census_environment(
     for source in _source_order(config, sources):
         try:
             if source == "redis":
-                results[source] = await _redis_census(config)
+                results[source] = {"status": "not_available",
+                                   "note": "Stored graph census was retired; use topology2."}
             elif source == "checkmk":
                 results[source] = await _checkmk_census(config)
             else:
-                results[source] = await _passport_capability_census(config, source)
+                results[source] = await _collector_capability_census(config, source)
         except Exception as exc:  # noqa: BLE001 - one source must not erase the census
             results[source] = {"status": "error", "error": type(exc).__name__, "detail": str(exc)}
     return {

@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.42** moves the active bot to **E0 with topology2 as its sole
+Version **1.0.43** runs the active bot on **E0 with topology2 as its sole
 infrastructure source**. The current graph coverage is unchanged. Static and
 slow-changing data is collected once at container startup; existing Live
 properties are evaluated when requested. No periodic graph refresh or Discovery
@@ -98,5 +98,7 @@ authorized private-chat operator. The old resident-snapshot dump is removed.
 
 - [E0 architecture and context](sources/docs/architecture.md)
 - [Topology2 graph and complete query contract](sources/topology2/README.md)
+- [Declared tools and the active E0 tool](sources/docs/tool-inventory.md)
+- [1.0.43 retired graph cleanup](sources/docs/releases/1.0.43.md)
 - [1.0.42 release notes](sources/docs/releases/1.0.42.md)
 - [Operator documentation](sources/docs/README.md)

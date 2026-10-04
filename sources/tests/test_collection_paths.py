@@ -6,22 +6,17 @@ from nerdush.agent.context_broker import (
     RequestUnderstanding,
 )
 from nerdush.agent.infrastructure_inspection_tool import _diagnostic_choice
-from nerdush.topology.card import (
-    build_host_passport,
-    passport_fetch_contracts,
-    passport_inspection_data_paths,
+from nerdush.agent.collector_contracts import (
+    build_collection_contract,
+    contract_fetch_contracts,
+    contract_inspection_data_paths,
 )
 
 
 # Set up the test scenario for passport.
 def _passport(platform: str, *, snmp: bool = False):
-    return build_host_passport({
-        "name": "audit-switch", "id": "host:audit-switch", "type": "host",
-        "attributes": {
-            "nerdush": {"platform": platform},
-            "probes": {"snmp": {"available": snmp}},
-        },
-    })
+    return build_collection_contract("audit-switch", platform, attributes={
+        "probes": {"snmp": {"available": snmp}}})
 
 
 # Regression case: chassis requested as diagnostic reaches existing netconf collector.
@@ -46,7 +41,7 @@ def test_chassis_requested_as_diagnostic_reaches_existing_netconf_collector() ->
 # neighbors.
 def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_neighbors() -> None:
     card = _passport("snmp")
-    contracts = passport_fetch_contracts(card)
+    contracts = contract_fetch_contracts(card)
     for path in (
         "system.summary", "hardware.live", "network.interfaces", "storage.summary",
         "system.snmp", "hardware.snmp", "network.snmp_interfaces",
@@ -55,8 +50,8 @@ def test_supermicro_switch_exposes_system_hardware_interfaces_health_storage_nei
         "diagnostics.snmp_vlan_names", "diagnostics.snmp_mac_table",
     ):
         assert path in contracts
-    assert passport_inspection_data_paths(card, "topology") == ["network.snmp_neighbors"]
-    assert passport_inspection_data_paths(card, "interfaces") == ["network.interfaces"]
+    assert contract_inspection_data_paths(card, "topology") == ["network.snmp_neighbors"]
+    assert contract_inspection_data_paths(card, "interfaces") == ["network.interfaces"]
     assert contracts["hardware.live"]["candidates"][0]["tool"] == "get_snmp_inventory"
 
 
@@ -67,7 +62,7 @@ def test_diagnostic_selector_reaches_exact_netconf_resource() -> None:
     )
     assert chosen == "interface_optics"
     card = _passport("junos")
-    assert passport_inspection_data_paths(card, "diagnostics", selector=chosen) == [
+    assert contract_inspection_data_paths(card, "diagnostics", selector=chosen) == [
         "junos.diagnostics.interface_optics"
     ]
     understanding = RequestUnderstanding(

@@ -21,8 +21,6 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 
-from nerdush.agent.static_model_view import project_static_model_view
-from nerdush.agent.static_topology import StaticTopologySnapshot
 from nerdush.data_integrity import assert_lossless_parts, assert_payload_hash
 from nerdush.semantic_catalog import SemanticFieldCatalog, SourceBinding
 
@@ -790,23 +788,19 @@ class CollectorRegistry:
         "current_state": ("get_host_context",),
         "state_history": ("get_recent_state_changes",),
         "service_health": ("get_problem_services",),
-        "service_dependencies": ("get_topology_subgraph",),
-        "network_path": ("get_topology_subgraph", "run_network_probe"),
+        "service_dependencies": (),
+        "network_path": ("run_network_probe",),
         "interface_health": ("get_host_context",),
         "logs": ("search_linux_log_anomalies",),
         "configuration": (),
-        "topology_neighborhood": ("get_topology_subgraph",),
+        "topology_neighborhood": (),
         "comparison_group": ("get_problem_hosts",),
-        "hardware": ("get_hardware_inventory",),
+        "hardware": (),
         "downtime": ("get_downtime_problems",),
         "dynamic_data": (),
     }
 
     _DEFAULT_TIERS: Mapping[str, str] = {
-        "get_network_inventory": "redis",
-        "get_hardware_inventory": "redis",
-        "search_infrastructure_inventory": "redis",
-        "get_topology_subgraph": "redis",
         "get_host_context": "checkmk",
         "get_monitoring_summary": "checkmk",
         "get_problem_services": "checkmk",
@@ -1195,13 +1189,6 @@ class CollectorRegistry:
             if network_id and not resolved_targets:
                 network_calls = (
                     CollectorCall(
-                        name="get_topology_subgraph",
-                        arguments={"asset": network_id},
-                        information_kind=request.information_kind,
-                        reason=request.reason,
-                        data_path="topology.subgraph",
-                    ),
-                    CollectorCall(
                         name="discover_network_hosts",
                         arguments={"network_id": network_id},
                         information_kind=request.information_kind,
@@ -1243,16 +1230,7 @@ class CollectorRegistry:
                 if not destination and len(seeds) >= 2:
                     destination = seeds[1]
                 if source and destination:
-                    path_calls = [
-                        CollectorCall(
-                            name="get_topology_subgraph",
-                            arguments={"asset": endpoint, "depth": 2},
-                            information_kind=request.information_kind,
-                            reason=request.reason,
-                            data_path="topology.subgraph",
-                        )
-                        for endpoint in (source, destination)
-                    ]
+                    path_calls: list[CollectorCall] = []
                     probe_arguments = {
                         "source": source,
                         "target": destination,
@@ -1433,11 +1411,6 @@ class CollectorRegistry:
                     if log_type.casefold() in {"syslog", "journal", "journalctl"}:
                         arguments["include_all"] = True
                         arguments["max_events"] = 100
-                elif candidate["tool"] == "get_topology_subgraph":
-                    if "depth" in request.parameters:
-                        arguments["depth"] = request.parameters["depth"]
-                    if "relations" in request.parameters:
-                        arguments["relations"] = request.parameters["relations"]
                 elif candidate["tool"] == "run_network_probe":
                     for key in ("source", "probe", "port", "path"):
                         if key in request.parameters:
@@ -1553,26 +1526,6 @@ class CollectorRegistry:
     def _default_calls(
         self, request: InformationRequest, target: str
     ) -> list[CollectorCall]:
-        if request.information_kind == "hardware" and not target:
-            return [
-                CollectorCall(
-                    name="get_network_inventory",
-                    arguments={
-                        "fields": "vendor,model,memory_mb,processor_vcpus,storage_devices",
-                        "offset": 0,
-                        "limit": 500,
-                        **(
-                            {"selector": str(request.parameters["selector"])}
-                            if request.parameters.get("selector")
-                            else {}
-                        ),
-                    },
-                    information_kind=request.information_kind,
-                    reason=request.reason,
-                    data_path="inventory.hardware",
-                    source_tier="redis",
-                )
-            ]
         if request.information_kind == "service_health" and not target:
             terms = (
                 request.search_query
@@ -1592,20 +1545,6 @@ class CollectorRegistry:
                         reason=request.reason,
                         data_path="checkmk.service.search",
                         source_tier="checkmk",
-                    ),
-                    CollectorCall(
-                        name="search_infrastructure_inventory",
-                        arguments={
-                            "query": query,
-                            "host": "",
-                            "include_hardware": True,
-                            "include_topology": True,
-                            "limit": 100,
-                        },
-                        information_kind=request.information_kind,
-                        reason=request.reason,
-                        data_path="topology.search",
-                        source_tier="redis",
                     ),
                 ]
         result: list[CollectorCall] = []
@@ -1678,12 +1617,6 @@ class CollectorRegistry:
                     for key, value in arguments.items()
                     if key == "limit"
                 }
-            elif name == "get_topology_subgraph":
-                arguments = {
-                    key: value
-                    for key, value in arguments.items()
-                    if key in {"depth", "relations"}
-                }
             elif name == "run_network_probe":
                 arguments = {
                     key: value
@@ -1691,10 +1624,7 @@ class CollectorRegistry:
                     if key in {"source", "probe", "port", "path", "scheme", "count"}
                 }
             if target:
-                if name == "get_topology_subgraph":
-                    arguments.setdefault("asset", target)
-                    arguments.setdefault("depth", 2)
-                elif name == "run_network_probe":
+                if name == "run_network_probe":
                     arguments.setdefault("source", "monitoring")
                     arguments.setdefault("target", target)
                     arguments.setdefault("probe", "ping")
@@ -1830,7 +1760,6 @@ class ContextPacker:
         *,
         budget_tokens: int,
         already_loaded: Iterable[str] = (),
-        static_snapshot: StaticTopologySnapshot | None = None,
         require_raw: bool = False,
     ) -> ContextPackage:
         budget_tokens = max(1, int(budget_tokens))
@@ -1849,14 +1778,6 @@ class ContextPacker:
             parts = split_evidence_payload(
                 payload, self.part_tokens, self.chars_per_token
             )
-            model_view = (
-                project_static_model_view(
-                    payload,
-                    static_snapshot,
-                    evidence_ref=str(_entry_value(entry, "evidence_ref")),
-                )
-                if static_snapshot is not None and not require_raw else None
-            )
             item = ContextItem(
                 evidence_id=str(_entry_value(entry, "evidence_id")),
                 evidence_ref=str(_entry_value(entry, "evidence_ref")),
@@ -1873,7 +1794,7 @@ class ContextPacker:
                 part_count=len(parts),
                 source_chars=len(payload),
             )
-            prepared.append((item, parts, model_view.text if model_view else None))
+            prepared.append((item, parts, None))
 
         # Smaller records, notably fresh health checks, must be visible before
         # multi-host graphs consume the pass. Sorting is stable among peers.
@@ -1947,45 +1868,7 @@ class ContextPacker:
             )
 
         for item, parts, model_view in prepared:
-            if model_view is not None:
-                view_ref = f"{item.evidence_ref}:view"
-                if view_ref in loaded_before:
-                    item.model_view_loaded = True
-                    loaded_refs.append(view_ref)
-                    continue
-                view_block = (
-                    f"[{item.evidence_id}] model_view=static-model-view-v1 "
-                    f"source={item.source} tool={item.tool} target={item.target or '-'} "
-                    f"observed_at={item.observed_at:.3f} source_hash={item.payload_hash}\n"
-                    f"result=\n{model_view}"
-                )
-                view_cost = estimate_tokens(
-                    view_block, chars_per_token=self.chars_per_token
-                )
-                if used + view_cost <= budget_tokens:
-                    blocks.append(view_block)
-                    item.model_view_loaded = True
-                    item.model_view_tokens = estimate_tokens(
-                        model_view, chars_per_token=self.chars_per_token
-                    )
-                    loaded_refs.append(view_ref)
-                    used += view_cost
-                    loaded_tokens += item.model_view_tokens
-                    logger.info(
-                        "STATIC_TOPOLOGY_DEDUP %s",
-                        json.dumps({
-                            "status": "referenced_prefetch",
-                            "tool": item.tool,
-                            "evidence_ref": item.evidence_ref,
-                            "original_chars": item.source_chars,
-                            "delivered_chars": len(model_view),
-                            "sha256": static_snapshot.sha256 if static_snapshot else "",
-                            "source_hash": item.payload_hash,
-                        }, sort_keys=True),
-                    )
-                    continue
             delivered_chars = 0
-            pending_before = len(pending_refs)
             for index, payload_part in enumerate(parts, start=1):
                 part_ref = f"{item.evidence_ref}:part:{index}"
                 if part_ref in loaded_before:
@@ -2010,23 +1893,6 @@ class ContextPacker:
                     )
                 else:
                     pending_refs.append(part_ref)
-            if static_snapshot is not None:
-                logger.info(
-                    "STATIC_TOPOLOGY_DEDUP %s",
-                    json.dumps({
-                        "status": "partial_prefetch" if len(pending_refs) > pending_before
-                                  else "original_prefetch",
-                        "reason": "raw_required" if require_raw else
-                                  "no_verified_saving" if model_view is None else
-                                  "view_exceeds_budget",
-                        "tool": item.tool,
-                        "evidence_ref": item.evidence_ref,
-                        "original_chars": item.source_chars,
-                        "delivered_chars": delivered_chars,
-                        "sha256": static_snapshot.sha256,
-                        "source_hash": item.payload_hash,
-                    }, sort_keys=True),
-                )
 
         manifest = ContextManifest(
             items=[item for item, _, _ in prepared],

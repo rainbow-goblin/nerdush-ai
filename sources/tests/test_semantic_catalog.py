@@ -8,7 +8,6 @@ from nerdush.semantic_catalog import (
     _atomic_yaml_write,
     _bootstrap_matches,
     _flatten_paths,
-    _merge_bootstrap_paths,
     _parser,
     _run,
     _unmapped_candidates,
@@ -23,13 +22,13 @@ def test_catalog_resolves_alias_to_one_canonical_contract() -> None:
     field_id, definition = catalog.resolve("disk-space")
 
     assert field_id == "host.filesystem.capacity"
-    assert definition.bindings["redis"].collector == "query_hardware_inventory"
+    assert "redis" not in definition.bindings
     assert definition.bindings["checkmk"].data_paths == [
         "host.volatile.filesystem_usage"
     ]
     assert catalog.covers_payload(
         field_id,
-        json.dumps({"values": {"ansible_mounts.0.size_total": 1024}}),
+        json.dumps({"filesystems": [{"size_total": 1024}]}),
     )
 
 
@@ -46,21 +45,6 @@ def test_catalog_owns_live_status_contract_not_target_selection() -> None:
     }
     assert status.bindings["checkmk"].target_argument == ""
     assert status.bindings["checkmk"].target_mode == "global"
-
-
-# Regression case: catalog declares batch collection as data not planner code.
-def test_catalog_declares_batch_collection_as_data_not_planner_code() -> None:
-    catalog = SemanticFieldCatalog.load_default()
-
-    cpu = catalog.document.fields["host.cpu.logical_count"].bindings["redis"]
-    storage = catalog.document.fields["host.filesystem.capacity"].bindings["redis"]
-
-    assert (cpu.target_mode, cpu.batch_size, cpu.merge_arguments) == (
-        "batch", 500, ["fields"]
-    )
-    assert (storage.target_mode, storage.batch_size, storage.merge_arguments) == (
-        "batch", 500, ["paths"]
-    )
 
 
 # Regression case: coverage is target aware and decodes lossless tables.
@@ -118,64 +102,6 @@ def test_catalog_rejects_alias_owned_by_two_fields() -> None:
 
     with pytest.raises(ValueError, match="ambiguous semantic alias"):
         SemanticFieldCatalog(document)
-
-
-# Regression case: bootstrap matches reviewed structural paths without scope leaks.
-def test_bootstrap_matches_reviewed_structural_paths_without_scope_leaks() -> None:
-    catalog = SemanticFieldCatalog.load_default()
-    census = {
-        "sources": {
-            "redis": {
-                "fields": [
-                    {"path": "facts.ansible_memtotal_mb"},
-                    {"path": "facts.ansible_mounts.*.size_total"},
-                    {"path": "facts.ansible_default_ipv4.address"},
-                    {"path": "facts.ansible_*.ipv4.address"},
-                    {"path": "facts.ansible_*.ipv6.*.address"},
-                    {"path": "facts.ansible_devices.*.model"},
-                    {"path": "facts.ansible_devices.*.vendor"},
-                    {"path": "facts.ansible_net_chassis_inventory.*.name"},
-                    {"path": "facts.ansible_nodename"},
-                    {"path": "summary.product_name"},
-                    {"path": "summary.system_vendor"},
-                    {"path": "facts.some_vendor_magic"},
-                ]
-            }
-        }
-    }
-
-    matches = _bootstrap_matches(catalog, census)
-    merged = _merge_bootstrap_paths(catalog, matches)
-
-    assert matches["host.memory.total"] == ["facts.ansible_memtotal_mb"]
-    assert matches["host.filesystem.capacity"] == [
-        "facts.ansible_mounts.*.size_total"
-    ]
-    assert matches["host.network.primary_ip"] == [
-        "facts.ansible_default_ipv4.address"
-    ]
-    assert matches["host.network.interface.address"] == [
-        "facts.ansible_*.ipv4.address",
-        "facts.ansible_*.ipv6.*.address",
-    ]
-    assert matches["host.hardware.model"] == ["summary.product_name"]
-    assert matches["host.hardware.vendor"] == ["summary.system_vendor"]
-    assert matches["host.identity.hostname"] == ["facts.ansible_nodename"]
-    assert matches["host.storage.device.model"] == [
-        "facts.ansible_devices.*.model"
-    ]
-    assert matches["host.storage.device.vendor"] == [
-        "facts.ansible_devices.*.vendor"
-    ]
-    assert matches["host.hardware.component.name"] == [
-        "facts.ansible_net_chassis_inventory.*.name"
-    ]
-    assert not any(
-        "some_vendor_magic" in path
-        for definition in merged.fields.values()
-        for binding in definition.bindings.values()
-        for path in binding.result_paths
-    )
 
 
 # Regression case: flatten paths keeps physical and virtual interfaces as dimensions.

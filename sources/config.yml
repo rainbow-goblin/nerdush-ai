@@ -116,16 +116,7 @@ topology:
   enabled: true
   bulk_inspection_concurrency: 4
   redis_prefix: nerdush:topology:v1
-  retired_dns_zones:
-  - ocp4.internal
-  durable_ttl_seconds: 15552000
   generation_ttl_seconds: 1209600
-  observation_ttl_seconds: 1209600
-  retained_generations: 3
-  graph_snapshot_refresh_seconds: 5.0
-  host_card_refresh_seconds: 60.0
-  inventory_details_page_hosts: 12
-  nvdct_path: /var/check_mk/topology/data/nvdct/data_L2_LLDP.json
   ansible_inventory_baseline: bot/recipes/hosts
   runtime_inventory_path: ansible-hosts
   inventory_lock_path: .ansible-hosts.lock
@@ -235,10 +226,6 @@ topology:
   - all
   - '!facter'
   - '!ohai'
-  max_query_nodes: 200
-  max_query_edges: 500
-  max_query_depth: 3
-        
 profiling:
   enabled: true
   output_dir: profiles
@@ -511,8 +498,6 @@ agent:
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:
     enabled: true
-    # Resident card coverage: off, gaps, all. No raw fact values are logged.
-    resident_trace: gaps
     min_expensive_host_interval_seconds: 60
     max_concurrent_collectors: 16
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
@@ -719,10 +704,6 @@ agent:
         min_evidence_calls: 2
   max_concurrent_requests: 2
   tool_result_encoding: compact
-  static_topology_prefix:
-    enabled: true
-    max_estimated_tokens: 120000
-    minimum_remaining_tokens: 20000
   conversation_segments:
     enabled: true
     embedding_route: knowledge
@@ -896,4 +877,3 @@ logging:
     enabled: true
     content: false
     max_content_chars: 20000
-

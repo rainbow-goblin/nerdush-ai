@@ -246,21 +246,8 @@ class TopologySettings(BaseModel):
     bulk_inspection_concurrency: int = Field(default=4, ge=1, le=32)
     enabled: bool = True
     redis_prefix: str = "nerdush:topology:v1"
-    # Facts that describe the machine rather than one snapshot outlive any
-    # single generation: a host silent for three weeks must keep its
-    # description, marked with when it was last confirmed.
-    # DNS zones left over from cancelled projects: their names still resolve and
-    # still enter the graph, so an alias from one must be marked invalid rather
-    # than presented as a fact about the machine.
-    retired_dns_zones: list[str] = Field(default_factory=list)
-    durable_ttl_seconds: int = Field(default=15_552_000, ge=86_400)
+    # Shared TTL retained for source collectors, including pfSense snapshots.
     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
-    observation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
-    retained_generations: int = Field(default=3, ge=1, le=20)
-    graph_snapshot_refresh_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
-    host_card_refresh_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
-    inventory_details_page_hosts: int = Field(default=12, ge=1, le=500)
-    nvdct_path: str = "/var/check_mk/topology/data/nvdct/data_L2_LLDP.json"
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
     runtime_inventory_path: str = "/opt/nerdush/ansible-hosts"
     inventory_lock_path: str = "/opt/nerdush/.ansible-hosts.lock"
@@ -388,9 +375,6 @@ class TopologySettings(BaseModel):
     ansible_gather_subset: list[str] = Field(
         default_factory=lambda: ["all", "!facter", "!ohai"]
     )
-    max_query_nodes: int = Field(default=200, ge=1, le=2000)
-    max_query_edges: int = Field(default=500, ge=1, le=5000)
-    max_query_depth: int = Field(default=3, ge=1, le=10)
 
     # Validate topology and discovery limits as one coherent settings group.
     @model_validator(mode="after")
@@ -1330,9 +1314,6 @@ class ContextBrokerSettings(BaseModel):
         default_factory=SemanticCatalogSettings
     )
     enabled: bool = True
-    # Off by default. "gaps" logs only fields that resident evidence did not
-    # cover; "all" also logs covered fields. Neither mode logs fact values.
-    resident_trace: Literal["off", "gaps", "all"] = "off"
     min_expensive_host_interval_seconds: int = Field(default=60, ge=1, le=3600)
     classifier_enabled: bool = True
     # Own model list for the request-understanding call, isolated from the
@@ -1385,12 +1366,6 @@ class ContextBrokerSettings(BaseModel):
         return self
 
 
-class StaticTopologyPrefixSettings(BaseModel):
-    """All-or-nothing prefix refreshed when the current graph changes."""
-
-    enabled: bool = False
-    max_estimated_tokens: int = Field(default=120_000, ge=1_000, le=1_000_000)
-    minimum_remaining_tokens: int = Field(default=20_000, ge=1_000, le=1_000_000)
 
 
 class Topology2QuerySettings(BaseModel):
@@ -1434,9 +1409,6 @@ class AgentSettings(BaseModel):
         default_factory=ResponseLanguageSettings
     )
     context_broker: ContextBrokerSettings = Field(default_factory=ContextBrokerSettings)
-    static_topology_prefix: StaticTopologyPrefixSettings = Field(
-        default_factory=StaticTopologyPrefixSettings
-    )
     conversation_segments: ConversationSegmentSettings = Field(
         default_factory=ConversationSegmentSettings
     )

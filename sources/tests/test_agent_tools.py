@@ -30,7 +30,6 @@ def test_agent_registers_capability_facade_and_runtime_adapters() -> None:
     assert {
         "inspect_infrastructure",
         "query_infrastructure",
-        "explore_topology",
         "run_network_diagnostics",
         "search_operational_knowledge",
     } <= names
@@ -181,82 +180,6 @@ def test_agent_exposes_network_discovery_when_configured() -> None:
     assert "discover_network_hosts" in names
 
 
-# Regression case: future host detail tool is a structured placeholder.
-def test_future_host_detail_tool_is_a_structured_placeholder() -> None:
-    repository = SimpleNamespace(
-        resolve_asset_compact=AsyncMock(
-            return_value={
-                "id": "host:win1",
-                "type": "host",
-                "name": "win1",
-                "platform": {"family": "windows"},
-            }
-        )
-    )
-    tools = build_agent_tools(
-        topology=object(),
-        incidents=object(),
-        models=object(),
-        enable_model_consultation=False,
-        topology_repository=repository,
-    )
-    detail = next(item for item in tools if item.name == "get_host_details")
-
-    payload = asyncio.run(detail.ainvoke({"host": "win1", "section": "interfaces"}))
-    result = json.loads(payload)
-
-    assert result["status"] == "not_implemented"
-    assert result["platform_family"] == "windows"
-    assert result["section"] == "interfaces"
-    assert "implement" in result["message"]
-
-
-# Regression case: agent exposes complete stored hardware inventory tools.
-def test_agent_exposes_complete_stored_hardware_inventory_tools() -> None:
-    repository = SimpleNamespace(
-        list_hardware_inventory=AsyncMock(
-            return_value={"generation": "gen-1", "count": 1, "hosts": []}
-        ),
-        get_hardware_inventory=AsyncMock(
-            return_value={
-                "schema": "hardware-inventory/v1",
-                "host": {"name": "node1"},
-                "facts": {"ansible_devices": {"sda": {"serial": "DISK-1"}}},
-            }
-        ),
-        query_hardware_inventory=AsyncMock(return_value={"results": []}),
-        search_infrastructure_inventory=AsyncMock(return_value={"results": []}),
-        get_network_inventory=AsyncMock(return_value={"hosts": []}),
-    )
-    tools = build_agent_tools(
-        topology=object(),
-        incidents=object(),
-        models=object(),
-        enable_model_consultation=False,
-        topology_repository=repository,
-    )
-    names = {item.name for item in tools}
-    assert {
-        "list_hardware_inventory",
-        "get_hardware_inventory",
-        "query_hardware_inventory",
-        "search_infrastructure_inventory",
-        "get_network_inventory",
-    } <= names
-
-    detail = next(item for item in tools if item.name == "get_hardware_inventory")
-    payload = asyncio.run(
-        detail.ainvoke({"host": "node1", "section": "all", "fact": ""})
-    )
-
-    assert json.loads(payload)["facts"]["ansible_devices"]["sda"]["serial"] == (
-        "DISK-1"
-    )
-    repository.get_hardware_inventory.assert_awaited_once_with(
-        "node1", section="all", fact=""
-    )
-
-
 # Regression case: agent exposes cached read only junos tools.
 def test_agent_exposes_cached_read_only_junos_tools() -> None:
     netconf = SimpleNamespace(
@@ -388,6 +311,7 @@ def test_linux_tool_joins_verified_topology_aliases_to_inventory() -> None:
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "worker4-hpc",
                 "locators": {
                     "inventory_host": "worker4-hpc",
@@ -449,6 +373,7 @@ def test_fleet_evidence_aggregates_every_monitored_host_once() -> None:
         "worker10-hpc": 6.21,
     }
     topology = SimpleNamespace(
+        inventory_snapshot=AsyncMock(return_value={"hosts": [{"name": name} for name in hosts]}),
         host_context=AsyncMock(
             side_effect=lambda host: {
                 "found": True,
@@ -463,20 +388,10 @@ def test_fleet_evidence_aggregates_every_monitored_host_once() -> None:
         )
     )
     repository = SimpleNamespace(
-        get_network_inventory=AsyncMock(
-            return_value={
-                "available_hosts": 3,
-                "hosts": [
-                    {"canonical_host": "worker4-hpc", "monitoring": "checkmk"},
-                    {"canonical_host": "worker10-hpc", "monitoring": "checkmk"},
-                    {"canonical_host": "unmanaged", "monitoring": "not_monitored"},
-                ],
-                "coverage": {"complete": True},
-            }
-        ),
         resolve_host_identity=AsyncMock(
             side_effect=lambda host: {
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": host,
                 "locators": {"checkmk_host": host},
             }
@@ -507,7 +422,7 @@ def test_fleet_evidence_aggregates_every_monitored_host_once() -> None:
     assert result["targets"] == ["worker10-hpc", "worker4-hpc"]
     assert result["fleet_coverage"] == {
         "inventory_complete": True,
-        "inventory_hosts": 3,
+        "inventory_hosts": 2,
         "monitored_hosts": 2,
         "returned_hosts": 2,
         "offset": 0,
@@ -523,10 +438,10 @@ def test_today_log_window_uses_configured_local_midnight_and_all_events() -> Non
         query=AsyncMock(return_value={"data": {"events": []}}),
     )
     repository = SimpleNamespace(
-        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "worker4-hpc",
                 "locators": {
                     "inventory_host": "worker4",
@@ -608,6 +523,7 @@ def test_pfsense_tool_returns_inventory_locator_error_without_awaiting_dict() ->
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "pf01",
                 "locators": {"inventory_host": ""},
             }
@@ -993,10 +909,10 @@ def test_inspection_routes_zfs_dataset_requests_to_live_linux_collector() -> Non
         query=AsyncMock(return_value={"host": "node2", "operation": "zfs", "data": {}})
     )
     repository = SimpleNamespace(
-        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "node2",
                 "locators": {"inventory_host": "node2", "address": "192.0.2.11"},
                 "identity": {"aliases": [], "ipv4": ["192.0.2.11"]},
@@ -1036,10 +952,10 @@ def test_inspection_maps_zpool_options_to_pool_properties() -> None:
         query=AsyncMock(return_value={"host": "node2", "operation": "zfs", "data": {}})
     )
     repository = SimpleNamespace(
-        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "node2",
                 "locators": {"inventory_host": "node2", "address": "192.0.2.11"},
                 "identity": {"aliases": [], "ipv4": ["192.0.2.11"]},
@@ -1074,16 +990,15 @@ def test_inspection_collects_live_evidence_for_volatile_linux_sections() -> None
         query=AsyncMock(return_value={"host": "node2", "cache_hit": False, "data": {}})
     )
     repository = SimpleNamespace(
-        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "node2",
                 "locators": {"inventory_host": "node2", "address": "192.0.2.11"},
                 "identity": {"aliases": [], "ipv4": ["192.0.2.11"]},
             }
         ),
-        get_hardware_inventory=AsyncMock(return_value={"facts": {}}),
     )
     tools = build_agent_tools(
         topology=object(),
@@ -1117,8 +1032,8 @@ def test_inspection_collects_live_evidence_for_volatile_linux_sections() -> None
         "storage",
         "zfs",
     }
-    assert "os_inventory" in record["sections"]
-    assert "storage_inventory" in record["sections"]
+    assert "os_inventory" not in record["sections"]
+    assert "storage_inventory" not in record["sections"]
 
 
 
@@ -1129,16 +1044,15 @@ def test_inspection_mandates_zfs_live_evidence_when_static_section_is_insufficie
         query=AsyncMock(return_value={"host": "node2", "operation": "zfs", "data": {}})
     )
     repository = SimpleNamespace(
-        resolve_asset_compact=AsyncMock(return_value={"platform": {"family": "linux"}}),
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
+                "platform_family": "linux",
                 "canonical_name": "node2",
                 "locators": {"inventory_host": "node2", "address": "192.0.2.11"},
                 "identity": {"aliases": [], "ipv4": ["192.0.2.11"]},
             }
         ),
-        get_hardware_inventory=AsyncMock(return_value={"facts": {"ansible_devices": {}}}),
     )
 
     tools = build_agent_tools(

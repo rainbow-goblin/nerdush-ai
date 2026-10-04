@@ -15,7 +15,6 @@ from nerdush.discovery.pfsense_config import (
     _read_config_via_scp,
     parse_pfsense_config,
 )
-from nerdush.topology.graph import build_canonical_graph
 
 CONFIG = b"""<pfsense>
   <system><hostname>pf01</hostname><domain>example.internal</domain>
@@ -172,22 +171,6 @@ def test_scp_timeout_preserves_bounded_stderr_detail(tmp_path: Path):
             timeout_seconds=30,
             max_output_bytes=4_194_304,
         )
-
-
-# Regression case: graph gets compact pfsense dependency projection.
-def test_graph_gets_compact_pfsense_dependency_projection():
-    config = parse_pfsense_config(CONFIG, source_host="pf01")
-    graph = build_canonical_graph(
-        checkmk={"hosts": [{"name": "pf01", "address": "192.0.2.10"}], "services": []},
-        pfsense_configs={"pf01": config},
-    )
-
-    host = next(node for node in graph["nodes"] if node["id"] == "host:pf01")
-    assert host["attributes"]["pfsense"]["summary"]["firewall_rules"] == 1
-    assert "firewall" not in host["attributes"]["pfsense"]
-    kinds = {node.get("attributes", {}).get("service_kind") for node in graph["nodes"]}
-    assert {"dns_resolver", "virtual_ip", "haproxy_frontend", "haproxy_pool"} <= kinds
-    assert any(edge["relation"] == "depends_on" for edge in graph["edges"])
 
 
 # Regression case: service reuses digest normalized snapshot.

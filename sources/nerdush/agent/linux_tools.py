@@ -21,7 +21,7 @@ from langchain_core.tools import tool
 
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.discovery.linux_proc_tools import LinuxProcService
-from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository
 
 from .tool_execution import execute_tool
 
@@ -35,7 +35,7 @@ def register_linux_tools(
     tool_logging: ToolLoggingSettings,
     tool_result_encoding: ToolResultEncoding,
     tool_cache: ToolCacheSettings,
-    topology_repository: TopologyRepository | None = None,
+    topology_repository: Topology2Repository | None = None,
 ) -> list:
     async def _linux_query(
         host: str,

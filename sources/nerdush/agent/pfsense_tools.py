@@ -19,7 +19,7 @@ from langchain_core.tools import tool
 
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.discovery.pfsense_config import PfSenseConfigService
-from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository
 
 from .host_locator import resolve_host_locator
 from .tool_execution import execute_tool
@@ -34,7 +34,7 @@ def register_pfsense_tools(
     tool_logging: ToolLoggingSettings,
     tool_result_encoding: ToolResultEncoding,
     tool_cache: ToolCacheSettings,
-    topology_repository: TopologyRepository | None = None,
+    topology_repository: Topology2Repository | None = None,
 ) -> list:
     @tool
     async def get_pfsense_config(

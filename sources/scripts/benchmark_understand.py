@@ -13,13 +13,12 @@ import statistics
 import time
 from pathlib import Path
 
-import redis.asyncio as redis
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from nerdush.agent.context_broker import parse_understanding, understanding_prompt_prefix
 from nerdush.config import ModelDefinition, load_settings
 from nerdush.models import ModelRegistry
-from nerdush.topology.repository import TopologyRepository
+from nerdush.topology2.repository import build_repository
 
 
 CASES = Path(__file__).with_name("benchmark_cases.json")
@@ -200,19 +199,15 @@ async def main(args):
         assert case["request_id"][:8] in RUBRIC
         assert case["suffix"].endswith(case["question"])
         assert "[truncated" not in case["suffix"]
-    db = redis.from_url(settings.redis.url, db=settings.redis.runtime_db,
-                        decode_responses=True, socket_timeout=5)
-    repo = TopologyRepository(db, settings.topology)
+    repo = build_repository(settings.checkmk)
     try:
-        graph = await repo.get_graph()
-        if not graph:
-            raise RuntimeError("No current topology generation")
-        all_hosts = sum(n.get("type") == "host" for n in graph["nodes"])
-        hosts = await repo.host_identity_catalog(limit=500)
-        networks = await repo.network_identity_catalog(limit=100)
-        all_networks = sum(n.get("type") == "network" for n in graph["nodes"])
-        if not hosts or len(hosts) != all_hosts or len(networks) != all_networks:
-            raise RuntimeError("Catalog would be truncated: refusing an unrepresentative run")
+        resident = await repo.initialize()
+        snapshot = resident.snapshot
+        hosts = [{"name": host.name, "aliases": host.aliases,
+                  "ips": [host.checkmk_address] if host.checkmk_address else []}
+                 for host in snapshot.hosts.values()]
+        networks = [{"name": name, "cidr": subnet.cidr}
+                    for name, subnet in snapshot.subnets.items()]
         prefix = understanding_prompt_prefix(known_hosts=hosts, known_networks=networks)
         digest = hashlib.sha256(prefix.encode()).hexdigest()
         system = models.defaults.system_prompt
@@ -224,7 +219,7 @@ async def main(args):
         tasks = [(c, model, mode) for c in cases for model in selected_models
                  for mode in ("baseline", "examples")]
         random.Random(42).shuffle(tasks)
-        header = {"event": "start", "generation": graph.get("generation"),
+        header = {"event": "start", "generation": resident.generation,
                   "prefix_sha256": digest, "prefix_bytes": len(prefix.encode()),
                   "system_bytes": len(system.encode()), "host_count": len(hosts),
                   "network_count": len(networks), "cases": len(cases),
@@ -309,7 +304,7 @@ async def main(args):
                           "p90_s": round(sorted(times)[max(0, int(.9 * len(times) + .999) - 1)], 3) if times else None})
         print("RESULT_FILE", str(out), flush=True)
     finally:
-        await db.aclose()
+        repo.reader.forget()
 
 
 if __name__ == "__main__":

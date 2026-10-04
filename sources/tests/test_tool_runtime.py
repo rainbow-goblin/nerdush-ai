@@ -79,7 +79,7 @@ def test_request_cache_visibility_and_snapshot() -> None:
 def test_bulk_inventory_preserves_hosts_as_evidence_target() -> None:
     with tool_request_scope("bulk-inventory"):
         entry = remember_entry(
-            name="get_network_inventory",
+            name="get_host_context",
             arguments={"hosts": "a-vm,b-vm", "fields": "memory_mb"},
             payload='{"results":[]}',
             payload_chars=14,

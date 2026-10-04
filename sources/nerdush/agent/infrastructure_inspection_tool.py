@@ -1,7 +1,7 @@
-"""Public infrastructure inspection facade backed by Host Passports.
+"""Infrastructure inspection facade backed by stateless collector declarations.
 
 The answering model requests semantic sections. The target's complete
-host-card/v1 contract translates those sections into stable data paths, and
+request-scoped collection contract translates those sections into stable data paths, and
 CollectorRegistry selects the internal runtime collector. Unsupported paths
 remain explicit gaps; this facade has no second platform-to-tool dispatch map.
 """
@@ -19,11 +19,11 @@ from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEnc
 from nerdush.discovery.linux_proc_tools import LinuxProcService
 from nerdush.routing.evidence_topics import log_domain_anchor_terms
 from nerdush.tool_runtime import current_tool_state
-from nerdush.topology import TopologyRepository
-from nerdush.topology.card import (
-    build_host_passport,
-    passport_inspection_data_paths,
-    passport_model_interfaces,
+from nerdush.topology2.repository import Topology2Repository
+from .collector_contracts import (
+    build_collection_contract,
+    contract_inspection_data_paths,
+    contract_model_interfaces,
 )
 
 from .context_broker import (
@@ -274,7 +274,7 @@ def register_infrastructure_inspection_tools(
     tool_logging: ToolLoggingSettings,
     tool_result_encoding: ToolResultEncoding,
     tool_cache: ToolCacheSettings,
-    topology_repository: TopologyRepository | None = None,
+    topology_repository: Topology2Repository | None = None,
     linux_proc: LinuxProcService | None = None,
     evidence_source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
 ) -> list:
@@ -338,8 +338,9 @@ def register_infrastructure_inspection_tools(
         source access. Sections is a comma-separated allow-list: status, problems,
         changes, downtime, hardware, interfaces, storage, zfs, os, virtualization,
         diagnostics, logs, topology, configuration; summary is the default
-        monitoring-and-topology baseline. The tool selects the suitable read-only
-        source internally (Check_MK, topology, stored discovery, Linux, Junos or
+        monitoring baseline. Request graph structure with query_topology2.
+        The tool selects the suitable read-only
+        source internally (Check_MK, Linux, SNMP, Junos or
         pfSense), returns source provenance per section, and never changes state.
 
         selector narrows a specific section rather than the whole result: for
@@ -422,16 +423,8 @@ def register_infrastructure_inspection_tools(
                 ]
                 sections_payload: dict[str, Any] = {}
                 if fleet_sections.intersection(requested_sections):
-                    sections_payload["inventory"] = await invoke_internal_tool(
-                        internal_tools,
-                        "get_network_inventory",
-                        {
-                            "view": "summary",
-                            "fields": ",".join(dict.fromkeys(inventory_fields)),
-                            "offset": max(0, int(offset)),
-                            "limit": max(1, min(int(limit), 500)),
-                        },
-                    )
+                    sections_payload["inventory"] = {"error":
+                        "use_query_topology2_for_fleet_inventory"}
                 if original_summary or "status" in requested_sections:
                     sections_payload["monitoring_overview"] = await invoke_internal_tool(
                         internal_tools, "get_monitoring_summary", {}
@@ -470,10 +463,8 @@ def register_infrastructure_inspection_tools(
             # The tool translates validated arguments into read-only collector calls and
             # returns a structured evidence result.
             async def inspect_one(requested: str) -> dict[str, Any]:
-                topology = await invoke_internal_tool(
-                    internal_tools, "get_topology_asset", {"query": requested}
-                )
-                topology_result = topology.get("result")
+                identity = (await topology_repository.resolve_host_identity(requested)
+                            if topology_repository is not None else {})
                 canonical, _, identity_error = await resolve_host_locator(
                     topology_repository,
                     requested,
@@ -488,49 +479,13 @@ def register_infrastructure_inspection_tools(
                     return {
                         "requested_target": requested,
                         "error": identity_error,
-                        "topology": topology,
+                        "identity": identity,
                     }
 
-                passport: Mapping[str, Any] | None = None
-                passport_loader = getattr(topology_repository, "host_card", None)
-                if callable(passport_loader):
-                    try:
-                        loaded = await passport_loader(canonical)
-                    except Exception:  # noqa: BLE001 - gap is returned below
-                        loaded = None
-                    if isinstance(loaded, Mapping):
-                        passport = loaded
-                if passport is None:
-                    summary = (
-                        topology_result if isinstance(topology_result, Mapping) else {}
-                    )
-                    platform_summary = summary.get("platform")
-                    platform = (
-                        str(platform_summary.get("family") or "")
-                        if isinstance(platform_summary, Mapping)
-                        else ""
-                    )
-                    collection = summary.get("collection")
-                    sources = (
-                        list(collection.get("sources") or [])
-                        if isinstance(collection, Mapping)
-                        else []
-                    )
-                    passport = build_host_passport(
-                        {
-                            "id": summary.get("id") or f"host:{canonical}",
-                            "type": "host",
-                            "name": canonical,
-                            "aliases": list(summary.get("aliases") or []),
-                            "sources": sources,
-                            "attributes": {
-                                "canonical_name": canonical,
-                                "checkmk_labels": {"cmk/os_family": platform}
-                                if platform
-                                else {},
-                            },
-                        }
-                    )
+                passport = build_collection_contract(
+                    canonical, str(identity.get("platform_family") or "unknown").lower(),
+                    monitored=bool(identity.get("locators", {}).get("checkmk_host")),
+                )
 
                 platform = str(passport.get("platform_family") or "unknown").lower()
                 calls: list[tuple[str, CollectorCall, bool]] = []
@@ -601,29 +556,15 @@ def register_infrastructure_inspection_tools(
                         add_request(section, request)
 
                 if "topology" in requested_sections:
-                    add_request(
-                        "topology",
-                        InformationRequest(
-                            target=canonical,
-                            information_kind="topology_neighborhood",
-                            parameters={"depth": bounded_depth},
-                            data_paths=["topology.subgraph"],
-                        ),
-                        live=True,
-                    )
-                    neighbor_paths = passport_inspection_data_paths(passport, "topology")
+                    gaps["topology"] = {"status": "not_available",
+                        "reason": "use_query_topology2_for_graph_queries"}
+                    neighbor_paths = contract_inspection_data_paths(passport, "topology")
                     if neighbor_paths:
-                        add_request(
-                            "topology_neighbors",
-                            InformationRequest(
-                                target=canonical,
-                                information_kind="dynamic_data",
-                                data_paths=neighbor_paths,
-                            ),
-                            live=True,
-                        )
+                        add_request("topology_neighbors", InformationRequest(
+                            target=canonical, information_kind="dynamic_data",
+                            data_paths=neighbor_paths), live=True)
 
-                inspection = passport_model_interfaces(passport).get("inspection", {})
+                inspection = contract_model_interfaces(passport).get("inspection", {})
                 section_contracts = (
                     inspection.get("sections", {})
                     if isinstance(inspection, Mapping)
@@ -660,7 +601,7 @@ def register_infrastructure_inspection_tools(
                     ]
                     if required:
                         return list(dict.fromkeys(required))
-                    return passport_inspection_data_paths(
+                    return contract_inspection_data_paths(
                         passport, section, selector=preferred
                     )
 
@@ -671,18 +612,10 @@ def register_infrastructure_inspection_tools(
                     "os": "os",
                     "virtualization": "virtualization",
                 }
-                for section, inventory_section in inventory_sections.items():
+                for section in inventory_sections:
                     if section not in requested_sections:
                         continue
                     paths = live_paths(section)
-                    add_request(
-                        f"{section}_inventory" if paths else section,
-                        InformationRequest(
-                            target=canonical,
-                            information_kind="hardware",
-                            parameters={"section": inventory_section},
-                        ),
-                    )
                     if paths:
                         add_request(
                             section,
@@ -693,6 +626,12 @@ def register_infrastructure_inspection_tools(
                             ),
                             live=True,
                         )
+                    else:
+                        gaps[section] = {
+                            "status": "not_available",
+                            "reason": "no_collection_contract_for_platform",
+                            "data_paths": [],
+                        }
 
                 variable_sections = {
                     "zfs": _zfs_view_from_selector(selector),
@@ -846,14 +785,14 @@ def register_infrastructure_inspection_tools(
                     "platform": platform,
                     "sections": sections_payload,
                     "available_sections": requested_sections,
-                    "topology_identity": topology,
+                    "topology_identity": identity,
                     "coverage": {
                         "complete": not section_failures and not partial_sections,
                         "live_sections": sorted(live_sections),
                         "live_unavailable": live_failures,
                         "section_unavailable": section_failures,
                         "section_partial": partial_sections,
-                        "passport_schema": passport.get("schema"),
+                        "collection_contract_schema": passport.get("schema"),
                     },
                 }
 

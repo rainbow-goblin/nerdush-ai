@@ -78,31 +78,6 @@ def test_no_targets_falls_back_to_fleet_overview() -> None:
     problems.ainvoke.assert_awaited_once_with({"limit": 100})
 
 
-# Regression case: fleet hardware section returns hardware fields not monitoring only.
-def test_fleet_hardware_section_returns_hardware_fields_not_monitoring_only() -> None:
-    inventory = _fake_tool(
-        '{"hosts": [{"canonical_host": "node1", "model": "PowerEdge"}], '
-        '"coverage": {"complete": true, "requested_fields_complete": true}}'
-    )
-    tools = _tools(get_network_inventory=inventory)
-
-    result = _invoke(
-        tools["inspect_infrastructure"], sections="hardware", targets=""
-    )
-
-    assert result["sections"]["inventory"]["result"]["hosts"][0]["model"] == "PowerEdge"
-    assert "monitoring_overview" not in result["sections"]
-    assert result["coverage"]["complete"] is True
-    inventory.ainvoke.assert_awaited_once_with(
-        {
-            "view": "summary",
-            "fields": "vendor,model,memory_mb,processor_vcpus,storage_devices",
-            "offset": 0,
-            "limit": 100,
-        }
-    )
-
-
 # Regression case: unverified target reports the identity error.
 def test_unverified_target_reports_the_identity_error() -> None:
     topology_repository = SimpleNamespace(
@@ -112,7 +87,6 @@ def test_unverified_target_reports_the_identity_error() -> None:
     )
     tools = _tools(
         topology_repository=topology_repository,
-        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
     )
 
     result = _invoke(tools["inspect_infrastructure"], targets="node2")
@@ -132,7 +106,7 @@ def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
-                "canonical_name": "node2",
+                "canonical_name": "node2", "platform_family": "linux",
                 "locators": {"checkmk_host": "node2", "inventory_host": "node2"},
             }
         )
@@ -140,7 +114,6 @@ def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
     linux_system = _fake_tool('{"kernel": "5.10"}')
     tools = _tools(
         topology_repository=topology_repository,
-        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
         get_linux_system=linux_system,
     )
 
@@ -152,48 +125,13 @@ def test_linux_target_dispatches_linux_collectors_for_os_section() -> None:
     linux_system.ainvoke.assert_awaited_once_with({"host": "node2"})
 
 
-# Regression case: inspection honors retained before live source barrier.
-def test_inspection_honors_retained_before_live_source_barrier() -> None:
-    repository = SimpleNamespace(
-        resolve_host_identity=AsyncMock(return_value={
-            "status": "verified", "canonical_name": "node2",
-            "locators": {"inventory_host": "node2", "checkmk_host": "node2"},
-        })
-    )
-    order: list[str] = []
-
-    # Set up the test scenario for retained.
-    async def retained(_arguments):
-        order.append("redis")
-        return '{"facts": {"ansible_distribution": "Linux"}}'
-
-    # Set up the test scenario for live.
-    async def live(_arguments):
-        order.append("ssh")
-        return '{"kernel": "5.10"}'
-
-    inventory = _fake_tool()
-    inventory.ainvoke.side_effect = retained
-    linux_system = _fake_tool()
-    linux_system.ainvoke.side_effect = live
-    tools = _tools(
-        topology_repository=repository,
-        get_topology_asset=_fake_tool('{"platform": {"family": "linux"}}'),
-        get_hardware_inventory=inventory,
-        get_linux_system=linux_system,
-    )
-    result = _invoke(tools["inspect_infrastructure"], targets="node2", sections="os")
-    assert result["coverage"]["complete"] is True
-    assert order == ["redis", "ssh"]
-
-
 # Regression case: junos target dispatches junos collectors for os section.
 def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
     topology_repository = SimpleNamespace(
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
-                "canonical_name": "junos-314",
+                "canonical_name": "junos-314", "platform_family": "junos",
                 "locators": {
                     "checkmk_host": "junos-314",
                     "inventory_host": "junos-314",
@@ -204,7 +142,6 @@ def test_junos_target_dispatches_junos_collectors_for_os_section() -> None:
     junos_system = _fake_tool('{"model": "ex4550"}')
     tools = _tools(
         topology_repository=topology_repository,
-        get_topology_asset=_fake_tool('{"platform": {"family": "junos"}}'),
         get_junos_system=junos_system,
     )
 
@@ -224,7 +161,7 @@ def test_freebsd_zfs_uses_the_passport_collection_contract() -> None:
         resolve_host_identity=AsyncMock(
             return_value={
                 "status": "verified",
-                "canonical_name": "zfs-freebsd",
+                "canonical_name": "zfs-freebsd", "platform_family": "freebsd",
                 "locators": {
                     "checkmk_host": "zfs-freebsd",
                     "inventory_host": "zfs-freebsd",
@@ -235,9 +172,6 @@ def test_freebsd_zfs_uses_the_passport_collection_contract() -> None:
     zfs = _fake_tool('{"view": "datasets"}')
     tools = _tools(
         topology_repository=topology_repository,
-        get_topology_asset=_fake_tool(
-            '{"id": "host:zfs-freebsd", "platform": {"family": "freebsd"}}'
-        ),
         get_linux_zfs=zfs,
     )
 

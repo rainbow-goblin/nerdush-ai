@@ -26,8 +26,6 @@ from nerdush.discovery.inventory import render_inventory
 from nerdush.discovery.linux_openssh import resolve_linux_target
 from nerdush.models import ResolvedChatCandidate
 from nerdush.tool_runtime import remember_entry, tool_request_scope
-from nerdush.topology.projection import compact_diff
-from nerdush.topology.repository import TopologyRepository
 
 
 class _Models:
@@ -204,44 +202,6 @@ def test_baseline_only_linux_host_is_rendered_as_managed_linux() -> None:
     assert "[unmonitored]\nnode2 ansible_host=192.168.22.162" in output
 
 
-# Regression case: network subgraph includes incoming membership edges.
-def test_network_subgraph_includes_incoming_membership_edges() -> None:
-    repository = TopologyRepository.__new__(TopologyRepository)
-    repository.settings = SimpleNamespace(
-        max_query_depth=3,
-        max_query_nodes=100,
-        max_query_edges=100,
-    )
-    repository.get_graph = AsyncMock(
-        return_value={
-            "generation": "generation-1",
-            "nodes": [
-                {"id": "host:node2", "type": "host", "name": "node2"},
-                {"id": "network:NET72", "type": "network", "name": "NET72"},
-            ],
-            "edges": [
-                {
-                    "id": "edge:membership",
-                    "relation": "member_of_network",
-                    "from": "host:node2",
-                    "to": "network:NET72",
-                    "directed": True,
-                }
-            ],
-        }
-    )
-
-    result = asyncio.run(repository.get_subgraph("network:NET72", depth=1))
-
-    assert {node["id"] for node in result["nodes"]} == {
-        "network:NET72",
-        "host:node2",
-    }
-    assert [edge["relation"] for edge in result["edges"]] == [
-        "member_of_network"
-    ]
-
-
 # Regression case: service state alias maps to problem service states.
 def test_service_state_alias_maps_to_problem_service_states() -> None:
     request = InformationRequest(
@@ -300,26 +260,3 @@ def test_today_time_window_is_canonical_and_not_duplicated() -> None:
 
 
 # Regression case: topology diff is counted and paginated.
-def test_topology_diff_is_counted_and_paginated() -> None:
-    value = {
-        "available": True,
-        "nodes_added": [
-            {"id": f"host:{index}", "type": "host", "name": f"host{index}"}
-            for index in range(3)
-        ],
-        "nodes_removed": [],
-        "edges_added": [{"id": f"edge:{index}"} for index in range(4)],
-        "edges_removed": [],
-    }
-
-    result = compact_diff(value, offset=0, limit=2)
-
-    assert result["counts"] == {
-        "nodes_added": 3,
-        "nodes_removed": 0,
-        "edges_added": 4,
-        "edges_removed": 0,
-    }
-    assert len(result["nodes_added"]) == 2
-    assert len(result["edges_added"]) == 2
-    assert result["pagination"]["next_offset"] == 2

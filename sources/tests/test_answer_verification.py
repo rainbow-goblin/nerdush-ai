@@ -43,21 +43,6 @@ def _chassis() -> SimpleNamespace:
 
 
 # Group the requested value.
-def _group(*, complete: bool = True) -> SimpleNamespace:
-    rows = [["sw1", "192.0.2.1"], ["sw2", "192.0.2.2"]]
-    payload = {
-        "view": "summary", "selector": "group:network_devices",
-        "available_hosts": 2, "count": 2, "next_offset": None,
-        "coverage": {"complete": complete},
-        "hosts": {
-            "format": "table-v1", "columns": ["canonical_host", "primary_ip"],
-            "rows": rows,
-        },
-    }
-    return SimpleNamespace(
-        name="get_network_inventory", status="ok",
-        arguments={"selector": "group:network_devices"}, payload=json.dumps(payload),
-    )
 
 
 # Regression case: transceiver wrong total and breakdown are replaced from all modules.
@@ -106,50 +91,5 @@ def test_correct_grouped_inventory_and_unrelated_numbers_remain_untouched() -> N
     assert verify_numeric_answer("Show uptime", unrelated, [_chassis()]) == (unrelated, False)
 
 
-# Regression case: complete group count is verified and partial data is not overstated.
-def test_complete_group_count_is_verified_and_partial_data_is_not_overstated() -> None:
-    answer = "All 92 hosts in group network_devices are UP."
-    verified, changed = verify_numeric_answer(
-        "Show all in Check_MK group network_devices", answer, [_group()]
-    )
-    assert changed is True
-    assert "group:network_devices: 2 hosts" in verified
-    assert "| sw1 | 192.0.2.1 |" in verified
-    assert "All 92" not in verified
-    assert verify_numeric_answer(
-        "Show all in Check_MK group network_devices", answer, [_group(complete=False)]
-    ) == (answer, False)
-
-
-# Regression case: same count with missing and duplicate group member is corrected.
-def test_same_count_with_missing_and_duplicate_group_member_is_corrected() -> None:
-    answer = (
-        "All 2 hosts in group network_devices.\n\n"
-        "| Host | IP address |\n|---|---|\n"
-        "| sw1 | 192.0.2.1 |\n| sw1 | 192.0.2.1 |"
-    )
-    verified, changed = verify_numeric_answer(
-        "Show all in Check_MK group network_devices", answer, [_group()]
-    )
-    assert changed is True
-    assert verified.count("| sw1 |") == 1
-    assert "| sw2 | 192.0.2.2 |" in verified
-
-
 # Regression case: exact group table passes and ambiguous group evidence does not
 # correct.
-def test_exact_group_table_passes_and_ambiguous_group_evidence_does_not_correct() -> None:
-    answer = (
-        "All 2 hosts in group network_devices.\n\n"
-        "| Host | Host |\n|---|---|\n| sw1 | sw2 |"
-    )
-    assert verify_numeric_answer(
-        "Show all in Check_MK group network_devices", answer, [_group()]
-    ) == (answer, False)
-    second = _group()
-    second_payload = json.loads(second.payload)
-    second_payload["hosts"]["rows"][1][0] = "sw3"
-    second.payload = json.dumps(second_payload)
-    assert verify_numeric_answer(
-        "Show all in Check_MK group network_devices", answer, [_group(), second]
-    ) == (answer, False)

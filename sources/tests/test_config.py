@@ -215,7 +215,6 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
     data = {
         "paths": {"base_dir": "/srv/nerdush"},
         "topology": {
-            "nvdct_path": "/var/check_mk/topology/nvdct.json",
             "ansible_config_path": "bot/recipes/ansible.cfg",
             "ansible_vault_vars_path": "/run/secrets/vars.yml",
         },
@@ -237,9 +236,6 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
     )
     assert data["topology"]["ansible_vault_vars_path"] == (
         "/run/secrets/vars.yml"
-    )
-    assert data["topology"]["nvdct_path"] == (
-        "/var/check_mk/topology/nvdct.json"
     )
     assert data["agent"]["nlp_routing"]["actions_dir"] == (
         "routing/nlp/actions"
@@ -427,11 +423,10 @@ def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
 
 
 # Regression case: discovery data defaults to two week retention and weekly refresh.
-def test_discovery_data_defaults_to_two_week_retention_and_weekly_refresh() -> None:
+def test_source_collector_ttl_and_schedule_settings_are_preserved() -> None:
     from nerdush.config import TopologySettings
 
     settings = TopologySettings()
-    assert settings.observation_ttl_seconds == 1_209_600
     assert settings.generation_ttl_seconds == 1_209_600
     assert settings.discovery_schedule_enabled is True
     assert settings.discovery_schedule_timezone == "Asia/Jerusalem"

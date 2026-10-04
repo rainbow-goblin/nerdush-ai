@@ -22,7 +22,7 @@ from langchain_core.tools import tool
 from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.discovery.netconf_tools import JuniperNetconfService
 from nerdush.discovery.snmp_tools import SnmpInterfaceService
-from nerdush.topology import TopologyRepository
+from nerdush.topology2.repository import Topology2Repository
 
 from .host_locator import resolve_host_locator
 from .tool_execution import _json, execute_tool
@@ -37,7 +37,7 @@ def register_junos_tools(
     tool_logging: ToolLoggingSettings,
     tool_result_encoding: ToolResultEncoding,
     tool_cache: ToolCacheSettings,
-    topology_repository: TopologyRepository | None = None,
+    topology_repository: Topology2Repository | None = None,
     snmp_interfaces: SnmpInterfaceService | None = None,
 ) -> list:
     @tool

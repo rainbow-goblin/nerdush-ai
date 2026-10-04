@@ -12,8 +12,6 @@ class ConversationContext:
     guiding_question_in_last_reply: bool = False
     last_execution_manifest: dict = field(default_factory=dict)
     active_investigation: dict = field(default_factory=dict)
-    static_topology_generation: str = ""
-    static_topology_sha256: str = ""
     # Compact, evidence-free results from completed understand stages. Entries
     # are append-only so providers can reuse the common prompt prefix.
     understanding_history: list[dict] = field(default_factory=list)
