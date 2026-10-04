@@ -898,7 +898,7 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Read actionable service CRIT observations exclusively from topology2."""
     from uuid import uuid4
-    from nerdush.agent.topology2_actions import critical_query, host_query, op, path, literal
+    from nerdush.agent.topology2_actions import critical_query
     from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation, render_answer
     container = _container(context)
     selector = " ".join(context.args).strip()
@@ -916,7 +916,10 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await _reply_text_chunks(update, "Host reference is unknown or ambiguous in topology2: " + selector, container)
                 return
         for root in ("hosts",):
-            query = critical_query(root=root, names=names, actionable=True)
+            query = critical_query(root=root, names=names, predicate=(
+                "l.state=2 AND l.hard_state=2 AND l.acknowledged=0 "
+                "AND l.scheduled_downtime_depth=0"
+            ))
             result = await container.query_service.query(query, scope=scope)
             if result.get("error"):
                 caveats.append("topology2: " + str(result["error"]))
@@ -1966,7 +1969,10 @@ async def _reply_chunks(
     if (
         file_threshold_chars is not None
         and len(text) > file_threshold_chars
-        and not table_was_rendered
+        # Ordinary table pages fit Telegram and stay in chat. A huge nested cell
+        # cannot be split without breaking its code block; deliver the full answer
+        # as a file using the existing configured threshold instead.
+        and (not table_was_rendered or any(len(page) > chunk_size for page in pages))
     ):
         sent_message = await _reply_document_with_flood_retry(
             update.effective_message,

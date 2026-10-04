@@ -61,6 +61,11 @@ def _cell(value: object) -> str:
         return "—"
     if isinstance(value, dict) and set(value) == {"decimal"}:
         return str(value["decimal"])
+    if isinstance(value, (list, tuple)) and all(
+        not isinstance(item, (dict, list, tuple)) for item in value
+    ):
+        # Ordinary address/model lists are display values, not JSON documents.
+        return ", ".join(_cell(item) for item in value) if value else "—"
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text.replace("|", "\\|").replace("\n", " ")
 

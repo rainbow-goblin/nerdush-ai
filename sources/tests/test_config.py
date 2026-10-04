@@ -170,8 +170,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
-    assert semantic_cache.prompt_version == "topology2-e0-intent-v1"
-    assert semantic_cache.catalog_version == "topology2-duckdb-v2"
+    assert semantic_cache.prompt_version == "topology2-e0-intent-v2"
+    assert semantic_cache.catalog_version == "topology2-duckdb-v3"
     assert semantic_cache.background_validation_enabled is True
     assert semantic_cache.validation_interval_seconds == 60
     assert semantic_cache.validation_first_run_seconds == 5

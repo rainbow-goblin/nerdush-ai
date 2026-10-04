@@ -15,6 +15,17 @@ docker exec -it nerdush-ai sh -lc '
 `describe query_topology2` prints the full LLM-facing description and argument
 schema. Add `--json` for machine-readable metadata.
 
+All operation fields belong inside the required `request` argument. The description
+and JSON schema include the configured preview `page_size` bound. Omit it normally;
+an oversized positive preference is capped without re-executing SQL. The complete
+selection is retained independently of preview paging, and `row_count` reports its
+size. Put totals and exceptions in named `summaries` in the same plan.
+
+After one-to-many joins count owners with `count(DISTINCT h.ref)`, not `count(*)`.
+Check nonempty address maps with `coalesce(cardinality(i.addresses),0)>0`.
+`checkmk_address` and inventoried interface addresses have different meanings;
+return separate columns for a generic host/address list.
+
 ```bash
 docker exec -it nerdush-ai sh -lc '
   cd /opt/nerdush/bot/code/sources &&

@@ -743,6 +743,29 @@ def test_oversized_agent_reply_is_delivered_as_document() -> None:
     assert len(kwargs["caption"]) < 800
 
 
+def test_oversized_nested_table_cell_is_delivered_intact_as_document() -> None:
+    """A code block containing an enormous cell must never be cut across messages."""
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    text = "| Host | Disks |\n|---|---|\n| node2 | " + ("nested-disk-data " * 500) + " |"
+    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
+                              file_threshold_chars=4096))
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    document = message.reply_document.await_args.kwargs["document"]
+    assert document.getvalue().decode("utf-8") == text
+
+
+def test_long_table_with_bounded_pages_stays_in_chat() -> None:
+    """The file threshold must not force ordinary paginated host lists into a file."""
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    text = "| Host | Address |\n|---|---|\n" + "\n".join(
+        f"| host-{index} | 192.0.2.{index} |" for index in range(78))
+    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
+                              file_threshold_chars=100, table_page_rows=10))
+    message.reply_document.assert_not_awaited()
+    assert message.reply_text.await_count == 8
+
+
 # Regression case: document delivery falls back to plain caption on bad html.
 def test_document_delivery_falls_back_to_plain_caption_on_bad_html() -> None:
     message = SimpleNamespace(

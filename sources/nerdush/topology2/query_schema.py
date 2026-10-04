@@ -124,17 +124,30 @@ class QuerySchema:
             "path_rules": "DuckDB structs use dotted fields; maps use exact ['key']; lists use one-based [index]. Recursive edges are JSON and have typed descendant rows joined through parent_ref. graph is the Snapshot relation.",
         }
 
-    def description(self) -> str:
+    def description(self, *, page_size: int | None = None) -> str:
         """Embed a complete compact semantic catalogue in the model's tool definition."""
         lines = [
             QUERY_GUIDE,
             (
+                f"\nDELIVERY LIMIT: page_size defaults to {page_size}; request at most {page_size}. "
+                "Larger positive values are capped to this configured delivery limit. "
+                "Omit page_size unless a smaller model preview is useful. "
+                "It does NOT limit SQL selection or the full rendered table."
+                if page_size is not None
+                else ""
+            ),
+            (
                 "\nE0 RESULT LIFECYCLE: Every query returns result_ref, an immutable, request-scoped selection. "
                 "Use this reference in the final presentation declaration; the renderer reads the full rows, "
-                "including rows not delivered in the first page. This is not proof that you reviewed those rows. "
-                "Use operation=continue with next_cursor to review subsequent graph pages without new Live reads. "
+                "including rows not delivered in the first page. For a list/table, finish after the first "
+                "successful plan: do NOT continue just to inspect every row. Put fleet conclusions, counts, "
+                "missing-value counts and exceptions in summaries in the SAME plan. Summaries cover the full "
+                "SQL selection and arrive with the first page. delivery_complete=false means a partial model "
+                "preview, not an incomplete SQL result or rendered table. Do not claim manual review of unread "
+                "rows. Continue only when a specific substantive interpretation cannot be expressed in SQL "
+                'and requires unseen row content: {"request":{"operation":"continue","cursor":"<next_cursor>"}}. '
                 "If a result was split into evidence parts or moved out of the context window, call this SAME tool "
-                "with {operation:read_result,evidence_refs:<exact evidence reference>,start_part:1,max_parts:4}; "
+                'with {"request":{"operation":"read_result","evidence_refs":"<exact evidence reference>","start_part":1,"max_parts":4}}; '
                 "advance the returned next_part. These reads only access this turn's query_topology2 results. "
                 "Fragments are exact JSON slices; do not treat them as complete rows. "
                 "query_complete describes evaluation; delivery_complete describes page delivery. "
@@ -183,14 +196,43 @@ class QuerySchema:
 
 
 QUERY_GUIDE = """Query the sole resident topology2 graph using DuckDB SQL, exclusively.
-Pass request as one typed JSON plan. Operations: schema, query, continue, read_result.
-Query: {"operation":"query","sql":"SELECT name, hardware.memory.usable_bytes AS ram_bytes FROM hosts",
-"parameters":[],"live":{"sql":"SELECT ref FROM hosts WHERE name = ?","parameters":["alpha"]},
-"summaries":{"totals":{"sql":"SELECT count(*) AS inputs, count(hardware.memory.usable_bytes) AS known, sum(hardware.memory.usable_bytes) AS ram_bytes FROM hosts"}}}.
+CALL SHAPE: the function has ONE required argument named request. Every call MUST
+be {"request":{...}}. Never pass operation, sql or summaries at the function's top level.
+Operations inside request: schema, query, continue, read_result.
+Complete query call: {"request":{"operation":"query","sql":"SELECT name, hardware.memory.usable_bytes AS ram_bytes FROM hosts",
+"parameters":[],
+"summaries":{"totals":{"sql":"SELECT count(*) AS inputs, count(hardware.memory.usable_bytes) AS known, sum(hardware.memory.usable_bytes) AS ram_bytes FROM hosts"}}}}.
+Fresh status call: {"request":{"operation":"query","sql":"SELECT h.name,l.state,l.data_state,l.observed_at FROM hosts h LEFT JOIN host_live l ON l.ref=h.ref WHERE h.name=?",
+"parameters":["alpha"],"live":{"sql":"SELECT ref FROM hosts WHERE name=?","parameters":["alpha"]},
+"summaries":{"coverage":{"sql":"SELECT data_state,count(*) AS owners FROM host_live GROUP BY data_state"}}}}.
+Schema call: {"request":{"operation":"schema","kinds":["Host","Interface"]}}.
 Omit live for static-only questions. Each SQL statement has its own positional
 parameters. One SELECT or WITH per statement; SQL is read-only, external files,
 network and extensions are disabled. Joins, nested structs/maps/lists, recursive
 CTEs, expressions, grouping, ordering and aggregates use native DuckDB semantics.
+
+SQL COUNTS: after one-to-many JOINs, count(*) counts joined rows, NOT owners.
+Count hosts using count(DISTINCT h.ref). Pre-aggregate child relations before
+joining if summing owner values; SUM(DISTINCT value) incorrectly merges equal values.
+An empty MAP/LIST is not SQL NULL. For interface address maps test
+coalesce(cardinality(i.addresses),0)>0, NOT i.addresses IS NOT NULL.
+Example summary after hosts h LEFT JOIN interface i ON i.host_ref=h.ref:
+SELECT count(DISTINCT h.ref) AS hosts, count(DISTINCT i.ref) AS interfaces,
+count(DISTINCT i.ref) FILTER (WHERE coalesce(cardinality(i.addresses),0)>0)
+AS interfaces_with_addresses.
+
+ADDRESS MEANING: Host.checkmk_address is the monitoring endpoint; keys of
+Interface.addresses are inventoried interface addresses. For a general host/address
+list return these in separate columns. A host may have a known monitoring endpoint
+and no inventoried interface addresses. Do not describe it as having no address.
+An empty inventory address map alone does not prove physical absence; use value_states.
+Do not silently filter virtual interfaces, internal addresses or link-local addresses.
+
+PROJECTION: select named scalar fields and SQL-computed lists/STRUCTs containing
+only requested facts. For a hardware overview project vendor/model, CPU model/count,
+memory with units and disk model/count/capacity. Do not SELECT * or entire hardware,
+storage, disk or partition records into the answer table: these contain internal refs
+and unrelated nested details. Explicit detail requests may select those facts.
 
 Every static record kind has a snake_case relation (Host -> host, Service -> service,
 ZfsPool -> zfs_pool). Snapshot root names are relations too (hosts, runs,

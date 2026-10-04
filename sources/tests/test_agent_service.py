@@ -27,6 +27,8 @@ from nerdush.topology2.repository import ResidentGraph, Topology2Repository
 class ScriptedModel(BaseChatModel):
     query: bool = False
     malformed: bool = False
+    flat_arguments: bool = False
+    preview_size: int | None = None
     _seen: list = PrivateAttr(default_factory=list)
 
     @property
@@ -41,8 +43,11 @@ class ScriptedModel(BaseChatModel):
         if "ROUTING ONLY" in messages[0].text:
             message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "confidence": .99}))
         elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
-            message = AIMessage(content="", tool_calls=[{"name": "query_topology2", "id": "q1", "args": {"request": {
-                "sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}}}])
+            plan = {"sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}
+            if self.preview_size is not None:
+                plan["page_size"] = self.preview_size
+            arguments = plan if self.flat_arguments else {"request": plan}
+            message = AIMessage(content="", tool_calls=[{"name": "query_topology2", "id": "q1", "args": arguments}])
         elif self.malformed:
             message = AIMessage(content="<b>not the requested contract</b>")
         elif self.query:
@@ -102,6 +107,20 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert [tool.name for tool in agent.tools] == ["query_topology2"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
+
+
+async def test_e0_production_call_shape_finishes_without_repair_or_pagination(runtime, caplog):
+    """Replay both production mistakes through the actual LangGraph agent loop."""
+    agent, model, _, service = runtime
+    model.query, model.flat_arguments, model.preview_size = True, True, 100
+    with caplog.at_level("INFO", logger="nerdush.orchestration"):
+        answer = await agent.respond("telegram:1:2:normalized", "RAM inventory", request_id="normalized-loop")
+    assert all(host in answer for host in ("alpha", "beta", "gamma"))
+    assert len(model._seen) == 3  # classifier, one plan, final declaration
+    baseline = json.loads(next(record.message.removeprefix("ORCHESTRATION_BASELINE ")
+                               for record in caplog.records if record.message.startswith("ORCHESTRATION_BASELINE ")))
+    assert baseline["tools"]["total_calls"] == 1
+    assert not service.results and not service.active_scopes
 
 
 async def test_conversation_persists_only_rendered_final_text(runtime):

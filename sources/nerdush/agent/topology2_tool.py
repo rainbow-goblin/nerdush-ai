@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
-from langchain_core.tools import tool
-from pydantic import BaseModel, ConfigDict, Field
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import StructuredTool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    create_model,
+    field_validator,
+)
 
 from nerdush.config import (
     ToolLoggingSettings,
@@ -20,6 +30,77 @@ from nerdush.topology2.sql import SqlPlan
 
 from .evidence_parts import read_parts
 from .tool_execution import execute_tool
+
+logger = logging.getLogger(__name__)
+
+
+class ObservedTopology2Tool(StructuredTool):
+    """Normalize an unambiguous call shape and record pre-execution validation failures."""
+
+    _logging: ToolLoggingSettings = PrivateAttr()
+    _encoding: ToolResultEncoding = PrivateAttr()
+
+    async def ainvoke(self, input, config=None, **kwargs):
+        """Keep rejected arguments inside the same budget, evidence and profiling boundary."""
+        is_call = isinstance(input, dict) and input.get("type") == "tool_call"
+        arguments = input.get("args", {}) if is_call else input
+        if isinstance(arguments, dict) and "request" not in arguments:
+            # Recover the exact documented plan if a model omits only its wrapper.
+            # Unknown top-level keys still go through ordinary typed validation.
+            fields = set().union(
+                *(
+                    model.model_fields
+                    for model in (
+                        SqlPlan,
+                        SchemaRequest,
+                        ContinueRequest,
+                        EvidenceRequest,
+                    )
+                )
+            )
+            if set(arguments) <= fields and (
+                "sql" in arguments
+                or arguments.get("operation") in {"schema", "continue", "read_result"}
+            ):
+                arguments = {"request": arguments}
+                input = {**input, "args": arguments} if is_call else arguments
+                if self._logging.enabled:
+                    logger.info(
+                        "TOOL_INPUT_NORMALIZED request_id=%s tool=%s reason=missing_request_wrapper",
+                        current_request_id(),
+                        self.name,
+                    )
+        try:
+            return await super().ainvoke(input, config, **kwargs)
+        except ValidationError as exc:
+            # Do not expose values from Pydantic's input/error context in logs.
+            errors = [
+                {"path": list(error["loc"]), "type": error["type"]}
+                for error in exc.errors(include_input=False, include_context=False)
+            ]
+            result = {
+                "error": "invalid_tool_arguments",
+                "validation_errors": errors,
+                "query_complete": False,
+                "delivery_complete": True,
+                "rows": [],
+            }
+            payload = await execute_tool(
+                self.name,
+                arguments if isinstance(arguments, dict) else {"input": arguments},
+                lambda: result,
+                self._logging,
+                self._encoding,
+                cache_enabled=False,
+            )
+            if is_call:
+                return ToolMessage(
+                    content=payload,
+                    tool_call_id=input["id"],
+                    name=self.name,
+                    status="error",
+                )
+            return payload
 
 
 class SchemaRequest(BaseModel):
@@ -58,7 +139,37 @@ def register_topology2_tools(
     """Create one LLM-visible tool, with cursors isolated to the active turn."""
     service = service or GraphQueryService(repository, limits)
 
-    @tool(description=service.schema.description())
+    class DeliveryPlan(SqlPlan):
+        """Publish the configured preview bound while normalizing larger preferences."""
+
+        page_size: int | None = Field(
+            default=None,
+            ge=1,
+            le=limits.page_size,
+            description="Model preview rows; omit for configured default. Full SQL results are retained.",
+        )
+
+        @field_validator("page_size", mode="before")
+        @classmethod
+        def cap_preview(cls, value):
+            """Oversized positive previews do not require repeating a valid query."""
+            return (
+                min(value, limits.page_size)
+                if type(value) is int and value > 0
+                else value
+            )
+
+    arguments_schema = create_model(
+        "Topology2ToolArguments",
+        __config__=ConfigDict(extra="forbid"),
+        request=(
+            DeliveryPlan | SchemaRequest | ContinueRequest | EvidenceRequest,
+            Field(
+                description="The complete plan. Always wrap all operation fields inside request."
+            ),
+        ),
+    )
+
     async def query_topology2(
         request: SqlPlan | SchemaRequest | ContinueRequest | EvidenceRequest,
     ) -> str:
@@ -98,4 +209,11 @@ def register_topology2_tools(
             cache_enabled=False,
         )
 
-    return [query_topology2]
+    query_tool = ObservedTopology2Tool.from_function(
+        coroutine=query_topology2,
+        name="query_topology2",
+        description=service.schema.description(page_size=limits.page_size),
+        args_schema=arguments_schema,
+    )
+    query_tool._logging, query_tool._encoding = tool_logging, tool_result_encoding
+    return [query_tool]

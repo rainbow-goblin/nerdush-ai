@@ -1,8 +1,10 @@
 """Data-independent routing intentions; topology2 owns all infrastructure facts."""
 
 from __future__ import annotations
-from typing import Any, Literal
-from pydantic import BaseModel, Field
+
+from typing import Any, Literal, get_args
+
+from pydantic import BaseModel, Field, model_validator
 
 RequestType = Literal[
     "conversation",
@@ -84,6 +86,25 @@ class InformationRequest(BaseModel):
         ),
     )
     priority: int = Field(default=50, ge=0, le=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_scope_qualifier(cls, value):
+        """Retain descriptive qualifiers without treating them as cardinality scopes."""
+        if not isinstance(value, dict):
+            return value
+        scope = value.get("scope")
+        if isinstance(scope, str) and scope not in get_args(
+            cls.model_fields["scope"].annotation
+        ):
+            parameters = value.get("parameters", {})
+            if isinstance(parameters, dict):
+                return {
+                    **value,
+                    "scope": "auto",
+                    "parameters": {**parameters, "scope_qualifier": scope},
+                }
+        return value
 
 
 class RequestUnderstanding(BaseModel):

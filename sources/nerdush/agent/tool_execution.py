@@ -501,6 +501,10 @@ async def execute_tool(
             "chars_saved": serialized.chars_saved,
             "result_encoding": serialized.encoding,
         }
+        if isinstance(result, dict) and result.get("error"):
+            # Keep failure identity visible even when content/arguments are redacted.
+            # Native SQL error details can contain data; only emit its leading code.
+            event["error_code"] = str(result["error"]).split(":", 1)[0].split(" ", 1)[0]
         if serialized.baseline_chars:
             event["size_ratio"] = round(
                 serialized.payload_chars / serialized.baseline_chars,

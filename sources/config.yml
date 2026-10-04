@@ -542,8 +542,8 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: topology2-e0-intent-v1
-      catalog_version: topology2-duckdb-v2
+      prompt_version: topology2-e0-intent-v2
+      catalog_version: topology2-duckdb-v3
       background_validation_enabled: true
       validation_interval_seconds: 60
       validation_first_run_seconds: 5

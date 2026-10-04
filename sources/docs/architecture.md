@@ -61,8 +61,11 @@ large-response file delivery and delivery receipts run afterward.
 
 A complete rendered table can be produced without exposing every row to the model.
 It is a presentation of code-selected data, not proof of full model review. The
-prompt requires all relevant pages or a deterministic aggregate before claims
-about the entire set. Join multiplication and aggregate omissions remain explicit.
+prompt requires SQL summaries in the same plan for claims about the entire set.
+Ordinary lists/tables finish after the first successful plan; unread preview pages
+are rendered from the full reference without model review. Continuation is reserved
+for substantive interpretation of specific unseen content that SQL cannot express.
+Join multiplication and aggregate omissions remain explicit.
 
 ## Result lifecycle and bounded model input
 

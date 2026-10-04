@@ -134,11 +134,11 @@ class GraphQueryService:
             page_size = request.get("page_size")
             if page_size is None:
                 page_size = self.limits.page_size
-            if (
-                type(page_size) is not int
-                or not 1 <= page_size <= self.limits.page_size
-            ):
-                raise QueryError(f"page_size must be 1..{self.limits.page_size}")
+            if type(page_size) is not int or page_size < 1:
+                raise QueryError("page_size must be a positive integer")
+            # Page size is a delivery preference, not a query correctness constraint.
+            # Cap an oversized preview without forcing the model to repeat SQL.
+            page_size = min(page_size, self.limits.page_size)
             resident = self.repository.capture()
             active_turn = scope in self.active_scopes
             self.pending_results[scope] = self.pending_results.get(scope, 0) + 1
@@ -159,7 +159,9 @@ class GraphQueryService:
             if active_turn and scope not in self.active_scopes:
                 raise QueryError("request_scope_closed")
             result.update(
-                generation=resident.generation, collected_at=resident.collected_at
+                generation=resident.generation,
+                collected_at=resident.collected_at,
+                row_count=len(result["rows"]),
             )
             encoded = json.dumps(
                 result, ensure_ascii=False, separators=(",", ":"), allow_nan=False

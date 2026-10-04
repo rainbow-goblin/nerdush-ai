@@ -148,6 +148,47 @@ def test_complete_generated_catalogue():
     assert "zero-based" not in schema.description()
 
 
+async def test_owner_counts_and_nonempty_address_maps_after_join(environment):
+    result = await query(
+        environment,
+        "SELECT count(DISTINCT h.ref) AS hosts, count(DISTINCT i.ref) AS interfaces, "
+        "count(DISTINCT i.ref) FILTER (WHERE coalesce(cardinality(i.addresses),0)>0) "
+        "AS interfaces_with_addresses FROM hosts h LEFT JOIN interface i ON i.host_ref=h.ref",
+    )
+    assert result["rows"] == [
+        {"hosts": 3, "interfaces": 2, "interfaces_with_addresses": 1}
+    ]
+
+
+async def test_sql_stages_are_correlated_and_do_not_log_query_values(
+    environment, caplog
+):
+    with caplog.at_level("INFO", logger="nerdush.topology2.sql"):
+        result = await query(
+            environment, "SELECT name FROM hosts WHERE name=?", parameters=["alpha"]
+        )
+    assert result["row_count"] == 1
+    stages = [
+        json.loads(record.message.removeprefix("TOPOLOGY2_SQL_STAGE "))
+        for record in caplog.records
+        if record.message.startswith("TOPOLOGY2_SQL_STAGE ")
+    ]
+    assert {
+        "initialize",
+        "index",
+        "materialize",
+        "bind",
+        "select",
+        "prepare",
+        "collect",
+        "finish",
+        "execution",
+    } <= {stage["stage"] for stage in stages}
+    assert all(stage["duration_ms"] >= 0 for stage in stages)
+    assert all("request_id" in stage for stage in stages)
+    assert "alpha" not in caplog.text and "SELECT name" not in caplog.text
+
+
 async def test_nested_static_and_native_sql_aggregation(environment):
     result = await query(
         environment,

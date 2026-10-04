@@ -17,11 +17,15 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from nerdush.config import ModelCandidate
 from nerdush.context_budget import calculate_input_budget
 from nerdush.memory.segment_manager import session_identity
-from nerdush.observability import record_final_response, record_route_decision
+from nerdush.observability import (
+    current_request_id,
+    record_final_response,
+    record_route_decision,
+)
 from nerdush.tool_runtime import tool_call_origin
 
 from .context import ConversationContext
-from .intent import RequestUnderstanding
+from .intent import InformationRequest, RequestUnderstanding
 from .model_pipeline import selected_model_candidate
 from .presentation import AnswerContent, AnswerDraft, parse_draft, render_answer
 from .runtime_context import AgentRuntimeContext
@@ -40,6 +44,19 @@ configuration,topology_neighborhood,comparison_group,hardware,downtime,dynamic_d
 These are semantic intentions, not facts or collection contracts. Do not name old data paths, tools, snapshots or collectors.
 Every non-deterministic request goes to E0. E1/E2 are declarations only.
 The preceding compact interpretation history provides dialogue continuity, never current infrastructure evidence."""
+
+# Derive cardinality/type vocabulary from the contract consumed below, so model
+# instructions cannot drift from the runtime's enum values.
+ROUTE_PROMPT += (
+    "\nOptional information_needed.scope describes cardinality only; allowed values: "
+    + json.dumps(InformationRequest.model_json_schema()["properties"]["scope"]["enum"])
+    + ". Physical/virtual are selection qualifiers, never scope values. Put such "
+    "qualifiers in subject/target or predicates. Optional target_kind values: "
+    + json.dumps(
+        InformationRequest.model_json_schema()["properties"]["target_kind"]["enum"]
+    )
+    + ". Omit optional fields when uncertain."
+)
 
 
 def content_text(value: object) -> str:
@@ -425,6 +442,12 @@ class E0Nodes:
                 render_answer(draft, self.query_service, scope=graph_scope())
                 break
             except (ValueError, TypeError) as exc:
+                logger.warning(
+                    "E0_OUTPUT_REPAIR request_id=%s attempt=%s error_type=%s",
+                    current_request_id(),
+                    repair + 1,
+                    type(exc).__name__,
+                )
                 if repair == self.settings.e0.max_draft_repairs:
                     logger.warning(
                         "E0 output contract failed error=%s", type(exc).__name__

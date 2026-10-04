@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections import Counter, defaultdict
@@ -20,10 +21,14 @@ from typing import Any, Literal
 import duckdb
 from pydantic import BaseModel, ConfigDict, Field
 
+from nerdush.observability import current_request_id
+
 from .components import bind_components, observe_component
 from .livestatus import LivestatusError
 from .metrics import LiveSource, MetricSet
 from .query_schema import QuerySchema, collection_type
+
+logger = logging.getLogger(__name__)
 
 
 class QueryError(ValueError):
@@ -98,6 +103,7 @@ class SqlExecution:
     """One pinned graph, one isolated in-memory connection, one bounded plan."""
 
     def __init__(self, snapshot, reader, limits, *, live_enabled: bool):
+        initialization_started = time.perf_counter()
         self.snapshot, self.reader, self.limits = snapshot, reader, limits
         self.live_enabled = live_enabled
         self.schema = QuerySchema(reader.catalogue)
@@ -146,6 +152,21 @@ class SqlExecution:
         self.root_relations = dict(self.schema.roots)
         self.decimal_scale = 0
         self.decimal_integer_digits = 1
+        self.stage("initialize", initialization_started)
+
+    def stage(self, name, started, **metadata):
+        """Trace duration and counts without logging SQL, parameter values or graph data."""
+        logger.info(
+            "TOPOLOGY2_SQL_STAGE %s",
+            json.dumps(
+                {
+                    "request_id": current_request_id(),
+                    "stage": name,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    **metadata,
+                }
+            ),
+        )
 
     def check(self):
         if (
@@ -165,6 +186,7 @@ class SqlExecution:
 
     def index(self):
         """Index references only for this query; never attach them to graph objects."""
+        started = time.perf_counter()
 
         def walk(value, kind, ref, parent=None, host=None, key=None, depth=0):
             self.check()
@@ -222,6 +244,7 @@ class SqlExecution:
                     walk(item, rule["type"], child, ref, host, name, depth + 1)
 
         walk(self.snapshot, "Snapshot", "graph")
+        self.stage("index", started, graph_objects=len(self.owners))
 
     def static_state(self, ref, field, value, host_ref):
         """Preserve collector outcomes without treating every None as absence."""
@@ -362,6 +385,19 @@ class SqlExecution:
         self.loaded.add(name)
 
     def materialize(self, name):
+        """Measure projection/materialization separately from SQL binding/execution."""
+        if name in self.loaded:
+            return
+        started = time.perf_counter()
+        try:
+            return self._materialize(name)
+        finally:
+            self.stage(
+                "materialize", started, relation=name, completed=name in self.loaded
+            )
+
+    def _materialize(self, name):
+        """Build a typed request-local relation from the declared graph record kind."""
         if name in self.loaded:
             return
         if name == "value_states":
@@ -526,9 +562,25 @@ class SqlExecution:
         for table in self.dependencies(statement):
             self.materialize(table)
         # Bind and type-check the whole plan before any source reads.
-        self.connection.execute("EXPLAIN " + statement.sql, statement.parameters)
+        started = time.perf_counter()
+        try:
+            self.connection.execute("EXPLAIN " + statement.sql, statement.parameters)
+        finally:
+            self.stage("bind", started)
 
     def select(self, statement):
+        """Time native execution, fetching and exact output conversion together."""
+        started = time.perf_counter()
+        try:
+            rows = self._select(statement)
+        except BaseException:
+            self.stage("select", started, completed=False)
+            raise
+        self.stage("select", started, completed=True, row_count=len(rows))
+        return rows
+
+    def _select(self, statement):
+        """Run a bounded native SELECT and preserve each returned value's type."""
         self.check()
         cursor = self.connection.execute(statement.sql, statement.parameters)
         columns = [item[0] for item in cursor.description]
@@ -846,20 +898,29 @@ async def execute_sql(snapshot, reader, limits, request, *, live_enabled):
     except ValueError as exc:
         raise QueryError(f"invalid_sql_plan: {exc}") from exc
     execution = SqlExecution(snapshot, reader, limits, live_enabled=live_enabled)
+    started = time.perf_counter()
     try:
+        phase_started = time.perf_counter()
         refs = await run_worker(execution, execution.prepare, plan)
+        execution.stage("prepare", phase_started, live_owners=len(refs))
         remaining = max(
             0, limits.timeout_seconds - (time.monotonic() - execution.started)
         )
         try:
+            phase_started = time.perf_counter()
             await asyncio.wait_for(execution.collect(refs), timeout=remaining)
+            execution.stage("collect", phase_started, live_source_reads=execution.reads)
         except asyncio.TimeoutError as exc:
             raise QueryError("query_timeout_or_cancelled") from exc
-        return await run_worker(execution, execution.finish, plan)
+        phase_started = time.perf_counter()
+        result = await run_worker(execution, execution.finish, plan)
+        execution.stage("finish", phase_started, row_count=len(result["rows"]))
+        return result
     except duckdb.Error as exc:
         raise QueryError(f"sql_error: {exc}") from exc
     finally:
         execution.close()
+        execution.stage("execution", started)
 
 
 async def run_worker(execution, function, *arguments):
