@@ -18,7 +18,6 @@ from nerdush.bootstrap import Container
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
-from nerdush.topology.resident_dump import write_resident_dump
 from nerdush.topology2.dump import write_graph2_dump
 from nerdush.topology2.repository import Topology2Unavailable
 from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
@@ -617,86 +616,15 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"Version: {__version__}\n"
         "Status: ready\n"
         f"{redis_status}\n\n"
-        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /resident_dump, "
+        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, "
         "/graph2_dump, /profiling"
     )
 
 
 # Export this bot process's resident topology snapshots for an authorized operator.
-async def resident_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Send the in-memory graph, identity index, and host cards to a private chat."""
-
-    container = _container(context)
-    message = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
-    if (
-        chat is None or chat.type != "private" or user is None
-        or user.id not in container.settings.telegram.allowed_user_ids
-    ):
-        if message is not None:
-            await message.reply_text(
-                "Дамп доступен только разрешённому пользователю в личном чате с ботом."
-            )
-        return
-    if message is None:
-        return
-
-    snapshots = container.topology_repository.capture_resident_snapshots()
-    if all(snapshot is None for snapshot in snapshots.values()):
-        await message.reply_text("В этом процессе ещё нет резидентных снимков.")
-        return
-    try:
-        with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-resident-", suffix=".zip") as output:
-            manifest = await asyncio.to_thread(write_resident_dump, snapshots, output)
-            filename = f"nerdush-resident-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.zip"
-            details = manifest["snapshots"]
-            caption = (
-                "Снимки из памяти этого процесса; поля с учётными данными скрыты. "
-                f"Граф: {details['graph']['nodes']} узлов, "
-                f"карточки: {details['host_cards']['cards']}, "
-                f"индекс имён: {details['identity']['references']} записей. "
-                "Поколения и время: manifest.json."
-            )
-            await message.reply_document(
-                document=output,
-                filename=filename,
-                caption=caption,
-                read_timeout=120.0,
-                write_timeout=120.0,
-                connect_timeout=10.0,
-                pool_timeout=10.0,
-            )
-            logger.info(
-                "RESIDENT_DUMP sent user_id=%s graph_generation=%s "
-                "cards_generation=%s size_bytes=%s",
-                user.id,
-                details["graph"]["generation"],
-                details["host_cards"]["generation"],
-                output.seek(0, io.SEEK_END),
-            )
-    except Exception:
-        logger.exception("RESIDENT_DUMP failed user_id=%s", user.id)
-        await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
 
 
 # Produce a plain count of the first-generation graph for the comparison report.
-def _first_generation_reference(container: Container) -> dict[str, object]:
-    """Read only names and counts, so topology2 stays free of the old classes."""
-
-    repository = getattr(container, "topology_repository", None)
-    capture = getattr(repository, "capture_resident_snapshots", None)
-    if not callable(capture):
-        return {}
-    graph = getattr(capture().get("graph"), "graph", None) or {}
-    nodes = graph.get("nodes") or []
-    return {
-        "host_names": [
-            str(node.get("name")) for node in nodes
-            if node.get("type") in {"host", "logical_object"} and node.get("name")
-        ],
-        "interface_count": sum(1 for node in nodes if node.get("type") == "interface"),
-    }
 
 
 # Export the second-generation topology graph next to the first one for comparison.
@@ -727,21 +655,21 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     snapshot = resident.snapshot
     declaration = container.topology2.reader.catalogue.declaration
     await message.reply_text("Выгружаю резидентный граф topology2 из памяти.")
-    reference = _first_generation_reference(container)
+    reference = None
     try:
         with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
             manifest = await asyncio.to_thread(
                 write_graph2_dump, snapshot, reference, output, declaration=declaration, resident=resident
             )
-            comparison = manifest["comparison"]
+            summary = manifest["summary"]
             caption = (
                 f"Резидентный граф второго поколения: {manifest['hosts']} хостов, "
-                f"{comparison['ports']['new']} портов, "
-                f"{comparison['lldp_links']} связей LLDP. "
+                f"{summary['ports']} портов, "
+                f"{summary['lldp_links']} связей LLDP. "
                 f"Объектов мониторинга без регистрации хоста: {manifest['monitoring_targets']}. "
                 f"Ошибок источников: {len(manifest['source_failures'])}. "
-                f"В старом графе хостов: {comparison['hosts']['old']}. "
-                "Сравнение и отчёт о прогонах — внутри архива."
+
+                "Отчёт о сборе — внутри архива."
             )
             await message.reply_document(
                 document=output,
@@ -968,46 +896,43 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 # Handle the Telegram /live_crit command.
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Read actionable service CRIT observations exclusively from topology2."""
+    from uuid import uuid4
+    from nerdush.agent.topology2_actions import critical_query, host_query, op, path, literal
+    from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation, render_answer
     container = _container(context)
-    host = " ".join(context.args).strip()
+    selector = " ".join(context.args).strip()
+    scope = f"telegram-live-crit:{uuid4().hex}"
+    refs, caveats = [], []
     try:
-        hosts = await container.topology.problem_hosts(
-            host,
-            hard_state_only=True,
-            unacknowledged_only=True,
-            exclude_downtime=True,
-            limit=100,
-        )
-        services = await container.topology.critical_services(
-            host,
-            hard_state_only=True,
-            unacknowledged_only=True,
-            exclude_downtime=True,
-            limit=100,
-        )
+        names = None
+        if selector:
+            assets = container.topology2.resolve_reference(selector)
+            if len(assets) == 1:
+                names = [container.topology2.snapshot.hosts[assets[0]].name]
+            elif selector in {t.name for t in container.topology2.snapshot.monitoring_targets.values()}:
+                names = [selector]
+            else:
+                await _reply_text_chunks(update, "Host reference is unknown or ambiguous in topology2: " + selector, container)
+                return
+        for root in ("hosts",):
+            query = critical_query(root=root, names=names, actionable=True)
+            result = await container.query_service.query(query, scope=scope)
+            if result.get("error"):
+                caveats.append("topology2: " + str(result["error"]))
+            elif result.get("result_ref"):
+                refs.append(result["result_ref"])
+            if not result.get("query_complete", False):
+                caveats.append("Service coverage is incomplete; absent rows are not confirmed healthy.")
+        draft = AnswerDraft(content=AnswerContent(paragraphs=["Critical Check_MK services: HARD, unacknowledged, outside scheduled downtime."],
+            caveats=[*caveats, "Host HARD-state filtering is unavailable in the current topology2 fields; this report covers services attached to registered hosts. Monitoring-only targets have no services branch."]),
+            presentation=Presentation(kind="table", result_refs=refs))
+        await _reply_text_chunks(update, render_answer(draft, container.query_service, scope=scope), container)
     except Exception as exc:
         await _reply_live_error(update, "live_crit", exc)
-        return
+    finally:
+        container.query_service.release(scope)
 
-    scope = f" for {host}" if host else ""
-    services_text = (
-        "\n".join(_service_line(item) for item in services)
-        if services
-        else "✅ No actionable CRIT services."
-    )
-    hosts_text = (
-        "\n".join(_host_line(item) for item in hosts)
-        if hosts
-        else "✅ No actionable host outages."
-    )
-    await _reply_text_chunks(
-        update,
-        f"Critical Check_MK problems{scope}\n"
-        "Filters: HARD, unacknowledged, outside scheduled downtime\n\n"
-        f"Services ({len(services)}):\n{services_text}\n\n"
-        f"Hosts ({len(hosts)}):\n{hosts_text}",
-        container,
-    )
 
 
 # Handle the Telegram /live_summary command.
@@ -2112,8 +2037,6 @@ async def set_commands(application) -> None:
         BotCommand("chat_new", "Start a new conversation"),
         BotCommand("chat_end", "End the active conversation"),
         BotCommand("profiling", "Control on-demand Python profiling"),
-        BotCommand("resident_dump", "Export resident snapshots (private chat)"),
-        BotCommand("graph2_dump", "Export the second-generation graph (private chat)"),
     ]
     await application.bot.set_my_commands(commands)
     await application.bot.set_my_commands(

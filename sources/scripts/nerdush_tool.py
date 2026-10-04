@@ -104,7 +104,14 @@ async def _run(args: argparse.Namespace) -> int:
         if args.command == "describe":
             _print_description(describe_tool(container.agent, args.tool), as_json=args.json)
             return 0
-        result = await invoke_tool(container.agent, args.tool, _arguments(args.args))
+        arguments = _arguments(args.args)
+        if args.tool == "query_topology2" and arguments.get("request", {}).get("operation", "query") == "query":
+            await container.topology2.initialize()
+        result = await invoke_tool(container.agent, args.tool, arguments)
+        # A local operator has no model window: emit the complete bounded result.
+        if isinstance(result, dict) and result.get("result_ref"):
+            from nerdush.agent.topology2_tool import graph_scope
+            result = container.query_service.result(result["result_ref"], scope=graph_scope())
         print(
             json.dumps(
                 result,

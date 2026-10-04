@@ -1,0 +1,491 @@
+"""The request nodes for the topology2 E0 conversation graph."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+)
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
+from nerdush.config import ModelCandidate
+from nerdush.context_budget import calculate_input_budget
+from nerdush.memory.segment_manager import session_identity
+from nerdush.observability import record_final_response, record_route_decision
+from nerdush.tool_runtime import tool_call_origin
+
+from .context import ConversationContext
+from .intent import RequestUnderstanding
+from .model_pipeline import selected_model_candidate
+from .presentation import AnswerContent, AnswerDraft, parse_draft, render_answer
+from .runtime_context import AgentRuntimeContext
+from .topology2_actions import Topology2Actions
+from .topology2_tool import graph_scope
+
+logger = logging.getLogger(__name__)
+
+ROUTE_PROMPT = """ROUTING ONLY: override the final-answer output contract for this invocation.
+Return one JSON object interpreting the request, without collecting or answering it.
+Keys: request_type (conversation,infrastructure_query,network_diagnostics,incident_investigation,root_cause_analysis,unknown),
+objective (plain text), seed_entities (exact mentioned host references), information_needed (array of objects with information_kind,
+subject and target), complexity (simple,investigation,deep), confidence (0..1), explanation.
+Information kinds: current_state,state_history,service_health,service_dependencies,network_path,interface_health,logs,
+configuration,topology_neighborhood,comparison_group,hardware,downtime,dynamic_data.
+These are semantic intentions, not facts or collection contracts. Do not name old data paths, tools, snapshots or collectors.
+Every non-deterministic request goes to E0. E1/E2 are declarations only.
+The preceding compact interpretation history provides dialogue continuity, never current infrastructure evidence."""
+
+
+def content_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(
+            str(item.get("text", "")) for item in value if isinstance(item, dict)
+        )
+    return str(value)
+
+
+def canonical_transcript(messages: list) -> list:
+    return [
+        m
+        for m in messages
+        if isinstance(m, HumanMessage)
+        or (
+            isinstance(m, AIMessage)
+            and content_text(m.content).strip()
+            and not m.tool_calls
+        )
+    ]
+
+
+class E0Nodes:
+    """A single graph source, a model/tool cycle, and deterministic presentation."""
+
+    async def initialize(self) -> None:
+        if self.checkpointer is not None:
+            await self.checkpointer.asetup()
+        if self.nlp_router is not None:
+            await self.nlp_router.initialize()
+
+    async def _load_context(self, state: dict) -> dict:
+        current = list(state.get("messages", []))
+        history = current or await (
+            self.segment_manager.working_messages(state["thread_id"])
+            if self.segment_manager
+            else self.sessions.load(state["thread_id"])
+        )
+        context = ConversationContext.from_dict(
+            await self.sessions.load_context(state["thread_id"])
+        )
+        context.update(state["user_text"])
+        update = {
+            "context": context.as_dict(),
+            "route_plan": [],
+            "route_decision": {},
+            "request_understanding": {},
+            "draft": {},
+            "answer": "",
+            "segment_rolled_over": False,
+        }
+        if not current or current != canonical_transcript(current):
+            update["messages"] = [
+                RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                *canonical_transcript(history),
+            ]
+        return update
+
+    async def _route_request_node(self, state: dict) -> dict:
+        observation = {
+            "decision_status": "unmatched",
+            "destination": "e0",
+            "route_plan": [],
+            "profile": "E0",
+        }
+        if self.nlp_router:
+            decision = await self.nlp_router.route(
+                self._verified_routing_text(state),
+                state.get("messages", []),
+                language=state.get("detected_language"),
+                language_confidence=state.get("language_confidence"),
+            )
+            observation.update(decision.as_dict())
+        plans = observation.get("route_plan", [])
+        if observation.get("destination") == "execution_provenance":
+            observation["request_kind"] = "execution_provenance"
+        supported = {
+            "monitoring_summary",
+            "host_status",
+            "host_logs_today",
+            "compare_hosts",
+            "host_group_report",
+            "fleet_resources",
+        }
+        deterministic = (
+            observation.get("decision_status") == "selected"
+            and bool(plans)
+            and all(p.get("action_id") in supported for p in plans)
+        )
+        observation["destination"] = "execute_action" if deterministic else "e0"
+        observation["profile"] = "E0"
+        # Old delegation policy has no effect in the new runtime.
+        observation.pop("delegation_policy", None)
+        observation["policy"] = {"profile": "E0"}
+        record_route_decision(observation)
+        return {
+            "route_decision": observation,
+            "route_plan": plans if deterministic else [],
+        }
+
+    async def _runtime_context(self, thread_id: str) -> AgentRuntimeContext:
+        metadata = await self.sessions.metadata(thread_id)
+        identity = session_identity(thread_id, metadata)
+        return AgentRuntimeContext(
+            tenant_id=identity.tenant_id,
+            user_id=identity.user_id,
+            session_id=identity.session_id,
+            thread_id=thread_id,
+        )
+
+    async def _route_llm_node(self, state: dict) -> dict:
+        broker = self.context_broker
+        context = ConversationContext.from_dict(state["context"])
+        limit = broker.classifier_history_messages
+        history = (
+            context.understanding_history[-limit:]
+            if limit
+            else context.understanding_history
+        )
+        bindings = await self.topology2.find_host_references(state["user_text"])
+        unique = [ref for ref in bindings["references"] if ref["status"] == "unique"]
+        entities = list(
+            dict.fromkeys(name for ref in unique for name in ref["canonical_names"])
+        )
+        mentions = [ref["text"] for ref in unique]
+        context_entities = history[-1].get("seed_entities", []) if history else []
+        probe, understanding = None, None
+        if self.understanding_cache and broker.semantic_cache.enabled:
+            try:
+                probe = await self.understanding_cache.lookup(
+                    state["user_text"],
+                    language=state.get("detected_language", "xx"),
+                    route_hint={"destination": "e0"},
+                    entities=entities,
+                    entity_mentions=mentions,
+                    conversation_context=history,
+                    context_entities=context_entities,
+                )
+                if probe and probe.hit:
+                    understanding = probe.hit.understanding
+            except Exception:
+                logger.exception("E0 semantic routing cache lookup failed")
+        source = "semantic_cache" if understanding else "llm"
+        if understanding is None and broker.classifier_enabled:
+            candidates = self.models.resolve_chat_candidates(
+                [ModelCandidate(model=name) for name in broker.classifier_models],
+                append_defaults=not broker.classifier_models,
+            )
+            options = {
+                "temperature": broker.classifier_temperature,
+                "max_tokens": broker.classifier_max_output_tokens,
+            }
+            agent = self._agent(
+                candidates,
+                base_options=options,
+                thread_id=state["thread_id"],
+                static_prefix=ROUTE_PROMPT,
+                tools=[],
+            )
+            # Prepare the compact append-only interpretation history with the same budget/rollover mechanism.
+            routing_messages = []
+            for item in history:
+                routing_messages.extend(
+                    [
+                        HumanMessage(
+                            content=str(
+                                item.get("user_request", item.get("user_text", ""))
+                            )
+                        ),
+                        AIMessage(
+                            content=json.dumps(
+                                item.get("understanding")
+                                or {
+                                    key: item[key]
+                                    for key in (
+                                        "request_type",
+                                        "objective",
+                                        "seed_entities",
+                                    )
+                                    if key in item
+                                },
+                                ensure_ascii=False,
+                            )
+                        ),
+                    ]
+                )
+            budget = calculate_input_budget(
+                self.conversation_segments,
+                system_prompt=self.system_prompt + ROUTE_PROMPT,
+                tools=[],
+                model_context_length=min(
+                    self._candidate_context(c) for c in candidates
+                ),
+                max_output_tokens=broker.classifier_max_output_tokens,
+            )
+            # Older interpretation entries can be omitted from this bounded classifier view;
+            # the exact canonical dialogue remains persisted and is paged by the segment manager.
+            from nerdush.context_budget import messages_tokens
+
+            while (
+                routing_messages
+                and messages_tokens(
+                    routing_messages,
+                    chars_per_token=self.conversation_segments.chars_per_token,
+                    per_message_overhead_tokens=self.conversation_segments.per_message_overhead_tokens,
+                )
+                > budget.effective_input_budget // 2
+            ):
+                del routing_messages[:2]
+            try:
+                result = await agent.ainvoke(
+                    {
+                        "messages": [
+                            *routing_messages,
+                            HumanMessage(content=state["user_text"]),
+                        ]
+                    },
+                    context=await self._runtime_context(state["thread_id"]),
+                )
+                understanding = RequestUnderstanding.model_validate_json(
+                    content_text(result["messages"][-1].content)
+                    .strip()
+                    .removeprefix("```json")
+                    .removesuffix("```")
+                    .strip()
+                )
+            except Exception:
+                # Route failure does not block the bounded E0 model/tool loop.
+                logger.exception("E0 LLM routing unavailable")
+                source = "fallback"
+        if understanding is None:
+            understanding = RequestUnderstanding(
+                objective=state["user_text"], explanation="E0 fallback"
+            )
+        if source == "llm" and self.understanding_cache:
+            try:
+                await self.understanding_cache.store(probe, understanding)
+            except Exception:
+                logger.exception("E0 semantic routing cache store failed")
+        record = understanding.model_dump()
+        context.understanding_history.append(
+            {
+                "user_request": state["user_text"],
+                "language": state.get("detected_language", "xx"),
+                "request_type": understanding.request_type,
+                "objective": understanding.objective,
+                "seed_entities": list(understanding.seed_entities),
+                "information_needed": [
+                    {"kind": item.information_kind, "target": item.target}
+                    for item in understanding.information_needed
+                ],
+                "understanding": record,
+            }
+        )
+        from nerdush.observability import (
+            record_understanding_provenance,
+            record_understanding_usage,
+        )
+
+        record_understanding_usage(source)
+        record_understanding_provenance(
+            source=source,
+            cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
+            cache_similarity=probe.hit.similarity if probe and probe.hit else None,
+        )
+        return {"request_understanding": record, "context": context.as_dict()}
+
+    def _candidate_context(self, candidate) -> int:
+        profile = self.models.model(candidate.model_name)
+        return (
+            profile.context_length
+            or profile.options.get("num_ctx")
+            or self.conversation_segments.context_length
+        )
+
+    async def _prepare_prompt_node(self, state: dict) -> dict:
+        candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        options = dict(self.models.defaults.options)
+        if self.models.defaults.temperature is not None:
+            options["temperature"] = self.models.defaults.temperature
+        if self.settings.max_model_output_tokens:
+            options["max_tokens"] = self.settings.max_model_output_tokens
+        dynamic = "\n\n".join(
+            filter(
+                None,
+                [
+                    self._response_language_block(state),
+                    "E0 REQUEST INTENT (not evidence)\n"
+                    + json.dumps(
+                        state.get("request_understanding", {}), ensure_ascii=False
+                    ),
+                    ConversationContext.from_dict(state["context"]).prompt_context(),
+                    (
+                        "PREVIOUS EXECUTION PROVENANCE (runtime metadata; never current infrastructure evidence)\n"
+                        + json.dumps(
+                            state["context"].get("last_execution_manifest", {}),
+                            ensure_ascii=False,
+                        )
+                        if state.get("route_decision", {}).get("request_kind")
+                        == "execution_provenance"
+                        else ""
+                    ),
+                ],
+            )
+        )
+        budget = calculate_input_budget(
+            self.conversation_segments,
+            system_prompt=self.system_prompt,
+            tools=self.tools,
+            model_context_length=min(self._candidate_context(c) for c in candidates),
+            max_output_tokens=options.get("max_tokens"),
+        )
+        messages = [
+            *state.get("messages", []),
+            HumanMessage(content=state["user_text"]),
+        ]
+        catalog, retrieval, rolled = "", "", False
+        if self.segment_manager:
+            prepared = await self.segment_manager.prepare(
+                state["thread_id"],
+                state["user_text"],
+                current_messages=state.get("messages", []),
+                dynamic_context=dynamic,
+                budget=budget,
+            )
+            messages, catalog, retrieval, rolled = (
+                prepared.messages,
+                prepared.catalog_context,
+                prepared.retrieval_context,
+                prepared.rolled_over,
+            )
+        prepared_messages = [
+            *([SystemMessage(content=catalog)] if catalog else []),
+            *messages,
+            *([SystemMessage(content=retrieval)] if retrieval else []),
+            SystemMessage(content=dynamic),
+        ]
+        return {
+            "prepared_messages": prepared_messages,
+            "segment_rolled_over": rolled,
+            "response_plan": {"base_options": options},
+        }
+
+    async def _respond_node(self, state: dict) -> dict:
+        candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        agent = self._agent(
+            candidates,
+            base_options=state["response_plan"]["base_options"],
+            thread_id=state["thread_id"],
+        )
+        messages = state["prepared_messages"]
+        from nerdush.observability import record_prefix
+
+        record_prefix(
+            prefix_hash=hashlib.sha256(
+                (self.system_prompt + self.schema_hash).encode()
+            ).hexdigest(),
+            message_count=len(messages) + 1,
+        )
+        draft, selected = None, None
+        from .output_sanitization import sanitize_model_output
+
+        for repair in range(self.settings.e0.max_draft_repairs + 1):
+            result = await agent.ainvoke(
+                {"messages": messages},
+                config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
+                context=await self._runtime_context(state["thread_id"]),
+            )
+            selected = selected_model_candidate(result["messages"])
+            text = sanitize_model_output(content_text(result["messages"][-1].content))
+            try:
+                draft = parse_draft(text)
+                if (
+                    not draft.content.paragraphs
+                    and not draft.content.caveats
+                    and not draft.presentation.result_refs
+                ):
+                    raise ValueError("empty_answer_draft")
+                # Validate every reference and projected column before accepting a declaration.
+                render_answer(draft, self.query_service, scope=graph_scope())
+                break
+            except (ValueError, TypeError) as exc:
+                if repair == self.settings.e0.max_draft_repairs:
+                    logger.warning(
+                        "E0 output contract failed error=%s", type(exc).__name__
+                    )
+                    draft = AnswerDraft(
+                        content=AnswerContent(
+                            caveats=[
+                                {
+                                    "ru": "Не удалось сформировать ответ. Попробуйте уточнить запрос.",
+                                    "he": "לא ניתן היה ליצור תשובה. נסו לחדד את הבקשה.",
+                                }.get(
+                                    state.get("detected_language"),
+                                    "Could not construct the answer. Please refine the request.",
+                                )
+                            ]
+                        )
+                    )
+                else:
+                    messages = [
+                        *result["messages"],
+                        HumanMessage(
+                            content="Return valid AnswerDraft JSON only. Preserve tool evidence and use only valid returned result_refs and column keys. No markup."
+                        ),
+                    ]
+        return {
+            "draft": draft.model_dump(),
+            "response_plan": {"selected_model": list(selected) if selected else []},
+        }
+
+    async def _execute_action_node(self, state: dict) -> dict:
+        async def query(request: dict) -> dict:
+            with tool_call_origin("action"):
+                payload = await self.tools[0].ainvoke({"request": request})
+            return json.loads(payload)
+
+        draft = await Topology2Actions(self.topology2, query).execute(
+            state["route_plan"], language=state.get("detected_language", "en")
+        )
+        return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}
+
+    async def _present_answer_node(self, state: dict) -> dict:
+        draft = AnswerDraft.model_validate(state["draft"])
+        answer = render_answer(draft, self.query_service, scope=graph_scope())
+        selected = state.get("response_plan", {}).get("selected_model", [])
+        metadata = {
+            "model": selected[1] if selected else "deterministic",
+            "connection": selected[2] if selected else "",
+            "profile": "E0",
+        }
+        record_final_response(response_chars=len(answer), **metadata)
+        return {
+            "answer": answer,
+            "messages": self._checkpoint_turn_update(
+                state,
+                answer,
+                metadata=metadata,
+                prepared_messages=state.get("prepared_messages"),
+            ),
+        }
+
+    async def clear_thread(self, thread_id: str) -> None:
+        await self.sessions.clear(thread_id)
+        if self.checkpointer is not None:
+            await self.checkpointer.adelete_thread(thread_id)

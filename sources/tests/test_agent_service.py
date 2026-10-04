@@ -1,1024 +1,257 @@
-import asyncio
+"""E0 end-to-end contracts, including real LangChain model/tool middleware."""
 import json
-import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from langchain_core.messages import (
-    AIMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
-from langgraph.graph.message import REMOVE_ALL_MESSAGES
-from nerdush.agent.context_broker import InformationRequest, RequestUnderstanding
-from nerdush.agent.delegation import (
-    delegation_requires_live_evidence,
-    explicit_delegation_level,
-    extract_host_candidate,
-)
-from nerdush.agent.service import (
-    AgentService,
-    _delegated_final_payload,
-    _provider_turn_tail,
-)
-from nerdush.config import AgentSettings
+import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import PrivateAttr
+
+from nerdush.agent.intent import RequestUnderstanding
+from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation, render_answer
+from nerdush.agent.service import AgentService
+from nerdush.agent.topology2_tool import register_topology2_tools, graph_scope
+from nerdush.config import AgentSettings, ToolLoggingSettings, Topology2QuerySettings
 from nerdush.models import ResolvedChatCandidate
 from nerdush.tool_runtime import remember_entry, tool_request_scope
-
-
-class FakeModels:
-    # Initialize FakeModels from the supplied settings and collaborators.
-    def __init__(self, driver: str):
-        self.defaults = SimpleNamespace(
-            system_prompt="STATIC", options={}, temperature=None, mode="tool_agent"
-        )
-        self._driver = driver
-
-    # Set up the test scenario for connection.
-    def connection(self, _name):
-        return SimpleNamespace(driver=self._driver)
-
-    # Set up the test scenario for model.
-    def model(self, _name):
-        return SimpleNamespace(mode="tool_agent", options={})
-
-    # Resolve chat candidates.
-    def resolve_chat_candidates(self, *_args, **_kwargs):
-        return [ResolvedChatCandidate("primary", f"{self._driver}_primary")]
-
-    # Set up the test scenario for available chat profiles.
-    def available_chat_profiles(self, model_names):
-        return list(model_names)
-
-
-# Set up the test scenario for service.
-def _service(driver: str) -> AgentService:
-    return AgentService(
-        settings=SimpleNamespace(
-            max_tool_iterations=12,
-            max_concurrent_requests=2,
-            max_model_output_tokens=None,
-        ),
-        models=FakeModels(driver),
-        sessions=SimpleNamespace(),
-        tools=[],
-    )
-
-
-# Regression case: model tool surface excludes collectors but runtime keeps them.
-def test_model_tool_surface_excludes_collectors_but_runtime_keeps_them() -> None:
-    facade = SimpleNamespace(name="query_infrastructure")
-    collector = SimpleNamespace(name="get_host_context")
-    service = AgentService(
-        settings=SimpleNamespace(
-            max_tool_iterations=12,
-            max_concurrent_requests=2,
-            max_model_output_tokens=None,
-        ),
-        models=FakeModels("openai"),
-        sessions=SimpleNamespace(),
-        tools=[facade, collector],
-    )
-
-    assert [item.name for item in service.tools] == ["query_infrastructure"]
-    assert service._tools_by_name["get_host_context"] is collector
-
-
-# Regression case: openai static prompt has explicit cache breakpoint.
-def test_openai_static_prompt_has_explicit_cache_breakpoint() -> None:
-    message = _service("openai")._static_system_message(
-        ResolvedChatCandidate("primary", "openai_primary")
-    )
-    assert isinstance(message, SystemMessage)
-    assert message.content[0]["text"] == "STATIC"
-    assert message.content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
-
-
-# Regression case: openai understanding prefix has explicit cache breakpoint.
-def test_openai_understanding_prefix_has_explicit_cache_breakpoint() -> None:
-    service = _service("openai")
-    message = service._understanding_prefix_message(
-        ResolvedChatCandidate("primary", "openai_primary"),
-        "UNDERSTANDING_PREFIX",
-    )
-
-    assert isinstance(message, HumanMessage)
-    assert message.content[0]["text"] == "UNDERSTANDING_PREFIX"
-    assert message.content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
-
-
-# Regression case: fireworks static prompt is plain exact prefix.
-def test_fireworks_static_prompt_is_plain_exact_prefix() -> None:
-    message = _service("fireworks")._static_system_message(
-        ResolvedChatCandidate("fallback", "fireworks_primary")
-    )
-    assert message.content == "STATIC"
-
-
-# Regression case: fireworks understanding prefix is plain exact prefix.
-def test_fireworks_understanding_prefix_is_plain_exact_prefix() -> None:
-    service = _service("fireworks")
-    message = service._understanding_prefix_message(
-        ResolvedChatCandidate("fallback", "fireworks_primary"),
-        "UNDERSTANDING_PREFIX",
-    )
-
-    assert isinstance(message, HumanMessage)
-    assert message.content == "UNDERSTANDING_PREFIX"
-
-
-# Regression case: openai understanding cache boundary precedes only dynamic suffix.
-def test_openai_understanding_cache_boundary_precedes_only_dynamic_suffix() -> None:
-    service = _service("openai")
-    candidate = ResolvedChatCandidate("primary", "openai_primary")
-    prefix = service._understanding_prefix_message(candidate, "STABLE_CATALOG")
-
-    prompt = service._build_prompt_messages(
-        candidate,
-        [prefix, HumanMessage(content="CURRENT_REQUEST")],
-        catalog_context="",
-        retrieval_context="",
-        dynamic_context="",
-    )
-
-    assert [type(message).__name__ for message in prompt] == [
-        "SystemMessage",
-        "HumanMessage",
-        "HumanMessage",
-    ]
-    assert prompt[0].content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
-    assert prompt[1].content[0] == {
-        "type": "text",
-        "text": "STABLE_CATALOG",
-        "prompt_cache_breakpoint": {"mode": "explicit"},
-    }
-    assert prompt[2].content == "CURRENT_REQUEST"
-
-
-# Regression case: fireworks session affinity is stable opaque and session scoped.
-def test_fireworks_session_affinity_is_stable_opaque_and_session_scoped() -> None:
-    service = _service("fireworks")
-    first = service._fireworks_session_affinity("telegram:123:0:456:session-123")
-    repeated = service._fireworks_session_affinity("telegram:123:0:456:session-123")
-    other = service._fireworks_session_affinity("telegram:123:0:456:session-456")
-
-    assert first == repeated
-    assert first != other
-    assert len(first) == 64
-    assert "123" not in first
-
-
-# Regression case: fireworks request receives session affinity header.
-def test_fireworks_request_receives_session_affinity_header() -> None:
-    service = _service("fireworks")
-    service._invoke = AsyncMock(return_value=AIMessage(content="ok"))
-    state = {
-        "request_id": "request-1",
-        "thread_id": "telegram:123:0:456:session-123",
-        "user_text": "hello",
-        "messages": [],
-        "context": {},
-        "answer": "",
-    }
-
-    result = asyncio.run(service._respond_node(state))
-
-    options = service._invoke.await_args.kwargs["options"]
-    assert options["default_headers"] == {
-        "x-session-affinity": service._fireworks_session_affinity(state["thread_id"])
-    }
-    assert result["answer"] == "ok"
-    assert [type(item).__name__ for item in result["messages"]] == [
-        "HumanMessage",
-        "AIMessage",
-    ]
-    assert all(
-        not isinstance(item, SystemMessage) for item in result["messages"][1:]
-    )
-
-
-# Regression case: prompt places frozen catalog before transcript and tail after user.
-def test_prompt_places_frozen_catalog_before_transcript_and_tail_after_user() -> None:
-    service = _service("fireworks")
-    candidate = ResolvedChatCandidate("primary", "fireworks_primary")
-    messages = [
-        HumanMessage(content="first", id="u1"),
-        AIMessage(content="answer", id="a1"),
-        HumanMessage(content="second", id="u2"),
-    ]
-
-    prompt = service._build_prompt_messages(
-        candidate,
-        messages,
-        catalog_context="CATALOG_FROZEN",
-        retrieval_context="RETRIEVAL_CURRENT",
-        dynamic_context="STATE_CURRENT",
-    )
-
-    assert [type(item).__name__ for item in prompt] == [
-        "SystemMessage",
-        "SystemMessage",
-        "HumanMessage",
-        "AIMessage",
-        "HumanMessage",
-        "SystemMessage",
-    ]
-    assert prompt[1].content == "CATALOG_FROZEN"
-    assert prompt[2].content == "first"
-    assert prompt[4].content == "second"
-    assert prompt[5].content == (
-        "RETRIEVAL_CURRENT\n\nSTATE_CURRENT"
-    )
-
-
-# Regression case: provider turn tail preserves tool exchange.
-def test_provider_turn_tail_preserves_tool_exchange() -> None:
-    current_user = HumanMessage(content="inspect node3", id="u1")
-    result_messages = [
-        current_user,
-        AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "get_host_context",
-                    "args": {"host": "node3"},
-                    "id": "call-1",
-                    "type": "tool_call",
-                }
-            ],
-        ),
-        ToolMessage(
-            content='{"host":"node3","state":"UP"}',
-            tool_call_id="call-1",
-        ),
-        AIMessage(content="node3 is UP"),
-    ]
-
-    tail = _provider_turn_tail(result_messages, current_user)
-
-    assert len(tail) == 3
-    assert isinstance(tail[0], AIMessage)
-    assert tail[0].tool_calls[0]["name"] == "get_host_context"
-    assert isinstance(tail[1], ToolMessage)
-    assert isinstance(tail[2], AIMessage)
-
-
-# Regression case: delegated final is extracted without treating it as transcript.
-def test_delegated_final_is_extracted_without_treating_it_as_transcript() -> None:
-    current_user = HumanMessage(content="diagnose", id="u1")
-    delegated_tool = ToolMessage(
-        content=json.dumps(
-            {
-                "delegated_final": True,
-                "level": "E3",
-                "profile": "nemotron_ultra",
-                "answer": "The final answer.",
-            }
-        ),
-        tool_call_id="consult-1",
-        name="consult_model",
-    )
-    messages = [
-        current_user,
-        AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "consult_model",
-                    "args": {"level": "E3"},
-                    "id": "consult-1",
-                    "type": "tool_call",
-                }
-            ],
-        ),
-        delegated_tool,
-    ]
-
-    payload = _delegated_final_payload(messages)
-    assert payload == {
-        "delegated_final": True,
-        "level": "E3",
-        "profile": "nemotron_ultra",
-        "answer": "The final answer.",
-    }
-
-
-# Regression case: respond node persists only delegated final answer.
-def test_respond_node_persists_only_delegated_final_answer(caplog) -> None:
-    service = _service("fireworks")
-    service._invoke = AsyncMock(
-        return_value={
-            "messages": [
-                HumanMessage(content="diagnose"),
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "name": "consult_model",
-                            "args": {"level": "E3"},
-                            "id": "consult-1",
-                            "type": "tool_call",
-                        }
-                    ],
-                ),
-                ToolMessage(
-                    content=json.dumps(
-                        {
-                            "delegated_final": True,
-                            "level": "E3",
-                            "profile": "nemotron_ultra",
-                            "answer": "The final answer.",
-                        }
-                    ),
-                    tool_call_id="consult-1",
-                    name="consult_model",
-                ),
-            ]
-        }
-    )
-    state = {
-        "request_id": "request-1",
-        "thread_id": "thread-1",
-        "user_text": "diagnose",
-        "messages": [],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "answer": "",
-    }
-
-    with caplog.at_level(logging.INFO, logger="nerdush.agent.service"):
-        result = asyncio.run(service._respond_node(state))
-
-    assert result["answer"] == "The final answer."
-    tail = result["messages"][1:]
-    assert all(
-        not isinstance(message, ToolMessage)
-        and not getattr(message, "tool_calls", None)
-        for message in tail
-    )
-    assert tail[-1].content == "The final answer."
-    assert tail[-1].additional_kwargs["delegated_final"] is True
-    record = next(
-        item.message
-        for item in caplog.records
-        if item.message.startswith("FINAL_RESPONSE ")
-    )
-    final_response = json.loads(record.removeprefix("FINAL_RESPONSE "))
-    assert final_response["delegated_final"] is True
-    assert final_response["delegation_level"] == "E3"
-    assert final_response["delegation_profile"] == "nemotron_ultra"
-
-
-# Regression case: failed delegation never reuses previous turn answer.
-def test_failed_delegation_never_reuses_previous_turn_answer() -> None:
-    service = _service("fireworks")
-    service._invoke = AsyncMock(
-        return_value={
-            "messages": [
-                HumanMessage(content="old question"),
-                AIMessage(content="OLD ANSWER"),
-                HumanMessage(content="Проведи диагностику"),
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "name": "consult_model",
-                            "args": {"level": "E3"},
-                            "id": "consult-1",
-                            "type": "tool_call",
-                        }
-                    ],
-                ),
-                ToolMessage(
-                    content=json.dumps(
-                        {
-                            "delegated_final": False,
-                            "level": "E3",
-                            "error": "no_configured_delegation_model",
-                        }
-                    ),
-                    tool_call_id="consult-1",
-                    name="consult_model",
-                ),
-            ]
-        }
-    )
-    state = {
-        "request_id": "request-stale",
-        "thread_id": "thread-1",
-        "user_text": "Проведи диагностику",
-        "messages": [
-            HumanMessage(content="old question"),
-            AIMessage(content="OLD ANSWER"),
-        ],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "answer": "",
-    }
-
-    result = asyncio.run(service._respond_node(state))
-
-    assert result["answer"] != "OLD ANSWER"
-    assert "Анализ уровня E3 сейчас недоступен" in result["answer"]
-    assert "no_configured_delegation_model" not in result["answer"]
-
-
-# Regression case: explicit level forces runtime consultation when model skips tool.
-def test_explicit_level_forces_runtime_consultation_when_model_skips_tool() -> None:
-    consult = SimpleNamespace(
-        name="consult_model",
-        ainvoke=AsyncMock(
-            return_value=json.dumps(
-                {
-                    "delegated_final": True,
-                    "level": "E3",
-                    "profile": "nemotron_ultra",
-                    "evidence_ids": ["E1"],
-                    "answer": "Итоговый RCA по-русски.",
-                }
-            )
-        ),
-    )
-    service = AgentService(
-        settings=SimpleNamespace(
-            max_tool_iterations=12,
-            max_concurrent_requests=2,
-            max_model_output_tokens=None,
-        ),
-        models=FakeModels("fireworks"),
-        sessions=SimpleNamespace(),
-        tools=[consult],
-    )
-    service._invoke = AsyncMock(
-        return_value=AIMessage(content="Here's a thinking process:\ninternal")
-    )
-    state = {
-        "request_id": "request-enforced",
-        "thread_id": "thread-1",
-        "user_text": "Проведи углублённый RCA уровня E3.",
-        "messages": [],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "requested_delegation_level": "E3",
-        "delegation_evidence_required": False,
-        "answer": "",
-    }
-
-    with tool_request_scope("request-enforced", user_text=state["user_text"]):
-        remember_entry(
-            name="get_host_context",
-            arguments={"host": "node3"},
-            payload='{"host":"node3","state":"UP"}',
-            payload_chars=29,
-            baseline_chars=29,
-            encoding="compact",
-            visible_to_model=True,
-        )
-        result = asyncio.run(service._respond_node(state))
-
-    assert result["answer"] == "Итоговый RCA по-русски."
-    call = consult.ainvoke.await_args.args[0]
-    assert call["level"] == "E3"
-    assert call["task"] == state["user_text"]
-    assert call["evidence_ids"] == "E1"
-    assert "thinking process" not in result["answer"].lower()
-    assert result["messages"][-1].additional_kwargs["delegated_final"] is True
-
-
-# Regression case: explicit level parsing.
-def test_explicit_level_parsing() -> None:
-    assert explicit_delegation_level("Use E2, but perform E4.") == "E4"
-    assert explicit_delegation_level("Проведи E2-анализ node3") == "E2"
-    assert explicit_delegation_level("Run an E3-analysis of node3") == "E3"
-    assert explicit_delegation_level("Проведи E4–анализ node3") == "E4"
-    assert explicit_delegation_level("Проведи E4—анализ node3") == "E4"
-    assert explicit_delegation_level("host-e3-cache") is None
-
-
-# Regression case: live evidence contract and host extraction are multilingual.
-def test_live_evidence_contract_and_host_extraction_are_multilingual() -> None:
-    requests = [
-        "Проведи E4 для node3 по актуальным данным Check_MK.",
-        "Run an E3 analysis of node3 using current Check_MK data.",
-        "בצע ניתוח E3 עבור node3 לפי נתונים עדכניים של Check_MK.",
-        "Realiza un análisis E2 de node3 con datos actuales de Check_MK.",
-        "Faça uma análise E3 do node3 usando dados atuais do Check_MK.",
-    ]
-
-    assert all(delegation_requires_live_evidence(item) for item in requests)
-    assert [extract_host_candidate(item) for item in requests] == ["node3"] * 5
-    assert extract_host_candidate("Check the host state for E4.") is None
-
-
-# Set up the test scenario for runtime tool.
-def _runtime_tool(name: str, *, fail: bool = False):
-    # Invoke the requested value.
-    async def invoke(arguments):
-        if fail:
-            raise RuntimeError(f"{name} failed")
-        canonical_arguments = {
-            key: value for key, value in arguments.items() if key != "force_refresh"
-        }
-        payload = json.dumps(
-            {"tool": name, "arguments": canonical_arguments}, ensure_ascii=False
-        )
-        remember_entry(
-            name=name,
-            arguments=canonical_arguments,
-            payload=payload,
-            payload_chars=len(payload),
-            baseline_chars=len(payload),
-            encoding="json",
-            visible_to_model=True,
-        )
-        return payload
-
-    return SimpleNamespace(name=name, ainvoke=AsyncMock(side_effect=invoke))
-
-
-# Regression case: explicit live e4 collects runtime baseline before consultation.
-def test_explicit_live_e4_collects_runtime_baseline_before_consultation() -> None:
-    baseline_names = (
-        "get_host_context",
-        "get_problem_services",
-        "get_recent_state_changes",
-        "get_downtime_problems",
-    )
-    baseline_tools = [_runtime_tool(name) for name in baseline_names]
-
-    # Set up the test scenario for consult result.
-    async def consult_result(arguments):
-        assert arguments["level"] == "E4"
-        assert arguments["evidence_ids"] == "E1,E2,E3,E4"
-        return json.dumps(
-            {
-                "delegated_final": True,
-                "level": "E4",
-                "profile": "openai_gpt56_sol",
-                "evidence_ids": ["E1", "E2", "E3", "E4"],
-                "answer": "E4-анализ выполнен по актуальным данным.",
-            },
-            ensure_ascii=False,
-        )
-
-    consult = SimpleNamespace(
-        name="consult_model",
-        ainvoke=AsyncMock(side_effect=consult_result),
-    )
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("fireworks"),
-        sessions=SimpleNamespace(),
-        tools=[*baseline_tools, consult],
-    )
-    service._invoke = AsyncMock(
-        return_value=AIMessage(content="Here's a thinking process:\ninternal")
-    )
-    user_text = (
-        "Выполни исключительный анализ уровня E4 для node3. "
-        "Используй только актуальные данные Check_MK."
-    )
-    state = {
-        "request_id": "request-e4-baseline",
-        "thread_id": "thread-1",
-        "user_text": user_text,
-        "messages": [],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "requested_delegation_level": "E4",
-        "delegation_evidence_required": True,
-        "answer": "",
-    }
-
-    with tool_request_scope("request-e4-baseline", user_text=user_text):
-        result = asyncio.run(service._respond_node(state))
-
-    assert result["answer"] == "E4-анализ выполнен по актуальным данным."
-    assert service._invoke.await_args.kwargs["options"]["max_tokens"] == 16_384
-    assert "MANDATORY DELEGATION EVIDENCE CONTRACT" in (
-        service._invoke.await_args.kwargs["dynamic_context"]
-    )
-    assert all(tool.ainvoke.await_count == 1 for tool in baseline_tools)
-    consult.ainvoke.assert_awaited_once()
-
-
-# Regression case: explicit live e4 does not consult when baseline is incomplete.
-def test_explicit_live_e4_does_not_consult_when_baseline_is_incomplete() -> None:
-    baseline_tools = [
-        _runtime_tool("get_host_context"),
-        _runtime_tool("get_problem_services"),
-        _runtime_tool("get_recent_state_changes"),
-        _runtime_tool("get_downtime_problems", fail=True),
-    ]
-    consult = SimpleNamespace(name="consult_model", ainvoke=AsyncMock())
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("fireworks"),
-        sessions=SimpleNamespace(),
-        tools=[*baseline_tools, consult],
-    )
-    service._invoke = AsyncMock(return_value=AIMessage(content="primary output"))
-    user_text = "Проведи E4 для node3 по актуальным данным Check_MK."
-    state = {
-        "request_id": "request-e4-failed-baseline",
-        "thread_id": "thread-1",
-        "user_text": user_text,
-        "messages": [],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "requested_delegation_level": "E4",
-        "delegation_evidence_required": True,
-        "answer": "",
-    }
-
-    with tool_request_scope("request-e4-failed-baseline", user_text=user_text):
-        result = asyncio.run(service._respond_node(state))
-
-    assert "необходимые инфраструктурные данные недоступны" in result["answer"]
-    assert "insufficient_evidence_for_delegation" not in result["answer"]
-    consult.ainvoke.assert_not_awaited()
-
-
-# Regression case: normal request keeps compact primary output limit.
-def test_normal_request_keeps_compact_primary_output_limit() -> None:
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("fireworks"),
-        sessions=SimpleNamespace(),
-        tools=[],
-    )
-    service._invoke = AsyncMock(return_value=AIMessage(content="Normal answer."))
-    state = {
-        "request_id": "request-normal-limit",
-        "thread_id": "thread-1",
-        "user_text": "Explain the architecture.",
-        "messages": [],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "answer": "",
-    }
-
-    result = asyncio.run(service._respond_node(state))
-
-    assert result["answer"] == "Normal answer."
-    assert service._invoke.await_args.kwargs["options"]["max_tokens"] == 2400
-
-
-# Regression case: hidden reasoning is removed without provider fallback.
-def test_hidden_reasoning_is_removed_without_provider_fallback() -> None:
-    service = _service("fireworks")
-    service.models.model = lambda _name: SimpleNamespace(
-        mode="plain_chat", options={}
-    )
-    service.models.resolve_chat_candidates = lambda *_args, **_kwargs: [
-        ResolvedChatCandidate("primary", "fireworks_primary"),
-        ResolvedChatCandidate("fallback", "fireworks_fallback"),
-    ]
-    service._invoke = AsyncMock(
-        return_value=AIMessage(content="<think>private reasoning</think>Safe final answer.")
-    )
-    state = {
-        "request_id": "request-guard",
-        "thread_id": "thread-1",
-        "user_text": "Diagnose the issue.",
-        "messages": [],
-        "context": {},
-        "catalog_context": "",
-        "retrieval_context": "",
-        "answer": "",
-    }
-
-    result = asyncio.run(service._respond_node(state))
-
-    assert result["answer"] == "Safe final answer."
-    assert service._invoke.await_count == 1
-
-
-# Regression case: numeric verification replaces the model reply in checkpoint.
-def test_numeric_verification_replaces_the_model_reply_in_checkpoint() -> None:
-    service = _service("fireworks")
-    service._invoke = AsyncMock(return_value=AIMessage(content="42 installed transceivers."))
-    state = {
-        "request_id": "numeric-check",
-        "thread_id": "thread-1",
-        "user_text": "Show me GBIC's",
-        "messages": [],
-        "context": {},
-        "answer": "",
-    }
-    modules = [
-        {"name": f"Xcvr {number}", "description": "SFP+-10G-SR"}
-        for number in range(43)
-    ]
-    payload = json.dumps({
-        "host": "qfx5110-02",
-        "data": {"chassis-inventory": {"chassis": {"chassis-module": [
-            {"name": "FPC 0", "chassis-sub-module": [
-                {"name": "PIC 0", "chassis-sub-sub-module": modules}
-            ]}
-        ]}}},
-    })
-    with tool_request_scope("numeric-check", user_text=state["user_text"]):
-        remember_entry(
-            name="get_junos_chassis",
-            arguments={"host": "qfx5110-02"},
-            payload=payload,
-            payload_chars=len(payload),
-            baseline_chars=len(payload),
-            encoding="json",
-            visible_to_model=True,
-        )
-        result = asyncio.run(service._respond_node(state))
-
-    assert "43 transceivers" in result["answer"]
-    assert result["messages"][-1].content == result["answer"]
-
-
-# Regression case: canonical checkpoint turn is append only until rollover.
-def test_canonical_checkpoint_turn_is_append_only_until_rollover() -> None:
-    service = _service("openai")
-    state = {
-        "user_text": "next",
-        "segment_rolled_over": False,
-    }
-
-    appended = service._checkpoint_turn_update(state, "answer", metadata={})
-    rolled = service._checkpoint_turn_update(
-        {**state, "segment_rolled_over": True},
-        "answer",
-        metadata={},
-        prepared_messages=[
-            HumanMessage(content="overlap"),
-            AIMessage(content="prior"),
-            HumanMessage(content="next"),
-        ],
-    )
-
-    assert [type(item).__name__ for item in appended] == [
-        "HumanMessage",
-        "AIMessage",
-    ]
-    assert getattr(rolled[0], "id", None) == REMOVE_ALL_MESSAGES
-    assert [item.content for item in rolled[1:]] == [
-        "overlap",
-        "prior",
-        "next",
-        "answer",
-    ]
-
-
-# Regression case: load context does not rewrite canonical checkpoint.
-def test_load_context_does_not_rewrite_canonical_checkpoint() -> None:
-    sessions = SimpleNamespace(load_context=AsyncMock(return_value={}))
-    service = AgentService(
-        settings=AgentSettings(),
-        models=FakeModels("openai"),
-        sessions=sessions,
-        tools=[],
-    )
-    messages = [HumanMessage(content="one"), AIMessage(content="two")]
-
-    update = asyncio.run(
-        service._load_context(
-            {
-                "request_id": "request-load",
-                "thread_id": "thread-load",
-                "user_text": "three",
-                "messages": messages,
-            }
-        )
-    )
-
-    assert "messages" not in update
-
-
-# Regression case: route node enforces explicit level over nlp policy.
-def test_route_node_enforces_explicit_level_over_nlp_policy() -> None:
-    service = _service("openai")
-    decision = SimpleNamespace(
-        as_dict=lambda: {
-            "path_map_version": "v1",
-            "language": "ru",
-            "decision_status": "matched",
-            "path_id": "generic",
-            "destination": "answer",
-            "matched_record_ids": [],
-            "route_plan": [],
-            "policy": {"delegation_level": "E3"},
-        }
-    )
-    service.nlp_router = SimpleNamespace(route=AsyncMock(return_value=decision))
-
-    result = asyncio.run(
-        service._route_request_node(
-            {
-                "request_id": "request-explicit-e4",
-                "routing_text": "Проведи E4-анализ node3.",
-                "messages": [],
-                "detected_language": "ru",
-                "language_confidence": 0.99,
-            }
-        )
-    )
-
-    assert result["requested_delegation_level"] == "E4"
-    assert result["route_decision"]["policy"]["delegation_level"] == "E4"
-    assert result["route_decision"]["policy"]["delegation_source"] == "explicit_request"
-
-# Regression case: understanding cache hit bypasses llm and uses rebound target.
-def test_understanding_cache_hit_bypasses_llm_and_uses_rebound_target() -> None:
-    service = _service("openai")
-    cached = RequestUnderstanding(
-        request_type="infrastructure_query",
-        objective="Покажи проблемы node2",
-        seed_entities=["node2"],
-        information_needed=[
-            InformationRequest(
-                subject="Проблемы node2",
-                target="node2",
-                information_kind="service_health",
-                data_paths=["system.summary"],
-            )
-        ],
-        confidence=0.97,
-        explanation="Cached intent rebound to current host",
-    )
-    cache = SimpleNamespace(
-        lookup=AsyncMock(
-            return_value=SimpleNamespace(
-                hit=SimpleNamespace(
-                    cache_id="cache-1",
-                    similarity=0.98,
-                    understanding=cached,
-                )
-            )
-        ),
-        store=AsyncMock(),
-    )
-    service.understanding_cache = cache
-    service._invoke = AsyncMock(side_effect=AssertionError("LLM must not run"))
-    state = {
-        "request_id": "request-1",
-        "thread_id": "thread-1",
-        "user_text": "Покажи проблемы node2",
-        "detected_language": "ru",
-        "language_confidence": 0.99,
-        "messages": [],
-        "context": {},
-        "route_decision": {
-            "decision_status": "fallback",
-            "path_id": "fallback_investigation",
-            "destination": "conversation",
-            "evidence_requirements": {},
-            "policy": {},
-        },
-    }
-
-    result = asyncio.run(service._understand_request_node(state))
-
-    service._invoke.assert_not_awaited()
-    cache.store.assert_not_awaited()
-    assert result["request_understanding"]["seed_entities"] == ["node2"]
-    assert result["request_understanding"]["information_needed"][0]["target"] == "node2"
-    assert result["route_decision"]["path_id"] == "cache_infrastructure_query"
-    assert (
-        result["route_decision"]["policy"]["understanding_source"]
-        == "semantic_cache"
-    )
-    assert (
-        result["route_decision"]["policy"]["understanding_cache_similarity"]
-        == 0.98
-    )
-
-# Set up the test scenario for understanding state.
-def _understanding_state(user_text: str) -> dict:
-    return {
-        "request_id": "request-understanding",
-        "thread_id": "thread-understanding",
-        "user_text": user_text,
-        "detected_language": "ru",
-        "language_confidence": 0.99,
-        "messages": [],
-        "context": {},
-        "route_decision": {
-            "decision_status": "fallback",
-            "path_id": "fallback_conversation",
-            "destination": "conversation",
-            "evidence_requirements": {},
-            "policy": {},
-        },
-    }
-
-
-# Regression case: understanding llm receives host identity catalog.
-def test_understanding_llm_receives_host_identity_catalog() -> None:
-    service = _service("openai")
-    service.topology_repository = SimpleNamespace(
-        host_identity_catalog=AsyncMock(
-            return_value=[
-                {
-                    "name": "monitoring",
-                    "aliases": ["monitoring.evogene.secure"],
-                    "ips": ["192.168.52.22"],
-                }
-            ]
-        )
-    )
-    trained = RequestUnderstanding(
-        request_type="conversation",
-        objective="Привет",
-        confidence=0.99,
-        explanation="Greeting",
-    )
-    service._invoke = AsyncMock(
-        return_value=AIMessage(content=trained.model_dump_json())
-    )
-
-    asyncio.run(service._understand_request_node(_understanding_state("Привет")))
-
-    service.topology_repository.host_identity_catalog.assert_awaited_once_with(
-        limit=500,
-    )
-    messages = service._invoke.await_args.args[1]
-    assert [type(message).__name__ for message in messages] == [
-        "HumanMessage",
-        "HumanMessage",
-    ]
-    prompt_prefix = messages[0].content[0]["text"]
-    prompt_request = messages[1].content
-    assert (
-        '{"name":"monitoring","aliases":["monitoring.evogene.secure"],'
-        '"ips":["192.168.52.22"]}'
-        in prompt_prefix
-    )
-    assert "JSON schema:" in prompt_prefix
-    assert "Current user request:" not in prompt_prefix
-    assert "Current user request:\nПривет" in prompt_request
-    assert "Known infrastructure hosts" not in prompt_request
-
-
-# Regression case: successful understanding llm call trains cache.
-def test_successful_understanding_llm_call_trains_cache() -> None:
-    service = _service("openai")
-    probe = SimpleNamespace(hit=None)
-    cache = SimpleNamespace(
-        lookup=AsyncMock(return_value=probe),
-        store=AsyncMock(return_value=True),
-    )
-    service.understanding_cache = cache
-    trained = RequestUnderstanding(
-        request_type="conversation",
-        objective="Объясни HNSW",
-        confidence=0.96,
-        explanation="General technical question",
-    )
-    service._invoke = AsyncMock(
-        return_value=AIMessage(content=trained.model_dump_json())
-    )
-
-    result = asyncio.run(
-        service._understand_request_node(
-            _understanding_state("Объясни HNSW")
-        )
-    )
-
-    service._invoke.assert_awaited_once()
-    cache.store.assert_awaited_once()
-    assert cache.store.await_args.args[0] is probe
-    assert cache.store.await_args.args[1] == trained
-    assert result["route_decision"]["policy"]["understanding_source"] == "llm"
-
-
-# Regression case: understanding cache failure falls back to llm.
-def test_understanding_cache_failure_falls_back_to_llm() -> None:
-    service = _service("openai")
-    cache = SimpleNamespace(
-        lookup=AsyncMock(side_effect=RuntimeError("redis unavailable")),
-        store=AsyncMock(),
-    )
-    service.understanding_cache = cache
-    trained = RequestUnderstanding(
-        request_type="conversation",
-        objective="Привет",
-        confidence=0.99,
-        explanation="Greeting",
-    )
-    service._invoke = AsyncMock(
-        return_value=AIMessage(content=trained.model_dump_json())
-    )
-
-    result = asyncio.run(
-        service._understand_request_node(_understanding_state("Привет"))
-    )
-
-    service._invoke.assert_awaited_once()
-    cache.store.assert_not_awaited()
-    assert result["request_understanding"]["request_type"] == "conversation"
-    assert result["route_decision"]["policy"]["understanding_source"] == "llm"
+from nerdush.topology2.catalogue import default_catalogue
+from nerdush.topology2.livestatus import build_reader
+from nerdush.topology2.model import Snapshot
+from nerdush.topology2.query import GraphQueryService, QueryError
+from nerdush.topology2.records import Host, Hardware, Memory
+from nerdush.topology2.repository import ResidentGraph, Topology2Repository
+
+
+class ScriptedModel(BaseChatModel):
+    query: bool = False
+    malformed: bool = False
+    _seen: list = PrivateAttr(default_factory=list)
+
+    @property
+    def _llm_type(self):
+        return "scripted-e0"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self._seen.append(list(messages))
+        if "ROUTING ONLY" in messages[0].text:
+            message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "confidence": .99}))
+        elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
+            message = AIMessage(content="", tool_calls=[{"name": "query_topology2", "id": "q1", "args": {"request": {
+                "from": {"root": "hosts", "as": "h"}, "select": [
+                    {"name": "host", "value": {"path": "h.name"}},
+                    {"name": "ram", "value": {"path": "h.hardware.memory.usable_bytes"}}]}}}])
+        elif self.malformed:
+            message = AIMessage(content="<b>not the requested contract</b>")
+        elif self.query:
+            payload = json.loads(next(m.content for m in reversed(messages) if isinstance(m, ToolMessage)))
+            message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["Inventory values." ]),
+                presentation=Presentation(kind="table", result_refs=[payload["result_ref"]])).model_dump_json())
+        else:
+            message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["Привет."])).model_dump_json())
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+class Models:
+    def __init__(self, model):
+        self.instance = model
+        self.defaults = SimpleNamespace(system_prompt="E0 JSON contract", options={}, temperature=None)
+    def resolve_chat_candidates(self, *args, **kwargs):
+        return [ResolvedChatCandidate("main", "openai")]
+    def model(self, name):
+        return SimpleNamespace(context_length=196608, max_output_tokens=2400, options={})
+    def connection(self, name):
+        return SimpleNamespace(driver="openai")
+    def chat(self, *args, **kwargs):
+        return self.instance
+
+
+@pytest.fixture
+def runtime():
+    repository = Topology2Repository(build_reader("/unused", default_catalogue(), timeout_seconds=2))
+    hosts = {f"asset:sha256:{i:064x}": Host(asset=f"asset:sha256:{i:064x}", name=name,
+        identity_anchor="serial", platform="linux", machine_type="physical", criticality="normal",
+        hardware=Hardware(memory=Memory(usable_bytes=size))) for i, (name, size) in enumerate(
+            [("alpha", 512), ("beta", 256), ("gamma", 0)])}
+    repository._resident = ResidentGraph(Snapshot(hosts=hosts), "g1", "static-time")
+    service = GraphQueryService(repository, Topology2QuerySettings(page_size=1))
+    tools = register_topology2_tools(repository, limits=service.limits, service=service,
+        tool_logging=ToolLoggingSettings(enabled=False), tool_result_encoding="json")
+    sessions = SimpleNamespace(load=AsyncMock(return_value=[]), load_context=AsyncMock(return_value={}),
+        metadata=AsyncMock(return_value={}), append_turn=AsyncMock(), save_context=AsyncMock(), clear=AsyncMock())
+    settings = AgentSettings(conversation_segments={"context_length": 196608, "model_call_context_cap": 196608},
+        context_broker={"classifier_models": []}, resilience={"retries": {"enabled": False}})
+    model = ScriptedModel()
+    agent = AgentService(settings=settings, models=Models(model), sessions=sessions, tools=tools,
+        topology2=repository, query_service=service)
+    return agent, model, sessions, service
+
+
+async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
+    agent, model, sessions, service = runtime
+    model.query = True
+    answer = await agent.respond("telegram:1:2:session", "RAM inventory", request_id="turn")
+    assert "alpha" in answer and "beta" in answer and "gamma" in answer
+    assert "512" in answer and "256" in answer and "0" in answer
+    sessions.append_turn.assert_awaited_once()
+    assert sessions.append_turn.await_args.args[2] == answer
+    assert not service.results and not service.cursors and not service.active_scopes
+    assert len(model._seen) == 3  # route, graph tool selection, semantic answer
+    assert [tool.name for tool in agent.tools] == ["query_topology2"]
+    assert not hasattr(agent, "topology_repository")
+    assert not hasattr(agent, "collector_registry")
+
+
+async def test_conversation_persists_only_rendered_final_text(runtime):
+    agent, model, sessions, service = runtime
+    answer = await agent.respond("telegram:1:2:session", "привет")
+    assert answer == "Привет."
+    assert len(model._seen) == 2
+    assert all(not isinstance(m, ToolMessage) for call in model._seen for m in call)
+    assert not service.results
+
+
+async def test_semantic_cache_hit_skips_llm_router(runtime):
+    agent, model, _, _ = runtime
+    hit = SimpleNamespace(understanding=RequestUnderstanding(request_type="conversation", confidence=.99),
+        cache_id="id", similarity=.99)
+    agent.understanding_cache = SimpleNamespace(lookup=AsyncMock(return_value=SimpleNamespace(hit=hit)), store=AsyncMock())
+    assert await agent.respond("telegram:1:2:s", "hello") == "Привет."
+    assert len(model._seen) == 1
+    agent.understanding_cache.store.assert_not_awaited()
+
+
+async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runtime):
+    agent, model, _, _ = runtime
+    agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("ru", 1),
+        route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
+            "decision_status": "selected", "destination": "execute_action", "route_plan": [
+                {"action_id": "host_logs_today", "slots": {"host": "alpha"}}]})))
+    answer = await agent.respond("telegram:1:2:s", "логи alpha")
+    assert "отсутствуют в topology2" in answer
+    assert not model._seen
+
+
+async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
+    agent, model, sessions, _ = runtime
+    model.malformed = True
+    answer = await agent.respond("telegram:1:2:s", "hello")
+    assert "not the requested contract" not in answer and "<b>" not in answer
+    assert len(model._seen) == 3  # route plus bounded answer repair
+    sessions.append_turn.assert_awaited_once()
+
+
+async def test_result_scope_ttl_and_cleanup(runtime, monkeypatch):
+    _, _, _, service = runtime
+    query = {"from": {"root": "hosts", "as": "h"}, "select": [{"name": "host", "value": {"path": "h.name"}}]}
+    service.begin_scope("owner")
+    result = await service.query(query, scope="owner")
+    with pytest.raises(QueryError):
+        service.result(result["result_ref"], scope="other")
+    monkeypatch.setattr("nerdush.topology2.query.time.monotonic", lambda: 10**15)
+    assert len(service.result(result["result_ref"], scope="owner")["rows"]) == 3
+    continuation = await service.query({"operation": "continue", "cursor": result["next_cursor"]}, scope="owner")
+    assert continuation["rows"] == [{"host": "beta"}]
+    service.release("owner")
+    with pytest.raises(QueryError):
+        service.result(result["result_ref"], scope="owner")
+
+
+async def test_same_graph_tool_can_page_only_its_own_evidence(runtime):
+    agent, _, _, _ = runtime
+    with tool_request_scope("parts", evidence_part_tokens=128) as state:
+        state.model_input_available_tokens = 2000
+        graph = remember_entry(name="query_topology2", arguments={"request": {}}, payload="x" * 1500, payload_chars=1500, baseline_chars=1500, encoding="json", visible_to_model=True)
+        old = remember_entry(name="legacy_inventory", arguments={}, payload="secret old inventory", payload_chars=20, baseline_chars=20, encoding="json", visible_to_model=True)
+        result = json.loads(await agent.tools[0].ainvoke({"request": {"operation": "read_result", "evidence_refs": graph.evidence_ref, "max_parts": 1}}))
+        assert result["loaded"][0]["result"] == "x" * 384
+        assert result["next_part"] == 2
+        reread = json.loads(await agent.tools[0].ainvoke({"request": {"operation": "read_result", "evidence_refs": graph.evidence_ref, "max_parts": 1}}))
+        assert reread["loaded"][0]["result"] == "x" * 384
+        denied = json.loads(await agent.tools[0].ainvoke({"request": {"operation": "read_result", "evidence_refs": old.evidence_ref}}))
+        assert denied["unknown"] == [old.evidence_ref]
+
+
+async def test_graph_refs_are_never_checkpointed_as_live_evidence(runtime):
+    agent, model, sessions, _ = runtime
+    model.query = True
+    from langgraph.checkpoint.memory import InMemorySaver
+    # Compile exactly the production graph with a local durable checkpoint.
+    agent.graph.checkpointer = InMemorySaver()
+    await agent.respond("telegram:1:2:s", "RAM inventory")
+    state = await agent.graph.aget_state({"configurable": {"thread_id": "telegram:1:2:s"}})
+    assert [type(m) for m in state.values["messages"]] == [HumanMessage, AIMessage]
+    assert "draft" not in state.values and "prepared_messages" not in state.values
+
+
+async def test_concurrent_turns_never_evict_each_others_active_selections(runtime):
+    _, _, _, service = runtime
+    service.limits = service.limits.model_copy(update={"max_retained_results": 1})
+    service.begin_scope("a")
+    service.begin_scope("b")
+    query = {"from": {"root": "hosts", "as": "h"}, "select": [{"name": "host", "value": {"path": "h.name"}}]}
+    a = await service.query(query, scope="a")
+    b = await service.query(query, scope="b")
+    assert len(service.result(a["result_ref"], scope="a")["rows"]) == 3
+    assert len(service.result(b["result_ref"], scope="b")["rows"]) == 3
+    blocked = await service.query(query, scope="a")
+    assert blocked["error"].startswith("result_retention_limit")
+    assert (await service.query({"operation": "continue", "cursor": a["next_cursor"]}, scope="a"))["rows"] == [{"host": "beta"}]
+    service.release("a")
+    assert len(service.results) == 1
+
+
+async def test_parallel_queries_reserve_retention_before_collection(runtime):
+    import asyncio
+    _, _, _, service = runtime
+    service.limits = service.limits.model_copy(update={"max_retained_results": 1})
+    service.begin_scope("parallel")
+    query = {"from": {"root": "hosts", "as": "h"}, "select": [{"name": "host", "value": {"path": "h.name"}}]}
+    results = await asyncio.gather(service.query(query, scope="parallel"), service.query(query, scope="parallel"))
+    assert sum("result_ref" in result for result in results) == 1
+    assert any(result.get("error", "").startswith("result_retention_limit") for result in results)
+    assert len(service.results) == 1 and not service.pending_results
+
+
+async def test_rereading_with_changed_budget_keeps_previous_evidence_bytes(runtime):
+    agent, _, _, _ = runtime
+    with tool_request_scope("reread", max_model_tool_calls=10, evidence_part_tokens=128) as state:
+        source = remember_entry(name="query_topology2", arguments={"request": {}}, payload="x" * 3000,
+            payload_chars=3000, baseline_chars=3000, encoding="json", visible_to_model=True)
+        state.model_input_available_tokens = 600
+        request = {"operation": "read_result", "evidence_refs": source.evidence_ref, "max_parts": 4}
+        await agent.tools[0].ainvoke({"request": request})
+        previous = list(state.entries.values())[-1]
+        exact = previous.payload
+        state.model_input_available_tokens = 5000
+        await agent.tools[0].ainvoke({"request": request})
+        retained = next(entry for entry in state.entries.values() if entry.evidence_ref == previous.evidence_ref)
+        assert retained.payload == exact
+        from nerdush.tool_runtime import lookup_entry
+        latest = lookup_entry("query_topology2", {"request": request})
+        assert latest.payload != exact and latest.evidence_ref != previous.evidence_ref
+
+
+async def test_transition_cleans_old_tool_payloads_from_checkpoint(runtime):
+    agent, _, _, _ = runtime
+    original = [SystemMessage(content="old inventory"), HumanMessage(content="old question"),
+        AIMessage(content="", tool_calls=[{"name": "old_tool", "args": {}, "id": "old"}]),
+        ToolMessage(content="old raw evidence", tool_call_id="old"), AIMessage(content="old answer")]
+    update = await agent._load_context({"messages": original, "thread_id": "t", "user_text": "new question"})
+    assert [type(message) for message in update["messages"][1:]] == [HumanMessage, AIMessage]
+    assert all("old raw evidence" not in str(message.content) for message in update["messages"])
+
+
+async def test_meta_question_retains_previous_process_provenance(runtime):
+    agent, _, sessions, _ = runtime
+    manifest = {"total_calls": 2, "tool_counts": {"query_topology2": 2}}
+    sessions.load_context.return_value = {"last_execution_manifest": manifest}
+    agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("ru", 1),
+        route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
+            "decision_status": "selected", "destination": "execution_provenance", "route_plan": []})))
+    await agent.respond("t", "Какие инструменты ты использовал?")
+    assert sessions.save_context.await_args.args[1]["last_execution_manifest"] == manifest

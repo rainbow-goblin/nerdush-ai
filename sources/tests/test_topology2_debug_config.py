@@ -78,12 +78,16 @@ def test_old_logging_configuration_receives_topology2_defaults():
     assert settings.topology2.components["inventory"] == "DEBUG"
 
 
-def test_runtime_yaml_debug_section_is_validated_and_enabled():
+def test_runtime_yaml_component_overrides_are_validated_and_applied():
     data = yaml.safe_load((Path(__file__).parents[1] / "config.yml").read_text())
     settings = LoggingSettings.model_validate(data["logging"])
-    assert settings.level == "INFO" and settings.topology2.level == "INFO"
-    assert settings.topology2.components == {"inventory": "DEBUG", "collectors": "DEBUG"}
-    assert settings.topology2.row_details and not settings.topology2.accepted_rows
+    configured = data["logging"]["topology2"]
+    assert settings.topology2.components == configured["components"]
+    assert settings.topology2.row_details == configured["row_details"]
+    assert settings.topology2.accepted_rows == configured["accepted_rows"]
+    configure_topology2_logging(settings.topology2)
+    for name, level in configured["components"].items():
+        assert logging.getLogger(f"nerdush.topology2.{name}").getEffectiveLevel() == logging._nameToLevel[level]
 
 
 def test_component_debug_works_with_root_info_without_enabling_other_debug(caplog):

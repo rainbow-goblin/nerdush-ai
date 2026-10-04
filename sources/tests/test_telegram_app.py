@@ -73,7 +73,6 @@ def test_core_commands_are_registered(application: Application) -> None:
         "chat_new",
         "chat_end",
         "profiling",
-        "resident_dump",
         "graph2_dump",
     }
 
@@ -81,3 +80,4 @@ def test_core_commands_are_registered(application: Application) -> None:
 # Regression case: application uses the configured bot token.
 def test_application_uses_the_configured_bot_token(application: Application) -> None:
     assert application.bot.token == "123456:test-token"
+

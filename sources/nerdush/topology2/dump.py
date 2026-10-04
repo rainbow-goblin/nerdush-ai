@@ -123,6 +123,23 @@ def compare(snapshot: Snapshot, reference: dict[str, Any] | None) -> dict[str, A
     }
 
 
+def graph_summary(snapshot: Snapshot) -> dict[str, Any]:
+    """Summarize only this topology2 graph, with no comparison source."""
+    return {
+        "ports": sum(len(host.hardware.ports) for host in snapshot.hosts.values()),
+        "lldp_links": sum(
+            len(interface.lldp_neighbors) for host in snapshot.hosts.values()
+            for interface in host.network.interfaces.values()
+        ) + sum(
+            1 for host in snapshot.hosts.values() for key, port in host.hardware.ports.items()
+            if not host.network.interfaces.get(key) or not host.network.interfaces[key].lldp_neighbors
+            if port.lldp_neighbor is not None
+        ),
+        "platforms": dict(Counter(host.platform for host in snapshot.hosts.values())),
+        "anchors": dict(Counter(host.identity_anchor for host in snapshot.hosts.values())),
+    }
+
+
 def write_graph2_dump(
     snapshot: Snapshot, reference: dict[str, Any] | None, output: BinaryIO,
     *, declaration: Declaration | None = None, resident: ResidentGraph | None = None,
@@ -133,7 +150,7 @@ def write_graph2_dump(
         raise ValueError("resident metadata belongs to another graph")
 
     manifest = {
-        "format_version": 6,
+        "format_version": 7,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),
@@ -142,8 +159,10 @@ def write_graph2_dump(
         "source_failures": snapshot.source_failures,
         "runs": len(snapshot.runs),
         "component_unmatched": len(snapshot.component_report.gaps),
-        "comparison": compare(snapshot, reference),
+        "summary": graph_summary(snapshot),
     }
+    if reference is not None:
+        manifest["comparison"] = compare(snapshot, reference)
     if resident is not None:
         manifest.update(source="process_memory", generation=resident.generation,
                         collected_at=resident.collected_at)

@@ -43,6 +43,8 @@ _NODE_PHASES: dict[str, ProgressPhase] = {
     "load_context": "loading_context",
     "detect_language": "loading_context",
     "route_request": "routing",
+    "route_llm": "routing",
+    "present_answer": "generating_response",
     "understand_request": "routing",
     "resolve_target": "resolving_target",
     "collect_evidence": "collecting_evidence",

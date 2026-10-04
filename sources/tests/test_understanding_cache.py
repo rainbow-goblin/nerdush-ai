@@ -1,7 +1,6 @@
 import pytest
+from nerdush.agent.intent import InformationRequest, RequestUnderstanding
 from nerdush.agent.context_broker import (
-    InformationRequest,
-    RequestUnderstanding,
     understanding_prompt_context,
     understanding_prompt_history,
     understanding_prompt_request,
@@ -248,48 +247,6 @@ async def test_background_validator_promotes_candidate_and_adds_tags() -> None:
 
 # Regression case: background validator repairs cached correlation dependencies.
 @pytest.mark.asyncio
-async def test_background_validator_repairs_cached_correlation_dependencies() -> None:
-    settings = UnderstandingSemanticCacheSettings(
-        prompt_version="understand-v2",
-        catalog_version="tool-catalog-v1",
-    )
-    descriptor = _ValidationEmbeddings().descriptor(route_name="knowledge")
-    key = (
-        f"nerdush:{settings.key_namespace}:{settings.schema_version}:"
-        f"{descriptor.index_suffix}:correlation"
-    )
-    understanding = _understanding("ex4550-01", kind="interface_health")
-    understanding.information_needed[0].data_paths = [
-        "network.interfaces",
-        "junos.diagnostics.operational_rpc",
-        "topology.subgraph",
-    ]
-    redis = _ValidationRedis(
-        key,
-        {
-            "status": "candidate",
-            "prompt_version": settings.prompt_version,
-            "catalog_version": settings.catalog_version,
-            "contextual": "false",
-            "context_digest": "",
-            "understanding_json": understanding.model_dump_json(),
-            "last_validated_at": "0",
-            "vector": _vector_to_hash_value(
-                [0.25, -0.5, 1.0], expected_dimensions=3
-            ),
-        },
-    )
-    cache = UnderstandingSemanticCache(redis, _ValidationEmbeddings(), settings)
-
-    stats = await cache.validate_pending()
-    repaired = RequestUnderstanding.model_validate_json(
-        redis.record["understanding_json"]
-    )
-
-    assert stats["validated"] == 1
-    assert "dependencies_enriched" in redis.record["validation_tags"]
-    assert "network.snmp_interfaces" in repaired.information_needed[0].data_paths
-    assert "network.snmp_neighbors" in repaired.information_needed[0].data_paths
 
 
 # Regression case: cached intent is rebound to another host.
@@ -310,25 +267,6 @@ def test_cached_intent_is_rebound_to_another_host() -> None:
 
 
 # Regression case: cached junos port plan is enriched after rebinding.
-def test_cached_junos_port_plan_is_enriched_after_rebinding() -> None:
-    cached = _understanding("ex4550-01", kind="interface_health")
-    cached.information_needed[0].data_paths = [
-        "network.interfaces",
-        "junos.diagnostics.operational_rpc",
-        "topology.subgraph",
-    ]
-
-    rebound = rebind_understanding(
-        cached,
-        "Show connected ports of ex4550-01 with VLANs and hosts",
-        current_entities=["ex4550-01"],
-        similarity=1.0,
-    )
-
-    assert rebound is not None
-    assert "network.snmp_interfaces" in rebound.information_needed[0].data_paths
-    assert "network.snmp_neighbors" in rebound.information_needed[0].data_paths
-    assert "network.snmp_interfaces" not in cached.information_needed[0].data_paths
 
 
 # Regression case: single host template expands to all current hosts.
@@ -432,3 +370,9 @@ def test_unknown_understanding_does_not_train_the_cache() -> None:
         ),
         min_confidence=0.80,
     )
+
+def test_e0_cache_does_not_expand_legacy_collector_dependencies():
+    from nerdush.agent.intent import normalize_evidence_dependencies
+    cached = _understanding("alpha", kind="interface_health")
+    cached.information_needed[0].data_paths = ["hosts.*.network.interfaces"]
+    assert normalize_evidence_dependencies(cached).information_needed[0].data_paths == ["hosts.*.network.interfaces"]

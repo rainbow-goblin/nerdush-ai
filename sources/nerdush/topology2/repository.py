@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -78,6 +79,50 @@ class Topology2Repository:
         """Explicitly replace static data; a failed attempt leaves the resident graph intact."""
         async with self._lock:
             return await self._publish()
+
+    def resolve_reference(self, selector: str) -> list[str]:
+        """Resolve only published topology2 identities and its own indexes."""
+        snapshot = self.snapshot
+        key = selector.strip().casefold()
+        matches = {asset for asset, host in snapshot.hosts.items()
+                   if key in {asset.casefold(), host.name.casefold(), *(a.casefold() for a in host.aliases)}}
+        for index in (snapshot.by_name, snapshot.by_ip, snapshot.by_mac, snapshot.by_serial):
+            for reference, assets in index.items():
+                if reference.casefold() == key:
+                    matches.update(asset for asset in assets if asset in snapshot.hosts)
+        return sorted(matches)
+
+    async def is_known_host_reference(self, selector: str) -> bool:
+        return self.ready and len(self.resolve_reference(selector)) == 1
+
+    async def find_host_references(self, text: str) -> dict[str, Any]:
+        """Provide exact source spans to NLP without another identity repository."""
+        if not self.ready:
+            return {"status": "unavailable", "references": [], "authoritative_host_count": 0}
+        snapshot = self.snapshot
+        names = set(snapshot.hosts)
+        names.update(host.name for host in snapshot.hosts.values())
+        names.update(alias for host in snapshot.hosts.values() for alias in host.aliases)
+        for index in (snapshot.by_name, snapshot.by_ip, snapshot.by_mac, snapshot.by_serial):
+            names.update(index)
+        references, occupied = [], set()
+        for name in sorted(names, key=len, reverse=True):
+            if not name:
+                continue
+            for match in re.finditer(r"(?<![\w.:-])" + re.escape(name) + r"(?![\w.:-])", text, re.I):
+                positions = set(range(match.start(), match.end()))
+                if positions & occupied:
+                    continue
+                assets = self.resolve_reference(match.group())
+                if not assets:
+                    continue
+                occupied.update(positions)
+                references.append({"status": "unique" if len(assets) == 1 else "ambiguous",
+                    "start": match.start(), "end": match.end(), "text": match.group(),
+                    "normalized_reference": name, "reference_type": "name", "asset_ids": assets,
+                    "canonical_names": [snapshot.hosts[asset].name for asset in assets]})
+        return {"status": "matched" if references else "not_found", "references": sorted(references, key=lambda r: r["start"]),
+                "generation": self.capture().generation, "authoritative_host_count": len(snapshot.hosts)}
 
     async def _publish(self) -> ResidentGraph:
         """Collect, build off the event loop, validate, and atomically publish one graph."""

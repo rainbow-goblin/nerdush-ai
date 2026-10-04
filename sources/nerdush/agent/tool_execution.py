@@ -26,7 +26,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from nerdush.agent.context_broker import estimate_tokens, split_evidence_payload
+from nerdush.agent.paging import estimate_tokens, split_evidence_payload
 from nerdush.agent.static_model_view import project_static_model_view
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
 from nerdush.data_integrity import assert_payload_hash
@@ -148,6 +148,10 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         "part_count": len(parts),
         "complete": False,
         "instruction": (
+            "The complete result is retained. Call query_topology2 with request "
+            "{operation:read_result,evidence_refs:<evidence_ref>,start_part:<next part>,max_parts:4}. "
+            "Continue using next_part until all required parts are read."
+            if entry.name == "query_topology2" else
             "The complete result is retained. Call read_evidence_parts with "
             "evidence_refs=evidence_ref and start_part matching next_ref; "
             "continue using the returned next_part until every part is read."
@@ -518,7 +522,8 @@ async def execute_tool(
             baseline_chars=serialized.baseline_chars,
             encoding=serialized.encoding,
             visible_to_model=_origin_exposes_evidence(origin),
-            replace_existing=(cached is not None),
+            replace_existing=(cached is not None or name == "query_topology2"),
+            preserve_previous=(name == "query_topology2"),
         )
     payload = _model_delivery(stored_payload, entry, origin=origin)
     evidence_id = entry.evidence_id if entry is not None else ""

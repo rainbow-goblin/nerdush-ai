@@ -123,6 +123,19 @@ class QuerySchema:
         """Embed a complete compact semantic catalogue in the model's tool definition."""
         lines = [
             QUERY_GUIDE,
+            "\nE0 RESULT LIFECYCLE: Every query returns result_ref, an immutable, request-scoped selection. "
+            "Use this reference in the final presentation declaration; the renderer reads the full rows, "
+            "including rows not delivered in the first page. This is not proof that you reviewed those rows. "
+            "Use operation=continue with next_cursor to review subsequent graph pages without new Live reads. "
+            "If a result was split into evidence parts or moved out of the context window, call this SAME tool "
+            "with {operation:read_result,evidence_refs:<exact evidence reference>,start_part:1,max_parts:4}; "
+            "advance the returned next_part. These reads only access this turn's query_topology2 results. "
+            "Fragments are exact JSON slices; do not treat them as complete rows. "
+            "query_complete describes evaluation; delivery_complete describes page delivery. "
+            "Report partial coverage, errors and UNKNOWN explicitly. Narrow projections, filter early, "
+            "use graph joins and code-computed aggregates for large sets. Never invent unavailable fields. "
+            "No legacy inventory, Discovery, cards or snapshots are fallback sources. "
+            "References expire after the turn and cannot be used as fresh evidence in later turns.",
             "\nCOMPLETE TOPOLOGY2 FIELD CATALOGUE (type references compose all paths):",
         ]
         for kind, spec in self.kinds.items():

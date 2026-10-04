@@ -148,8 +148,6 @@ def test_command_menu_contains_only_the_public_operator_commands() -> None:
         "chat_new",
         "chat_end",
         "profiling",
-        "resident_dump",
-        "graph2_dump",
     ]
 
 

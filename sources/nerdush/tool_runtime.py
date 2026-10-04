@@ -363,7 +363,12 @@ def reserve_model_tool_call(
     state = current_tool_state()
     if state is None or current_origin() != "agent" or is_internal_tool_call():
         return True, ""
-    if name != "read_evidence_parts" and not state.model_collection_allowed:
+    graph_delivery = (
+        name == "query_topology2"
+        and arguments.get("request", {}).get("operation") in {"continue", "read_result"}
+    )
+    delivery = name == "read_evidence_parts" or graph_delivery
+    if not delivery and not state.model_collection_allowed:
         return False, state.model_collection_block_reason or "planned_evidence_complete"
     key = tool_cache_key(name, arguments)
     identical = state.model_tool_keys.get(key, 0)
@@ -373,10 +378,10 @@ def reserve_model_tool_call(
         if max_identical_calls is None
         else max_identical_calls
     )
-    if identical >= max(1, int(identical_limit)):
+    if not graph_delivery and identical >= max(1, int(identical_limit)):
         return False, "identical_model_tool_call_limit"
     effective_limit = max(1, int(call_limit))
-    if name != "read_evidence_parts":
+    if not delivery:
         normal_call_limit = max(
             0, effective_limit - state.reserved_evidence_part_tool_calls
         )
@@ -496,6 +501,8 @@ def _normalized_evidence_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 
 # Produce evidence source for tool caching and evidence tracking.
 def _evidence_source(name: str) -> str:
+    if name == "query_topology2":
+        return "topology2"
     lowered = name.lower()
     if name in {
         "find_monitored_objects",
@@ -564,6 +571,7 @@ def remember_entry(
     encoding: str,
     visible_to_model: bool,
     replace_existing: bool = False,
+    preserve_previous: bool = False,
     evidence_kind: str | None = None,
     source_refs: tuple[str, ...] = (),
 ) -> ToolCacheEntry | None:
@@ -572,6 +580,12 @@ def remember_entry(
         return None
     key = tool_cache_key(name, arguments)
     existing = state.entries.get(key)
+    if existing is not None and preserve_previous:
+        if existing.payload == payload:
+            return existing
+        # Keep the earlier immutable reference readable when the same delivery
+        # operation returns a different budget-sized envelope on a later pass.
+        state.entries[f"{key}:retained:{existing.evidence_id}"] = existing
     if existing is not None and not replace_existing:
         return existing
     import time

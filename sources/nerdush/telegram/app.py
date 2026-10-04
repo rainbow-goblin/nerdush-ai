@@ -5,10 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 import time
-from datetime import time as wall_time
-from zoneinfo import ZoneInfo
 
 import httpx
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
@@ -24,7 +21,6 @@ from .handlers import (
     live_crit_command,
     new_command,
     profile_command,
-    resident_dump_command,
     set_commands,
     status_command,
 )
@@ -47,15 +43,6 @@ def build_telegram_application(container: Container) -> Application:
     async def post_init(application: Application) -> None:
         await container.redis.ping()
         await container.topology2.initialize()
-        await container.topology_repository.initialize()
-        card_refresh = container.settings.topology.host_card_refresh_seconds
-        if application.job_queue is not None:
-            application.job_queue.run_repeating(
-                host_card_refresh_job,
-                interval=card_refresh,
-                first=card_refresh,
-                name="host-card-refresh",
-            )
         await container.agent.initialize()
         await container.conversation_segments.ensure_index()
         persistence = container.settings.agent.persistence
@@ -162,32 +149,6 @@ def build_telegram_application(container: Container) -> Application:
                 lifecycle.janitor_first_run_seconds,
             )
 
-        discovery_schedule = container.settings.topology
-        if discovery_schedule.discovery_schedule_enabled:
-            if application.job_queue is None:
-                raise RuntimeError(
-                    "Telegram JobQueue is unavailable; install "
-                    "python-telegram-bot[job-queue]"
-                )
-            schedule_time = wall_time(
-                hour=discovery_schedule.discovery_schedule_hour,
-                minute=discovery_schedule.discovery_schedule_minute,
-                tzinfo=ZoneInfo(discovery_schedule.discovery_schedule_timezone),
-            )
-            # python-telegram-bot uses Sunday=0, therefore Saturday=6.
-            application.job_queue.run_daily(
-                weekly_network_discovery_job,
-                time=schedule_time,
-                days=(6,),
-                name="weekly-full-network-discovery",
-            )
-            logger.info(
-                "Weekly full network discovery scheduled day=saturday time=%02d:%02d "
-                "timezone=%s force=true",
-                discovery_schedule.discovery_schedule_hour,
-                discovery_schedule.discovery_schedule_minute,
-                discovery_schedule.discovery_schedule_timezone,
-            )
 
     # Produce post shutdown for Telegram presentation and delivery.
     async def post_shutdown(application: Application) -> None:
@@ -238,11 +199,6 @@ def build_telegram_application(container: Container) -> Application:
             )
 
     # Produce host card refresh job for Telegram presentation and delivery.
-    async def host_card_refresh_job(context) -> None:
-        try:
-            await container.topology_repository.refresh_host_cards()
-        except Exception:
-            logger.exception("Host card reconciliation failed")
 
     # Produce embedding warmup job for Telegram presentation and delivery.
     async def embedding_warmup_job(context) -> None:
@@ -311,36 +267,6 @@ def build_telegram_application(container: Container) -> Application:
                 )
 
     # Produce weekly network discovery job for Telegram presentation and delivery.
-    async def weekly_network_discovery_job(context) -> None:
-        started = time.perf_counter()
-        try:
-            process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                "nerdush.discovery",
-                "run",
-                "--mode",
-                "full",
-                "--force",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await process.communicate()
-            output = stdout.decode("utf-8", errors="replace").strip()
-            detail = stderr.decode("utf-8", errors="replace").strip()
-            if process.returncode != 0:
-                raise RuntimeError(detail or output or "discovery scheduler failed")
-            payload = json.loads(output) if output else {}
-            logger.info(
-                "WEEKLY_NETWORK_DISCOVERY status=queued run_id=%s duration_ms=%d",
-                payload.get("run_id"),
-                round((time.perf_counter() - started) * 1000),
-            )
-        except Exception:
-            logger.exception(
-                "WEEKLY_NETWORK_DISCOVERY status=error duration_ms=%d",
-                round((time.perf_counter() - started) * 1000),
-            )
 
     application = (
         Application.builder()
@@ -364,9 +290,6 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler("profiling", profile_command, filters=authorized)
-    )
-    application.add_handler(
-        CommandHandler("resident_dump", resident_dump_command, filters=authorized)
     )
     application.add_handler(
         CommandHandler("graph2_dump", graph2_dump_command, filters=authorized)

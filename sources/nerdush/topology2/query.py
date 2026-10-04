@@ -911,6 +911,28 @@ class GraphQueryService:
         self.cursors: OrderedDict[str, tuple[float, str, list[dict], dict]] = (
             OrderedDict()
         )
+        self.results: OrderedDict[str, tuple[float, str, dict]] = OrderedDict()
+        self.active_scopes: set[str] = set()
+        self.pending_results: dict[str, int] = {}
+
+    def begin_scope(self, scope: str) -> None:
+        """Retain this bounded turn's results through slow model calls."""
+        self.active_scopes.add(scope)
+
+    def result(self, reference: str, *, scope: str) -> dict:
+        """Read a materialized selection for presentation, never recollect Live."""
+        entry = self.results.get(reference)
+        if entry is None or entry[1] != scope or (scope not in self.active_scopes and time.monotonic() >= entry[0]):
+            raise QueryError("result_expired_or_unknown")
+        return entry[2]
+
+    def release(self, scope: str) -> None:
+        """Drop all selections once the owning turn has been persisted."""
+        self.active_scopes.discard(scope)
+        for registry in (self.results, self.cursors):
+            for key, entry in list(registry.items()):
+                if entry[1] == scope:
+                    del registry[key]
 
     async def query(
         self,
@@ -948,8 +970,11 @@ class GraphQueryService:
                 }
             now = time.monotonic()
             for key, entry in list(self.cursors.items()):
-                if now >= entry[0]:
+                if now >= entry[0] and entry[1] not in self.active_scopes:
                     del self.cursors[key]
+            for key, entry in list(self.results.items()):
+                if now >= entry[0] and entry[1] not in self.active_scopes:
+                    del self.results[key]
             if operation == "continue":
                 shape(request, {"operation", "cursor"}, {"operation", "cursor"})
                 token, separator, offset = str(request["cursor"]).partition(":")
@@ -975,6 +1000,11 @@ class GraphQueryService:
                 return self.page(token, pages, metadata, index)
             if operation != "query":
                 raise QueryError("operation must be schema, query or continue")
+            if scope in self.active_scopes and (
+                sum(entry[1] == scope for entry in self.results.values())
+                + self.pending_results.get(scope, 0)
+            ) >= self.limits.max_retained_results:
+                raise QueryError("result_retention_limit: reuse the retained results; this turn cannot materialize another selection")
             page_size = request.get("page_size", self.limits.page_size)
             if (
                 type(page_size) is not int
@@ -991,16 +1021,26 @@ class GraphQueryService:
             reader = QueryReader(self.repository.reader, self.limits)
             normalized = {**request, "operation": "query"}
             evaluator.validate(normalized)
-            if evaluator.uses_live and live_enabled:
-                result = await resident.snapshot.request(
-                    reader, evaluator.execute, normalized
-                )
-            else:
-                # Static queries do not build request-time component bindings or
-                # activate any Live context; disabled Live paths report UNKNOWN.
-                result = await asyncio.to_thread(
-                    evaluator.execute, resident.snapshot, normalized
-                )
+            active_turn = scope in self.active_scopes
+            self.pending_results[scope] = self.pending_results.get(scope, 0) + 1
+            try:
+                if evaluator.uses_live and live_enabled:
+                    result = await resident.snapshot.request(
+                        reader, evaluator.execute, normalized
+                    )
+                else:
+                    # Static queries do not activate request-time Live bindings.
+                    result = await asyncio.to_thread(
+                        evaluator.execute, resident.snapshot, normalized
+                    )
+            finally:
+                remaining = self.pending_results[scope] - 1
+                if remaining:
+                    self.pending_results[scope] = remaining
+                else:
+                    del self.pending_results[scope]
+            if active_turn and scope not in self.active_scopes:
+                raise QueryError("request_scope_closed")
             result["coverage"]["live_source_reads"] = reader.reads
             result.update(
                 generation=resident.generation, collected_at=resident.collected_at
@@ -1048,9 +1088,22 @@ class GraphQueryService:
             if batch or not pages:
                 pages.append({"rows": batch})
             token = uuid4().hex
+            result_ref = f"topology2:{token}"
+            result["result_ref"] = result_ref
+            while len(self.results) >= self.limits.max_retained_results:
+                expired = next((key for key, entry in self.results.items() if entry[1] not in self.active_scopes), None)
+                if expired is None:
+                    # Active turns are bounded by the application's request semaphore;
+                    # never evict another turn's still-needed selection.
+                    break
+                del self.results[expired]
+                self.cursors.pop(expired.removeprefix("topology2:"), None)
+            self.results[result_ref] = (
+                time.monotonic() + self.limits.cursor_ttl_seconds,
+                scope,
+                {**result, "rows": rows},
+            )
             if len(pages) > 1:
-                while len(self.cursors) >= self.limits.max_retained_results:
-                    self.cursors.popitem(last=False)
                 self.cursors[token] = (
                     time.monotonic() + self.limits.cursor_ttl_seconds,
                     scope,

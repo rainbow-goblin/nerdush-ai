@@ -8,8 +8,6 @@ from typing import Any
 
 from pydantic import PydanticInvalidForJsonSchema
 
-from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES
-
 CLI_DENIED_TOOL_NAMES = frozenset({"consult_model"})
 
 
@@ -56,7 +54,7 @@ def describe_tools(agent: object) -> list[dict[str, Any]]:
     llm_visible = {str(getattr(tool, "name", "")) for tool in getattr(agent, "tools", [])}
     result: list[dict[str, Any]] = []
     for name, tool in sorted(_tool_map(agent).items()):
-        internal = name in INTERNAL_RUNTIME_TOOL_NAMES
+        internal = name not in llm_visible
         result.append(
             {
                 "name": name,

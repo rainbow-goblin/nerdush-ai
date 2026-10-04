@@ -220,95 +220,9 @@ def test_resilience_defaults_are_bounded_and_allow_listed() -> None:
 
 
 # Regression case: runtime tool retry does not repeat completed evidence.
-def test_runtime_tool_retry_does_not_repeat_completed_evidence() -> None:
-    calls = 0
-
-    # Invoke the requested value.
-    async def invoke(arguments):
-        nonlocal calls
-        calls += 1
-        remember_entry(
-            name="get_host_context",
-            arguments={"host": arguments["host"]},
-            payload='{"found":true}',
-            payload_chars=14,
-            baseline_chars=14,
-            encoding="json",
-            visible_to_model=True,
-        )
-        raise ConnectionError("transport closed after response")
-
-    service = AgentService.__new__(AgentService)
-    service._tools_by_name = {
-        "get_host_context": SimpleNamespace(ainvoke=invoke),
-    }
-    service.resilience = ResilienceSettings(
-        retries=RetrySettings(
-            tool_max_attempts=3,
-            node_max_attempts=1,
-            provider_max_attempts=1,
-            initial_delay_seconds=0,
-            max_delay_seconds=0,
-            jitter=False,
-        )
-    )
-
-    # Set up the test scenario for exercise.
-    async def exercise() -> None:
-        with tool_request_scope("request-1"), pytest.raises(ConnectionError):
-            await service._invoke_retryable_tool(
-                "get_host_context",
-                {"host": "node3", "force_refresh": True},
-                cache_arguments={"host": "node3"},
-                origin="runtime-evidence",
-            )
-
-    asyncio.run(exercise())
-    assert calls == 1
 
 
 # Regression case: runtime tool retries retryable error envelope.
-def test_runtime_tool_retries_retryable_error_envelope() -> None:
-    calls = 0
-
-    # Invoke the requested value.
-    async def invoke(_arguments):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return (
-                '{"error":"tool_execution_failed",'
-                '"error_type":"ConnectionError","retryable":true}'
-            )
-        return '{"found":true}'
-
-    service = AgentService.__new__(AgentService)
-    service._tools_by_name = {
-        "get_host_context": SimpleNamespace(ainvoke=invoke),
-    }
-    service.resilience = ResilienceSettings(
-        retries=RetrySettings(
-            tool_max_attempts=2,
-            node_max_attempts=1,
-            provider_max_attempts=1,
-            initial_delay_seconds=0,
-            max_delay_seconds=0,
-            jitter=False,
-        )
-    )
-
-    # Set up the test scenario for exercise.
-    async def exercise() -> str:
-        with tool_request_scope("request-1"):
-            return await service._invoke_retryable_tool(
-                "get_host_context",
-                {"host": "node3", "force_refresh": True},
-                cache_arguments={"host": "node3"},
-                origin="runtime-evidence",
-            )
-
-    assert asyncio.run(exercise()) == '{"found":true}'
-    assert calls == 2
 
 
 # Regression case: deadline wait is controlled and thread locks are reclaimed.

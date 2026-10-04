@@ -31,8 +31,7 @@ class DurableConversationState(TypedDict):
 
 
 class RequestLocalState(TypedDict):
-    """Execution envelope and scratch data that must never be checkpointed."""
-
+    """The E0 execution envelope; payloads are never checkpointed."""
     request_id: Annotated[str, UntrackedValue(str)]
     thread_id: Annotated[str, UntrackedValue(str)]
     user_text: Annotated[str, UntrackedValue(str)]
@@ -40,34 +39,17 @@ class RequestLocalState(TypedDict):
     request_fingerprint: Annotated[str, UntrackedValue(str)]
     user_received_at: Annotated[float, UntrackedValue(float)]
     request_origin: Annotated[dict, UntrackedValue(dict)]
-    catalog_context: Annotated[str, UntrackedValue(str)]
-    retrieval_context: Annotated[str, UntrackedValue(str)]
     detected_language: Annotated[str, UntrackedValue(str)]
     language_confidence: Annotated[float | None, UntrackedValue(lambda: None)]
-    requested_delegation_level: Annotated[str, UntrackedValue(str)]
-    delegation_evidence_required: Annotated[bool, UntrackedValue(bool)]
     route_decision: Annotated[dict, UntrackedValue(dict)]
     route_plan: Annotated[list[dict], UntrackedValue(list)]
     request_understanding: Annotated[dict, UntrackedValue(dict)]
-    context_plan: Annotated[dict, UntrackedValue(dict)]
-    correlated_evidence: Annotated[dict, UntrackedValue(dict)]
-    context_manifest: Annotated[dict, UntrackedValue(dict)]
-    loaded_context_refs: Annotated[list[str], UntrackedValue(list)]
-    pending_context_refs: Annotated[list[str], UntrackedValue(list)]
-    complete_evidence_required: Annotated[bool, UntrackedValue(bool)]
-    context_window_notice: Annotated[str, UntrackedValue(str)]
-    investigation_workspace: Annotated[dict, UntrackedValue(dict)]
-    action_execution: Annotated[dict, UntrackedValue(dict)]
-    resolved_target: Annotated[dict, UntrackedValue(dict)]
-    evidence_bundle: Annotated[dict, UntrackedValue(dict)]
     response_plan: Annotated[dict, UntrackedValue(dict)]
     prepared_messages: Annotated[list, UntrackedValue(list)]
     segment_rolled_over: Annotated[bool, UntrackedValue(bool)]
-    dynamic_context: Annotated[str, UntrackedValue(str)]
-    static_topology_prefix: Annotated[str, UntrackedValue(str)]
-    evidence_records: Annotated[list[EvidenceRecord], UntrackedValue(list)]
+    draft: Annotated[dict, UntrackedValue(dict)]
     answer: Annotated[str, UntrackedValue(str)]
 
 
 class AgentState(DurableConversationState, RequestLocalState):
-    """Durable conversation plus request-local orchestration state."""
+    """Durable conversation plus request-local E0 state."""

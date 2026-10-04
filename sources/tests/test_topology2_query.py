@@ -571,22 +571,18 @@ async def test_model_tool_registration_source_policy_and_continuation_budget(
     environment, monkeypatch
 ):
     from nerdush.agent import tool_execution
-    from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES, build_agent_tools
+    from nerdush.agent.topology2_tool import register_topology2_tools
     from nerdush.config import ToolLoggingSettings
     from nerdush.tool_runtime import tool_request_scope
 
-    tools = build_agent_tools(
-        topology=object(),
-        incidents=object(),
-        models=object(),
-        enable_model_consultation=False,
-        topology2=environment[1],
-        topology2_query=Topology2QuerySettings(page_size=1),
+    tools = register_topology2_tools(
+        repository=environment[1],
+        limits=Topology2QuerySettings(page_size=1),
         tool_logging=ToolLoggingSettings(enabled=False),
         tool_result_encoding="json",
     )
     tool = next(item for item in tools if item.name == "query_topology2")
-    assert tool.name not in INTERNAL_RUNTIME_TOOL_NAMES
+    assert [item.name for item in tools] == ["query_topology2"]
     assert "mem_used_percent" in tool.description
     assert "TopologyRepository" not in tool.description
 

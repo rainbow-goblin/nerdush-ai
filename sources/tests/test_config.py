@@ -56,13 +56,12 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         "redis", "checkmk", "snmp_netconf", "ssh"
     ]
     semantic_settings = settings.agent.context_broker.semantic_catalog
-    semantic_catalog = SemanticFieldCatalog.load(semantic_settings.file)
-    assert semantic_settings.catalog_hash == semantic_catalog.sha256
+    from hashlib import sha256
+    from nerdush.topology2.catalogue import default_catalogue
+    from nerdush.topology2.query_schema import QuerySchema
+    assert semantic_settings.catalog_hash == sha256(QuerySchema(default_catalogue()).description().encode()).hexdigest()
     assert semantic_settings.redis_scan_count == 500
     assert settings.checkmk.semantic_census_limit == 100_000
-    assert semantic_catalog.resolve("disk_space")[0] == (
-        "host.filesystem.capacity"
-    )
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
     assert settings.paths.base_dir == "/opt/nerdush"
@@ -171,8 +170,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
-    assert semantic_cache.prompt_version == "understand-v8"
-    assert semantic_cache.catalog_version == "tool-catalog-v1"
+    assert semantic_cache.prompt_version == "topology2-e0-intent-v1"
+    assert semantic_cache.catalog_version == "topology2-query-v1"
     assert semantic_cache.background_validation_enabled is True
     assert semantic_cache.validation_interval_seconds == 60
     assert semantic_cache.validation_first_run_seconds == 5
@@ -187,8 +186,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.persistence.max_attempts == 5
     assert settings.agent.tool_cache.enabled is True
     assert settings.agent.tool_cache.live_freshness_seconds == 120.0
-    assert "Adaptive task behavior" in settings.llm.defaults.system_prompt
-    assert "route or style labels" in settings.llm.defaults.system_prompt
+    assert "Scope and truth" in settings.llm.defaults.system_prompt
+    assert "Output contract" in settings.llm.defaults.system_prompt
     assert settings.telegram.activity.typing_enabled is True
     assert settings.telegram.activity.progress_enabled is True
     assert settings.telegram.activity.progress_min_interval_seconds == 1.5

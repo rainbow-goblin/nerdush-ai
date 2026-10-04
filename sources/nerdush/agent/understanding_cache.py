@@ -25,7 +25,7 @@ from redisvl.schema import IndexSchema
 from nerdush.config import UnderstandingSemanticCacheSettings
 from nerdush.models.embeddings import EmbeddingDescriptor, EmbeddingRegistry
 
-from .context_broker import (
+from .intent import (
     InformationRequest,
     RequestUnderstanding,
     normalize_evidence_dependencies,

@@ -6,7 +6,7 @@ from langgraph.graph import END, START, StateGraph
 
 from nerdush.agent import progress
 from nerdush.agent import tool_execution as agent_tool_execution
-from nerdush.agent import tools as agent_tools
+from test_agent_service import runtime
 from nerdush.agent.progress import (
     PROGRESS_SCHEMA,
     ProgressEvent,
@@ -117,35 +117,11 @@ def test_stream_parser_supports_langgraph_v1_and_v2_shapes() -> None:
 
 
 # Regression case: every executed outer node has a safe phase.
-def test_every_executed_outer_node_has_a_safe_phase() -> None:
-    # A hand-typed subset of node names goes stale exactly the way this
-    # dict itself did: five nodes were added to the graph across three
-    # releases and none of them ever showed up here, because nothing forced
-    # this list to track the graph. Build a real (I/O-free) AgentService and
-    # ask its compiled graph for the actual node names instead.
-    class _Models:
-        # Initialize _Models from the supplied settings and collaborators.
-        def __init__(self) -> None:
-            self.defaults = SimpleNamespace(
-                system_prompt="STATIC", options={}, temperature=None, mode="tool_agent"
-            )
+def test_every_executed_outer_node_has_a_safe_phase(runtime) -> None:
+    service = runtime[0]
+    node_names = {name for name in service.graph.get_graph().nodes if not name.startswith("__")}
+    assert node_names and all(progress_phase_for_node(name) is not None for name in node_names)
 
-    service = AgentService(
-        settings=AgentSettings(),
-        models=_Models(),
-        sessions=SimpleNamespace(),
-        tools=[],
-    )
-    node_names = {
-        name for name in service.graph.get_graph().nodes if not name.startswith("__")
-    }
-    assert node_names  # the graph must have real nodes for this check to mean anything
-
-    missing = {name for name in node_names if progress_phase_for_node(name) is None}
-    assert not missing, (
-        f"nodes with no progress phase, so no signal reaches the user while they "
-        f"run: {sorted(missing)}"
-    )
 
 
 # Regression case: agent drains updates and custom progress without streaming tokens.
@@ -197,7 +173,7 @@ def test_inner_tool_runtime_publishes_evidence_and_resume_phases(monkeypatch) ->
 
     with tool_request_scope("request-1"):
         result = asyncio.run(
-            agent_tools._execute_tool(
+            agent_tool_execution.execute_tool(
                 "get_host_context",
                 {"host": "node2"},
                 operation,
@@ -227,7 +203,7 @@ def test_inner_delegation_progress_exposes_only_allowlisted_level(monkeypatch) -
 
     with tool_request_scope("request-1"):
         asyncio.run(
-            agent_tools._execute_tool(
+            agent_tool_execution.execute_tool(
                 "consult_model",
                 {"level": "E3", "task": "secret task"},
                 operation,
@@ -250,7 +226,7 @@ def test_nested_agent_tool_progress_reaches_outer_consumer() -> None:
 
     # Set up the test scenario for inner tool node.
     async def inner_tool_node(state: dict) -> dict:
-        await agent_tools._execute_tool(
+        await agent_tool_execution.execute_tool(
             "get_problem_services",
             {"host": "node2"},
             operation,
@@ -298,3 +274,4 @@ def test_nested_agent_tool_progress_reaches_outer_consumer() -> None:
         ("collecting_evidence", "completed"),
         ("generating_response", "started"),
     ]
+

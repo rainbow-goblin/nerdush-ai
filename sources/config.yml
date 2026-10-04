@@ -464,7 +464,7 @@ llm:
     - openai_gpt56_luna
     - fireworks_deepseek-v4p1-flash
     - gemini_38_flash_thinking
-    system_prompt_file: prompts/default.yml
+    system_prompt_file: prompts/e0.yml
     temperature: null
     mode: tool_agent
     options: {}
@@ -489,6 +489,8 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
+  e0:
+    max_draft_repairs: 1
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
     max_work: 200000
@@ -551,8 +553,8 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: understand-v8
-      catalog_version: tool-catalog-v1
+      prompt_version: topology2-e0-intent-v1
+      catalog_version: topology2-query-v1
       background_validation_enabled: true
       validation_interval_seconds: 60
       validation_first_run_seconds: 5
@@ -894,3 +896,4 @@ logging:
     enabled: true
     content: false
     max_content_chars: 20000
+

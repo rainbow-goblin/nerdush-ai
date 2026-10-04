@@ -803,3 +803,24 @@ source is disabled. The tool result cache is disabled to preserve fresh reads.
 
 There are no new dependencies, arbitrary commands, Python/SQL evaluation,
 source queries supplied by the LLM, or changes to graph persistence/refresh.
+
+
+
+## E0 runtime and result references (1.0.42)
+
+Topology2 is now the sole infrastructure source for E0. Startup Static collection
+and existing request-time Live remain; no periodic refresh is scheduled. See the
+[active E0 architecture](../docs/architecture.md).
+
+Every successful graph query returns `result_ref`, identifying its full immutable
+selection for the current turn. `present_answer` can render all rows and exact
+numbers using that reference. Full display does not imply full model review.
+`continue` advances graph pages without repeating Live reads. If serialized
+results were split or removed from the model window, call the same tool with
+`{operation:read_result,evidence_refs:REFERENCE,start_part:1,max_parts:4}` and
+advance its `next_part`. This operation only reads current graph-tool evidence.
+
+References/cursors are isolated between requests and discarded after the turn.
+Active selections remain available across slow model calls and are not evicted by
+other turns. Per-turn retention exhaustion returns an explicit error before a new
+collection. Other existing graph execution/page limits remain unchanged.

@@ -1410,7 +1410,14 @@ class Topology2QuerySettings(BaseModel):
     max_retained_results: int = Field(default=8, ge=1, le=128)
 
 
+class E0Settings(BaseModel):
+    """Only E0 executes today; E1/E2 remain architecture declarations."""
+    model_config = {"extra": "forbid"}
+    max_draft_repairs: int = Field(default=1, ge=0, le=3)
+
+
 class AgentSettings(BaseModel):
+    e0: E0Settings = Field(default_factory=E0Settings)
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
     max_model_tool_calls: int = Field(default=6, ge=1, le=50)
@@ -1886,21 +1893,12 @@ def load_settings(path: str | Path | None = None) -> Settings:
     agent = data.setdefault("agent", {})
     context_broker = agent.setdefault("context_broker", {})
     semantic_config = context_broker.setdefault("semantic_catalog", {})
-    semantic_file = Path(
-        str(semantic_config.get("file") or "semantic-fields.yml")
-    ).expanduser()
-    if not semantic_file.is_absolute():
-        semantic_file = config_path.parent / semantic_file
-    semantic_file = semantic_file.resolve()
-    try:
-        from nerdush.semantic_catalog import SemanticFieldCatalog
-
-        semantic_catalog = SemanticFieldCatalog.load(semantic_file)
-    except (OSError, TypeError, ValueError) as exc:
-        raise RuntimeError(
-            f"Invalid semantic field catalog {semantic_file}: {exc}"
-        ) from exc
-    semantic_config["file"] = str(semantic_file)
-    semantic_config["catalog_hash"] = semantic_catalog.sha256
+    # The namespace follows topology2 declarations, never the old field catalogue.
+    import hashlib
+    from nerdush.topology2.catalogue import default_catalogue
+    from nerdush.topology2.query_schema import QuerySchema
+    semantic_config["catalog_hash"] = hashlib.sha256(
+        QuerySchema(default_catalogue()).description().encode()
+    ).hexdigest()
 
     return Settings.model_validate(data)

@@ -1,76 +1,114 @@
-# Architecture and context model
+# E0 architecture and context model — 1.0.42
 
-## Request paths
+## Authority and startup
 
-Nerdush has two deliberately separate paths:
+`Topology2Repository` owns one published `ResidentGraph`, containing the current
+`topology2.model.Snapshot`, its generation and capture time. This Snapshot is the
+existing topology2 graph. There is no first-generation topology/card repository
+in the active container. `load_settings` namespaces semantic routing with the
+hash of the topology2 query description, not the legacy semantic field catalogue.
 
-1. **Deterministic action path.** Language detection and linguistic matching select a
-   reviewed Action DSL definition. The definition calls only allow-listed tools,
-   resolvers, transforms, and renderers with explicit arguments.
-2. **Ordinary conversation path.** A request that does not match a deterministic
-   action proceeds through the normal LangGraph conversation and tool-agent flow.
+Telegram startup awaits Redis, then `topology2.initialize()`, then agent/NLP and
+conversation stores. Existing Static collection and lazy Live owner functions
+remain. Failed required startup sources fail startup; optional failures remain in
+graph diagnostics. No host-card reconciliation, periodic graph recheck or weekly
+Discovery job runs. Persistence, semantic-cache validation, model warmup and session
+janitor jobs remain because they do not collect infrastructure facts.
 
-The phrase catalogue, embeddings, Redis search, conversation history, and an LLM do
-not decide what a deterministic action does. The owner defines both the phrases and
-the sequence of permitted steps.
+## Request graph
 
 ```mermaid
 flowchart TD
-  A[Telegram request] --> B[Load context]
-  B --> C[Detect language and analyse]
-  C --> D{Deterministic match?}
-  D -- yes --> E[Execute Action DSL]
-  E --> F[Validate and persist result]
-  D -- no --> G[Conversation / tool-agent path]
-  G --> F
+  A[Load context] --> B[Detect language]
+  B --> C[NLP route]
+  C -->|Selected action ID| D[Topology2Actions]
+  C -->|No supported match| E[Semantic intent cache]
+  E -->|Miss| F[LLM route without tools]
+  E -->|Hit| G[Prepare bounded prompt]
+  F --> G
+  G --> H[E0 model and tool loop]
+  H <--> J[query_topology2]
+  H --> K[Present answer]
+  D --> K
+  K --> L[Persist]
 ```
 
-## Action safety boundary
+The supported action IDs are `monitoring_summary`, `host_status`,
+`host_logs_today`, `compare_hosts`, `host_group_report`, and `fleet_resources`.
+`Topology2Actions` resolves identities directly through graph objects/indexes and
+executes explicit graph projections. Controlled monitoring selectors retain their
+meaning. Logs and unavailable fields receive an explicit gap response. Existing
+Action DSL source files/compiled catalogue remain as matching compatibility;
+their old collector/resolver steps are not executed by E0.
 
-An Action DSL file is declarative YAML, not executable code. It cannot contain shell
-commands, Python, SQL, Jinja, or arbitrary expressions. The compiler and startup
-checks reject:
+E0 is the only implemented profile. E1/E2 are future declarations. There is no
+legacy broker collection plan, infrastructure delegation, old snapshot prefix,
+workspace collection pass or extra model-visible tool in the active graph.
 
-- tools absent from the allow-list or runtime registry;
-- unknown or missing tool arguments;
-- invalid slot and step references;
-- unsupported renderer, resolver, transform, or control-flow type;
-- unbounded `foreach` loops and excessive execution limits;
-- an LLM step without an explicit `result.allow_llm: true` declaration.
+## Model contract and rendering
 
-This makes a deterministic action auditable: read its ordered `steps` array to see
-the exact execution sequence. A later step can refer only to an earlier step through
-a narrow reference, for example `$steps.resolve_host.canonical_name`.
+`AnswerDraft` contains `content.paragraphs`, `content.caveats`, and a
+`presentation` declaration: `kind`, optional code `language`, exact `result_refs`,
+and optional `{key,label}` columns. Layout-bearing content is rejected and gets
+at most `agent.e0.max_draft_repairs` repair calls; invalid final output receives an
+explicit failure message. General conversation can use no data references.
 
-## Three-tier context management
+`present_answer` is a separate node. It reads the actual full materialized rows,
+validates references and columns, preserves exact decimals/zeros, emits text,
+lists, tables or code fences, and includes graph coverage/issues. It does not call
+another model or recollect Live. Existing Telegram HTML conversion, chunking,
+large-response file delivery and delivery receipts run afterward.
 
-The context design separates information by freshness and responsibility:
+A complete rendered table can be produced without exposing every row to the model.
+It is a presentation of code-selected data, not proof of full model review. The
+prompt requires all relevant pages or a deterministic aggregate before claims
+about the entire set. Join multiplication and aggregate omissions remain explicit.
 
-| Tier | Purpose | Typical content | Handling |
-|---|---|---|---|
-| L1: system contract | Stable execution rules | policies, allowed tools, output rules | Reviewed configuration; always applicable |
-| L2: conversation memory | User/session continuity | current task, accepted assumptions, prior turns | Summarized and bounded to preserve context budget |
-| L3: fresh evidence | Verifiable current facts | Livestatus responses, tool output, inventory records | Retrieved on demand; cited/validated before an answer |
+## Result lifecycle and bounded model input
 
-L2 is never a substitute for L3. A statement about the current monitoring state must
-come from a fresh tool result, not from an earlier chat turn. Deterministic actions
-can require fresh data explicitly and render the verified tool output without an LLM.
+| Storage | Purpose | Lifetime |
+|---|---|---|
+| Resident topology2 graph | Authoritative Static identities, branches and indexes | Container lifetime; explicit refresh only |
+| Request-local Live bindings | Fresh observations from graph owners | Query materialization |
+| Graph result registry | Full validated selection, generation, Live provenance and rows | Active turn; cleared after graph execution/persistence |
+| Tool evidence registry | Exact serialized delivered pages/parts with hashes | Active turn |
+| Redis L1/checkpoints/L3 segments | Canonical conversation, continuity and audit | Existing retention settings |
 
-## Language processing contract
+`continue` returns another page of the same selection with no graph/network
+re-evaluation. `read_result` reads only this turn's `query_topology2` evidence
+parts; it cannot expose outputs from legacy tools. Cursors and references are
+scope-isolated. Active turns retain results across slow provider calls; capacity
+exhaustion returns a retention error before a new collection. Active selections
+are not evicted by concurrent turns. The request semaphore bounds active memory;
+`max_retained_results` bounds each active turn. Non-active cursors retain their
+configured TTL and bounded eviction behavior.
 
-English, Russian, Hebrew, Spanish and Portuguese use CPU Stanza in the same
-application Python environment. The unified backend produces a canonical
-token record with text, lemma, POS, morphology, dependency information, and offsets
-for compilation audit. Routing itself uses bounded matcher rules rather than a
-generative model.
+Before **every** model call, `ModelCallPipelineMiddleware` counts the current
+candidate's messages/tool schema and reserves output/safety capacity. Oversized
+old tool messages become references while their bytes remain retained. Tool output
+is delivered within the newly calculated budget. This preserves the existing
+fallback behavior inside a tool cycle, avoiding repeated collection when a
+provider fails after a successful tool call.
 
-The application is intended for a CPU-only server. Stanza models are stored in the
-persistent `/opt/nerdush/nlp/stanza/` cache. Startup downloads them only when the
-versioned model manifest changes; requests never download models or use a GPU.
+Stable system instructions and the complete generated tool description precede
+request-local content. Existing OpenAI explicit cache boundaries and Fireworks
+session affinity/automatic prefix caching remain. Compact routing history is
+append-only; a bounded classifier view omits oldest interpretations when necessary.
+Conversation segment preparation still archives old canonical dialogue and retrieves
+relevant segment context. Semantic-cache records are interpretations, never facts.
 
-## Observability and data minimization
+## Persistence and limits
 
-Control-plane logs record identifiers, selected action/rule IDs, tool names,
-argument-key names, outcome, error type, and duration. They must not log user text,
-slot values, tool arguments, evidence payloads, or secret values. This provides a
-route audit trail without turning operational logs into an evidence store.
+Only canonical Human/AI messages and conversation context survive checkpoints.
+Tool exchanges, drafts, references and selected model details use untracked
+channels. `persist` writes the rendered answer, usage, provenance and turn receipt
+through existing session/outbox mechanisms. A process-provenance meta-question
+receives the previous bounded execution manifest as metadata and preserves it;
+it is never treated as current infrastructure evidence. Per-thread locks, admission semaphore,
+deadlines, retry policy, progress streams and request timings remain.
+
+Current coverage is intentionally unchanged. Host HARD state, services on
+monitoring-only targets and today's raw logs are unavailable. `/live_crit` and
+matching deterministic routes state these boundaries; no old structure supplies
+the missing values. No new Redis inventory, SQLite store, source, dependency,
+periodic refresh or E1/E2 runtime is introduced.

@@ -13,6 +13,13 @@ deployment. All commands assume the standard installation:
 Do not put passwords, bot tokens, API keys, or production evidence into phrase
 datasets, action definitions, documentation, commits, or command history.
 
+## Current runtime
+
+Version 1.0.42 uses the [topology2 E0 architecture](architecture.md). The
+[release notes](releases/1.0.42.md) describe coverage limits and manual deployment.
+Older collector/discovery guides below are historical operator references; those
+paths are not part of the active E0 bot.
+
 ## Guides
 
 - [Operations and deployment](operations.md) — deploy, restart, rebuild, inspect
@@ -36,3 +43,4 @@ datasets, action definitions, documentation, commits, or command history.
 
 The container recompiles the NLP catalogue on every normal startup. Its generated
 files are runtime data under `/data/nerdush/nlp-routing/`, not tracked source files.
+

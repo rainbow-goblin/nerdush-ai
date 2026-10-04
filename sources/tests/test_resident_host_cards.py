@@ -9,7 +9,6 @@ from nerdush.agent.context_broker import (
     CollectorRegistry, InformationRequest, RequestUnderstanding, SemanticPredicate,
 )
 from nerdush.agent.semantic_projection import project_semantic_payload
-from nerdush.agent.service import AgentService, _resident_answer_trace, _resident_field_trace
 from nerdush.config import TopologySettings
 from nerdush.config import ResilienceSettings
 from nerdush.semantic_catalog import SemanticFieldCatalog
@@ -37,81 +36,12 @@ class RedisStub:
 
 
 # Regression case: resident trace explains partial device sizes without values.
-def test_resident_trace_explains_partial_device_sizes_without_values():
-    snapshot = SimpleNamespace(
-        cards={"node": {"id": "host:node", "facts": {
-            "devices": {"state": "value", "value": {"sda": {}, "sdb": {}}},
-        }}},
-        documents={"host:node": {"facts": {"ansible_devices": {
-            "sda": {"size": "500 GB"}, "sdb": {"model": "Disk"},
-        }}}},
-    )
-    row = {"values": {"facts": {"ansible_devices.sda.size": "500 GB"}},
-           "enumerations": {"ansible_devices": ["sda", "sdb"]}}
-    detail = _resident_field_trace(
-        host="node", field="host.storage.device.capacity",
-        paths=["facts.ansible_devices.*.size"], snapshot=snapshot,
-        row=row, projected=False, accepted=False,
-    )
-    assert detail["card_fact_states"] == {"devices": "value"}
-    assert detail["document_path_count"] == 1
-    assert detail["resident_path_count"] == 1
-    assert detail["missing_device_names"] == ["sdb"]
-    assert detail["reason"] == "enumerated_devices_without_size"
-    assert "500 GB" not in json.dumps(detail)
-
-    absent = _resident_field_trace(
-        host="other", field="host.storage.device.capacity",
-        paths=["facts.ansible_devices.*.size"], snapshot=snapshot,
-        row=None, projected=False, accepted=False,
-    )
-    assert absent["card_present"] is False
-    assert absent["reason"] == "host_card_missing"
 
 
 # Regression case: resident answer trace locates value lost after prompt delivery.
-def test_resident_answer_trace_locates_value_lost_after_prompt_delivery():
-    observation = {"host": "storage-a", "field": "host.hardware.model",
-                   "values": [{"path": "facts.ansible_product_name", "value": "Model Q"}]}
-    payload = json.dumps({"observations": [observation]}, ensure_ascii=False,
-                         separators=(",", ":"))
-    entry = SimpleNamespace(source="resident_host_card", evidence_kind="model_view",
-                            visible_to_model=True, payload=payload,
-                            evidence_id="E2", evidence_ref="req:E2")
-    summary, details = _resident_answer_trace(
-        [entry], dynamic_context=payload, model_prompt=payload, static_prefix="",
-        answer="| storage-a | модель не определена |",
-        loaded_refs=["req:E2:part:1"], pending_refs=[],
-    )
-    assert summary["answer_fields_traced"] == 1
-    assert details[0]["observation_in_dynamic_context"] is True
-    assert details[0]["observation_in_model_prompt"] is True
-    assert details[0]["entire_evidence_delivered"] is True
-    assert details[0]["values"][0]["literal_in_dynamic_context"] is True
-    assert details[0]["values"][0]["literal_in_answer"] is False
-    assert details[0]["answer_lines"] == ["| storage-a | модель не определена |"]
-    assert "Model Q" not in json.dumps(details[0], ensure_ascii=False)
 
 
 # Regression case: resident answer trace accounts for evidence read after initial prompt.
-def test_resident_answer_trace_accounts_for_evidence_read_after_initial_prompt():
-    observation = {"host": "storage-b", "field": "host.memory.total",
-                   "values": [{"path": "facts.ansible_memtotal_mb", "value": 191517}]}
-    payload = json.dumps({"observations": [observation]}, separators=(",", ":"))
-    entry = SimpleNamespace(source="resident_host_card", evidence_kind="model_view",
-                            visible_to_model=True, payload=payload,
-                            evidence_id="E2", evidence_ref="req:E2")
-    summary, details = _resident_answer_trace(
-        [entry], dynamic_context="", model_prompt="", static_prefix="",
-        answer="| storage-b | RAM: нет данных |",
-        loaded_refs=["req:E2:part:1"], pending_refs=["req:E2:part:2"],
-        later_loaded_refs=["req:E2:part:2"], model_tool_context=payload,
-    )
-    assert summary["fields_with_entire_evidence_delivered"] == 1
-    assert details[0]["initial_pending_parts"] == 1
-    assert details[0]["later_loaded_parts"] == 1
-    assert details[0]["final_pending_parts"] == 0
-    assert details[0]["values"][0]["literal_in_tool_messages"] is True
 
 
 # Regression case: bulk canonical hosts use one graph without per host resolution.
@@ -228,178 +158,9 @@ def test_startup_cards_serve_planning_and_hardware_without_per_host_redis_reads(
 
 # Regression case: semantic planner reads resident values before redis and escalates only
 # gaps.
-def test_semantic_planner_reads_resident_values_before_redis_and_escalates_only_gaps():
-    # Run the requested value.
-    async def run():
-        settings = TopologySettings()
-        prefix = settings.redis_prefix
-        nodes = [
-            {"id": f"host:{host}", "type": "host", "name": host,
-             "attributes": {"identity": {"status": "verified"},
-                            "address": f"192.0.2.{index}",
-                            "facts": {"processor_vcpus": 8}}}
-            for index, host in enumerate(("a-vm", "b-vm"), start=10)
-        ]
-        document = {"host": {"name": "a-vm"},
-                    "observed_at": "2026-09-27T12:00:00Z",
-                    "facts": {"ansible_memtotal_mb": 8192,
-                              "ansible_processor_vcpus": 8,
-                              "ansible_env": {"SECRET": "must_not_leave_snapshot"}}}
-        redis = RedisStub({
-            f"{prefix}:current": "gen1",
-            f"{prefix}:generation:gen1:graph": json.dumps({"nodes": nodes}),
-            f"{prefix}:hardware:current:host:a-vm": json.dumps(document),
-            f"{prefix}:hardware:current:index": json.dumps([
-                {"id": "host:a-vm", "name": "a-vm"}]),
-            f"{prefix}:host-card:revision": "revision-1",
-        })
-        repository = TopologyRepository(redis, settings)
-        await repository.initialize()
-        baseline_reads = redis.reads
-
-        # Set up the test scenario for network.
-        async def network(arguments):
-            payload = json.dumps({"hosts": [{"canonical_host": "b-vm", "memory_mb": 4096}]})
-            remember_entry(name="get_network_inventory", arguments=arguments,
-                           payload=payload, payload_chars=len(payload),
-                           baseline_chars=len(payload), encoding="json",
-                           visible_to_model=False)
-            return payload
-
-        network_tool = SimpleNamespace(
-            name="get_network_inventory", ainvoke=AsyncMock(side_effect=network),
-        )
-        service = AgentService.__new__(AgentService)
-        service.semantic_catalog = SemanticFieldCatalog.load_default()
-        service.collector_registry = CollectorRegistry(
-            semantic_catalog=service.semantic_catalog,
-        )
-        service.context_broker = SimpleNamespace(max_concurrent_collectors=8)
-        service.resilience = ResilienceSettings()
-        service.topology_repository = repository
-        service._tools_by_name = {network_tool.name: network_tool}
-        understanding = RequestUnderstanding(
-            request_type="infrastructure_query",
-            information_needed=[InformationRequest(
-                information_kind="hardware",
-                requested_fields=["hostname", "ip", "vcpu", "ram"],
-            )],
-        )
-        state = {
-            "request_id": "resident-first",
-            "request_understanding": understanding.model_dump(mode="json"),
-            "route_decision": {"evidence_requirements": {"data_paths": [], "sections": []}},
-            "resolved_target": {"targets": [
-                {"canonical_name": "a-vm"}, {"canonical_name": "b-vm"},
-            ]},
-        }
-        with tool_request_scope("resident-first"):
-            result = await service._plan_context_node(state)
-            views = [entry.payload for entry in current_tool_state().entries.values()
-                     if entry.visible_to_model]
-        assert redis.reads == baseline_reads
-        assert result["context_plan"]["coverage"]["covered_by_source"] == {
-            "memory": 7, "redis": 1, "checkmk": 0, "snmp_netconf": 0, "ssh": 0,
-        }
-        assert result["context_plan"]["status"] == "completed"
-        assert [wave["source_tier"] for wave in result["context_plan"]["coverage"]["waves"]] == [
-            "memory", "redis",
-        ]
-        assert "must_not_leave_snapshot" not in "".join(views)
-        assert any('"source_tier":"memory"' in view for view in views)
-        network_tool.ainvoke.assert_awaited_once()
-
-    asyncio.run(run())
 
 
 # Regression case: inventory filter reads redis only for hosts with unknown enumeration.
-def test_inventory_filter_reads_redis_only_for_hosts_with_unknown_enumeration():
-    # Run the requested value.
-    async def run():
-        settings = TopologySettings()
-        prefix = settings.redis_prefix
-        hosts = ("nvme-host", "sata-host", "unknown-host")
-        graph = {"nodes": [
-            {"id": f"host:{host}", "type": "host", "name": host,
-             "attributes": {"identity": {"status": "verified"}}}
-            for host in hosts
-        ], "edges": []}
-        documents = {
-            f"{prefix}:hardware:current:host:{host}": json.dumps({
-                "host": {"name": host}, "observed_at": "2026-09-28T00:00:00Z",
-                "facts": {"ansible_devices": {device: {"model": device}}},
-            })
-            for host, device in (("nvme-host", "nvme0n1"), ("sata-host", "sda"))
-        }
-        redis = RedisStub({
-            f"{prefix}:current": "gen1",
-            f"{prefix}:generation:gen1:graph": json.dumps(graph),
-            f"{prefix}:hardware:current:index": json.dumps([
-                {"id": f"host:{host}", "name": host} for host in hosts
-            ]),
-            f"{prefix}:host-card:revision": "revision-1",
-            **documents,
-        })
-        repository = TopologyRepository(redis, settings)
-        await repository.initialize()
-
-        # Set up the test scenario for inventory.
-        async def inventory(arguments):
-            assert arguments["hosts"] == "unknown-host"
-            payload = json.dumps({"results": [{
-                "host": "unknown-host",
-                "values": {"ansible_devices.nvme1n1.model": "some model"},
-                "enumerations": {"ansible_devices": ["nvme1n1"]},
-            }]})
-            remember_entry(
-                name="query_hardware_inventory", arguments=arguments,
-                payload=payload, payload_chars=len(payload),
-                baseline_chars=len(payload), encoding="json",
-                visible_to_model=False,
-            )
-            return payload
-
-        inventory_tool = SimpleNamespace(
-            name="query_hardware_inventory", ainvoke=AsyncMock(side_effect=inventory)
-        )
-        service = AgentService.__new__(AgentService)
-        service.semantic_catalog = SemanticFieldCatalog.load_default()
-        service.collector_registry = CollectorRegistry(
-            semantic_catalog=service.semantic_catalog
-        )
-        service.context_broker = SimpleNamespace(max_concurrent_collectors=8)
-        service.resilience = ResilienceSettings()
-        service.topology_repository = repository
-        service._tools_by_name = {inventory_tool.name: inventory_tool}
-        understanding = RequestUnderstanding(
-            request_type="infrastructure_query",
-            information_needed=[InformationRequest(
-                information_kind="hardware", scope="fleet",
-                requested_fields=["host.storage.device.name"],
-                predicates=[SemanticPredicate(
-                    field="host.storage.device.name", operator="contains", value="nvme"
-                )],
-            )],
-        )
-        state = {
-            "request_id": "semantic-filter",
-            "request_understanding": understanding.model_dump(mode="json"),
-            "route_decision": {"evidence_requirements": {"data_paths": [], "sections": []}},
-            "resolved_target": {"targets": [
-                {"canonical_name": host} for host in hosts
-            ]},
-        }
-        with tool_request_scope("semantic-filter"):
-            result = await service._plan_context_node(state)
-            views = [entry.payload for entry in current_tool_state().entries.values()
-                     if entry.visible_to_model]
-        assert result["context_plan"]["status"] == "completed"
-        assert result["context_plan"]["coverage"]["unresolved"] == 0
-        assert "sda" not in "".join(views)
-        assert "nvme0n1" in "".join(views)
-        inventory_tool.ainvoke.assert_awaited_once()
-
-    asyncio.run(run())
 
 
 # Regression case: resident projection preserves filesystem and device dimensions.

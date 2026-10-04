@@ -157,48 +157,6 @@ def test_manifest_is_aggregated_and_contains_no_payload_or_request_identity() ->
 
 
 # Regression case: provenance answer is runtime backed and preserves previous manifest.
-def test_provenance_answer_is_runtime_backed_and_preserves_previous_manifest() -> None:
-    manifest = _manifest()
-    sessions = _sessions(manifest)
-    nlp_router = SimpleNamespace(
-        detect_language=lambda _text: ("ru", 1.0),
-        route=AsyncMock(
-            return_value=RouteDecision(
-                path_id="previous_execution_provenance",
-                path_map_version="v1",
-                destination="execution_provenance",
-                decision_status="selected",
-                reason="compiled_pattern_match",
-                language="ru",
-                language_confidence=1.0,
-            )
-        ),
-    )
-    service = AgentService(
-        settings=AgentSettings(),
-        models=_Models(),
-        sessions=sessions,
-        tools=[],
-        nlp_router=nlp_router,
-    )
-    service._invoke = AsyncMock()
-
-    answer = asyncio.run(
-        service.respond(
-            "thread-provenance",
-            "Какие данные ты использовал и какие инструменты?",
-            request_id="request-provenance",
-        )
-    )
-
-    assert "Вызовов tools: **5**" in answer
-    assert "`get_host_context`" in answer
-    assert "`consult_model`" in answer
-    assert "level=E2" in answer
-    assert "Текущий мета-вопрос tools не запускал" in answer
-    service._invoke.assert_not_awaited()
-    saved = sessions.save_context.await_args.args[1]
-    assert saved["last_execution_manifest"] == manifest
 
 
 # Regression case: missing manifest is reported as unknown not as zero calls.

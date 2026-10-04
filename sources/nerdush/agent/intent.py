@@ -1,0 +1,122 @@
+"""Data-independent routing intentions; topology2 owns all infrastructure facts."""
+
+from __future__ import annotations
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+RequestType = Literal[
+    "conversation",
+    "infrastructure_query",
+    "network_diagnostics",
+    "incident_investigation",
+    "root_cause_analysis",
+    "unknown",
+]
+
+Complexity = Literal["simple", "investigation", "deep"]
+
+InformationKind = Literal[
+    "current_state",
+    "state_history",
+    "service_health",
+    "service_dependencies",
+    "network_path",
+    "interface_health",
+    "logs",
+    "configuration",
+    "topology_neighborhood",
+    "comparison_group",
+    "hardware",
+    "downtime",
+    "dynamic_data",
+]
+
+
+class SemanticPredicate(BaseModel):
+    """A field condition, independent of where its values are collected."""
+
+    field: str = Field(min_length=1)
+    operator: Literal["exists", "eq", "contains", "gt", "gte", "lt", "lte"]
+    value: str | int | float | None = None
+    unit: str = ""
+
+
+class InformationRequest(BaseModel):
+    """A model-owned information need, independent of concrete tool names."""
+
+    subject: str = Field(
+        default="",
+        max_length=512,
+        description="What must be learned; this may be descriptive text.",
+    )
+    information_kind: InformationKind
+    target_kind: Literal["auto", "host", "service", "network", "group", "software"] = (
+        "auto"
+    )
+    scope: Literal["auto", "single", "set", "fleet"] = "auto"
+    search_query: str = Field(default="", max_length=256)
+    reason: str = Field(default="", max_length=2_000)
+    target: str = Field(
+        default="",
+        max_length=512,
+        description="Exact host, service, interface, or asset identifier when known.",
+    )
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    predicates: list[SemanticPredicate] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Source-independent field comparisons used to select matching targets.",
+    )
+    requested_fields: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "Canonical semantic field IDs from the supplied vocabulary, plus an "
+            "unlisted abstract field only when necessary; never collectors or data paths."
+        ),
+    )
+    data_paths: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "Optional topology2 paths describing this intention. "
+            "E0 does not use collection contracts; these compatibility fields are not evidence."
+        ),
+    )
+    priority: int = Field(default=50, ge=0, le=100)
+
+
+class RequestUnderstanding(BaseModel):
+    """Structured interpretation produced by the broker's LLM call."""
+
+    request_type: RequestType = "unknown"
+    objective: str = Field(default="", max_length=4_000)
+    seed_entities: list[str] = Field(default_factory=list, max_length=32)
+    primary_entity_kind: Literal[
+        "auto", "host", "service", "network", "group", "software"
+    ] = "auto"
+    time_window: str = Field(default="", max_length=512)
+    symptoms: list[str] = Field(default_factory=list, max_length=32)
+    assumptions: list[str] = Field(default_factory=list, max_length=32)
+    information_needed: list[InformationRequest] = Field(
+        default_factory=list, max_length=64
+    )
+    complexity: Complexity = "simple"
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    explanation: str = Field(default="", max_length=2_000)
+
+    # Check whether investigation.
+    @property
+    def is_investigation(self) -> bool:
+        return self.request_type in {
+            "network_diagnostics",
+            "incident_investigation",
+            "root_cause_analysis",
+        }
+
+
+def normalize_evidence_dependencies(
+    understanding: RequestUnderstanding,
+) -> RequestUnderstanding:
+    """E0 stores intent only; no legacy collector dependencies are added."""
+    return understanding

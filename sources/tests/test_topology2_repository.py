@@ -76,6 +76,7 @@ def test_dump_captures_the_same_resident_generation_without_reading_sources(repo
         manifest = write_graph2_dump(resident.snapshot, None, output, resident=resident)
         assert manifest["source"] == "process_memory" and manifest["generation"] == resident.generation
         assert manifest["collected_at"] == resident.collected_at
+        assert "comparison" not in manifest and "summary" in manifest
         with ZipFile(output) as archive:
             assert json.loads(archive.read("graph2.json")) == as_tree(repo.snapshot)
     assert len(calls) == 1
@@ -247,7 +248,6 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
                                llm=SimpleNamespace(chat_warmup=disabled, embedding_warmup=disabled))
     container = SimpleNamespace(settings=settings, topology2=repo,
                                 redis=SimpleNamespace(ping=async_step("redis")),
-                                topology_repository=SimpleNamespace(initialize=async_step("old", True)),
                                 agent=SimpleNamespace(initialize=async_step("agent", True)),
                                 conversation_segments=SimpleNamespace(ensure_index=async_step("segments", True)))
     namespace = {"container": container, "set_commands": async_step("commands", True)}
@@ -258,7 +258,7 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
         assert events == ["redis"] and not repo.ready
     else:
         asyncio.run(namespace["post_init"](SimpleNamespace(job_queue=None)))
-        assert events == ["redis", "old", "agent", "segments", "commands"]
+        assert events == ["redis", "agent", "segments", "commands"]
         assert repo.ready
     assert len(calls) == 1
 

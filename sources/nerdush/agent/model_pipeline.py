@@ -133,7 +133,9 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
                 "message": (
                     "Earlier tool content moved out of the active input window. "
                     "The complete result remains in the request evidence registry; "
-                    "use read_evidence_parts for any details needed again."
+                    + ("use query_topology2 with operation=read_result, evidence_refs and start_part "
+                       "for any details needed again." if tool_name == "query_topology2" else
+                       "use read_evidence_parts for any details needed again.")
                 ),
             },
             ensure_ascii=False,
