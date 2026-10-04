@@ -160,6 +160,61 @@ class LivestatusReader:
             self._cache[key] = decoded
         return decoded
 
+    async def run_batch(
+        self, query_name: str, arguments: list[dict[str, str]]
+    ) -> list[dict[str, Any]]:
+        """Read a set of identities with one real source request, without cache.
+
+        Each template's predicates are ANDed, then the identities are ORed.
+        The single-object limit is intentionally omitted: it would truncate a
+        fleet. Callers validate cardinality independently for each identity.
+        """
+        if not arguments:
+            return []
+        query = self.queries[query_name]
+        if query.filter_or is not None or not query.filters:
+            raise ValueError("batch requires an identity template with AND filters")
+        filters = []
+        for identity in arguments:
+            if any(
+                _FORBIDDEN_IN_VALUE.search(str(value)) for value in identity.values()
+            ):
+                raise ValueError("a Livestatus argument cannot contain a line break")
+            filters.extend(
+                f"Filter: {self._substitute(item, identity)}" for item in query.filters
+            )
+            if len(query.filters) > 1:
+                filters.append(f"And: {len(query.filters)}")
+        if len(arguments) > 1:
+            filters.append(f"Or: {len(arguments)}")
+        lines = [
+            f"GET {query.table}",
+            f"Columns: {' '.join(query.columns)}",
+            *filters,
+            *(f"OrderBy: {item}" for item in query.order_by),
+            *(
+                f"{header}: {value.replace('$timeout_seconds', str(max(1, math.ceil(self.timeout_seconds))))}"
+                for header, value in self.catalogue.headers.items()
+            ),
+            "",
+            "",
+        ]
+        token = _REQUEST_CONTEXT.set((query_name + ":batch", uuid4().hex[:12]))
+        try:
+            rows = await self._request(lines)
+            if not isinstance(rows, list):
+                raise LivestatusError(
+                    "Livestatus answered something that is not a list of rows"
+                )
+            try:
+                return [dict(zip(query.columns, row, strict=True)) for row in rows]
+            except (TypeError, ValueError) as exc:
+                raise LivestatusError(
+                    "Livestatus returned an unexpected column count"
+                ) from exc
+        finally:
+            _REQUEST_CONTEXT.reset(token)
+
     @staticmethod
     def _substitute(template: str, arguments: dict[str, str]) -> str:
         def replace(match: re.Match[str]) -> str:

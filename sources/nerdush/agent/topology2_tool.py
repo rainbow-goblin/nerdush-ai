@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Literal
 
 from langchain_core.tools import tool
+from pydantic import BaseModel, ConfigDict, Field
 
 from nerdush.config import (
     ToolLoggingSettings,
@@ -15,9 +16,30 @@ from nerdush.observability import current_request_id
 from nerdush.tool_runtime import collector_source_enabled, current_tool_state
 from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository
+from nerdush.topology2.sql import SqlPlan
 
-from .tool_execution import execute_tool
 from .evidence_parts import read_parts
+from .tool_execution import execute_tool
+
+
+class SchemaRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["schema"]
+    kinds: list[str] | None = None
+
+
+class ContinueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["continue"]
+    cursor: str
+
+
+class EvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["read_result"]
+    evidence_refs: str
+    start_part: int = Field(default=1, ge=1)
+    max_parts: int = Field(default=4, ge=1)
 
 
 def graph_scope() -> str:
@@ -37,14 +59,22 @@ def register_topology2_tools(
     service = service or GraphQueryService(repository, limits)
 
     @tool(description=service.schema.description())
-    async def query_topology2(request: dict[str, Any]) -> str:
+    async def query_topology2(
+        request: SqlPlan | SchemaRequest | ContinueRequest | EvidenceRequest,
+    ) -> str:
         """Read schema, execute a graph query or continue its materialized result."""
+        request = request.model_dump(exclude_none=True, exclude_unset=True)
         scope = graph_scope()
 
         async def operation() -> dict:
             """Apply existing source switches before reading resident or Live evidence."""
             if request.get("operation") == "read_result":
-                if set(request) - {"operation", "evidence_refs", "start_part", "max_parts"}:
+                if set(request) - {
+                    "operation",
+                    "evidence_refs",
+                    "start_part",
+                    "max_parts",
+                }:
                     return {"error": "invalid_read_result_fields"}
                 return await read_parts(
                     str(request.get("evidence_refs", "")),

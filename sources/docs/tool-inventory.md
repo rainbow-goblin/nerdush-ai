@@ -1,4 +1,4 @@
-# Tool inventory — 1.0.43
+# Tool inventory — 1.0.44
 
 The E0 runtime registers exactly one tool: `query_topology2(request)`.
 The table lists all 40 tool declarations still present in the code. Retained

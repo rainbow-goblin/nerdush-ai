@@ -42,9 +42,7 @@ class ScriptedModel(BaseChatModel):
             message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "confidence": .99}))
         elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
             message = AIMessage(content="", tool_calls=[{"name": "query_topology2", "id": "q1", "args": {"request": {
-                "from": {"root": "hosts", "as": "h"}, "select": [
-                    {"name": "host", "value": {"path": "h.name"}},
-                    {"name": "ram", "value": {"path": "h.hardware.memory.usable_bytes"}}]}}}])
+                "sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}}}])
         elif self.malformed:
             message = AIMessage(content="<b>not the requested contract</b>")
         elif self.query:
@@ -147,7 +145,7 @@ async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
 
 async def test_result_scope_ttl_and_cleanup(runtime, monkeypatch):
     _, _, _, service = runtime
-    query = {"from": {"root": "hosts", "as": "h"}, "select": [{"name": "host", "value": {"path": "h.name"}}]}
+    query = {"sql": "SELECT name AS host FROM hosts ORDER BY name"}
     service.begin_scope("owner")
     result = await service.query(query, scope="owner")
     with pytest.raises(QueryError):
@@ -193,7 +191,7 @@ async def test_concurrent_turns_never_evict_each_others_active_selections(runtim
     service.limits = service.limits.model_copy(update={"max_retained_results": 1})
     service.begin_scope("a")
     service.begin_scope("b")
-    query = {"from": {"root": "hosts", "as": "h"}, "select": [{"name": "host", "value": {"path": "h.name"}}]}
+    query = {"sql": "SELECT name AS host FROM hosts ORDER BY name"}
     a = await service.query(query, scope="a")
     b = await service.query(query, scope="b")
     assert len(service.result(a["result_ref"], scope="a")["rows"]) == 3
@@ -210,7 +208,7 @@ async def test_parallel_queries_reserve_retention_before_collection(runtime):
     _, _, _, service = runtime
     service.limits = service.limits.model_copy(update={"max_retained_results": 1})
     service.begin_scope("parallel")
-    query = {"from": {"root": "hosts", "as": "h"}, "select": [{"name": "host", "value": {"path": "h.name"}}]}
+    query = {"sql": "SELECT name AS host FROM hosts ORDER BY name"}
     results = await asyncio.gather(service.query(query, scope="parallel"), service.query(query, scope="parallel"))
     assert sum("result_ref" in result for result in results) == 1
     assert any(result.get("error", "").startswith("result_retention_limit") for result in results)

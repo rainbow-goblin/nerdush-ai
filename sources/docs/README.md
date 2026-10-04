@@ -15,8 +15,8 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.43 uses the [topology2 E0 architecture](architecture.md). The
-[cleanup notes](releases/1.0.43.md) describe the removed graph components;
+Version 1.0.44 uses the [topology2 E0 architecture](architecture.md). The
+[DuckDB migration notes](releases/1.0.44.md) describe the SQL contract and required image rebuild;
 [1.0.42](releases/1.0.42.md) describes coverage limits and manual deployment.
 Older collector/discovery guides below are historical operator references; those
 paths are not part of the active E0 bot.

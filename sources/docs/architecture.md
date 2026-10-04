@@ -1,4 +1,4 @@
-# E0 architecture and context model — 1.0.42
+# E0 architecture and context model — 1.0.44
 
 ## Authority and startup
 
@@ -36,7 +36,7 @@ flowchart TD
 The supported action IDs are `monitoring_summary`, `host_status`,
 `host_logs_today`, `compare_hosts`, `host_group_report`, and `fleet_resources`.
 `Topology2Actions` resolves identities directly through graph objects/indexes and
-executes explicit graph projections. Controlled monitoring selectors retain their
+executes explicit DuckDB plans. Controlled monitoring selectors retain their
 meaning. Logs and unavailable fields receive an explicit gap response. Existing
 Action DSL source files/compiled catalogue remain as matching compatibility;
 their old collector/resolver steps are not executed by E0.
@@ -107,8 +107,55 @@ receives the previous bounded execution manifest as metadata and preserves it;
 it is never treated as current infrastructure evidence. Per-thread locks, admission semaphore,
 deadlines, retry policy, progress streams and request timings remain.
 
-Current coverage is intentionally unchanged. Host HARD state, services on
+Available infrastructure sources are unchanged. Host HARD state, services on
 monitoring-only targets and today's raw logs are unavailable. `/live_crit` and
 matching deterministic routes state these boundaries; no old structure supplies
-the missing values. No new Redis inventory, SQLite store, source, dependency,
+the missing values. No new Redis inventory, SQLite store, source,
 periodic refresh or E1/E2 runtime is introduced.
+
+## DuckDB query execution
+
+The nested topology2 object remains authoritative. A query pins its resident
+generation, opens an isolated in-memory DuckDB connection, and creates only
+SQL-referenced relations. These are request-local projections, not another
+resident graph. Static relation schemas and nested STRUCT/MAP/LIST types derive
+from the same topology2 declaration. Recursive objects retain complete JSON at
+recursive edges and are independently traversable as typed rows via parent_ref.
+
+A typed query plan contains final `sql`, optional positional `parameters`, an
+optional static `live` selection of owner refs, and optional named `summaries`.
+All statements bind before source reads. The Live selection resolves all static
+identity candidates in SQL. The executor deduplicates contributing sources,
+reads each configured source batch with one real Livestatus request, decodes
+observations through the existing catalogue/component projectors, then runs
+final SQL and summaries over the same observations. Source operations are never
+SQL UDFs. Existing direct `Snapshot.request()` properties remain available to
+non-tool consumers and retain their fresh-per-access behavior.
+
+`value_states` preserves explicit field availability and matching collector Run
+outcomes, including failed/partial attempts retaining older values.
+`provenance` preserves Live sources, retrieval and last-check timestamps.
+`runs` retains static collector source, attempted/observed time and missing fields.
+Native SQL NULL/joins/aggregates do not generate the former custom Evaluator's
+`unknown_filters`/`unknown_joins` automatically. Coverage of omissions must be
+expressed in SQL summaries (inputs, known, unknown and data_state counts).
+Requested Live gaps also produce tool-level issues/coverage independent of SQL
+filtering. `query_complete` means no requested Live gap was reported; it does not
+certify collection of every optional static field. No inferred physical absence
+is manufactured from NULL. Source-reported static absence is distinguished from
+inapplicability, an unattempted collection, and failure.
+
+Exact input decimals determine a common request scale. Values that exceed
+DuckDB DECIMAL's 38-digit capacity are rejected rather than silently rounded.
+SQL division and AVG follow native DuckDB return types, including DOUBLE.
+SQL is SELECT/WITH-only, with external access, extension autoload/install,
+spill files and configuration changes disabled. Memory, threads, deadline,
+projection traversal, source batches, rows, result bytes and retention are bounded
+by `agent.topology2_query`. Cancellation interrupts and joins the SQL worker
+before closing its connection. Every connection/projection is discarded after
+result materialization. Cursors and rendering reuse retained results without
+another source call. Summaries are rendered from retained SQL rows too.
+
+E0's prompt forbids mechanical tool cascades and requires one complete SQL plan
+per substantive question. New meaningful investigations and rejected-query fixes
+remain valid. No additional LangGraph workflow or evaluator layer is introduced.

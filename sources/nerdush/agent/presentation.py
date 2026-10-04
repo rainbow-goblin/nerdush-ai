@@ -100,6 +100,20 @@ def render_answer(draft: AnswerDraft, service: GraphQueryService, *, scope: str)
             blocks.append("\n".join(lines))
         else:
             blocks.append("topology2: 0 rows")
+        for name, summary in result.get("summaries", {}).items():
+            if not summary:
+                continue
+            keys = list(dict.fromkeys(key for row in summary for key in row))
+            lines = [
+                name,
+                "| " + " | ".join(_cell(key) for key in keys) + " |",
+                "| " + " | ".join("---" for _ in keys) + " |",
+            ]
+            lines.extend(
+                "| " + " | ".join(_cell(row.get(key)) for key in keys) + " |"
+                for row in summary
+            )
+            blocks.append("\n".join(lines))
         # The source's coverage is always emitted, even if the model omits caveats.
         if not result.get("query_complete", False):
             blocks.append(

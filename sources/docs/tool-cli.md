@@ -23,19 +23,19 @@ docker exec -it nerdush-ai sh -lc '
 ```
 
 A local query initializes this process's topology2 graph once, then evaluates its
-existing Static/Live properties. It does not use the running bot's memory or any
+DuckDB SQL plan, including explicitly selected batch Live observations. It does not use the running bot's memory or any
 legacy infrastructure repository. The CLI prints the complete bounded selection;
 no model context window or model-authored rendering is involved.
 
 ```bash
 docker exec -i nerdush-ai sh <<'SH'
 cd /opt/nerdush/bot/code/sources
-python3 scripts/nerdush_tool.py run query_topology2 --args '{"request":{"operation":"query","from":{"root":"hosts","as":"h"},"select":[{"name":"host","value":{"path":"h.name"}}]}}'
+python3 scripts/nerdush_tool.py run query_topology2 --args '{"request":{"operation":"query","sql":"SELECT name AS host FROM hosts ORDER BY name"}}'
 SH
 ```
 
 `schema` does not initialize Static collection. `continue` and `read_result` are
 request/process-local operations for the running model/tool cycle; references from
-an earlier CLI process cannot be reused. Work, byte, Live-read and other graph
+an earlier CLI process cannot be reused. SQL memory/thread, byte, Live-owner/batch and other graph
 limits remain in `config.yml: agent.topology2_query`. Coverage and failures stay
 explicit. See [E0 architecture](architecture.md) for model paging and presentation.

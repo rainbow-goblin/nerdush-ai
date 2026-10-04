@@ -1373,10 +1373,14 @@ class Topology2QuerySettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_work: int = Field(default=200_000, ge=100, le=10_000_000)
+    max_graph_objects: int = Field(default=200_000, ge=100, le=10_000_000)
     max_rows: int = Field(default=10_000, ge=1, le=1_000_000)
     max_depth: int = Field(default=32, ge=4, le=128)
-    max_live_reads: int = Field(default=100, ge=1, le=10_000)
+    max_live_owners: int = Field(default=10_000, ge=1, le=100_000)
+    live_batch_size: int = Field(default=200, ge=1, le=1000)
+    max_live_batches: int = Field(default=100, ge=1, le=1000)
+    sql_memory_mb: int = Field(default=256, ge=32, le=16_384)
+    sql_threads: int = Field(default=1, ge=1, le=16)
     timeout_seconds: float = Field(default=45, gt=0, le=600)
     max_result_bytes: int = Field(default=8_388_608, ge=1024, le=67_108_864)
     page_size: int = Field(default=50, ge=1, le=1000)
@@ -1874,3 +1878,4 @@ def load_settings(path: str | Path | None = None) -> Settings:
     ).hexdigest()
 
     return Settings.model_validate(data)
+

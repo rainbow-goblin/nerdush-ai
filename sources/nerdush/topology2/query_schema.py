@@ -116,26 +116,33 @@ class QuerySchema:
             "roots": self.roots,
             "kinds": self.kinds,
             "live_bindings": self.bindings,
-            "path_rules": "Concatenate declared fields. Maps require an exact key or *. Lists require a zero-based integer or *. Dataset.filesystems is recursive. graph binds Snapshot itself.",
+            "sql_relations": {
+                kind: re.sub(r"(?<!^)(?=[A-Z])", "_", kind).lower()
+                for kind in self.kinds
+                if kind not in {"Snapshot", "AssetSet"}
+            },
+            "path_rules": "DuckDB structs use dotted fields; maps use exact ['key']; lists use one-based [index]. Recursive edges are JSON and have typed descendant rows joined through parent_ref. graph is the Snapshot relation.",
         }
 
     def description(self) -> str:
         """Embed a complete compact semantic catalogue in the model's tool definition."""
         lines = [
             QUERY_GUIDE,
-            "\nE0 RESULT LIFECYCLE: Every query returns result_ref, an immutable, request-scoped selection. "
-            "Use this reference in the final presentation declaration; the renderer reads the full rows, "
-            "including rows not delivered in the first page. This is not proof that you reviewed those rows. "
-            "Use operation=continue with next_cursor to review subsequent graph pages without new Live reads. "
-            "If a result was split into evidence parts or moved out of the context window, call this SAME tool "
-            "with {operation:read_result,evidence_refs:<exact evidence reference>,start_part:1,max_parts:4}; "
-            "advance the returned next_part. These reads only access this turn's query_topology2 results. "
-            "Fragments are exact JSON slices; do not treat them as complete rows. "
-            "query_complete describes evaluation; delivery_complete describes page delivery. "
-            "Report partial coverage, errors and UNKNOWN explicitly. Narrow projections, filter early, "
-            "use graph joins and code-computed aggregates for large sets. Never invent unavailable fields. "
-            "No legacy inventory, Discovery, cards or snapshots are fallback sources. "
-            "References expire after the turn and cannot be used as fresh evidence in later turns.",
+            (
+                "\nE0 RESULT LIFECYCLE: Every query returns result_ref, an immutable, request-scoped selection. "
+                "Use this reference in the final presentation declaration; the renderer reads the full rows, "
+                "including rows not delivered in the first page. This is not proof that you reviewed those rows. "
+                "Use operation=continue with next_cursor to review subsequent graph pages without new Live reads. "
+                "If a result was split into evidence parts or moved out of the context window, call this SAME tool "
+                "with {operation:read_result,evidence_refs:<exact evidence reference>,start_part:1,max_parts:4}; "
+                "advance the returned next_part. These reads only access this turn's query_topology2 results. "
+                "Fragments are exact JSON slices; do not treat them as complete rows. "
+                "query_complete describes evaluation; delivery_complete describes page delivery. "
+                "Report partial coverage, errors and UNKNOWN explicitly. Narrow projections, filter early, "
+                "use graph joins and code-computed aggregates for large sets. Never invent unavailable fields. "
+                "No legacy inventory, Discovery, cards or snapshots are fallback sources. "
+                "References expire after the turn and cannot be used as fresh evidence in later turns."
+            ),
             "\nCOMPLETE TOPOLOGY2 FIELD CATALOGUE (type references compose all paths):",
         ]
         for kind, spec in self.kinds.items():
@@ -175,98 +182,68 @@ class QuerySchema:
         return "\n".join(lines)
 
 
-QUERY_GUIDE = """Read any declared information exclusively from the unified topology2 graph.
-This is a deterministic, read-only graph query tool. Use it for topology2 facts,
-identity candidates, relationships, inventory, monitoring status, performance
-metrics and collection diagnostics. It never falls back to another topology.
+QUERY_GUIDE = """Query the sole resident topology2 graph using DuckDB SQL, exclusively.
+Pass request as one typed JSON plan. Operations: schema, query, continue, read_result.
+Query: {"operation":"query","sql":"SELECT name, hardware.memory.usable_bytes AS ram_bytes FROM hosts",
+"parameters":[],"live":{"sql":"SELECT ref FROM hosts WHERE name = ?","parameters":["alpha"]},
+"summaries":{"totals":{"sql":"SELECT count(*) AS inputs, count(hardware.memory.usable_bytes) AS known, sum(hardware.memory.usable_bytes) AS ram_bytes FROM hosts"}}}.
+Omit live for static-only questions. Each SQL statement has its own positional
+parameters. One SELECT or WITH per statement; SQL is read-only, external files,
+network and extensions are disabled. Joins, nested structs/maps/lists, recursive
+CTEs, expressions, grouping, ordering and aggregates use native DuckDB semantics.
 
-Pass one JSON object in request. Operations:
-1. {"operation":"schema"} returns the full catalogue without any source read.
-   Optional kinds:["Host","MemoryLive"] selects type definitions (bindings and
-   roots are still returned). Every field is documented below; discovery is optional.
-2. {"operation":"query","from":{"root":"hosts","as":"h"},
-   "select":[{"name":"host","value":{"path":"h.name"}}]}.
-   Roots are Snapshot fields listed below; root:"graph" binds Snapshot itself.
-   A map binds values, a list/set binds elements, a record/scalar binds once.
-   Every binding has $key (original map key/list index) and $value (the object).
-   Tuple run keys are JSON arrays. Preserve all ambiguous identity candidates.
-3. {"operation":"continue","cursor":"..."} retrieves the next page of
-   the SAME materialized result and Live observations, without recollection.
-   Cursors expire and are restricted to the active request scope. On expiration,
-   repeat the original query and treat it as a new observation.
+Every static record kind has a snake_case relation (Host -> host, Service -> service,
+ZfsPool -> zfs_pool). Snapshot root names are relations too (hosts, runs,
+by_name, subnets, monitoring_targets, etc.); graph contains one Snapshot row.
+Record rows have ref, parent_ref, host_ref and key, plus declared static fields.
+Nested records include ref; use hardware.memory.ref to join memory_live.ref.
+Map lookup: services['literal.key.with.dots']; list indexing is ONE-based.
+Root scalar maps have key (JSON, retaining compound keys) and value columns.
+Recursive branches remain complete JSON at the recursive edge AND typed rows
+in their kind relation: use Dataset rows (dataset) with parent_ref and recursive
+CTEs to traverse all descendants. No field aliases invoke Live during SQL.
 
-Paths: dotted text for ordinary identifiers, or an array of segments for literal
-map keys containing dots/slashes, e.g. ["h","services","HTTPS example.test","live","state"].
-Map keys are case-sensitive and exact. Use * to project all items; wildcard
-projections return lists, including [] for empty collections. Bind a collection
-with a join/quantifier when fields must refer to the SAME item. Never compare
-wildcard lists as though they were scalars. Only declared fields are readable.
-Select any branch/object to return its complete STATIC contents; Live is read
-only when explicitly requested through .live, .metrics or a declared Live alias.
+live.sql selects a single ref column from STATIC relations, optionally UNIONing
+host, service and component refs. Filter and resolve all identity candidates
+inside this SQL, never by a cascade of tool calls. These refs are deduplicated;
+real named source queries run in bounded batches BEFORE final SQL and summaries.
+Repeated component/service sources are read once in this plan. No SQL UDF reads
+monitoring. Final SELECTs all see the same observations. Live relations have the
+record's snake_case name: host_live, service_live, memory_live, cpu_live, etc.
+Each has ref (owner reference), data_state, reason, and the declared record fields.
+An unrequested owner has NO live row; LEFT JOIN and coalesce(data_state,
+'not_collected') distinguish it. Requested rows have present, absent (confirmed
+no monitoring object), not_collected (disabled source/missing binding), or failed.
+A field marked not_applicable would require explicit source evidence; null alone
+never proves absence or inapplicability. Static states incorporate the matching collector Run. A null with no successful
+collection is not_collected; absent means the collector recorded no observation,
+not proof that a physical object cannot exist. value_states also exposes
+collection_state, source_ref (asset/function), observed_at, attempted_at and
+value_retained, preserving older values after failed/partial collection.
+value_states(ref,field,data_state,reason) records static and observed field states;
+Live field names have live. prefix. provenance(ref,source_ref,source,observed_at,
+last_check,issues) records contributing source observations. runs and graph
+collection diagnostics provide static provenance and collector outcomes.
 
-Expressions: exactly one of {path:...}, {literal:...}, or {op:...,args:[...]}.
-Binary ops: eq,ne,gt,ge,lt,le,in,contains,starts_with,ends_with,add,sub,mul,div.
-Unary ops: not,exists,is_null,len,lower. and/or accept 2+ args. coalesce accepts
-1+ args and returns the first known non-null value. lower is explicit (no
-implicit case folding). Numeric operations accept numeric values only.
-Missing branches/failed Live reads are UNKNOWN, serialized as null with issues;
-explicit null is distinct in predicates. exists tests presence (null is present).
-Comparisons involving null or UNKNOWN are UNKNOWN, including ne; where keeps
-only TRUE. Metadata counts UNKNOWN filters. False, zero and empty are real values.
-and/or use three-valued logic. Do not infer health from unavailable values.
-Use {op:"any"|"all"|"none",collection:{path:"h.services"},as:"s",where:EXPR}
-for correlated predicates. any(empty)=false, all(empty)=true, none(empty)=true.
+SQL NULL has SQL three-valued logic and aggregates usually omit NULL. Never
+interpret a NULL or omitted row as healthy, absent, zero, or not_applicable.
+For claims over incomplete data include count(*) inputs, count(value) known,
+count(*)-count(value) unknown and availability states in summaries/results.
+For Live filters include a summary of unavailable observations BEFORE filtering
+by state. Tool coverage reports requested owner states, field issues and source
+batch reads, independent of final SQL filtering. query_complete=false signals
+requested Live gaps; query_complete=true does not assert every nullable static
+field was collected. summaries are code-computed results, not model arithmetic.
+DECIMAL inputs, sums and products retain exact digits subject to DuckDB's type
+rules. Native division/AVG may return DOUBLE; do not describe these as exact
+decimal arithmetic. Decimals are exact {decimal:"..."} in output; values outside DuckDB's 38-digit
+capacity are rejected, never rounded silently. Preserve units from the catalogue.
 
-Pipeline: from -> pre_where (base alias only) -> joins in given order -> where
--> group_by/aggregates OR select -> having (projected row alias r) -> distinct
--> order_by -> page. pre_where permits narrowing static owners before Live reads.
-joins:[{from:{path:"h.network.interfaces"},as:"i",type:"left"|"inner",on:EXPR}]
-unnests a collection, retaining its keys. A cross-root join uses from:{root:"subnets"}
-and MUST have on; specify predicates yourself, no inferred causal relationships.
-Left join emits a missing binding when no match; UNKNOWN on is not a match and
-is counted. Set an on predicate when traversing a declared reference, e.g.
-eq(i.network_id,n.$key). Names, LLDP and shared addresses are observations, not
-proof of identity or reachability. The by_* indexes return candidate asset sets;
-by_branch has limited indexed depth: traverse actual graph branches for coverage.
-
-Projection select:[{name:"x",value:EXPR},...], preserving requested column order.
-Aggregation: group_by:[{name:"platform",value:{path:"h.platform"}}],
-aggregates:[{name:"count",op:"count"},{name:"ram",op:"sum",value:{path:"h.hardware.memory.usable_bytes"}}].
-Ops: count (rows; optional value counts known non-null), count_distinct, sum,
-avg,min,max,collect. Aggregates exclude null/UNKNOWN except collect retains them;
-metadata reports omissions per group/column. Joins multiply rows: count_distinct
-asset keys for unique hosts. No grouping by Live inferred timestamps. Empty
-ungrouped count=0, sum/avg/min/max=null. having uses r.COLUMN paths.
-order_by:[{column:"ram",direction:"desc"|"asc"}], null/UNKNOWN always last.
-distinct:true removes identical projected rows. page_size optionally reduces
-the configured page size. Read next_cursor until delivery_complete=true.
-
-Static generation/collected_at identify the resident graph, not freshness of
-every branch: inspect runs and source_failures for collection outcomes. Live
-observed_at is read time; last_check is Checkmk's monitoring timestamp. Different
-owners are NOT an atomic simultaneous observation. Fields of one owner share
-one fresh observation within a query; a new query reads anew. Component sources
-retain each contributing service observation and issues. Host state: 0 UP,1 DOWN,
-2 UNREACHABLE. Service state: 0 OK,1 WARN,2 CRIT,3 UNKNOWN. Acknowledgement and
-downtime do not change measured state. checkmk_native units retain plugin scale;
-do not convert or sum unrelated units. Metric Decimal values serialize as
-{"decimal":"exact text"}; arithmetic accepts these literals too. MetricSet
-Addition/subtraction/multiplication preserve finite decimal digits; repeating
-division/average use a decimal precision of at least 28 significant digits.
-observations preserves duplicate labels; direct ambiguous label lookup fails.
-
-Results include rows, generation, query_complete, delivery_complete, coverage,
-issues, Live provenance, aggregate coverage and next_cursor. query_complete
-describes execution/known selected values, not completeness of the source graph.
-Limits produce explicit incomplete/error results, never trusted partial totals.
-Large cells can be continued as exact JSON text fragments: concatenate parts
-by row and offset then parse once. No data is replaced with an LLM summary.
-Disabled cache blocks resident data; disabled checkmk blocks Live (static remains
-queryable). Schema is always available. No arbitrary Python, SQL, shell or eval.
-
-Example static+Live query after a static RAM prefilter:
-{"operation":"query","from":{"root":"hosts","as":"h"},
-"pre_where":{"op":"gt","args":[{"path":"h.hardware.memory.usable_bytes"},{"literal":322122547200}]},
-"select":[{"name":"host","value":{"path":"h.name"}},
-{"name":"used_percent","value":{"path":"h.hardware.memory.live.mem_used_percent"}}]}
+Use one complete plan for each substantive question: static selection -> batch
+Live -> final SQL plus summaries. Mechanical cascades for identity lookup,
+per-host reads, joins, totals or pagination are forbidden. The renderer consumes
+ALL rows via result_ref even when only the first page enters model context.
+Use continuation/evidence parts only when actual human-required reasoning needs
+unseen rows. A new tool query is allowed for a genuinely new investigation step
+or to correct a rejected query; do not repeat collection to construct a table.
 """

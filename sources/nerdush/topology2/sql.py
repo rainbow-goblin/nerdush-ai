@@ -1,0 +1,875 @@
+"""Request-local DuckDB relations over the authoritative nested topology2 graph.
+
+SQL never calls monitoring or Python object methods. All requested Live owners
+are selected statically and collected in bounded source batches before SQL runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from collections import Counter, defaultdict
+from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
+from decimal import Decimal
+from threading import Event, Timer
+from typing import Any, Literal
+
+import duckdb
+from pydantic import BaseModel, ConfigDict, Field
+
+from .components import bind_components, observe_component
+from .livestatus import LivestatusError
+from .metrics import LiveSource, MetricSet
+from .query_schema import QuerySchema, collection_type
+
+
+class QueryError(ValueError):
+    """An invalid plan or exhausted execution budget; no partial rows returned."""
+
+
+class SqlStatement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sql: str = Field(min_length=1)
+    parameters: list[Any] = Field(default_factory=list)
+
+
+class SqlPlan(SqlStatement):
+    operation: Literal["query"] = "query"
+    live: SqlStatement | None = None
+    summaries: dict[str, SqlStatement] = Field(default_factory=dict)
+    page_size: int | None = Field(default=None, ge=1)
+
+
+def identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def relation_name(kind: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", kind).lower()
+
+
+def plain(value: Any) -> Any:
+    """Serialize exact digits, compound keys and every metric occurrence."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise QueryError("non_finite_decimal")
+        return str(value)
+    if isinstance(value, MetricSet):
+        return {
+            "raw": value.raw,
+            "observations": plain(value.observations),
+            "issues": plain(value.issues),
+        }
+    if is_dataclass(value):
+        return {
+            ("class" if field.name == "cls" else field.name): plain(
+                getattr(value, field.name)
+            )
+            for field in fields(value)
+        }
+    if isinstance(value, Mapping):
+        return {
+            (
+                json.dumps(key, ensure_ascii=False) if not isinstance(key, str) else key
+            ): plain(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple, set)):
+        return [
+            plain(item) for item in (sorted(value) if isinstance(value, set) else value)
+        ]
+    return value
+
+
+def output(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return {"decimal": str(value)}
+    if isinstance(value, dict):
+        return {key: output(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [output(item) for item in value]
+    return value
+
+
+class SqlExecution:
+    """One pinned graph, one isolated in-memory connection, one bounded plan."""
+
+    def __init__(self, snapshot, reader, limits, *, live_enabled: bool):
+        self.snapshot, self.reader, self.limits = snapshot, reader, limits
+        self.live_enabled = live_enabled
+        self.schema = QuerySchema(reader.catalogue)
+        self.static = reader.catalogue.declaration.kinds
+        self.live_records = {binding["record"] for binding in self.schema.bindings}
+        self.owners: dict[str, Any] = {}
+        self.rows: dict[str, list[dict]] = defaultdict(list)
+        self.refs: dict[int, str] = {}
+        self.states: list[dict] = []
+        self.observations: dict[str, tuple[str, Any, str, str | None]] = {}
+        self.provenance: list[dict] = []
+        self.issues: list[dict] = []
+        self.reads = 0
+        self.run_paths = defaultdict(list)
+        for run in snapshot.runs.values():
+            if run.path:
+                self.run_paths[run.asset].append(run)
+        self.loaded: set[str] = set()
+        self.cancelled = Event()
+        self.started = time.monotonic()
+        self.connection = duckdb.connect(
+            ":memory:",
+            config={
+                "enable_external_access": "false",
+                "autoload_known_extensions": "false",
+                "autoinstall_known_extensions": "false",
+                "allow_unsigned_extensions": "false",
+                "threads": str(limits.sql_threads),
+                "memory_limit": f"{limits.sql_memory_mb}MB",
+                "temp_directory": "",
+            },
+        )
+        self.connection.execute("SET lock_configuration = true")
+        self.timer = Timer(limits.timeout_seconds, self.interrupt)
+        self.timer.start()
+        self.relations = {
+            relation_name(kind): kind
+            for kind in self.static
+            if kind not in {"Snapshot", "AssetSet"} and kind not in self.live_records
+        }
+        self.relations["graph"] = "Snapshot"
+        self.live_relations = {
+            relation_name(binding["record"]): binding["record"]
+            for binding in self.schema.bindings
+        }
+        self.root_relations = dict(self.schema.roots)
+        self.decimal_scale = 0
+        self.decimal_integer_digits = 1
+
+    def check(self):
+        if (
+            self.cancelled.is_set()
+            or time.monotonic() - self.started >= self.limits.timeout_seconds
+        ):
+            raise QueryError("query_timeout_or_cancelled")
+
+    def interrupt(self):
+        self.cancelled.set()
+        self.connection.interrupt()
+
+    def close(self):
+        self.timer.cancel()
+        self.timer.join()
+        self.connection.close()
+
+    def index(self):
+        """Index references only for this query; never attach them to graph objects."""
+
+        def walk(value, kind, ref, parent=None, host=None, key=None, depth=0):
+            self.check()
+            if value is None or kind not in self.static or collection_type(kind):
+                return
+            if depth > self.limits.max_depth:
+                raise QueryError("graph_depth_limit")
+            if len(self.owners) >= self.limits.max_graph_objects:
+                raise QueryError("graph_object_limit")
+            if id(value) in self.refs:
+                # A graph record can have more than one static parent; preserve its
+                # canonical reference, and retain all relationships in nested data.
+                return
+            self.refs[id(value)] = ref
+            self.owners[ref] = value
+            if kind in {"Host", "MonitoringTarget"}:
+                host = ref
+            self.rows[kind].append(
+                {
+                    "ref": ref,
+                    "parent_ref": parent,
+                    "host_ref": host,
+                    "key": plain(key),
+                    "owner": value,
+                }
+            )
+            for name, rule in self.static[kind]["fields"].items():
+                item = getattr(
+                    value, "cls" if kind == "Controller" and name == "class" else name
+                )
+                child = ref + "/" + name
+                self.states.append(self.static_state(ref, name, item, host))
+                collection = collection_type(rule["type"])
+                if collection and item is not None:
+                    _, inner = collection
+                    iterator = (
+                        item.items() if isinstance(item, Mapping) else enumerate(item)
+                    )
+                    for item_key, element in iterator:
+                        encoded = (
+                            str(item_key)
+                            if isinstance(item_key, (str, int))
+                            else json.dumps(plain(item_key), ensure_ascii=False)
+                        )
+                        walk(
+                            element,
+                            inner,
+                            child + "/" + encoded.replace("~", "~0").replace("/", "~1"),
+                            ref,
+                            host,
+                            item_key,
+                            depth + 1,
+                        )
+                else:
+                    walk(item, rule["type"], child, ref, host, name, depth + 1)
+
+        walk(self.snapshot, "Snapshot", "graph")
+
+    def static_state(self, ref, field, value, host_ref):
+        """Preserve collector outcomes without treating every None as absence."""
+        owner = self.owners.get(host_ref)
+        path = ".".join(ref[len(host_ref or ref) :].strip("/").split("/") + [field])
+        applicable = [
+            run
+            for run in self.run_paths.get(getattr(owner, "asset", None), ())
+            if path == run.path or path.startswith(run.path + ".")
+        ]
+        run = max(applicable, key=lambda item: len(item.path)) if applicable else None
+        missing = value is None or (
+            isinstance(value, (Mapping, list, tuple)) and not value
+        )
+        state = "not_collected" if value is None else "present"
+        reason = "static graph has no recorded value" if value is None else None
+        if run and missing:
+            if run.state in {"absent", "not_applicable", "failed"}:
+                state, reason = run.state, run.reason
+            elif run.state == "ok" and value is None:
+                state, reason = (
+                    "absent",
+                    "successful branch collection recorded no value",
+                )
+        return {
+            "ref": ref,
+            "field": field,
+            "data_state": state,
+            "reason": reason,
+            "collection_state": run.state if run else None,
+            "source_ref": json.dumps([run.asset, run.function]) if run else None,
+            "observed_at": run.observed_at if run else None,
+            "attempted_at": run.attempted_at if run else None,
+            "value_retained": bool(
+                run and run.state in {"failed", "partial", "absent"} and not missing
+            ),
+        }
+
+    def sql_type(self, kind: str, trail=()) -> str:
+        collection = collection_type(kind)
+        if collection:
+            shape, inner = collection
+            element = self.sql_type(inner, trail)
+            return f"MAP(VARCHAR, {element})" if shape == "map" else f"{element}[]"
+        if kind in self.schema.kinds:
+            if kind in trail:
+                return "JSON"  # Recursive descendants also have ordinary typed rows.
+            declared = (
+                self.schema.kinds[kind]["fields"]
+                if kind in self.live_records
+                else self.static.get(kind, self.schema.kinds[kind])["fields"]
+            )
+            properties = (
+                [("ref", "VARCHAR")]
+                if kind in self.static and kind not in self.live_records
+                else []
+            )
+            properties.extend(
+                (name, self.sql_type(rule["type"], (*trail, kind)))
+                for name, rule in declared.items()
+            )
+            return (
+                "STRUCT("
+                + ",".join(
+                    f"{identifier(name)} {sql_type}" for name, sql_type in properties
+                )
+                + ")"
+            )
+        if kind == "AssetSet":
+            return "VARCHAR[]"
+        return {
+            "int": "BIGINT",
+            "float": "DOUBLE",
+            "decimal": f"DECIMAL(38,{self.decimal_scale})",
+            "bool": "BOOLEAN",
+        }.get(kind, "VARCHAR")
+
+    def convert(self, value, kind, trail=()):
+        if value is None:
+            return None
+        collection = collection_type(kind)
+        if collection:
+            shape, inner = collection
+            if shape == "map":
+                return {
+                    str(key)
+                    if isinstance(key, str)
+                    else json.dumps(plain(key), ensure_ascii=False): self.convert(
+                        item, inner, trail
+                    )
+                    for key, item in value.items()
+                }
+            return [
+                self.convert(item, inner, trail)
+                for item in (sorted(value) if isinstance(value, set) else value)
+            ]
+        if kind in self.schema.kinds:
+            if kind in trail:
+                return plain(value)
+            declared = (
+                self.schema.kinds[kind]["fields"]
+                if kind in self.live_records
+                else self.static.get(kind, self.schema.kinds[kind])["fields"]
+            )
+            result = (
+                {"ref": self.refs.get(id(value))}
+                if kind in self.static and kind not in self.live_records
+                else {}
+            )
+            for name, rule in declared.items():
+                if isinstance(value, MetricSet) and name == "observations":
+                    item = value.observations
+                else:
+                    item = getattr(
+                        value,
+                        "cls" if kind == "Controller" and name == "class" else name,
+                    )
+                result[name] = self.convert(item, rule["type"], (*trail, kind))
+            return result
+        return plain(value)
+
+    def table(self, name, columns, rows):
+        self.check()
+        sql_type = (
+            "STRUCT("
+            + ",".join(f"{identifier(key)} {value}" for key, value in columns.items())
+            + ")[]"
+        )
+        payload = json.dumps(
+            [{key: row.get(key) for key in columns} for row in rows],
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        self.connection.execute(
+            f"CREATE TABLE {identifier(name)} AS SELECT item.* FROM unnest(from_json_strict(?, ?)) AS t(item)",
+            [payload, json.dumps(sql_type)],
+        )
+        self.loaded.add(name)
+
+    def materialize(self, name):
+        if name in self.loaded:
+            return
+        if name == "value_states":
+            self.table(
+                name,
+                {
+                    "ref": "VARCHAR",
+                    "field": "VARCHAR",
+                    "data_state": "VARCHAR",
+                    "reason": "VARCHAR",
+                    "collection_state": "VARCHAR",
+                    "source_ref": "VARCHAR",
+                    "observed_at": "VARCHAR",
+                    "attempted_at": "VARCHAR",
+                    "value_retained": "BOOLEAN",
+                },
+                self.states,
+            )
+        elif name == "provenance":
+            self.table(
+                name,
+                {
+                    "ref": "VARCHAR",
+                    "source_ref": "VARCHAR",
+                    "source": "VARCHAR",
+                    "observed_at": "VARCHAR",
+                    "last_check": "DOUBLE",
+                    "issues": "VARCHAR[]",
+                },
+                self.provenance,
+            )
+        elif name in self.live_relations:
+            kind = self.live_relations[name]
+            declared = self.schema.kinds[kind]["fields"]
+            columns = {
+                "ref": "VARCHAR",
+                "data_state": "VARCHAR",
+                "reason": "VARCHAR",
+                **{
+                    key: self.sql_type(rule["type"], (kind,))
+                    for key, rule in declared.items()
+                },
+            }
+            rows = []
+            for ref, (record, value, state, reason) in self.observations.items():
+                if record != kind:
+                    continue
+                rows.append(
+                    {
+                        "ref": ref,
+                        "data_state": state,
+                        "reason": reason,
+                        **(self.convert(value, kind) if value is not None else {}),
+                    }
+                )
+            self.table(name, columns, rows)
+        elif name in self.relations:
+            kind = self.relations[name]
+            declared = self.static[kind]["fields"]
+            columns = {
+                "ref": "VARCHAR",
+                "parent_ref": "VARCHAR",
+                "host_ref": "VARCHAR",
+                "key": "JSON",
+                **{
+                    key: self.sql_type(rule["type"], (kind,))
+                    for key, rule in declared.items()
+                },
+            }
+            rows = [
+                {
+                    **{key: value for key, value in row.items() if key != "owner"},
+                    **{
+                        key: value
+                        for key, value in self.convert(row["owner"], kind).items()
+                        if key != "ref"
+                    },
+                }
+                for row in self.rows[kind]
+            ]
+            self.table(name, columns, rows)
+        elif name in self.root_relations:
+            rule = self.root_relations[name]
+            collection = collection_type(rule["type"])
+            inner = collection[1] if collection else rule["type"]
+            value = getattr(self.snapshot, name)
+            iterator = value.items() if isinstance(value, Mapping) else [(name, value)]
+            if inner in self.static and not collection_type(inner):
+                self.materialize(relation_name(inner))
+                self.connection.execute(
+                    f"CREATE VIEW {identifier(name)} AS SELECT * FROM {identifier(relation_name(inner))} WHERE parent_ref = 'graph' AND (starts_with(ref, 'graph/{name}/') OR ref = 'graph/{name}')"
+                )
+                self.loaded.add(name)
+            else:
+                self.table(
+                    name,
+                    {"key": "JSON", "value": self.sql_type(inner)},
+                    [
+                        {"key": plain(key), "value": self.convert(item, inner)}
+                        for key, item in iterator
+                    ],
+                )
+        else:
+            raise QueryError(
+                f"unknown_relation: {name}; use the declared topology2 catalogue"
+            )
+
+    def dependencies(self, statement: SqlStatement) -> set[str]:
+        """Inspect DuckDB's own parsed AST, including parameterized SQL and CTEs.
+
+        get_table_names binds SQL before returning names, which fails on missing
+        relations, lateral nested lists and positional parameters. No custom SQL
+        grammar or expression evaluator is used here.
+        """
+        statements = self.connection.extract_statements(statement.sql)
+        if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+            raise QueryError("read_only_sql_required: exactly one SELECT or WITH query")
+        document = json.loads(
+            self.connection.execute(
+                "SELECT json_serialize_sql(?)", [statement.sql]
+            ).fetchone()[0]
+        )
+        if document.get("error"):
+            raise QueryError("unsupported_sql_ast")
+        tables = set()
+
+        def visit(node, ctes=frozenset()):
+            if isinstance(node, list):
+                for item in node:
+                    visit(item, ctes)
+            elif isinstance(node, dict):
+                definitions = node.get("cte_map", {}).get("map", [])
+                names = {entry["key"].lower() for entry in definitions}
+                for entry in definitions:
+                    # A nonrecursive CTE body may refer to the base relation of
+                    # its own name; its outer consumers see the CTE instead.
+                    body = entry["value"]["query"]["node"]
+                    recursive = body.get("type") == "RECURSIVE_CTE_NODE"
+                    visible = names if recursive else names - {entry["key"].lower()}
+                    visit(entry["value"], ctes | visible)
+                ctes = ctes | names
+                if node.get("type") == "BASE_TABLE":
+                    if node.get("schema_name") not in {"", "main"} or node.get(
+                        "catalog_name"
+                    ):
+                        raise QueryError("external_catalog_not_allowed")
+                    name = node["table_name"].lower()
+                    if name not in ctes:
+                        tables.add(name)
+                if node.get("class") == "FUNCTION" and node.get(
+                    "function_name", ""
+                ).lower() in {"query", "query_table", "json_execute_serialized_sql"}:
+                    raise QueryError("dynamic_sql_not_allowed")
+                for key, value in node.items():
+                    if key != "cte_map":
+                        visit(value, ctes)
+
+        visit(document)
+        return tables
+
+    def validate(self, statement: SqlStatement):
+        for table in self.dependencies(statement):
+            self.materialize(table)
+        # Bind and type-check the whole plan before any source reads.
+        self.connection.execute("EXPLAIN " + statement.sql, statement.parameters)
+
+    def select(self, statement):
+        self.check()
+        cursor = self.connection.execute(statement.sql, statement.parameters)
+        columns = [item[0] for item in cursor.description]
+        if len(columns) != len(set(columns)):
+            raise QueryError("duplicate_result_columns: use distinct SQL aliases")
+        rows = cursor.fetchmany(self.limits.max_rows + 1)
+        if len(rows) > self.limits.max_rows:
+            raise QueryError(
+                "row_limit: use aggregation or a narrower selection; no rows were silently truncated"
+            )
+        return [dict(zip(columns, output(row), strict=True)) for row in rows]
+
+    def prepare(self, plan: SqlPlan):
+        self.index()
+        if plan.live:
+            # Selection may only use static relations. Live/provenance placeholders
+            # are for binding final SQL, never for determining source identities.
+            names = self.dependencies(plan.live)
+            if names & (set(self.live_relations) | {"provenance"}):
+                raise QueryError("live_selection_must_be_static")
+            self.validate(plan.live)
+        self.validate(plan)
+        for statement in plan.summaries.values():
+            self.validate(statement)
+        selected = self.select(plan.live) if plan.live else []
+        if any(
+            set(row) != {"ref"} or row["ref"] not in self.owners for row in selected
+        ):
+            raise QueryError("live_selection_must_return_known_owner_ref_only")
+        refs = list(dict.fromkeys(row["ref"] for row in selected))
+        if len(refs) > self.limits.max_live_owners:
+            raise QueryError("live_owner_limit")
+        return refs
+
+    async def collect(self, refs):
+        components = (
+            bind_components(self.snapshot, self.reader.catalogue) if refs else {}
+        )
+        specs = {
+            binding["owner"]: binding["record"] for binding in self.schema.bindings
+        }
+        sources: dict[int, Any] = {}
+        for ref in refs:
+            owner = self.owners[ref]
+            if type(owner).__name__ not in specs:
+                raise QueryError(f"owner_has_no_live_binding: {ref}")
+            binding = components.get(id(owner))
+            if binding:
+                sources.update((id(service), service) for service in binding.services)
+            else:
+                sources[id(owner)] = owner
+        grouped = defaultdict(dict)
+        bindings = {}
+        for owner_id, owner in sources.items():
+            try:
+                name, spec = self.reader.catalogue.binding(owner)
+                arguments = {
+                    key: getattr(owner, attribute)
+                    for key, attribute in spec["owners"][type(owner).__name__].items()
+                }
+                if any(
+                    not isinstance(value, str) or not value
+                    for value in arguments.values()
+                ):
+                    raise ValueError("missing monitoring identity")
+                identity = tuple(sorted(arguments.items()))
+                grouped[spec["query"]][identity] = arguments
+                bindings[owner_id] = (name, spec, arguments)
+            except (ValueError, KeyError) as exc:
+                bindings[owner_id] = str(exc)
+        batches = [
+            (
+                query,
+                list(arguments.values())[offset : offset + self.limits.live_batch_size],
+            )
+            for query, arguments in grouped.items()
+            for offset in range(0, len(arguments), self.limits.live_batch_size)
+        ]
+        if len(batches) > self.limits.max_live_batches:
+            raise QueryError("live_batch_limit")
+        raw = {}
+        for query, arguments in batches:
+            self.check()
+            if not self.live_enabled:
+                raw.update(
+                    (
+                        (query, tuple(sorted(item.items()))),
+                        (None, "not_collected", "source_disabled: checkmk"),
+                    )
+                    for item in arguments
+                )
+                continue
+            self.reads += 1
+            try:
+                rows = await self.reader.run_batch(query, arguments)
+                spec = next(
+                    spec
+                    for spec in self.reader.catalogue.live.values()
+                    if spec["query"] == query
+                )
+                if any(
+                    not any(
+                        all(
+                            row.get(column) == item[value[1:]]
+                            for column, value in spec["identity"].items()
+                        )
+                        for item in arguments
+                    )
+                    for row in rows
+                ):
+                    raise LivestatusError(
+                        "batch returned an unrequested monitoring identity"
+                    )
+                for item in arguments:
+                    matching = [
+                        row
+                        for row in rows
+                        if all(
+                            row.get(column) == item[value[1:]]
+                            for column, value in spec["identity"].items()
+                        )
+                    ]
+                    state = (
+                        "present"
+                        if len(matching) == spec["rows"]
+                        else "absent"
+                        if not matching
+                        else "failed"
+                    )
+                    reason = (
+                        None
+                        if state == "present"
+                        else "no matching monitoring object"
+                        if state == "absent"
+                        else "ambiguous monitoring identity"
+                    )
+                    raw[query, tuple(sorted(item.items()))] = (
+                        matching[0] if state == "present" else None,
+                        state,
+                        reason,
+                    )
+            except (LivestatusError, OSError, ValueError) as exc:
+                raw.update(
+                    (
+                        (query, tuple(sorted(item.items()))),
+                        (None, "failed", f"{type(exc).__name__}: {exc}"),
+                    )
+                    for item in arguments
+                )
+        decoded = {}
+        decoded_sources = {}
+        for owner_id, binding in bindings.items():
+            if isinstance(binding, str):
+                decoded[owner_id] = (None, "not_collected", binding)
+                continue
+            name, spec, arguments = binding
+            row, state, reason = raw[spec["query"], tuple(sorted(arguments.items()))]
+            try:
+                source_key = (name, tuple(sorted(arguments.items())))
+                if source_key not in decoded_sources:
+                    decoded_sources[source_key] = (
+                        self.reader.catalogue.decode(name, row)
+                        if row is not None
+                        else None
+                    )
+                value = decoded_sources[source_key]
+            except ValueError as exc:
+                value, state, reason = None, "failed", str(exc)
+            decoded[owner_id] = value, state, reason
+        for ref in refs:
+            owner = self.owners[ref]
+            binding = components.get(id(owner))
+            if binding:
+                failures = [
+                    decoded[id(service)]
+                    for service in binding.services
+                    if decoded[id(service)][1] != "present"
+                ]
+                if failures:
+                    value, state, reason = None, failures[0][1], failures[0][2]
+                elif not binding.services:
+                    value, state, reason = (
+                        None,
+                        "not_collected",
+                        "; ".join(binding.issues) or "no declared source service",
+                    )
+                else:
+                    value = observe_component(
+                        self.reader.catalogue,
+                        binding.name,
+                        tuple(
+                            LiveSource(
+                                host_name=service.checkmk_host_name,
+                                description=service.checkmk_description,
+                                check_command=service.check_command or "",
+                                observation=decoded[id(service)][0],
+                            )
+                            for service in binding.services
+                        ),
+                        binding.issues,
+                    )
+                    state, reason = "present", None
+            else:
+                value, state, reason = decoded[id(owner)]
+            record = specs[type(owner).__name__]
+            self.observations[ref] = record, value, state, reason
+            if state != "present":
+                self.issues.append({"ref": ref, "data_state": state, "reason": reason})
+            if value is not None:
+                live_sources = value.sources if binding else [None]
+                for source in live_sources:
+                    observation = source.observation if source else value
+                    source_ref = (
+                        json.dumps(
+                            [source.host_name, source.description], ensure_ascii=False
+                        )
+                        if source
+                        else ref
+                    )
+                    self.provenance.append(
+                        {
+                            "ref": ref,
+                            "source_ref": source_ref,
+                            "source": "checkmk_livestatus",
+                            "observed_at": observation.observed_at,
+                            "last_check": observation.last_check,
+                            "issues": list(getattr(value, "issues", ())),
+                        }
+                    )
+                for name in self.schema.kinds[record]["fields"]:
+                    field_value = getattr(value, name)
+                    field_state = (
+                        "present" if field_value is not None else "not_collected"
+                    )
+                    self.states.append(
+                        {
+                            "ref": ref,
+                            "field": "live." + name,
+                            "data_state": field_state,
+                            "reason": "observation has no value"
+                            if field_value is None
+                            else None,
+                        }
+                    )
+                    if field_value is None:
+                        self.issues.append(
+                            {
+                                "ref": ref,
+                                "field": name,
+                                "data_state": field_state,
+                                "reason": "observation has no value",
+                            }
+                        )
+        self.find_decimals([item[1] for item in self.observations.values()])
+        self.find_decimals(
+            [getattr(item[1], "metrics", None) for item in self.observations.values()]
+        )
+
+    def find_decimals(self, value):
+        if isinstance(value, Decimal):
+            if not value.is_finite():
+                raise QueryError("non_finite_decimal")
+            scale = max(0, -value.as_tuple().exponent)
+            integer = max(0, len(value.as_tuple().digits) + value.as_tuple().exponent)
+            self.decimal_scale = max(self.decimal_scale, scale)
+            self.decimal_integer_digits = max(self.decimal_integer_digits, integer)
+        elif isinstance(value, MetricSet):
+            self.find_decimals(value.observations)
+        elif is_dataclass(value):
+            for field in fields(value):
+                self.find_decimals(getattr(value, field.name))
+        elif isinstance(value, Mapping):
+            self.find_decimals(list(value.values()))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                self.find_decimals(item)
+        if self.decimal_scale + self.decimal_integer_digits > 38:
+            raise QueryError(
+                "decimal_precision_limit: value cannot be represented exactly by DuckDB DECIMAL(38)"
+            )
+
+    def finish(self, plan):
+        # Rebuild binding placeholders using the one set of collected observations.
+        for name in list(
+            self.loaded & (set(self.live_relations) | {"provenance", "value_states"})
+        ):
+            self.connection.execute(f"DROP TABLE {identifier(name)}")
+            self.loaded.remove(name)
+        self.validate(plan)
+        for statement in plan.summaries.values():
+            self.validate(statement)
+        rows = self.select(plan)
+        summaries = {
+            name: self.select(statement) for name, statement in plan.summaries.items()
+        }
+        counts = Counter(item[2] for item in self.observations.values())
+        return {
+            "rows": rows,
+            "summaries": summaries,
+            "query_complete": not self.issues,
+            "issues": self.issues,
+            "coverage": {
+                "graph_objects": len(self.owners),
+                "live_owners": len(self.observations),
+                "live_source_reads": self.reads,
+                "data_states": dict(counts),
+            },
+            "live_provenance": self.provenance,
+        }
+
+
+async def execute_sql(snapshot, reader, limits, request, *, live_enabled):
+    try:
+        plan = SqlPlan.model_validate(request)
+    except ValueError as exc:
+        raise QueryError(f"invalid_sql_plan: {exc}") from exc
+    execution = SqlExecution(snapshot, reader, limits, live_enabled=live_enabled)
+    try:
+        refs = await run_worker(execution, execution.prepare, plan)
+        remaining = max(
+            0, limits.timeout_seconds - (time.monotonic() - execution.started)
+        )
+        try:
+            await asyncio.wait_for(execution.collect(refs), timeout=remaining)
+        except asyncio.TimeoutError as exc:
+            raise QueryError("query_timeout_or_cancelled") from exc
+        return await run_worker(execution, execution.finish, plan)
+    except duckdb.Error as exc:
+        raise QueryError(f"sql_error: {exc}") from exc
+    finally:
+        execution.close()
+
+
+async def run_worker(execution, function, *arguments):
+    task = asyncio.create_task(asyncio.to_thread(function, *arguments))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        execution.interrupt()
+        try:
+            await task
+        except (duckdb.Error, QueryError):
+            pass
+        raise

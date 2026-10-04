@@ -1,5 +1,6 @@
 """Query semantics, full declaration coverage, real lazy Live and cursor isolation."""
 
+import asyncio
 import json
 from dataclasses import fields
 from decimal import Decimal
@@ -26,26 +27,6 @@ from nerdush.topology2.records import (
     ZfsPool,
 )
 from nerdush.topology2.repository import ResidentGraph, Topology2Repository
-
-
-def path(value):
-    """Make a path expression without obscuring test query syntax."""
-    return {"path": value}
-
-
-def literal(value):
-    """Make an explicit JSON literal, including null and exact decimals."""
-    return {"literal": value}
-
-
-def op(name, *args):
-    """Make one expression from the documented operator grammar."""
-    return {"op": name, "args": list(args)}
-
-
-def select(**columns):
-    """Preserve selected column order in a test query."""
-    return [{"name": name, "value": value} for name, value in columns.items()]
 
 
 @pytest.fixture
@@ -109,540 +90,536 @@ def environment(monkeypatch):
     fault = {}
 
     async def wire(self, lines):
-        """Exercise named-query projection/validation instead of mocking Live properties."""
+        """Exercise real batched LQL/projection rather than fake Python properties."""
         calls.append(lines)
         name_prefix = (
             "Filter: name = " if lines[0] == "GET hosts" else "Filter: host_name = "
         )
-        name = next(
+        names = [
             line[len(name_prefix) :] for line in lines if line.startswith(name_prefix)
-        )
-        if name in fault:
-            raise LivestatusError(fault[name])
+        ]
+        if any(fault.get(name) == "transport" for name in names):
+            raise LivestatusError("transport")
         columns = next(
             line[9:].split() for line in lines if line.startswith("Columns: ")
         )
-        values = {
-            "name": name,
-            "host_name": name,
-            "description": "Memory",
-            "state": 0,
-            "hard_state": 0,
-            "plugin_output": f"observation-{len(calls)}",
-            "long_plugin_output": "details",
-            "perf_data": "mem_used_percent=50;80;90 mem_used=10 precise=0.12345678901234567890123456789 same=1 same=2",
-            "last_check": 100.0,
-            "next_check": 200.0,
-            "last_state_change": 50.0,
-            "acknowledged": 0,
-            "scheduled_downtime_depth": 0,
-        }
-        return [[values[column] for column in columns]]
+        rows = []
+        for name in names:
+            if fault.get(name) == "absent":
+                continue
+            values = {
+                "name": name,
+                "host_name": name,
+                "description": "Memory",
+                "state": 0,
+                "hard_state": 0,
+                "plugin_output": f"observation-{len(calls)}",
+                "long_plugin_output": "details",
+                "perf_data": "mem_used_percent=50;80;90 mem_used=10 precise=0.12345678901234567890123456789 same=1 same=2",
+                "last_check": 100.0,
+                "next_check": 200.0,
+                "last_state_change": 50.0,
+                "acknowledged": 0,
+                "scheduled_downtime_depth": 0,
+            }
+            row = [values[column] for column in columns]
+            rows.extend([row] * (2 if fault.get(name) == "duplicate" else 1))
+        return rows
 
     monkeypatch.setattr(type(reader), "_request", wire)
     service = GraphQueryService(repository, Topology2QuerySettings(page_size=2))
     return service, repository, snapshot, calls, fault
 
 
-async def query(environment, **parts):
-    """Execute one independently observed request within the same test scope."""
-    return await environment[0].query(
-        {"operation": "query", "from": {"root": "hosts", "as": "h"}, **parts},
-        scope="turn",
-    )
+async def query(environment, sql, **parts):
+    return await environment[0].query({"sql": sql, **parts}, scope="turn")
 
 
-def test_complete_catalogue_documents_every_declared_field_and_live_binding():
+def test_complete_generated_catalogue():
     schema = QuerySchema(default_catalogue())
-    description = schema.description()
-    for kind, spec in schema.kinds.items():
-        assert spec["description"]
-        for name, field in spec["fields"].items():
-            assert len(field["description"]) > 15, (kind, name)
-            if "live_alias" not in field:
-                assert field["description"] in description
     assert set(schema.roots) == {field.name for field in fields(Snapshot)}
-    assert set(schema.kinds["Run"]["fields"]) == {field.name for field in fields(Run)}
-    assert schema.kinds["Memory"]["fields"]["live"]["type"] == "MemoryLive"
-    assert schema.kinds["Controller"]["fields"]["class"]["description"]
-    assert "observed_at" not in schema.kinds["Host"]["fields"]
-    assert "observed_at" in schema.kinds["HostLive"]["fields"]
+    for spec in schema.kinds.values():
+        for field in spec["fields"].values():
+            assert field["description"]
+            if "live_alias" not in field:
+                assert field["description"] in schema.description()
+    assert "DuckDB" in schema.description()
+    assert "one complete plan" in schema.description()
+    assert "zero-based" not in schema.description()
 
 
-async def test_static_projection_sorts_preserves_zero_and_does_not_read_live(
-    environment,
-):
+async def test_nested_static_and_native_sql_aggregation(environment):
     result = await query(
         environment,
-        select=select(host=path("h.name"), ram=path("h.hardware.memory.usable_bytes")),
-        order_by=[{"column": "ram", "direction": "desc"}],
+        "SELECT name,hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name",
+        summaries={
+            "totals": {
+                "sql": "SELECT count(*) AS inputs, count(hardware.memory.usable_bytes) AS known, count(*)-count(hardware.memory.usable_bytes) AS unknown, sum(hardware.memory.usable_bytes) AS total FROM hosts"
+            }
+        },
     )
     assert result["rows"] == [
-        {"host": "alpha", "ram": 512},
-        {"host": "beta", "ram": 256},
+        {"name": "alpha", "ram": 512},
+        {"name": "beta", "ram": 256},
     ]
-    assert result["next_cursor"]
-    last = await environment[0].query(
+    assert result["summaries"]["totals"] == [
+        {"inputs": 3, "known": 2, "unknown": 1, "total": 768}
+    ]
+    assert len(environment[0].result(result["result_ref"], scope="turn")["rows"]) == 3
+    assert not environment[3]
+
+
+async def test_exact_map_keys_and_struct_fields(environment):
+    result = await query(
+        environment,
+        "SELECT services['check.Memory.with.dots'].checkmk_description AS description, hardware.controllers['nvme'].class AS controller FROM hosts WHERE name='alpha'",
+    )
+    assert result["rows"] == [{"description": "Memory", "controller": "NVMe"}]
+
+
+async def test_recursive_descendants_and_full_json_edge(environment):
+    result = await query(
+        environment,
+        "WITH RECURSIVE descendants AS (SELECT ref,parent_ref,nfs_export FROM dataset UNION SELECT d.ref,d.parent_ref,d.nfs_export FROM dataset d JOIN descendants p ON p.ref=d.parent_ref) SELECT count(*) AS datasets, count(*) FILTER (WHERE nfs_export) AS exports FROM descendants",
+    )
+    assert result["rows"] == [{"datasets": 2, "exports": 1}]
+    result = await query(
+        environment,
+        "SELECT storage.zfs['tank'].filesystems['home'].filesystems AS children FROM hosts WHERE name='alpha'",
+    )
+    assert json.loads(result["rows"][0]["children"]["user"])["nfs_export"] is True
+
+
+async def test_root_identity_candidates_and_compound_run_key(environment):
+    result = await query(environment, "SELECT key,value FROM by_name")
+    assert json.loads(result["rows"][0]["key"]) == "shared"
+    assert set(result["rows"][0]["value"]) == set(environment[2].hosts)
+    result = await query(environment, "SELECT key,function FROM runs")
+    assert json.loads(result["rows"][0]["key"])[1] == "inventory"
+
+
+async def test_batch_live_before_final_sql_and_summaries(environment):
+    result = await query(
+        environment,
+        "SELECT h.name,l.state,l.plugin_output FROM hosts h JOIN host_live l ON l.ref=h.ref ORDER BY h.name",
+        live={"sql": "SELECT ref FROM hosts"},
+        summaries={
+            "states": {
+                "sql": "SELECT state,count(*) AS hosts FROM host_live GROUP BY state"
+            }
+        },
+    )
+    assert "error" not in result, result
+    assert len(environment[3]) == 1
+    assert "Or: 3" in environment[3][0]
+    assert not any(line.startswith("Limit:") for line in environment[3][0])
+    assert result["summaries"]["states"] == [{"state": 0, "hosts": 3}]
+    assert result["coverage"]["live_source_reads"] == 1
+    assert len(result["live_provenance"]) == 3
+    assert result["live_provenance"][0]["last_check"] == 100
+    original = result["rows"][0]["plugin_output"]
+    continued = await environment[0].query(
         {"operation": "continue", "cursor": result["next_cursor"]}, scope="turn"
     )
-    assert last["rows"] == [{"host": "gamma", "ram": None}]
-    assert last["delivery_complete"]
-    assert not result["query_complete"]
-    assert environment[3] == []
+    assert continued["rows"][0]["plugin_output"] == original
+    assert len(environment[3]) == 1
+    assert not hasattr(environment[2], "live_observations")
 
 
-async def test_recursive_paths_literal_map_keys_and_controller_alias(environment):
+async def test_component_and_service_share_one_source_batch(environment):
     result = await query(
         environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        select=select(
-            controller=path("h.hardware.controllers.nvme.class"),
-            export=path(
-                "h.storage.zfs.tank.filesystems.home.filesystems.user.nfs_export"
-            ),
-            service=path(
-                ["h", "services", "check.Memory.with.dots", "checkmk_description"]
-            ),
-            names=path(
-                [
-                    "h",
-                    "network",
-                    "interfaces",
-                    "eth0",
-                    "addresses",
-                    "192.0.2.1",
-                    "dns_names",
-                ]
-            ),
-        ),
-    )
-    assert result["rows"] == [
-        {"controller": "NVMe", "export": True, "service": "Memory", "names": ["alpha"]}
-    ]
-    assert result["query_complete"]
-
-
-async def test_correlated_quantifiers_and_empty_all(environment):
-    result = await query(
-        environment,
-        where={
-            "op": "any",
-            "collection": path("h.network.interfaces"),
-            "as": "i",
-            "where": op(
-                "and",
-                op("eq", path("i.name"), literal("eth0")),
-                op("eq", path("i.network_id"), literal("lan")),
-            ),
+        "SELECT m.mem_used_percent,s.state FROM memory_live m JOIN service s0 ON s0.host_ref=(SELECT host_ref FROM memory WHERE ref=m.ref) JOIN service_live s ON s.ref=s0.ref",
+        live={
+            "sql": "SELECT ref FROM service UNION ALL SELECT ref FROM memory UNION ALL SELECT ref FROM service"
         },
-        select=select(host=path("h.name")),
     )
-    assert result["rows"] == [{"host": "alpha"}]
-    none = await query(
+    assert "error" not in result, result
+    assert len(environment[3]) == 1
+    assert "And: 2" in environment[3][0] and "Or: 3" in environment[3][0]
+    assert result["coverage"]["live_owners"] == 6
+    assert result["rows"][0]["mem_used_percent"] == 50.0
+
+
+async def test_exact_decimal_and_duplicate_metric_occurrences(environment):
+    result = await query(
         environment,
-        where={
-            "op": "all",
-            "collection": path("h.network.interfaces"),
-            "as": "i",
-            "where": op("eq", path("i.name"), literal("no-match")),
+        "SELECT metric.name,metric.value,metric.unit FROM service_live, unnest(metrics.observations) AS t(metric) WHERE metric.name IN ('precise','same') ORDER BY metric.name",
+        live={"sql": "SELECT ref FROM service WHERE checkmk_host_name='alpha'"},
+    )
+    assert "error" not in result, result
+    stored = environment[0].result(result["result_ref"], scope="turn")["rows"]
+    assert len(stored) == 3
+    assert stored[0]["value"] == {"decimal": "0.12345678901234567890123456789"}
+    assert sorted(Decimal(row["value"]["decimal"]) for row in stored[1:]) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "fault,state",
+    [("absent", "absent"), ("duplicate", "failed"), ("transport", "failed")],
+)
+async def test_live_gap_states_survive_sql_filters(environment, fault, state):
+    environment[4]["alpha"] = fault
+    result = await query(
+        environment,
+        "SELECT * FROM host_live WHERE state=2",
+        live={"sql": "SELECT ref FROM hosts WHERE name='alpha'"},
+        summaries={
+            "coverage": {
+                "sql": "SELECT data_state,count(*) AS owners FROM host_live GROUP BY data_state"
+            }
         },
-        select=select(host=path("h.name")),
     )
-    assert none["rows"] == [{"host": "beta"}, {"host": "gamma"}]
-
-
-async def test_explicit_left_and_cross_root_joins_preserve_keys(environment):
-    result = await query(
-        environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        joins=[
-            {"from": path("h.network.interfaces"), "as": "i"},
-            {
-                "from": {"root": "subnets"},
-                "as": "n",
-                "type": "left",
-                "on": op("eq", path("i.network_id"), path("n.$key")),
-            },
-        ],
-        select=select(interface=path("i.$key"), cidr=path("n.cidr")),
-    )
-    assert result["rows"] == [
-        {"interface": "eth0", "cidr": "192.0.2.0/24"},
-        {"interface": "eth1", "cidr": None},
-    ]
-    assert result["coverage"]["unknown_joins"] == 1
-
-
-async def test_aggregation_having_and_input_coverage(environment):
-    result = await query(
-        environment,
-        group_by=[{"name": "platform", "value": path("h.platform")}],
-        aggregates=[
-            {"name": "hosts", "op": "count_distinct", "value": path("h.asset")},
-            {
-                "name": "ram",
-                "op": "sum",
-                "value": path("h.hardware.memory.usable_bytes"),
-            },
-        ],
-        having=op("ge", path("r.hosts"), literal(3)),
-    )
-    assert result["rows"] == [
-        {"platform": "linux", "hosts": 3, "ram": {"decimal": "768"}}
-    ]
-    assert result["aggregate_coverage"][1]["omitted"] == 1
+    assert "error" not in result, result
+    assert result["rows"] == []
+    assert result["summaries"]["coverage"] == [{"data_state": state, "owners": 1}]
+    assert result["issues"][0]["data_state"] == state
     assert not result["query_complete"]
 
 
-async def test_empty_ungrouped_aggregates_are_defined(environment):
-    result = await query(
-        environment,
-        where=literal(False),
-        aggregates=[
-            {"name": "count", "op": "count"},
-            {
-                "name": "sum",
-                "op": "sum",
-                "value": path("h.hardware.memory.usable_bytes"),
-            },
-        ],
-    )
-    assert result["rows"] == [{"count": 0, "sum": None}]
-
-
-async def test_live_prefilter_reuses_owner_observation_and_new_query_is_fresh(
-    environment,
-):
-    request = {
-        "pre_where": op("eq", path("h.name"), literal("alpha")),
-        "select": select(
-            state=path("h.live.state"),
-            alias=path("h.state"),
-            output=path("h.live.plugin_output"),
-            timestamp=path("h.live.last_check"),
-        ),
-    }
-    first = await query(environment, **request)
-    second = await query(environment, **request)
-    assert first["rows"][0]["state"] == first["rows"][0]["alias"] == 0
-    assert first["rows"][0]["output"] != second["rows"][0]["output"]
-    assert len(environment[3]) == 2
-    assert first["live_provenance"][0]["observed_at"]
-    assert first["coverage"]["live_source_reads"] == 1
-
-
-async def test_component_metrics_sources_exact_decimal_and_duplicate_labels(
-    environment,
-):
-    result = await query(
-        environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        select=select(
-            usage=path("h.hardware.memory.live.mem_used_percent"),
-            precise=path(
-                ["h", "hardware", "memory", "metrics", "Memory", "precise", "value"]
-            ),
-            sources=path("h.hardware.memory.live.sources"),
-            duplicates=path(
-                ["h", "services", "check.Memory.with.dots", "metrics", "observations"]
-            ),
-        ),
-    )
-    assert result["rows"][0]["usage"] == 50
-    assert result["rows"][0]["precise"] == {
-        "decimal": "0.12345678901234567890123456789"
-    }
-    assert result["rows"][0]["sources"][0]["observation"]["observed_at"]
-    assert [item["name"] for item in result["rows"][0]["duplicates"]][-2:] == [
-        "same",
-        "same",
-    ]
-    duplicate = await query(
-        environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        select=select(
-            value=path(
-                ["h", "services", "check.Memory.with.dots", "metrics", "same", "value"]
-            )
-        ),
-    )
-    assert duplicate["rows"] == [{"value": None}]
-    assert "ambiguous metric" in duplicate["issues"][0]["reason"]
-
-
-async def test_live_failure_retains_valid_rows_and_reports_unknown_filter(environment):
-    environment[4]["beta"] = "socket unavailable"
-    result = await query(
-        environment,
-        where=op("eq", path("h.live.state"), literal(0)),
-        select=select(host=path("h.name")),
-    )
-    assert result["rows"] == [{"host": "alpha"}, {"host": "gamma"}]
-    assert result["coverage"]["unknown_filters"] == 1
-    assert not result["query_complete"]
-
-
-async def test_cursor_pins_generation_live_and_is_idempotent_scope_isolated(
-    environment,
-):
-    first = await query(
-        environment,
-        select=select(name=path("h.name"), output=path("h.live.plugin_output")),
-    )
-    calls = len(environment[3])
-    environment[1]._resident = ResidentGraph(Snapshot(), "g2", "other-time")
-    service = environment[0]
-    request = {"operation": "continue", "cursor": first["next_cursor"]}
-    denied = await service.query(request, scope="different-turn")
-    assert "cursor_expired_or_unknown" in denied["error"]
-    last = await service.query(request, scope="turn")
-    replay = await service.query(request, scope="turn")
-    assert last == replay
-    assert last["generation"] == "g1"
-    assert len(environment[3]) == calls
-
-
-async def test_source_switches_schema_and_unknown_live(environment):
-    service = environment[0]
-    schema = await service.query(
-        {"operation": "schema", "kinds": ["MemoryLive"]},
+async def test_disabled_live_has_explicit_state_and_no_source_read(environment):
+    result = await environment[0].query(
+        {
+            "sql": "SELECT data_state,state FROM host_live",
+            "live": {"sql": "SELECT ref FROM hosts"},
+        },
         scope="turn",
-        static_enabled=False,
         live_enabled=False,
     )
-    assert list(schema["kinds"]) == ["MemoryLive"]
-    request = {
-        "operation": "query",
-        "from": {"root": "hosts", "as": "h"},
-        "select": select(name=path("h.name"), state=path("h.live.state")),
-    }
-    denied = await service.query(request, scope="turn", static_enabled=False)
-    assert denied["error"] == "source_disabled"
-    result = await service.query(request, scope="turn", live_enabled=False)
-    assert result["rows"][0] == {"name": "alpha", "state": None}
-    assert not result["query_complete"]
+    assert result["rows"] == [{"data_state": "not_collected", "state": None}] * 2
+    assert result["coverage"]["data_states"] == {"not_collected": 3}
+    assert not environment[3]
+
+
+async def test_static_null_has_no_fabricated_absence(environment):
+    result = await query(
+        environment,
+        "SELECT v.data_state FROM value_states v JOIN memory m ON m.ref=v.ref JOIN hosts h ON h.ref=m.host_ref WHERE h.name='gamma' AND v.field='usable_bytes'",
+    )
+    assert result["rows"] == [{"data_state": "not_collected"}]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM hosts",
+        "SELECT 1; SELECT 2",
+        "COPY hosts TO '/tmp/topology2-secret'",
+        "SELECT unknown_field FROM hosts",
+        "SELECT * FROM old_cards",
+        "SELECT * FROM read_csv('/etc/passwd')",
+    ],
+)
+async def test_invalid_sql_has_no_live_side_effects(environment, sql):
+    result = await query(environment, sql, live={"sql": "SELECT ref FROM hosts"})
+    assert result.get("error"), result
     assert not environment[3]
 
 
 @pytest.mark.parametrize(
-    "parts",
+    "live",
     [
-        {"select": select(x=path("h.not_a_field"))},
-        {"select": select(x=path("h.__dict__"))},
-        {"select": select(x=op("eval", literal("1+1")))},
-        {
-            "joins": [{"from": {"root": "subnets"}, "as": "s"}],
-            "select": select(x=path("h.name")),
-        },
-        {
-            "where": op("eq", path("h.services.*.kind"), literal("checkmk_check")),
-            "select": select(x=path("h.name")),
-        },
-        {"order_by": [{"column": "wrong"}], "select": select(x=path("h.name"))},
+        "SELECT name FROM hosts",
+        "SELECT 'unknown' AS ref",
+        "SELECT ref FROM host_live",
+        "SELECT ref FROM hardware",
     ],
 )
-async def test_invalid_queries_are_actionable_and_do_not_read_live(environment, parts):
-    result = await query(environment, **parts)
-    assert "error" in result
-    assert not result["query_complete"]
+async def test_invalid_live_selection(environment, live):
+    result = await query(environment, "SELECT name FROM hosts", live={"sql": live})
+    assert result.get("error"), result
     assert not environment[3]
 
 
-async def test_every_snapshot_root_is_readable_with_compound_keys_and_candidate_sets(
-    environment,
-):
-    service, _, snapshot, _, _ = environment
-    result = await service.query(
-        {
-            "operation": "query",
-            "from": {"root": "graph", "as": "g"},
-            "select": select(graph=path("g.$value")),
-        },
-        scope="turn",
+async def test_rejected_summary_binds_before_source_reads(environment):
+    result = await query(
+        environment,
+        "SELECT name FROM hosts",
+        live={"sql": "SELECT ref FROM hosts"},
+        summaries={"broken": {"sql": "SELECT nonexistent FROM hosts"}},
     )
-    if "row_fragment" in result:
-        fragments = [result["row_fragment"]["json_text"]]
-        while result["next_cursor"]:
-            result = await service.query(
-                {"operation": "continue", "cursor": result["next_cursor"]}, scope="turn"
+    assert result.get("error")
+    assert not environment[3]
+
+
+async def test_real_batch_budget_and_chunking(environment):
+    environment[0].limits = Topology2QuerySettings(
+        live_batch_size=2, max_live_batches=1
+    )
+    result = await query(
+        environment, "SELECT * FROM host_live", live={"sql": "SELECT ref FROM hosts"}
+    )
+    assert result["error"] == "live_batch_limit" and not environment[3]
+    environment[0].limits = Topology2QuerySettings(
+        live_batch_size=2, max_live_batches=2
+    )
+    result = await query(
+        environment, "SELECT * FROM host_live", live={"sql": "SELECT ref FROM hosts"}
+    )
+    assert "error" not in result and len(environment[3]) == 2
+
+
+async def test_unrequested_live_is_not_read_implicitly(environment):
+    result = await query(
+        environment,
+        "SELECT h.name,coalesce(l.data_state,'not_collected') AS data_state FROM hosts h LEFT JOIN host_live l ON l.ref=h.ref",
+    )
+    assert result["rows"][0]["data_state"] == "not_collected"
+    assert not environment[3]
+
+
+async def test_new_plan_is_fresh_and_result_is_scope_isolated(environment):
+    service = environment[0]
+    request = {
+        "sql": "SELECT plugin_output FROM host_live",
+        "live": {"sql": "SELECT ref FROM hosts WHERE name='alpha'"},
+    }
+    first = await service.query(request, scope="one")
+    second = await service.query(request, scope="two")
+    assert first["rows"] != second["rows"] and len(environment[3]) == 2
+    with pytest.raises(ValueError):
+        service.result(first["result_ref"], scope="two")
+    service.release("one")
+    with pytest.raises(ValueError):
+        service.result(first["result_ref"], scope="one")
+
+
+async def test_cursors_pin_generation_and_retain_full_rows(environment):
+    service, repository, _snapshot, _, _ = environment
+    result = await query(environment, "SELECT name FROM hosts ORDER BY name")
+    repository._resident = ResidentGraph(Snapshot(), "g2", "new-time")
+    more = await service.query(
+        {"operation": "continue", "cursor": result["next_cursor"]}, scope="turn"
+    )
+    assert more["rows"] == [{"name": "gamma"}]
+    assert more["generation"] == "g1"
+    wrong = await service.query(
+        {"operation": "continue", "cursor": result["next_cursor"]}, scope="other"
+    )
+    assert "error" in wrong
+
+
+async def test_row_and_retention_bounds(environment):
+    service = environment[0]
+    service.limits = Topology2QuerySettings(max_rows=2)
+    assert "row_limit" in (await query(environment, "SELECT * FROM hosts"))["error"]
+    service.limits = Topology2QuerySettings(max_retained_results=1)
+    service.begin_scope("turn")
+    assert "result_ref" in await query(
+        environment, "SELECT count(*) AS hosts FROM hosts"
+    )
+    assert "result_retention_limit" in (await query(environment, "SELECT 1"))["error"]
+
+
+async def test_concurrent_plans_have_independent_live_tables(environment):
+    results = await asyncio.gather(
+        *(
+            environment[0].query(
+                {
+                    "sql": "SELECT count(*) AS hosts FROM host_live",
+                    "live": {
+                        "sql": "SELECT ref FROM hosts WHERE name=?",
+                        "parameters": [name],
+                    },
+                },
+                scope=name,
             )
-            fragments.append(result["row_fragment"]["json_text"])
-        graph = json.loads("".join(fragments))["graph"]
-    else:
-        graph = result["rows"][0]["graph"]
-    assert set(graph) == {field.name for field in fields(snapshot)}
-    assert graph["runs"][0]["key"] == [next(iter(snapshot.hosts)), "inventory"]
-    assert len(graph["by_name"]["shared"]) == 3
-    assert not environment[3]
-
-
-async def test_execution_budgets_never_return_partial_aggregate_totals(environment):
-    environment[0].limits = Topology2QuerySettings(max_rows=1)
-    result = await query(environment, aggregates=[{"name": "count", "op": "count"}])
-    assert "row_limit" in result["error"]
-    assert result["rows"] == []
-    environment[0].limits = Topology2QuerySettings(max_live_reads=1)
-    result = await query(environment, select=select(state=path("h.live.state")))
-    assert "live_read_limit" in result["error"]
-    assert len(environment[3]) == 1
-
-
-async def test_large_cell_fragments_are_lossless_and_next_cursor_changes(environment):
-    environment[0].limits = Topology2QuerySettings(page_chars=256)
-    text = 'Значение \\"\n' * 400
-    result = await query(
-        environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        select=select(text=literal(text)),
-    )
-    chunks, cursors = [], set()
-    while True:
-        chunks.append(result["row_fragment"]["json_text"])
-        if not result["next_cursor"]:
-            break
-        assert result["next_cursor"] not in cursors
-        cursors.add(result["next_cursor"])
-        result = await environment[0].query(
-            {"operation": "continue", "cursor": result["next_cursor"]}, scope="turn"
+            for name in ["alpha", "beta"]
         )
-    assert json.loads("".join(chunks)) == {"text": text}
+    )
+    assert all(result["rows"] == [{"hosts": 1}] for result in results)
+    assert len(environment[3]) == 2
 
 
-async def test_null_missing_zero_three_valued_logic(environment):
+async def test_cancelled_sql_worker_stops(environment):
+    task = asyncio.create_task(
+        query(
+            environment,
+            "SELECT sum(a.i*b.i) FROM range(1000000000) a(i),range(1000000000) b(i)",
+        )
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=3)
+    assert "result_ref" in await query(environment, "SELECT 1 AS ok")
+
+
+async def test_sql_deadline_returns_controlled_error(environment):
+    environment[0].limits = Topology2QuerySettings(timeout_seconds=0.1)
     result = await query(
         environment,
-        pre_where=op("eq", path("h.name"), literal("gamma")),
-        select=select(
-            exists=op("exists", path("h.hardware.memory.usable_bytes")),
-            zero=op("coalesce", path("h.hardware.memory.usable_bytes"), literal(0)),
-            null_exists=op("exists", literal(None)),
-            null=op("is_null", literal(None)),
-            conjunction=op(
-                "and",
-                literal(False),
-                op("eq", path("h.hardware.memory.usable_bytes"), literal(0)),
-            ),
-            disjunction=op(
-                "or",
-                literal(True),
-                op("eq", path("h.hardware.memory.usable_bytes"), literal(0)),
-            ),
-        ),
+        "SELECT sum(a.i*b.i) FROM range(1000000000) a(i),range(1000000000) b(i)",
+    )
+    assert "error" in result and not result["query_complete"]
+
+
+@pytest.mark.parametrize("state", ["absent", "not_applicable", "failed"])
+async def test_static_collector_gap_preserves_state_and_origin(environment, state):
+    snapshot = environment[2]
+    host = next(host for host in snapshot.hosts.values() if host.name == "gamma")
+    snapshot.runs[host.asset, "memory"] = Run(
+        asset=host.asset,
+        function="memory",
+        path="hardware.memory",
+        attempted_at="attempt",
+        observed_at="observation",
+        state=state,
+        reason="source-reason",
+    )
+    result = await query(
+        environment,
+        "SELECT v.data_state,v.collection_state,v.reason,v.observed_at,v.attempted_at FROM value_states v JOIN memory m ON m.ref=v.ref JOIN hosts h ON h.ref=m.host_ref WHERE h.name='gamma' AND v.field='usable_bytes'",
     )
     assert result["rows"] == [
         {
-            "exists": False,
-            "zero": 0,
-            "null_exists": True,
-            "null": True,
-            "conjunction": False,
-            "disjunction": True,
+            "data_state": state,
+            "collection_state": state,
+            "reason": "source-reason",
+            "observed_at": "observation",
+            "attempted_at": "attempt",
         }
     ]
 
 
-async def test_exact_decimal_literals_and_numeric_order(environment):
+async def test_retained_static_value_is_marked_after_failed_run(environment):
+    snapshot = environment[2]
+    host = next(host for host in snapshot.hosts.values() if host.name == "alpha")
+    snapshot.runs[host.asset, "memory"] = Run(
+        asset=host.asset,
+        function="memory",
+        path="hardware.memory",
+        attempted_at="new",
+        observed_at="old",
+        state="failed",
+        reason="timeout",
+    )
     result = await query(
         environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        select=select(
-            equal=op("eq", literal({"decimal": "0.125"}), literal(0.125)),
-            sum=op("add", literal({"decimal": "0.1"}), literal({"decimal": "0.2"})),
-        ),
+        "SELECT v.data_state,v.collection_state,v.value_retained,v.observed_at,m.usable_bytes FROM value_states v JOIN memory m ON m.ref=v.ref JOIN hosts h ON h.ref=m.host_ref WHERE h.name='alpha' AND v.field='usable_bytes'",
     )
-    assert result["rows"] == [{"equal": True, "sum": {"decimal": "0.3"}}]
-    assert Decimal(result["rows"][0]["sum"]["decimal"]) == Decimal("0.3")
+    assert result["rows"] == [
+        {
+            "data_state": "present",
+            "collection_state": "failed",
+            "value_retained": True,
+            "observed_at": "old",
+            "usable_bytes": 512,
+        }
+    ]
 
 
-async def test_arithmetic_does_not_round_long_finite_decimal_values(environment):
-    value = "123456789012345678901234567890.123456789012345678901234567890"
+async def test_parameterized_cte_and_literal_question_mark(environment):
     result = await query(
         environment,
-        pre_where=op("eq", path("h.name"), literal("alpha")),
-        select=select(
-            sum=op("add", literal({"decimal": value}), literal(0)),
-            null=op("coalesce", literal(None), literal(None)),
-        ),
+        "WITH candidates AS (SELECT * FROM hosts WHERE name=?) SELECT name, '?' AS punctuation FROM candidates",
+        parameters=["alpha"],
     )
-    assert result["rows"] == [{"sum": {"decimal": value}, "null": None}]
+    assert result["rows"] == [{"name": "alpha", "punctuation": "?"}]
 
 
-async def test_model_tool_registration_source_policy_and_continuation_budget(
+async def test_dynamic_sql_cannot_bypass_relation_contract(environment):
+    result = await query(
+        environment,
+        "SELECT * FROM query('SELECT * FROM hosts')",
+        live={"sql": "SELECT ref FROM hosts"},
+    )
+    assert result["error"] == "dynamic_sql_not_allowed"
+    assert not environment[3]
+
+
+async def test_no_silent_precision_loss_for_large_metric(environment, monkeypatch):
+    reader = environment[0].repository.reader
+    original = type(reader)._request
+
+    async def wire(self, lines):
+        rows = await original(self, lines)
+        columns = next(
+            line[9:].split() for line in lines if line.startswith("Columns: ")
+        )
+        for row in rows:
+            row[columns.index("perf_data")] = (
+                "wide=0.123456789012345678901234567890123456789"
+            )
+        return rows
+
+    monkeypatch.setattr(type(reader), "_request", wire)
+    result = await query(
+        environment,
+        "SELECT metrics FROM host_live",
+        live={"sql": "SELECT ref FROM hosts"},
+    )
+    assert "decimal_precision_limit" in result["error"]
+
+
+async def test_oversized_row_is_exact_fragment_and_retained_for_renderer(environment):
+    environment[0].limits = Topology2QuerySettings(page_chars=256)
+    result = await query(environment, "SELECT repeat('x',1000) AS text")
+    pieces = [result["row_fragment"]["json_text"]]
+    while result["next_cursor"]:
+        result = await environment[0].query(
+            {"operation": "continue", "cursor": result["next_cursor"]}, scope="turn"
+        )
+        pieces.append(result["row_fragment"]["json_text"])
+    assert json.loads("".join(pieces)) == {"text": "x" * 1000}
+    assert environment[0].result(result["result_ref"], scope="turn")["rows"] == [
+        {"text": "x" * 1000}
+    ]
+
+
+async def test_wrong_identity_is_failed_not_a_negative_observation(
     environment, monkeypatch
 ):
-    from nerdush.agent import tool_execution
-    from nerdush.agent.topology2_tool import register_topology2_tools
-    from nerdush.config import ToolLoggingSettings
-    from nerdush.tool_runtime import tool_request_scope
+    reader = environment[0].repository.reader
+    original = type(reader)._request
 
-    tools = register_topology2_tools(
-        repository=environment[1],
-        limits=Topology2QuerySettings(page_size=1),
-        tool_logging=ToolLoggingSettings(enabled=False),
-        tool_result_encoding="json",
+    async def wire(self, lines):
+        rows = await original(self, lines)
+        rows[0][0] = "not-requested"
+        return rows
+
+    monkeypatch.setattr(type(reader), "_request", wire)
+    result = await query(
+        environment,
+        "SELECT data_state FROM host_live",
+        live={"sql": "SELECT ref FROM hosts WHERE name='alpha'"},
     )
-    tool = next(item for item in tools if item.name == "query_topology2")
-    assert [item.name for item in tools] == ["query_topology2"]
-    assert "mem_used_percent" in tool.description
-    assert "TopologyRepository" not in tool.description
-
-    assert not hasattr(tool_execution, "project_static_model_view")
-    with tool_request_scope(
-        "turn",
-        max_model_tool_calls=10,
-        max_identical_model_tool_calls=1,
-        enabled_collector_sources=frozenset({"cache"}),
-    ) as state:
-        state.model_input_available_tokens = 10000
-        first = json.loads(
-            await tool.ainvoke(
-                {
-                    "request": {
-                        "operation": "query",
-                        "from": {"root": "hosts", "as": "h"},
-                        "select": select(name=path("h.name")),
-                    }
-                }
-            )
-        )
-        names = [first["rows"][0]["name"]]
-        while first["next_cursor"]:
-            first = json.loads(
-                await tool.ainvoke(
-                    {
-                        "request": {
-                            "operation": "continue",
-                            "cursor": first["next_cursor"],
-                        }
-                    }
-                )
-            )
-            names.append(first["rows"][0]["name"])
-        assert names == ["alpha", "beta", "gamma"]
-        disabled = json.loads(
-            await tool.ainvoke(
-                {
-                    "request": {
-                        "operation": "query",
-                        "from": {"root": "hosts", "as": "h"},
-                        "select": select(state=path("h.live.state")),
-                    }
-                }
-            )
-        )
-        assert not disabled["query_complete"]
-        assert not environment[3]
+    assert result["rows"] == [{"data_state": "failed"}]
+    assert result["coverage"]["data_states"] == {"failed": 1}
 
 
-async def test_expired_cursor_and_result_size_limit(environment, monkeypatch):
-    result = await query(environment, select=select(host=path("h.name")))
-    monkeypatch.setattr("nerdush.topology2.query.time.monotonic", lambda: float("inf"))
-    expired = await environment[0].query(
-        {"operation": "continue", "cursor": result["next_cursor"]}, scope="turn"
+async def test_static_collection_state_can_filter_live_selection(environment):
+    result = await query(
+        environment,
+        "SELECT count(*) AS owners FROM host_live",
+        live={
+            "sql": "SELECT h.ref FROM hosts h JOIN value_states v ON v.ref=h.hardware.memory.ref WHERE v.field='usable_bytes' AND v.data_state='present'"
+        },
     )
-    assert "cursor_expired_or_unknown" in expired["error"]
-    monkeypatch.undo()
-    environment[0].limits = Topology2QuerySettings(max_result_bytes=1024)
-    result = await query(environment, select=select(text=literal("x" * 2048)))
-    assert "result_size_limit" in result["error"]
-    assert not result["rows"]
+    assert result["rows"] == [{"owners": 2}]
+    assert len(environment[3]) == 1
+    assert "Filter: name = gamma" not in environment[3][0]
+
+
+async def test_row_counts_do_not_silently_omit_unknown_predicates(environment):
+    result = await query(
+        environment,
+        "SELECT name FROM hosts WHERE hardware.memory.usable_bytes>300",
+        summaries={
+            "coverage": {
+                "sql": "SELECT count(*) AS base_rows,count(*) FILTER (WHERE hardware.memory.usable_bytes>300) AS matched_rows,count(*) FILTER (WHERE hardware.memory.usable_bytes IS NULL) AS unknown_filters FROM hosts"
+            }
+        },
+    )
+    assert result["rows"] == [{"name": "alpha"}]
+    assert result["summaries"]["coverage"] == [
+        {"base_rows": 3, "matched_rows": 1, "unknown_filters": 1}
+    ]
+
+
+async def test_cte_can_shadow_its_input_relation(environment):
+    result = await query(
+        environment,
+        "WITH hosts AS (SELECT ref,name FROM hosts WHERE name='alpha') SELECT name FROM hosts",
+    )
+    assert result["rows"] == [{"name": "alpha"}]
