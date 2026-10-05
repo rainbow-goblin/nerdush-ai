@@ -115,7 +115,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
     """Validate references and generate typed live records from a full declaration."""
     declaration = declaration or default_query_schema()
     doc = deepcopy(_mapping(document, "catalogue"))
-    if set(doc) - {"version", "protocol", "queries", "collection", "paths", "live", "components"}:
+    if set(doc) - {"version", "protocol", "queries", "collection", "paths", "live", "components", "llm"}:
         raise ValueError("unknown query catalogue section")
     if doc.get("version") != 2:
         raise ValueError("unsupported topology2 query catalogue version")
@@ -243,7 +243,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
 @cache
 def default_catalogue() -> Catalogue:
     """Load the shipped single declaration once for standalone objects and readers."""
-    return load_catalogue(Path(__file__).resolve().parents[2] / "topology2" / "queries.yml")
+    return load_catalogue(Path(__file__).resolve().parents[2] / "topology_spec" / "queries.yml")
 
 
 def load_catalogue(path: Path, declaration: Declaration | None = None) -> Catalogue:
@@ -259,7 +259,7 @@ def load_catalogue(path: Path, declaration: Declaration | None = None) -> Catalo
 @cache
 def default_query_schema() -> Declaration:
     """Read typed response declarations from schema.yml, never from query templates."""
-    return load_declaration(Path(__file__).resolve().parents[2] / "topology2" / "schema.yml")
+    return load_declaration(Path(__file__).resolve().parents[2] / "topology_spec" / "schema.yml")
 
 
 @cache

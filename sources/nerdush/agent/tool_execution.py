@@ -102,15 +102,36 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         "part_count": len(parts),
         "complete": False,
         "instruction": (
-            "The complete result is retained. Call query_topology2 with request "
-            "{operation:read_result,evidence_refs:<evidence_ref>,start_part:<next part>,max_parts:4}. "
-            "Continue using next_part until all required parts are read."
-            if entry.name == "query_topology2" else
-            "The complete result is retained. Call read_evidence_parts with "
+            "The complete SQL selection is retained for deterministic rendering. "
+            "Use the top-level result_ref in the final presentation and do not call "
+            "the tool again to read rows or pagination."
+            if entry.name == "query_topology2"
+            else "The complete result is retained. Call read_evidence_parts with "
             "evidence_refs=evidence_ref and start_part matching next_ref; "
             "continue using the returned next_part until every part is read."
         ),
     }
+    if entry.name == "query_topology2":
+        try:
+            decoded = json.loads(payload)
+        except (TypeError, ValueError):
+            decoded = None
+        if isinstance(decoded, dict):
+            for key in (
+                "result_ref",
+                "row_count",
+                "query_complete",
+                "delivery_complete",
+                "page",
+                "pages",
+                "generation",
+                "collected_at",
+            ):
+                if key in decoded:
+                    envelope[key] = decoded[key]
+            summaries = decoded.get("summaries")
+            if summaries is not None and len(_json(summaries)) <= 4_000:
+                envelope["summaries"] = summaries
     # Include the first part whenever the actual remaining input window fits it.
     first_ref = f"{reference}:part:1"
     with_first = {**envelope, "loaded": [{"ref": first_ref, "result": parts[0]}]}

@@ -51,7 +51,7 @@ def test_platform_selects_hardware_before_collection(platform, branch, caplog):
 
 
 def test_dispatch_uses_modified_schema_instead_of_fixed_platform_lists():
-    path = Path(__file__).parents[1] / "topology2" / "schema.yml"
+    path = Path(__file__).parents[1] / "topology_spec" / "schema.yml"
     document = yaml.safe_load(path.read_text())
     document["kinds"]["Server"]["platforms"].append("junos")
     document["kinds"]["Chassis"]["platforms"].remove("junos")

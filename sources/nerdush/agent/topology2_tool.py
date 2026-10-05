@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -28,7 +26,6 @@ from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository
 from nerdush.topology2.sql import SqlPlan
 
-from .evidence_parts import read_parts
 from .tool_execution import execute_tool
 
 logger = logging.getLogger(__name__)
@@ -47,21 +44,8 @@ class ObservedTopology2Tool(StructuredTool):
         if isinstance(arguments, dict) and "request" not in arguments:
             # Recover the exact documented plan if a model omits only its wrapper.
             # Unknown top-level keys still go through ordinary typed validation.
-            fields = set().union(
-                *(
-                    model.model_fields
-                    for model in (
-                        SqlPlan,
-                        SchemaRequest,
-                        ContinueRequest,
-                        EvidenceRequest,
-                    )
-                )
-            )
-            if set(arguments) <= fields and (
-                "sql" in arguments
-                or arguments.get("operation") in {"schema", "continue", "read_result"}
-            ):
+            fields = set(SqlPlan.model_fields)
+            if set(arguments) <= fields and "sql" in arguments:
                 arguments = {"request": arguments}
                 input = {**input, "args": arguments} if is_call else arguments
                 if self._logging.enabled:
@@ -101,26 +85,6 @@ class ObservedTopology2Tool(StructuredTool):
                     status="error",
                 )
             return payload
-
-
-class SchemaRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation: Literal["schema"]
-    kinds: list[str] | None = None
-
-
-class ContinueRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation: Literal["continue"]
-    cursor: str
-
-
-class EvidenceRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation: Literal["read_result"]
-    evidence_refs: str
-    start_part: int = Field(default=1, ge=1)
-    max_parts: int = Field(default=4, ge=1)
 
 
 def graph_scope() -> str:
@@ -163,7 +127,7 @@ def register_topology2_tools(
         "Topology2ToolArguments",
         __config__=ConfigDict(extra="forbid"),
         request=(
-            DeliveryPlan | SchemaRequest | ContinueRequest | EvidenceRequest,
+            DeliveryPlan,
             Field(
                 description="The complete plan. Always wrap all operation fields inside request."
             ),
@@ -171,28 +135,14 @@ def register_topology2_tools(
     )
 
     async def query_topology2(
-        request: SqlPlan | SchemaRequest | ContinueRequest | EvidenceRequest,
+        request: DeliveryPlan,
     ) -> str:
-        """Read schema, execute a graph query or continue its materialized result."""
+        """Execute one complete SQL plan against the published graph generation."""
         request = request.model_dump(exclude_none=True, exclude_unset=True)
         scope = graph_scope()
 
         async def operation() -> dict:
             """Apply existing source switches before reading resident or Live evidence."""
-            if request.get("operation") == "read_result":
-                if set(request) - {
-                    "operation",
-                    "evidence_refs",
-                    "start_part",
-                    "max_parts",
-                }:
-                    return {"error": "invalid_read_result_fields"}
-                return await read_parts(
-                    str(request.get("evidence_refs", "")),
-                    request.get("max_parts", 4),
-                    request.get("start_part", 1),
-                    allowed_tools={"query_topology2"},
-                )
             return await service.query(
                 request,
                 scope=scope,

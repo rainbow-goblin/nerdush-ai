@@ -77,6 +77,28 @@ async def test_pre_execution_validation_failure_is_profiled_and_redacted(
     assert '"error_code": "invalid_tool_arguments"' in caplog.text
 
 
+async def test_oversized_query_delivery_keeps_renderable_result_reference(environment):
+    query_tool = registered(environment)
+    with tool_request_scope(
+        "bounded-query",
+        evidence_part_tokens=64,
+        chars_per_token=3.0,
+    ) as state:
+        state.model_input_available_tokens = 80
+        message = await query_tool.ainvoke(
+            {
+                "request": {
+                    "sql": "SELECT name, platform FROM hosts ORDER BY name",
+                }
+            }
+        )
+        result = json.loads(message)
+        assert result["format"] == "evidence-parts-v1"
+        assert result["result_ref"].startswith("topology2:")
+        assert "do not call the tool again" in result["instruction"]
+        assert result["result_ref"] in environment[0].results
+
+
 def test_tool_schema_and_description_share_configured_bound(environment):
     query_tool = registered(environment)
     schema = query_tool.args_schema.model_json_schema()
@@ -85,7 +107,8 @@ def test_tool_schema_and_description_share_configured_bound(environment):
     assert size["maximum"] == environment[0].limits.page_size
     assert '"request":{"operation":"query"' in query_tool.description
     assert "request at most 2" in query_tool.description
-    assert "do NOT continue just to inspect every row" in query_tool.description
+    assert "do NOT call the tool again to inspect schema" in query_tool.description
+    assert "SchemaRequest" not in schema["$defs"]
     assert "cardinality(value) accepts MAP, not LIST" in query_tool.description
     assert "first SELECT DISTINCT the child columns in a CTE" in query_tool.description
 

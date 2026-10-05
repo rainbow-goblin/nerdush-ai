@@ -14,7 +14,7 @@ from nerdush.topology2.normalization import normalize
 from nerdush.topology2.schema import Declaration, SchemaError
 from nerdush.topology2.sources import RawData
 
-SCHEMA = Path(__file__).parents[1] / "topology2/schema.yml"
+SCHEMA = Path(__file__).parents[1] / "topology_spec/schema.yml"
 
 
 def document():

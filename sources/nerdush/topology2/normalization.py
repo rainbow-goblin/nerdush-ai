@@ -2,7 +2,7 @@
 
 Collectors select source rows and assemble branches. This module is the one
 place that selects field aliases, canonicalizes scalars and converts units.
-Rules are data in topology2/schema.yml, never expressions evaluated as code.
+Rules are data in topology_spec/schema.yml, never expressions evaluated as code.
 The MAC helper was copied from topology/identity.py and tightened: no implicit
 stringification, full syntax checking and no fabricated/padded address bytes.
 IP handling deliberately retains device-local addresses; identity lookup

@@ -271,14 +271,35 @@ class GraphQueryService:
             }
 
     def page(self, token: str, pages: list[dict], metadata: dict, index: int) -> dict:
-        """Advance a cursor without any graph or source access."""
+        """Advance a cursor, placing the presentation contract before bulky diagnostics."""
         next_index = index + 1
         more = next_index < len(pages)
-        return {
-            **metadata,
-            **pages[index],
+        priority = (
+            "result_ref",
+            "row_count",
+            "summaries",
+            "query_complete",
+            "coverage",
+            "generation",
+            "collected_at",
+            "static_cache",
+            "live_cache",
+        )
+        result = {
+            key: metadata[key]
+            for key in priority
+            if key in metadata
+        }
+        result.update(pages[index])
+        result.update(
+            (key, value)
+            for key, value in metadata.items()
+            if key not in result
+        )
+        result.update({
             "page": index + 1,
             "pages": len(pages),
             "delivery_complete": not more,
             "next_cursor": f"{token}:{next_index}" if more else None,
-        }
+        })
+        return result

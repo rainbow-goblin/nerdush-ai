@@ -6,7 +6,6 @@ from dataclasses import fields
 from decimal import Decimal
 
 import pytest
-
 from nerdush.config import Topology2QuerySettings
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.livestatus import LivestatusError, build_reader
@@ -148,6 +147,31 @@ def test_complete_generated_catalogue():
     assert "DuckDB" in schema.description()
     assert "one complete plan" in schema.description()
     assert "zero-based" not in schema.description()
+
+
+def test_tool_guidance_is_loaded_from_yaml_catalogue():
+    """Semantic tool policy can change without adding an instruction to Python."""
+    from copy import deepcopy
+    from dataclasses import replace
+
+    catalogue = default_catalogue()
+    document = deepcopy(catalogue.document)
+    document["llm"]["guide"] = "CUSTOM DECLARATIVE QUERY POLICY"
+    schema = QuerySchema(replace(catalogue, document=document))
+    assert schema.description().startswith("CUSTOM DECLARATIVE QUERY POLICY")
+    assert "request at most 7" in schema.description(page_size=7)
+
+
+def test_missing_tool_policy_is_reported_explicitly():
+    """Do not silently substitute a hardcoded instruction for a broken declaration."""
+    from copy import deepcopy
+    from dataclasses import replace
+
+    catalogue = default_catalogue()
+    document = deepcopy(catalogue.document)
+    del document["llm"]["guide"]
+    with pytest.raises(ValueError, match=r"queries.yml lacks llm.guide"):
+        QuerySchema(replace(catalogue, document=document))
 
 
 async def test_owner_counts_and_nonempty_address_maps_after_join(environment):

@@ -252,7 +252,7 @@ class Topology2Repository:
 def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySettings | None = None,
                      *, live_enabled: bool = True) -> Topology2Repository:
     """Load declarations once and reuse the existing socket, timeout and concurrency settings."""
-    catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "topology2/queries.yml")
+    catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "topology_spec/queries.yml")
     return Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,

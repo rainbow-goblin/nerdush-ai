@@ -51,38 +51,168 @@ def labels(language: str) -> tuple[str, ...]:
     return _LABELS.get(language, _LABELS["en"])
 
 
+def _clip_cell(value: str, limit: int) -> str:
+    """Bound a chat cell while the complete result remains retained upstream."""
+    if len(value) <= limit:
+        return value
+    suffix = f" … (+{len(value) - limit} chars)"
+    return value[: max(1, limit - len(suffix))].rstrip() + suffix
+
+
+def _column_metrics(headers: list[str], rows: list[list[str]]) -> tuple[list[int], list[int], list[int]]:
+    """Measure minimum, natural and content load without domain-specific names."""
+    minimums, naturals, loads = [], [], []
+    for column, header in enumerate(headers):
+        values = [header, *(row[column] or "—" for row in rows)]
+        natural = max(len(value) for value in values)
+        longest_word = max(
+            (len(word) for value in values for word in re.findall(r"\S+", value)),
+            default=1,
+        )
+        short_value = max((len(value) for value in values if len(value) <= 20), default=1)
+        minimums.append(
+            min(
+                natural,
+                max(4, min(max(longest_word, len(header), short_value), 20)),
+            )
+        )
+        naturals.append(natural)
+        loads.append(sum(len(value) for value in values))
+    return minimums, naturals, loads
+
+
+def _column_panels(minimums: list[int], width_chars: int) -> list[list[int]]:
+    """Split an unreadably wide grid, repeating its identity column."""
+    if not minimums:
+        return []
+    if sum(minimums) + 2 * (len(minimums) - 1) <= width_chars:
+        return [list(range(len(minimums)))]
+    panels: list[list[int]] = []
+    cursor = 0
+    while cursor < len(minimums):
+        columns = [] if cursor == 0 else [0]
+        used = minimums[0] if columns else 0
+        while cursor < len(minimums):
+            extra = minimums[cursor] + (2 if columns else 0)
+            if columns and used + extra > width_chars:
+                break
+            columns.append(cursor)
+            used += extra
+            cursor += 1
+        # An exceptionally wide single column still has to make progress.
+        if columns == [0] and cursor < len(minimums):
+            columns.append(cursor)
+            cursor += 1
+        panels.append(list(dict.fromkeys(columns)))
+    return panels
+
+
+def _allocated_widths(
+    columns: list[int], minimums: list[int], naturals: list[int], loads: list[int], width_chars: int
+) -> list[int]:
+    """Give spare width to the columns whose contents otherwise wrap the most."""
+    available = max(len(columns), width_chars - 2 * (len(columns) - 1))
+    widths = [min(minimums[column], available) for column in columns]
+    while sum(widths) < available:
+        candidates = [
+            index
+            for index, column in enumerate(columns)
+            if widths[index] < naturals[column]
+        ]
+        if not candidates:
+            break
+        selected = max(
+            candidates,
+            key=lambda index: (
+                loads[columns[index]] * (naturals[columns[index]] - widths[index])
+                / max(1, widths[index]),
+                naturals[columns[index]],
+            ),
+        )
+        widths[selected] += 1
+    return widths
+
+
 def render_table(headers: list[str], rows: list[list[str]], *, start: int, total: int,
-                 width_chars: int, chunk_size: int, language: str) -> list[str]:
-    """Wrap every cell in a bounded monospace grid; repeat headers on continuation."""
+                 width_chars: int, chunk_size: int, language: str,
+                 cell_max_chars: int = 600) -> list[str]:
+    """Render complete rows in adaptive column panels without splitting a row."""
     headers = [markdown_to_plain_text(value).strip() for value in headers]
-    rows = [[markdown_to_plain_text(value).strip() for value in row] for row in rows]
-    widths = [max(len(headers[c]), *(len(row[c]) for row in rows), 1) for c in range(len(headers))]
-    available = max(len(widths), width_chars - 2 * (len(widths) - 1))
-    while sum(widths) > available:
-        c = max(range(len(widths)), key=widths.__getitem__)
-        widths[c] -= 1
-    def wrapped(values: list[str]) -> list[str]:
-        parts = [textwrap.wrap(value or "—", width=widths[c], replace_whitespace=False,
-                               drop_whitespace=False) or [""] for c, value in enumerate(values)]
-        return ["  ".join((part[i] if i < len(part) else "").ljust(widths[c])
-                          for c, part in enumerate(parts)).rstrip()
-                for i in range(max(map(len, parts)))]
-    heading = wrapped(headers) + ["  ".join("-" * width for width in widths)]
-    body = [line for row in rows for line in wrapped(row)]
+    transport_cell_limit = min(
+        cell_max_chars,
+        max(80, (chunk_size - 240) // max(1, min(len(headers), 4))),
+    )
+    rows = [
+        [
+            _clip_cell(markdown_to_plain_text(value).strip(), transport_cell_limit)
+            for value in row
+        ]
+        for row in rows
+    ]
+    minimums, naturals, loads = _column_metrics(headers, rows)
+    panels = _column_panels(minimums, width_chars)
     name, of, *_ = labels(language)
-    caption = f"> {name} {start}–{start + len(rows) - 1} {of} {total}"
-    prefix = caption + "\n\n```text\n" + "\n".join(heading) + "\n"
-    # Keep every code fence balanced, including a single exceptionally long row.
-    budget = max(1, chunk_size - len(prefix) - len("\n```"))
-    pieces, lines, used = [], [], 0
-    for line in body:
-        if lines and used + len(line) + 1 > budget:
-            pieces.append(prefix + "\n".join(lines) + "\n```")
-            lines, used = [], 0
-        lines.append(line)
-        used += len(line) + 1
-    if lines:
-        pieces.append(prefix + "\n".join(lines) + "\n```")
+    panel_word = {"ru": "Колонки", "he": "עמודות", "es": "Columnas", "pt": "Colunas"}.get(language, "Columns")
+    pieces: list[str] = []
+    for panel_number, columns in enumerate(panels, 1):
+        widths = _allocated_widths(columns, minimums, naturals, loads, width_chars)
+
+        def wrapped(values: list[str]) -> list[str]:
+            parts = [
+                textwrap.wrap(
+                    values[column] or "—",
+                    width=widths[index],
+                    replace_whitespace=False,
+                    drop_whitespace=False,
+                )
+                or [""]
+                for index, column in enumerate(columns)
+            ]
+            return [
+                "  ".join(
+                    (part[line] if line < len(part) else "").ljust(widths[index])
+                    for index, part in enumerate(parts)
+                ).rstrip()
+                for line in range(max(map(len, parts)))
+            ]
+
+        heading = wrapped(headers) + ["  ".join("-" * width for width in widths)]
+        row_blocks = ["\n".join(wrapped(row)) for row in rows]
+        pending: list[tuple[int, str]] = []
+
+        def flush() -> None:
+            if not pending:
+                return
+            first, last = pending[0][0], pending[-1][0]
+            caption = f"> {name} {first}–{last} {of} {total}"
+            if len(panels) > 1:
+                caption += f" · {panel_word} {panel_number}/{len(panels)}"
+            pieces.append(
+                caption
+                + "\n\n```text\n"
+                + "\n".join(heading)
+                + "\n"
+                + "\n".join(block for _, block in pending)
+                + "\n```"
+            )
+            pending.clear()
+
+        for offset, block in enumerate(row_blocks):
+            pending.append((start + offset, block))
+            caption_budget = 100 + sum(len(line) + 1 for line in heading) + len("```text\n\n```")
+            if len(block) + caption_budget > chunk_size:
+                # The configured cell cap should make this exceptional. Keep the
+                # row atomic and let its already-clipped representation stand alone.
+                if len(pending) > 1:
+                    current = pending.pop()
+                    flush()
+                    pending.append(current)
+                flush()
+            elif len("\n".join(value for _, value in pending)) + caption_budget > chunk_size:
+                current = pending.pop()
+                flush()
+                pending.append(current)
+        flush()
     return pieces
 
 
@@ -153,6 +283,8 @@ class PendingReply:
     chunk_size: int
     page_rows: int
     width_chars: int
+    cell_max_chars: int = 600
+    primary_table_id: int = 0
     token: str = field(default_factory=lambda: uuid4().hex[:16])
     position: int = 0
     created: float = field(default_factory=monotonic)
@@ -162,7 +294,7 @@ class PendingReply:
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
-              language: str | None = None) -> PendingReply:
+              language: str | None = None, cell_max_chars: int = 600) -> PendingReply:
         """Parse all Markdown tables and preserve surrounding prose in source order."""
         source, units, prose, index, table_id = text.splitlines(), [], [], 0, 0
         def flush() -> None:
@@ -200,7 +332,20 @@ class PendingReply:
         flush()
         if table_id == 0 and len(text) <= chunk_size:
             units = [Unit(text=text.strip())]
-        return cls(units, language or response_language(text), chunk_size, page_rows, width_chars)
+        table_sizes = {
+            candidate: sum(unit.table_id == candidate for unit in units)
+            for candidate in range(1, table_id + 1)
+        }
+        primary_table_id = max(table_sizes, key=table_sizes.get) if table_sizes else 0
+        return cls(
+            units=units,
+            language=language or response_language(text),
+            chunk_size=chunk_size,
+            page_rows=page_rows,
+            width_chars=width_chars,
+            cell_max_chars=cell_max_chars,
+            primary_table_id=primary_table_id,
+        )
 
     @property
     def tabular(self) -> bool:
@@ -208,8 +353,10 @@ class PendingReply:
         return any(unit.row is not None for unit in self.units)
 
     def weight(self, unit: Unit) -> int:
-        """Count every table row once; surrounding prose does not inflate row counts."""
-        return int(unit.row is not None) if self.tabular else 1
+        """Count requested rows; auxiliary summary tables do not inflate navigation."""
+        if not self.tabular:
+            return 1
+        return int(unit.row is not None and unit.table_id == self.primary_table_id)
 
     @property
     def total(self) -> int:
@@ -240,21 +387,28 @@ class PendingReply:
                 position += 1
                 continue
             end = position
+            batch_weight = 0
             while end < len(self.units) and end - position < self.page_rows:
                 candidate = self.units[end]
                 if candidate.table_id != unit.table_id or candidate.row is None:
                     break
-                if count is not None and consumed + end - position >= count:
+                candidate_weight = self.weight(candidate)
+                if (
+                    count is not None
+                    and candidate_weight
+                    and consumed + batch_weight >= count
+                ):
                     break
+                batch_weight += candidate_weight
                 end += 1
             rows = [u.row for u in self.units[position:end]]
             pieces = render_table(unit.headers, rows, start=unit.row_index, total=unit.table_total,
                                   width_chars=self.width_chars, chunk_size=self.chunk_size,
-                                  language=self.language)
+                                  language=self.language, cell_max_chars=self.cell_max_chars)
             for i, piece in enumerate(pieces):
                 # A row split across messages is committed only after all its fragments arrive.
                 pages.append(Page(piece, end if i == len(pieces) - 1 else position))
-            consumed += end - position
+            consumed += batch_weight
             position = end
         return pages
 

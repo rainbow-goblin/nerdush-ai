@@ -74,6 +74,35 @@ def test_sql_projected_disk_groups_are_readable_without_json():
     assert "Нужны подробности?" not in answer
 
 
+def test_repeated_shallow_structures_are_grouped_without_domain_templates():
+    service = Results(
+        [
+            {
+                "host": "node",
+                "devices": [
+                    {"model": "same", "capacity": "1 TB"},
+                    {"model": "same", "capacity": "1 TB"},
+                    {"model": "other", "capacity": "2 TB"},
+                ],
+            }
+        ]
+    )
+    answer = render(service, purpose="list")
+    assert "2× (model: same; capacity: 1 TB)" in answer
+    assert answer.count("model: same") == 1
+    assert "model: other" in answer
+
+
+def test_unselected_sql_summaries_do_not_become_extra_user_tables():
+    service = Results(
+        [{"host": "node"}],
+        summaries={"coverage": [{"hosts": 1, "known": 1}]},
+    )
+    answer = render(service, purpose="list")
+    assert "node" in answer
+    assert "coverage" not in answer and "known" not in answer
+
+
 def test_full_detail_keeps_every_requested_fact_but_refs_are_opt_in():
     service = Results(
         [
@@ -262,7 +291,19 @@ def test_summary_view_is_explicit_and_full_evidence_remains_retained(purpose):
         issues=[{"reason": "source timeout"}],
     )
     before = deepcopy(service.payload)
-    answer = render(service, purpose=purpose, include_rows=False)
+    answer = render(
+        service,
+        purpose=purpose,
+        include_rows=False,
+        summary_columns={
+            "totals": [
+                Column(key="inputs", label="Inputs"),
+                Column(key="failed", label="Failed"),
+                Column(key="unknown", label="Unknown"),
+            ],
+            "exceptions": [Column(key="message", label="Exception")],
+        },
+    )
     assert "unnecessary exhaustive body" not in answer
     assert "80" in answer and "late critical evidence" in answer
     assert "unknown_filters: 4" in answer and "source timeout" in answer

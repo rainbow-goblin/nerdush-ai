@@ -121,7 +121,7 @@ def test_registration_records_and_logs_the_selected_mac_origin(caplog):
 
 
 def test_schema_controls_preference_and_rejects_invalid_mac_ordering():
-    document = yaml.safe_load((Path(__file__).parents[1] / "topology2/schema.yml").read_text())
+    document = yaml.safe_load((Path(__file__).parents[1] / "topology_spec/schema.yml").read_text())
     original = deepcopy(document)
     document["identity"]["mac_anchor"]["preferred_interfaces"]["junos"] = ["^em0$", "^me0$"]
     declaration = Declaration(document)

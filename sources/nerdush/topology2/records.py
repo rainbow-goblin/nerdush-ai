@@ -5,7 +5,7 @@ they never change in place. Containers are mutable, because a merge replaces a
 whole branch by one assignment and a reader that holds the previous object
 keeps seeing a consistent branch.
 
-``topology2/schema.yml`` stays the source of applicability, units and
+``topology_spec/schema.yml`` stays the source of applicability, units and
 collection-key shapes; ``tests/test_topology2.py`` checks that the two agree.
 """
 

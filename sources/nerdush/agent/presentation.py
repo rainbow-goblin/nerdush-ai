@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Literal
 
@@ -198,8 +199,8 @@ class _Values:
         self.text = _DISPLAY_TEXT.get(language, _DISPLAY_TEXT["en"])
         self.unknown = False
 
-    def compact(self, value: object) -> str:
-        """Inline a complete shallow projection; selection belongs to the SQL plan."""
+    def compact(self, value: object, *, summarize: bool = False) -> str:
+        """Inline a projection; group repeated structures outside explicit details."""
         if not _complex(value):
             if value is None or value == "":
                 self.unknown = True
@@ -208,13 +209,32 @@ class _Values:
             self.unknown = True
             return self.text[0]
         if isinstance(value, dict):
+            if summarize and value and all(_complex(item) for item in value.values()):
+                return self.compact(list(value.values()), summarize=True)
             return "; ".join(
-                f"{_scalar(key)}: {self.compact(item)}" for key, item in value.items()
+                f"{_scalar(key)}: {self.compact(item, summarize=summarize)}"
+                for key, item in value.items()
             )
+        if summarize and any(_complex(item) for item in value):
+            encoded = [
+                json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+                for item in value
+            ]
+            counts = Counter(encoded)
+            representatives = {encoded_item: item for encoded_item, item in zip(encoded, value)}
+            groups = []
+            for encoded_item in dict.fromkeys(encoded):
+                item = representatives[encoded_item]
+                rendered = self.compact(item, summarize=True)
+                count = counts[encoded_item]
+                groups.append(f"{count}× ({rendered})" if count > 1 else rendered)
+            return "; ".join(groups)
         separator = "; " if any(_complex(item) for item in value) else ", "
-        return separator.join(self.compact(item) for item in value)
+        return separator.join(
+            self.compact(item, summarize=summarize) for item in value
+        )
 
-    def cell(self, value: object, column: Column) -> str:
+    def cell(self, value: object, column: Column, *, summarize: bool = False) -> str:
         if column.unit == "bytes" and value is not None:
             raw = value.get("decimal") if isinstance(value, dict) else value
             try:
@@ -237,7 +257,7 @@ class _Values:
                     return f"{rounded} {unit}"
             except (InvalidOperation, ValueError, TypeError) as exc:
                 raise QueryError("presentation_unit_requires_numeric_value") from exc
-        return self.compact(value)
+        return self.compact(value, summarize=summarize)
 
     def details(self, value: object, path: str) -> list[str]:
         if not _complex(value) or not value:
@@ -318,7 +338,7 @@ def _render_rows(
                     lines.extend(values.details(value, _scalar(column.label)))
                 else:
                     lines.append(
-                        f"- {_scalar(column.label)}: {values.cell(value, column)}"
+                            f"- {_scalar(column.label)}: {values.cell(value, column)}"
                     )
         return "\n".join(lines)
     if presentation.kind == "table":
@@ -327,14 +347,24 @@ def _render_rows(
             "| " + " | ".join("---" for _ in columns) + " |",
         ]
         lines.extend(
-            "| " + " | ".join(values.cell(row.get(c.key), c) for c in columns) + " |"
+            "| "
+            + " | ".join(
+                values.cell(
+                    row.get(c.key),
+                    c,
+                    summarize=presentation.purpose != "details",
+                )
+                for c in columns
+            )
+            + " |"
             for row in rows
         )
         return "\n".join(lines)
     return "\n".join(
         "- "
         + "; ".join(
-            f"{_scalar(c.label)}: {values.cell(row.get(c.key), c)}" for c in columns
+            f"{_scalar(c.label)}: {values.cell(row.get(c.key), c, summarize=presentation.purpose != 'details')}"
+            for c in columns
         )
         for row in rows
     )
@@ -374,6 +404,10 @@ def render_answer(
             blocks.append(_render_rows(rows, columns, draft.presentation, values))
         for name, summary in result.get("summaries", {}).items():
             if not summary:
+                continue
+            # Summaries are primarily evidence for the prose.  Render only the
+            # aggregate tables the final presentation explicitly selected.
+            if name not in draft.presentation.summary_columns:
                 continue
             keys = list(dict.fromkeys(key for row in summary for key in row))
             summary_columns = draft.presentation.summary_columns.get(

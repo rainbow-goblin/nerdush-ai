@@ -1,6 +1,6 @@
 """Load the record declaration and check fragments against it.
 
-The declaration lives in ``topology2/schema.yml`` so branches can be added
+The declaration lives in ``topology_spec/schema.yml`` so branches can be added
 without touching code. Everything it can express is checked here: field types,
 required fields, "one of" rules, collection key shape and platform
 applicability. A fragment that fails is never merged.

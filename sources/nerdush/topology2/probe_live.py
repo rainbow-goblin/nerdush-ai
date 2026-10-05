@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source_dir = Path(__file__).resolve().parents[2]
     parser.add_argument("--config", type=Path, default=source_dir / "config.yml")
-    parser.add_argument("--catalogue", type=Path, default=source_dir / "topology2/queries.yml")
+    parser.add_argument("--catalogue", type=Path, default=source_dir / "topology_spec/queries.yml")
     parser.add_argument("--host", required=True)
     parser.add_argument("--service", required=True)
     parser.add_argument("--output", type=Path, default=Path("/opt/nerdush") /

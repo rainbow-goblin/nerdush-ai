@@ -12,7 +12,7 @@ from nerdush.telegram.handlers import (
     live_crit_command,
     reply_page_callback,
 )
-from nerdush.telegram.paging import PendingReply, continuation_count
+from nerdush.telegram.paging import PendingReply, continuation_count, render_table
 from nerdush.telegram.runtime import TelegramRuntime
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.livestatus import LivestatusReader, build_reader
@@ -230,26 +230,47 @@ def test_partial_send_commits_only_delivered_rows():
     asyncio.run(exercise())
 
 
-def test_large_cell_is_wrapped_with_balanced_fences_and_no_value_loss():
+def test_large_table_cell_is_compacted_and_row_stays_atomic():
     content = "x" * 12000 + "TAIL-END"
     reply = PendingReply.parse(f"| Entity | Evidence |\n|---|---|\n| last | {content} |",
                               chunk_size=500, page_rows=10, width_chars=60)
     pages = reply.pages(1)
-    assert len(pages) > 1
+    assert len(pages) == 1
     assert all(len(page.text) <= 500 and page.text.count("```") == 2 for page in pages)
     assert pages[-1].end == len(reply.units)
-    assert all(page.end == 0 for page in pages[:-1])
-    assert sum(page.text.count("x") for page in pages) >= 12000  # includes the fence's text label.
-    assert "TAIL-END" in "".join(page.text for page in pages)
+    assert "(+" in pages[0].text and "chars)" in pages[0].text
+
+
+def test_wide_table_uses_column_panels_and_gives_text_column_room():
+    headers = ["Host", *[f"Metric {index}" for index in range(1, 10)], "Description"]
+    row = ["worker-long-name", *[str(index) for index in range(1, 10)], "important text " * 20]
+    pages = render_table(
+        headers,
+        [row],
+        start=1,
+        total=1,
+        width_chars=80,
+        chunk_size=4000,
+        language="en",
+    )
+    assert len(pages) > 1
+    assert all("Columns" in page and "worker-long-name" in page for page in pages)
+    description_page = next(page for page in pages if "Description" in page)
+    separator = next(
+        line
+        for line in description_page.splitlines()
+        if "-" in line and set(line) <= {"-", " "}
+    )
+    assert max(map(len, separator.split())) >= 30
 
 
 def test_prose_and_multiple_tables_are_retained_in_order():
     text = table(11) + "\n\ncoverage\n| State | Count |\n|---|---|\n| unknown | 2 |\n\nLast caveat."
     reply = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=100)
-    assert reply.total == 12
+    assert reply.total == 11
     pages = reply.pages(10)
     reply.position = pages[-1].end
-    assert reply.shown == 10 and reply.remaining == 2
+    assert reply.shown == 10 and reply.remaining == 1
     remaining = "\n".join(p.text for p in reply.pages(None))
     assert "host-010" in remaining and "unknown" in remaining and "Last caveat" in remaining
 

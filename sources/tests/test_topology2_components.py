@@ -243,7 +243,7 @@ def test_returned_service_identity_is_checked_for_components(monkeypatch):
 
 def test_new_component_property_is_declared_without_python_edits(monkeypatch):
     original = default_catalogue()
-    document_schema = yaml.safe_load((Path(__file__).parents[1] / "topology2/schema.yml").read_text())
+    document_schema = yaml.safe_load((Path(__file__).parents[1] / "topology_spec/schema.yml").read_text())
     document_schema["kinds"]["CpuLive"]["fields"]["interrupt_rate"] = {"type": "float", "unit": "per_second"}
     schema = Declaration(document_schema)
     document = deepcopy(original.document)

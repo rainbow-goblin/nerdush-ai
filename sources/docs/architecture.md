@@ -1,9 +1,14 @@
-# E0 architecture and context model — 1.0.51
+# E0 architecture and context model — 1.0.52
 
 ## Authority and startup
 
 `Topology2Repository` owns one published `ResidentGraph`, containing the current
 `topology2.model.Snapshot`, its generation, capture time and native DuckDB projection.
+The declarative record schema, collection catalogue and their documentation live in
+`topology_spec/`; this directory is not another graph implementation.
+`schema.yml` declares record meanings and types. `queries.yml: llm` declares the SQL
+tool's guidance/examples, while `prompts/e0.yml` declares answer-selection rules.
+Python contains generic execution, validation and rendering mechanisms.
 This Snapshot is the existing topology2 graph. There is no first-generation topology/card repository
 in the active container. `load_settings` namespaces semantic routing with the
 hash of the topology2 query description, not the legacy semantic field catalogue.
@@ -53,7 +58,9 @@ workspace collection pass or extra model-visible tool in the active graph.
 `presentation` declaration: `kind`, optional code `language`, exact `result_refs`,
 and optional `{key,label,unit,display_unit}` columns. Byte source units are explicit;
 display units support binary KiB/MiB/GiB/TiB and decimal kB/MB/GB/TB or exact bytes.
-`summary_columns` applies the same labels and units to named SQL summaries.
+`summary_columns` applies the same labels and units to named SQL summaries. Named
+summaries are model evidence by default and become user-facing tables only when the
+presentation explicitly selects them.
 `purpose` is `overview` (default), `list`, `comparison`, `diagnosis` or `details`,
 chosen from the human request for any record type. `include_rows` defaults to true;
 overview/comparison/diagnosis may explicitly display named SQL summaries only.
@@ -81,10 +88,13 @@ are forbidden by the model/tool instructions. SQL summaries arrive with the firs
 model preview so later failures and unknowns can be included without continuation.
 
 The renderer formats every displayed projected value. It neither selects relevant
-observations nor creates a semantic summary. There are no nested-item/character
-sampling limits. Complete shallow SQL groups can stay inline; deeper structures and
-explicit details become complete labeled records. Telegram shows a first block
-and retains the remainder for next-N/all delivery without re-querying. A summary-only view retains full SQL rows, skips their display work,
+observations nor creates a domain-specific semantic summary. Ordinary shallow
+collections group identical structures; explicit details remain complete labeled
+records. Telegram allocates widths from measured content, splits an over-wide grid
+into column panels with the identity column repeated, keeps rows atomic, and bounds a
+single table-cell preview with `telegram.reply_table_cell_max_chars`. The full SQL
+selection remains retained. Telegram shows a first block and retains the remainder
+for next-N/all delivery without re-querying. A summary-only view retains full SQL rows, skips their display work,
 and still includes coverage/failure diagnostics. Refs are suppressed recursively
 in display, including aliased refs and recursive JSON edges; the retained SQL rows
 and resident graph are unchanged. Coverage counts and failure reasons remain visible.
@@ -131,10 +141,12 @@ Join multiplication and aggregate omissions remain explicit.
 | Tool evidence registry | Exact serialized delivered pages/parts with hashes | Active turn |
 | Redis L1/checkpoints/L3 segments | Canonical conversation, continuity and audit | Existing retention settings |
 
-`continue` returns another page of the same selection with no graph/network
-re-evaluation. `read_result` reads only this turn's `query_topology2` evidence
-parts; it cannot expose outputs from legacy tools. Cursors and references are
-scope-isolated. Active turns retain results across slow provider calls; capacity
+The LLM-visible tool accepts only one complete DuckDB query operation. Its schema is
+already embedded in the tool description; schema discovery, SQL-result continuation
+and evidence-part reads are not model operations. Telegram continuation reads the
+retained presentation directly with no graph/network re-evaluation. A second SQL call
+in one turn is reserved for correcting a concrete rejected statement. Cursors and
+references are scope-isolated. Active turns retain results across slow provider calls; capacity
 exhaustion returns a retention error before a new collection. Active selections
 are not evicted by concurrent turns. The request semaphore bounds active memory;
 `max_retained_results` bounds each active turn. Non-active cursors retain their

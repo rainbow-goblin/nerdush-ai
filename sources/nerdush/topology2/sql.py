@@ -861,15 +861,10 @@ class SqlExecution:
                             else None,
                         }
                     )
-                    if field_value is None:
-                        self.issues.append(
-                            {
-                                "ref": ref,
-                                "field": name,
-                                "data_state": field_state,
-                                "reason": "observation has no value",
-                            }
-                        )
+                    # Field-level absence belongs to value_states and to the
+                    # query's explicit known/unknown aggregates. Treating every
+                    # nullable field as a global query issue produced hundreds
+                    # of irrelevant records even when the field was not selected.
         self.find_decimals([item[1] for item in self.observations.values()])
         self.find_decimals(
             [getattr(item[1], "metrics", None) for item in self.observations.values()]

@@ -19,7 +19,7 @@ from nerdush.topology2.records import Host, Port, RecordError, from_mapping, to_
 from nerdush.topology2.schema import load_declaration
 from nerdush.topology2.sources import RawData, parse_inventory
 
-CONFIG = Path(__file__).resolve().parents[1] / "topology2"
+CONFIG = Path(__file__).resolve().parents[1] / "topology_spec"
 ASSET = "asset:sha256:" + "0" * 64
 
 

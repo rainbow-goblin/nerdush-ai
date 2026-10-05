@@ -76,7 +76,7 @@ def build_branch(path: str, value: Any) -> Any:
 def default_declaration() -> Declaration:
     """Use the shipped declaration for callers that do not supply one."""
 
-    return load_declaration(Path(__file__).resolve().parents[2] / "topology2" / "schema.yml")
+    return load_declaration(Path(__file__).resolve().parents[2] / "topology_spec" / "schema.yml")
 
 
 def merge(

@@ -39,7 +39,7 @@ def snapshot():
 @pytest.fixture
 def reader(monkeypatch):
     """Exercise named query rendering and decoding, replacing only the transport."""
-    catalogue = yaml.safe_load((Path(__file__).parents[1] / "topology2/queries.yml").read_text())
+    catalogue = yaml.safe_load((Path(__file__).parents[1] / "topology_spec/queries.yml").read_text())
     result = build_reader("/unused", catalogue["queries"], timeout_seconds=2)
     return result
 

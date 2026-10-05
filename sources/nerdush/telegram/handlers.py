@@ -1813,7 +1813,7 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
             logger.warning("TELEGRAM_DELIVERY language metadata unavailable")
     reply = PendingReply.parse(text, chunk_size=setting("reply_chunk_size"),
         page_rows=setting("reply_table_page_rows"), width_chars=setting("reply_table_width_chars"),
-        language=language)
+        language=language, cell_max_chars=setting("reply_table_cell_max_chars"))
     reply.request_id = request_id
     if delivered_message_ids is not None:
         reply.message_ids = delivered_message_ids

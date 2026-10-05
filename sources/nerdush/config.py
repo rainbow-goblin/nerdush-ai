@@ -74,6 +74,7 @@ class TelegramSettings(BaseModel):
     reply_pending_max_results: int = Field(default=8, ge=1, le=100)
     reply_table_page_rows: int = Field(default=10, ge=1, le=50)
     reply_table_width_chars: int = Field(default=100, ge=30, le=240)
+    reply_table_cell_max_chars: int = Field(default=600, ge=80, le=4000)
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     update_dedup_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)

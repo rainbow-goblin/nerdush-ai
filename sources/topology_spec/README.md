@@ -1,8 +1,32 @@
 # Topology2 normalization
 
-Topology2 owns its code in `nerdush/topology2/` and declarations in `topology2/`.
+Topology2 owns its runtime code in `nerdush/topology2/` and its declarative contract
+in `topology_spec/`. The latter is a specification directory, not another resident
+graph: `schema.yml` defines types and meanings, while `queries.yml` defines collection
+bindings and its `llm` section defines the SQL tool's instructions, examples and
+result lifecycle. Cross-domain response rules belong in YAML prompts/configuration; Python
+contains generic execution and rendering algorithms, not hardware- or device-specific
+answer templates.
 It does not import the old topology or read Redis. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
+
+## Current runtime: 1.0.52
+
+See the [active architecture](../docs/architecture.md) and
+[release contract](../docs/releases/1.0.52.md). Static data is collected into the
+topology2 graph and projected once into native DuckDB tables per generation. Live
+observations are bulk-refreshed into native tables on their configurable TTL; SQL
+reads never invoke per-row source functions. `/live_crit` remains an independent
+direct Livestatus query through socat.
+
+The model-visible tool accepts only `request.operation: query` with DuckDB SQL,
+optional Live scope and full-scope SQL summaries. The complete schema is embedded
+in its description, composed from `schema.yml` and `queries.yml: llm`. Telegram
+paging uses retained presentation rows without another SQL or LLM call.
+
+The implementation notes below record earlier releases. Their handwritten query
+DSL, model-visible `schema`/`continue`/`read_result` operations and request-time Live
+read behavior are historical, not the current LLM contract.
 
 ## Schema applicability and incomplete observations
 
