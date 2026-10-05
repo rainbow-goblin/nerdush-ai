@@ -160,6 +160,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.redis.checkpoint_db == 0
     assert settings.agent.max_model_output_tokens == 4096
     assert settings.agent.max_model_calls == 24
+    assert settings.agent.topology2_query.static_ttl_seconds == 900
+    assert settings.agent.topology2_query.live_ttl_seconds == 45
     assert not hasattr(settings.agent, "tool_prefetch")
     semantic_cache = settings.agent.context_broker.semantic_cache
     assert semantic_cache.enabled is True
@@ -170,8 +172,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
-    assert semantic_cache.prompt_version == "topology2-e0-intent-v4"
-    assert semantic_cache.catalog_version == "topology2-duckdb-v5"
+    assert semantic_cache.prompt_version == "topology2-e0-intent-v6"
+    assert semantic_cache.catalog_version == "topology2-duckdb-v6"
     assert semantic_cache.background_validation_enabled is True
     assert semantic_cache.validation_interval_seconds == 60
     assert semantic_cache.validation_first_run_seconds == 5
@@ -192,7 +194,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.telegram.activity.progress_enabled is True
     assert settings.telegram.activity.progress_min_interval_seconds == 1.5
     assert settings.telegram.reply_timeout_seconds == 30.0
-    assert settings.telegram.reply_file_threshold_chars == 4096
+    assert settings.telegram.reply_pending_ttl_seconds == 900
+    assert settings.telegram.reply_pending_max_results == 8
     assert settings.agent.tool_result_encoding == "compact"
     assert settings.network_discovery.enabled is True
     assert settings.topology.service_probes_enabled is True

@@ -27,6 +27,7 @@ from nerdush.topology2.records import (
     ZfsPool,
 )
 from nerdush.topology2.repository import ResidentGraph, Topology2Repository
+from nerdush.topology2.sql import SqlGeneration
 
 
 @pytest.fixture
@@ -423,6 +424,104 @@ async def test_new_plan_is_fresh_and_result_is_scope_isolated(environment):
     service.release("one")
     with pytest.raises(ValueError):
         service.result(first["result_ref"], scope="one")
+
+
+async def test_resident_native_tables_and_live_observations_are_reused_within_ttl(
+    environment,
+):
+    service, repository, snapshot, calls, _ = environment
+    limits = Topology2QuerySettings(page_size=10, live_ttl_seconds=45)
+    native = SqlGeneration(snapshot, repository.reader, limits)
+    repository._resident = ResidentGraph(snapshot, "native", "2026-10-05T00:00:00+00:00", native)
+    service.limits = limits
+    try:
+        first_static = await query(environment, "SELECT name FROM hosts ORDER BY name")
+        second_static = await query(environment, "SELECT name FROM hosts ORDER BY name")
+        assert first_static["rows"] == second_static["rows"]
+        assert not calls
+
+        request = {
+            "sql": "SELECT h.name,l.plugin_output FROM hosts h JOIN host_live l USING(ref) ORDER BY h.name",
+            "live": {"sql": "SELECT ref FROM hosts"},
+        }
+        first = await service.query(request, scope="native-one")
+        reads = len(calls)
+        second = await service.query(request, scope="native-two")
+        assert first["rows"] == second["rows"]
+        assert reads > 0 and len(calls) == reads
+        assert second["coverage"]["live_source_reads"] == 0
+        assert second["live_cache"]["ttl_seconds"] == 45
+        assert not second["live_cache"]["stale"]
+        await native.live_lock.acquire()
+        try:
+            during_refresh = await asyncio.wait_for(
+                service.query(request, scope="native-during-refresh"), timeout=0.5
+            )
+        finally:
+            native.live_lock.release()
+        assert during_refresh["rows"] == first["rows"]
+    finally:
+        native.close()
+
+
+async def test_failed_native_live_refresh_retains_previous_generation(environment):
+    service, repository, snapshot, calls, fault = environment
+    limits = Topology2QuerySettings(page_size=10, live_ttl_seconds=45)
+    native = SqlGeneration(snapshot, repository.reader, limits)
+    repository._resident = ResidentGraph(snapshot, "native", "2026-10-05T00:00:00+00:00", native)
+    service.limits = limits
+    request = {
+        "sql": "SELECT h.name,l.plugin_output FROM hosts h JOIN host_live l USING(ref) ORDER BY h.name",
+        "live": {"sql": "SELECT ref FROM hosts"},
+    }
+    try:
+        first = await service.query(request, scope="before-failure")
+        assert first["rows"] and not first["live_cache"]["last_refresh_error"]
+        fault["alpha"] = "transport"
+        await native.ensure_live(limits, force=True)
+        reads_after_failure = len(calls)
+        second = await service.query(request, scope="after-failure")
+        assert second["rows"] == first["rows"]
+        assert len(calls) == reads_after_failure
+        assert second["live_cache"]["last_refresh_error"]
+        assert second["live_cache"]["last_refresh_attempted_at"]
+    finally:
+        native.close()
+
+
+async def test_native_live_refresh_replaces_tables_without_changing_pinned_read(
+    environment,
+):
+    service, repository, snapshot, _, _ = environment
+    limits = Topology2QuerySettings(page_size=10, live_ttl_seconds=45)
+    native = SqlGeneration(snapshot, repository.reader, limits)
+    repository._resident = ResidentGraph(snapshot, "native", "2026-10-05T00:00:00+00:00", native)
+    service.limits = limits
+    request = {
+        "sql": "SELECT plugin_output FROM host_live ORDER BY ref",
+        "live": {"sql": "SELECT ref FROM hosts"},
+    }
+    pinned = None
+    try:
+        first = await service.query(request, scope="before-refresh")
+        pinned = native.connection.cursor()
+        pinned.execute("BEGIN TRANSACTION")
+        old_rows = pinned.execute(
+            "SELECT plugin_output FROM _live.host_live ORDER BY ref"
+        ).fetchall()
+
+        await native.ensure_live(limits, force=True)
+        assert pinned.execute(
+            "SELECT plugin_output FROM _live.host_live ORDER BY ref"
+        ).fetchall() == old_rows
+        pinned.execute("COMMIT")
+
+        second = await service.query(request, scope="after-refresh")
+        assert second["rows"] != first["rows"]
+    finally:
+        if pinned is not None:
+            pinned.close()
+        native.close()
 
 
 async def test_cursors_pin_generation_and_retain_full_rows(environment):

@@ -1,19 +1,21 @@
-# E0 architecture and context model — 1.0.44
+# E0 architecture and context model — 1.0.48
 
 ## Authority and startup
 
 `Topology2Repository` owns one published `ResidentGraph`, containing the current
-`topology2.model.Snapshot`, its generation and capture time. This Snapshot is the
-existing topology2 graph. There is no first-generation topology/card repository
+`topology2.model.Snapshot`, its generation, capture time and native DuckDB projection.
+This Snapshot is the existing topology2 graph. There is no first-generation topology/card repository
 in the active container. `load_settings` namespaces semantic routing with the
 hash of the topology2 query description, not the legacy semantic field catalogue.
 
-Telegram startup awaits Redis, then `topology2.initialize()`, then agent/NLP and
-conversation stores. Existing Static collection and lazy Live owner functions
-remain. Failed required startup sources fail startup; optional failures remain in
-graph diagnostics. No host-card reconciliation, periodic graph recheck or weekly
-Discovery job runs. Persistence, semantic-cache validation, model warmup and session
-janitor jobs remain because they do not collect infrastructure facts.
+Telegram startup awaits Redis, then collects topology2, builds every native static
+relation and performs the initial bulk Live refresh before publishing the generation.
+Failed required startup sources fail startup; optional failures remain in graph
+diagnostics. JobQueue starts Static and Live refreshes at 80% of their configured
+TTLs. A Static refresh stages a complete graph plus DuckDB replacement and swaps one
+reference only after validation. A Live refresh transactionally replaces native Live
+tables; readers already in a transaction keep their pinned generation. No host-card
+reconciliation or weekly Discovery job runs.
 
 ## Request graph
 
@@ -67,7 +69,7 @@ explicit failure message. General conversation can use no data references.
 validates references and columns, preserves exact decimals/zeros, emits text,
 lists, tables or code fences, and includes graph coverage/issues. It does not call
 another model or recollect Live. Existing Telegram HTML conversion, chunking,
-large-response file delivery and delivery receipts run afterward.
+user-controlled row paging and delivery receipts run afterward.
 
 Overview SQL computes meaningful groups, aggregates, material exceptions and unknown
 counts over the complete requested scope. Complete lists retain all matching requested
@@ -81,8 +83,8 @@ model preview so later failures and unknowns can be included without continuatio
 The renderer formats every displayed projected value. It neither selects relevant
 observations nor creates a semantic summary. There are no nested-item/character
 sampling limits. Complete shallow SQL groups can stay inline; deeper structures and
-explicit details become complete labeled records. Large results use the existing
-file threshold. A summary-only view retains full SQL rows, skips their display work,
+explicit details become complete labeled records. Telegram shows a first block
+and retains the remainder for next-N/all delivery without re-querying. A summary-only view retains full SQL rows, skips their display work,
 and still includes coverage/failure diagnostics. Refs are suppressed recursively
 in display, including aliased refs and recursive JSON edges; the retained SQL rows
 and resident graph are unchanged. Coverage counts and failure reasons remain visible.
@@ -92,11 +94,18 @@ Other numeric columns retain their values. Unknown values are never replaced by 
 
 Byte display precision lives in `agent.e0.presentation` in config.yml. Obsolete
 `nested_preview_items` and `nested_preview_chars` are removed. Telegram uses
-`reply_table_width_chars` to choose between narrow grids and labeled records;
-`reply_table_page_rows` still controls paging. The same `reply_file_threshold_chars`
-total response budget applies to tables and other forms; a rendered table page must
-also fit `reply_chunk_size` intact. Wide cells cannot create unbounded
-padding/separators. Oversized pages use full-file delivery. Explicit rack-server
+`reply_table_width_chars` to bound monospace grids; long cells wrap without
+unbounded padding/separators. `reply_table_page_rows` controls the first block and
+subsequent blocks (default 10 rows). A request for 25 more delivers exactly 25 rows
+in 10/10/5 blocks; all sends the remaining rows. Surrounding prose stays in order.
+Counts explicitly include rows across all tables, or blocks for non-tabular detail.
+`reply_pending_ttl_seconds` (900) and `reply_pending_max_results` (8 globally)
+bound process-local presentation retention. The old file threshold and automatic
+answer-file helpers are removed. Stale buttons never select another answer; chat,
+topic and user identify the navigation owner. Session changes/new questions clear
+pending delivery. Restart/expiry requires repeating the original request. No SQL,
+Live read, LLM or extra workflow runs for navigation. Receipts stay partial until
+all content is delivered. Explicit rack-server
 inventory evidence now supplies an otherwise unknown server role; physical type
 alone remains insufficient and explicit roles are preserved.
 
@@ -116,8 +125,8 @@ Join multiplication and aggregate omissions remain explicit.
 
 | Storage | Purpose | Lifetime |
 |---|---|---|
-| Resident topology2 graph | Authoritative Static identities, branches and indexes | Container lifetime; explicit refresh only |
-| Request-local Live bindings | Fresh observations from graph owners | Query materialization |
+| Published topology2 generation | Authoritative Static graph plus native typed DuckDB relations | `static_ttl_seconds`; atomically replaced |
+| Native Live relations | Latest bulk Checkmk observations, states and provenance | `live_ttl_seconds`; transactionally replaced |
 | Graph result registry | Full validated selection, generation, Live provenance and rows | Active turn; cleared after graph execution/persistence |
 | Tool evidence registry | Exact serialized delivered pages/parts with hashes | Active turn |
 | Redis L1/checkpoints/L3 segments | Canonical conversation, continuity and audit | Existing retention settings |
@@ -155,30 +164,31 @@ receives the previous bounded execution manifest as metadata and preserves it;
 it is never treated as current infrastructure evidence. Per-thread locks, admission semaphore,
 deadlines, retry policy, progress streams and request timings remain.
 
-Available infrastructure sources are unchanged. Host HARD state, services on
-monitoring-only targets and today's raw logs are unavailable. `/live_crit` and
-matching deterministic routes state these boundaries; no old structure supplies
-the missing values. No new Redis inventory, SQLite store, source,
-periodic refresh or E1/E2 runtime is introduced.
+Available infrastructure sources are unchanged. Today's raw logs remain unavailable.
+No old structure supplies missing values. No new Redis inventory, SQLite store,
+source or E1/E2 runtime is introduced.
 
 ## DuckDB query execution
 
-The nested topology2 object remains authoritative. A query pins its resident
-generation, opens an isolated in-memory DuckDB connection, and creates only
-SQL-referenced relations. These are request-local projections, not another
-resident graph. Static relation schemas and nested STRUCT/MAP/LIST types derive
-from the same topology2 declaration. Recursive objects retain complete JSON at
-recursive edges and are independently traversable as typed rows via parent_ref.
+The nested topology2 object remains the collection output and authoritative Static
+representation during this migration. The repository converts it once into native
+typed DuckDB tables before publishing the same generation. Each query opens an
+isolated cursor over that shared database; it does not walk the graph, serialize the
+generation or create Static tables again. Static schemas and nested STRUCT/MAP/LIST
+types derive from the same topology2 declaration. Recursive objects retain complete
+JSON at recursive edges and remain traversable as typed rows via parent_ref.
 
 A typed query plan contains final `sql`, optional positional `parameters`, an
 optional static `live` selection of owner refs, and optional named `summaries`.
-All statements bind before source reads. The Live selection resolves all static
-identity candidates in SQL. The executor deduplicates contributing sources,
-reads each configured source batch with one real Livestatus request, decodes
-observations through the existing catalogue/component projectors, then runs
-final SQL and summaries over the same observations. Source operations are never
-SQL UDFs. Existing direct `Snapshot.request()` properties remain available to
-non-tool consumers and retain their fresh-per-access behavior.
+All statements bind against the published generation. The Live selection resolves
+the requested owners in SQL and restricts the transactionally published TTL Live
+tables; foreground model requests do not perform source calls. JobQueue refreshes
+all declared owners in a bounded number of concurrent socat/Livestatus reads,
+deduplicates shared service sources and decodes observations through the existing
+catalogue/component projectors. A failed refresh retains the previous tables and
+records the attempted time/error; age and stale status remain visible. Source
+operations are never SQL UDFs. Setting `live_ttl_seconds: 0` retains the explicit
+on-demand compatibility path.
 
 `value_states` preserves explicit field availability and matching collector Run
 outcomes, including failed/partial attempts retaining older values.
@@ -200,10 +210,23 @@ SQL is SELECT/WITH-only, with external access, extension autoload/install,
 spill files and configuration changes disabled. Memory, threads, deadline,
 projection traversal, source batches, rows, result bytes and retention are bounded
 by `agent.topology2_query`. Cancellation interrupts and joins the SQL worker
-before closing its connection. Every connection/projection is discarded after
-result materialization. Cursors and rendering reuse retained results without
-another source call. Summaries are rendered from retained SQL rows too.
+before closing its cursor. The owner connection remains for the published generation.
+Cursors and rendering reuse retained results without another source call. Summaries
+are rendered from retained SQL rows too.
 
 E0's prompt forbids mechanical tool cascades and requires one complete SQL plan
 per substantive question. New meaningful investigations and rejected-query fixes
 remain valid. No additional LangGraph workflow or evaluator layer is introduced.
+
+
+`/live_crit` uses two concurrent declared fresh Livestatus queries through the
+existing topology2 reader/socat transport. Service filters are CRIT, HARD
+(`state_type=1`), unacknowledged and outside scheduled downtime; host filters are
+non-UP with the same applicability. These fleet reads include monitoring-only
+objects, require no resident graph traversal and render separate Services/Hosts
+sections. Optional selectors still resolve through current topology2 identity.
+One source failure preserves the successful section without claiming health for
+the failed scope. LLM infrastructure queries continue using the SQL service.
+
+The design, measurements and remaining collector migration are documented in
+[native-duckdb-plan.md](native-duckdb-plan.md).

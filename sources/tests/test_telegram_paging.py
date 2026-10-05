@@ -1,0 +1,218 @@
+"""Exact user-controlled presentation ranges, independent of SQL/LLM execution."""
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from nerdush.config import TelegramSettings
+from nerdush.telegram.handlers import (
+    _continue_reply,
+    _deliver_reply,
+    handle_message,
+    live_crit_command,
+    reply_page_callback,
+)
+from nerdush.telegram.paging import PendingReply, continuation_count
+from nerdush.telegram.runtime import TelegramRuntime
+from nerdush.topology2.catalogue import default_catalogue
+from nerdush.topology2.livestatus import LivestatusReader, build_reader
+
+
+def table(n=78):
+    return "Список хостов.\n\n| Хост | Адрес |\n|---|---|\n" + "\n".join(
+        f"| host-{i:03} | 192.0.2.{i} |" for i in range(n))
+
+
+def environment():
+    message = SimpleNamespace(text="ещё 25", caption=None, message_thread_id=None,
+        reply_to_message=None, forward_origin=None,
+        reply_text=AsyncMock(return_value=SimpleNamespace(message_id=1)), reply_document=AsyncMock())
+    update = SimpleNamespace(effective_message=message, effective_chat=SimpleNamespace(id=123, type="private"),
+                             effective_user=SimpleNamespace(id=456))
+    container = SimpleNamespace(settings=SimpleNamespace(telegram=TelegramSettings(allowed_user_ids={456}),
+        agent=SimpleNamespace(context_broker=SimpleNamespace(
+            collector_sources=SimpleNamespace(checkmk=True)))),
+        agent=SimpleNamespace(respond=AsyncMock()), turn_receipts=SimpleNamespace(bind_delivery=AsyncMock()))
+    runtime = TelegramRuntime()
+    context = SimpleNamespace(args=[], application=SimpleNamespace(bot_data={"container": container, "telegram_runtime": runtime}))
+    return message, update, context, container, runtime
+
+
+def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        ids = []
+        assert not await _deliver_reply(update, context=context, container=container, text=table(),
+                                        request_id="r", delivered_message_ids=ids)
+        reply = runtime.pending_reply("telegram:123:0:456")
+        assert (reply.total, reply.shown, reply.remaining) == (78, 10, 68)
+        assert message.reply_text.await_count == 3  # Intro, one grid, count/controls.
+        notice = message.reply_text.await_args.args[0]
+        assert "78" in notice and "68" in notice and "ещё 25" in notice
+        assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[1:] == ()
+        first = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "host-009" in first and "host-010" not in first
+        message.reply_text.reset_mock()
+        await handle_message(update, context)
+        assert reply.shown == 35 and reply.remaining == 43
+        content = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "host-010" in content and "host-034" in content and "host-035" not in content
+        assert message.reply_text.await_count == 4  # 10+10+5 rows and notice.
+        message.text = "вывести всё"
+        message.reply_text.reset_mock()
+        await handle_message(update, context)
+        content = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "host-035" in content and "host-077" in content
+        assert runtime.pending_reply("telegram:123:0:456") is None
+        container.agent.respond.assert_not_awaited()
+        message.reply_document.assert_not_awaited()
+        assert container.turn_receipts.bind_delivery.await_args.kwargs["status"] == "complete"
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("text, expected", [("ещё 25", 25), ("25", 25), ("следующие 3 строки", 3),
+    ("вывести всё", None), ("все", None), ("all", None), ("more 17 rows", 17),
+    ("ещё", 10), ("Show status of host 25", False), ("0", False), ("RAM больше 25", False)])
+def test_navigation_is_explicit(text, expected):
+    assert continuation_count(text, 10) is expected or continuation_count(text, 10) == expected
+
+
+def test_stale_and_cross_user_buttons_do_not_read_new_result():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(update, context=context, container=container, text=table())
+        token = runtime.pending_reply("telegram:123:0:456").token
+        await _deliver_reply(update, context=context, container=container, text=table(25))
+        update.callback_query = SimpleNamespace(data=f"nerdush:page:{token}:all", answer=AsyncMock())
+        message.reply_text.reset_mock()
+        await reply_page_callback(update, context)
+        assert message.reply_text.await_count == 1
+        assert runtime.pending_reply("telegram:123:0:456").shown == 10
+        update.effective_user.id = 999
+        await reply_page_callback(update, context)
+        assert update.callback_query.answer.await_args.kwargs["show_alert"] is True
+        container.agent.respond.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_expiry_and_result_limit_bound_delivery_memory():
+    runtime = TelegramRuntime()
+    make = lambda: PendingReply.parse(table(), chunk_size=4000, page_rows=10, width_chars=100)
+    one, two = make(), make()
+    runtime.retain_reply("one", one, ttl_seconds=900, max_results=1)
+    runtime.retain_reply("two", two, ttl_seconds=900, max_results=1)
+    assert runtime.pending_reply("one") is None
+    two.expires = 0
+    assert runtime.pending_reply("two") is None
+
+
+def test_partial_send_commits_only_delivered_rows():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(update, context=context, container=container, text=table(), request_id="r")
+        reply = runtime.pending_reply("telegram:123:0:456")
+        message.reply_text.side_effect = [SimpleNamespace(message_id=2), RuntimeError("delivery broke")]
+        with pytest.raises(RuntimeError):
+            await _continue_reply(update, context, "ещё 25")
+        assert reply.shown == 20
+        assert container.turn_receipts.bind_delivery.await_args.kwargs["status"] == "partial"
+    asyncio.run(exercise())
+
+
+def test_large_cell_is_wrapped_with_balanced_fences_and_no_value_loss():
+    content = "x" * 12000 + "TAIL-END"
+    reply = PendingReply.parse(f"| Entity | Evidence |\n|---|---|\n| last | {content} |",
+                              chunk_size=500, page_rows=10, width_chars=60)
+    pages = reply.pages(1)
+    assert len(pages) > 1
+    assert all(len(page.text) <= 500 and page.text.count("```") == 2 for page in pages)
+    assert pages[-1].end == len(reply.units)
+    assert all(page.end == 0 for page in pages[:-1])
+    assert sum(page.text.count("x") for page in pages) >= 12000  # includes the fence's text label.
+    assert "TAIL-END" in "".join(page.text for page in pages)
+
+
+def test_prose_and_multiple_tables_are_retained_in_order():
+    text = table(11) + "\n\ncoverage\n| State | Count |\n|---|---|\n| unknown | 2 |\n\nLast caveat."
+    reply = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=100)
+    assert reply.total == 12
+    pages = reply.pages(10)
+    reply.position = pages[-1].end
+    assert reply.shown == 10 and reply.remaining == 2
+    remaining = "\n".join(p.text for p in reply.pages(None))
+    assert "host-010" in remaining and "unknown" in remaining and "Last caveat" in remaining
+
+
+def test_small_prose_reply_is_not_paginated():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(update, context=context, container=container, text="First paragraph.\n\nSecond paragraph.")
+        assert runtime.pending_reply("telegram:123:0:456") is None
+        assert message.reply_text.await_count == 1
+        message.reply_document.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_live_crit_filters_two_queries_at_source_without_graph_query():
+    async def exercise():
+        message, update, context, container, _ = environment()
+        reader = build_reader("/unused", default_catalogue(), timeout_seconds=2)
+        requests = []
+        async def request(self, lines):
+            requests.append(lines)
+            if lines[0] == "GET services":
+                # A logical monitoring-only host must also be included.
+                return [["monitoring-only", "Filesystem /", 2, "used 95%", 0]]
+            return [["down-host", 1, "ping failed", 0]]
+        container.topology2 = SimpleNamespace(reader=reader)
+        container.query_service = SimpleNamespace(query=AsyncMock())
+        with patch.object(LivestatusReader, "_request", request):
+            await live_crit_command(update, context)
+        assert len(requests) == 2
+        for lines in requests:
+            assert "Filter: state_type = 1" in lines and "Filter: acknowledged = 0" in lines
+            assert "Filter: scheduled_downtime_depth = 0" in lines
+            assert not any("description =" in line or line.startswith("Limit:") for line in lines)
+        assert "Filter: state = 2" in requests[0] and "Filter: state != 0" in requests[1]
+        output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "monitoring-only" in output and "down-host" in output
+        assert "Services (1)" in output and "Hosts (1)" in output and "<pre>" in output
+        assert "data_state" not in output and "availability" not in output
+        container.query_service.query.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_live_crit_partial_source_failure_retains_successful_section():
+    async def exercise():
+        message, update, context, container, _ = environment()
+        async def run(name, **kwargs):
+            if name == "actionable_hosts":
+                raise RuntimeError("source failed")
+            return [{"host_name": "node", "description": "Memory", "state": 2, "plugin_output": "ECC"}]
+        container.topology2 = SimpleNamespace(reader=SimpleNamespace(run=run))
+        await live_crit_command(update, context)
+        output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "ECC" in output and "Hosts: unavailable" in output
+        assert "No actionable host outages" not in output
+    asyncio.run(exercise())
+
+
+def test_code_blocks_preserve_payload_and_balance_each_part():
+    payload = "def example():\n    value = 1\n\n    return value\n" * 50
+    reply = PendingReply.parse("```python\n" + payload + "```", chunk_size=500,
+                              page_rows=10, width_chars=100)
+    pages = reply.pages(None)
+    assert all(len(page.text) <= 500 and page.text.count("```") == 2 for page in pages)
+    reconstructed = "".join(page.text.split("```python\n", 1)[1].rsplit("\n```", 1)[0]
+                            for page in pages)
+    assert reconstructed == payload.rstrip("\n")
+
+
+def test_delivery_controls_use_persisted_request_language():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        container.turn_receipts.get_by_request_id = AsyncMock(return_value=SimpleNamespace(route={"language": "es"}))
+        await _deliver_reply(update, context=context, container=container, text=table(), request_id="r")
+        assert runtime.pending_reply("telegram:123:0:456").language == "es"
+        assert "Restantes" in message.reply_text.await_args.args[0]
+    asyncio.run(exercise())

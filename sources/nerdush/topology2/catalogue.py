@@ -71,14 +71,14 @@ class Catalogue:
         return any(field_name in spec["fields"] for spec in self.components.values()
                    if any(t["kind"] == type(owner).__name__ for t in spec["targets"]))
 
-    def decode(self, binding: str, row: dict[str, Any]) -> Any:
+    def decode(self, binding: str, row: dict[str, Any], *, observed_at: str | None = None) -> Any:
         """Project query columns, then validate the result through schema.yml."""
         spec = self.live[binding]
         values = {}
         shape = self.declaration.kinds[spec["record"]]["fields"]
         for name, rule in spec["fields"].items():
             if rule.get("generated") == "observation_time":
-                values[name] = datetime.now(UTC).isoformat()
+                values[name] = observed_at or datetime.now(UTC).isoformat()
                 continue
             column = rule["column"]
             if column not in row:

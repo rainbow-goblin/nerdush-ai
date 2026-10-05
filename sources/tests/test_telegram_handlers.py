@@ -14,7 +14,6 @@ from nerdush.telegram.handlers import (
     _claim_telegram_update,
     _conversation_id,
     _format_nmap_networks,
-    _large_result_caption,
     _telegram_table_pages,
     _reply_chunks,
     _reply_text_chunks,
@@ -301,14 +300,15 @@ def test_telegram_table_pages_render_single_column_host_list() -> None:
     assert "node3" in pages[1]
 
 
-def test_wide_hardware_table_becomes_labeled_records_without_padding() -> None:
+def test_wide_table_wraps_every_value_in_bounded_grid() -> None:
     model = "AMD EPYC 73F3 16-Core Processor"
     text = f"| Host | CPU | RAM | Disks |\n|---|---|---|---|\n| pve1 | {model} | 1024 GiB | 4 × Samsung SSD 870, 500 GB each |"
     pages = _telegram_table_pages(text, 10, width_chars=60)
-    assert len(pages) == 1
-    assert "Host: pve1" in pages[0] and f"CPU: {model}" in pages[0]
-    assert "RAM: 1024 GiB" in pages[0] and "500 GB each" in pages[0]
-    assert "```" not in pages[0] and "---" not in pages[0]
+    assert len(pages) == 1 and "```text" in pages[0]
+    assert "pve1" in pages[0] and "1024 GiB" in pages[0]
+    lines = pages[0].split("```text\n")[1].split("\n```")[0].splitlines()
+    assert max(map(len, lines)) <= 60
+    assert "AMD EPYC" in pages[0] and "500 GB" in pages[0]
 
 
 def test_table_values_with_literal_pipe_keep_their_column() -> None:
@@ -327,7 +327,8 @@ def test_agent_reply_uses_telegram_html() -> None:
 
     message.reply_text.assert_awaited_once_with(
         "• <b>Important</b>",
-        parse_mode=ParseMode.HTML,
+        parse_mode=ParseMode.HTML, read_timeout=30.0, write_timeout=30.0,
+        connect_timeout=10.0, pool_timeout=10.0,
     )
     assert delivered == (901,)
 
@@ -342,7 +343,8 @@ def test_agent_reply_falls_back_to_plain_text() -> None:
     asyncio.run(_reply_chunks(update, "- **Important**", 4000))
 
     assert message.reply_text.await_count == 2
-    message.reply_text.assert_awaited_with("• Important")
+    message.reply_text.assert_awaited_with("• Important", read_timeout=30.0, write_timeout=30.0,
+                                                 connect_timeout=10.0, pool_timeout=10.0)
 
 
 # Regression case: agent reply retries after telegram flood control.
@@ -383,6 +385,7 @@ def test_deterministic_reply_uses_extended_timeouts_and_retries_timed_out_send()
 
     assert message.reply_text.await_count == 2
     assert message.reply_text.await_args.kwargs == {
+        "parse_mode": ParseMode.HTML,
         "read_timeout": 30.0,
         "write_timeout": 30.0,
         "connect_timeout": 10.0,
@@ -688,7 +691,9 @@ def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
         "user_id": 456,
         "message_id": 789,
     }
-    message.reply_text.assert_awaited_once_with("answer", parse_mode=ParseMode.HTML)
+    message.reply_text.assert_awaited_once()
+    assert message.reply_text.await_args.args == ("answer",)
+    assert message.reply_text.await_args.kwargs["parse_mode"] == ParseMode.HTML
     turn_receipts.bind_delivery.assert_awaited_once()
     assert turn_receipts.bind_delivery.await_args.kwargs == {
         "chat_id": 123,
@@ -733,169 +738,27 @@ def test_handle_reply_preserves_replied_message_as_context() -> None:
     assert agent.respond.await_args.kwargs["routing_text"] == "Analyze this"
 
 
-# Regression case: oversized agent reply is delivered as document.
-def test_oversized_agent_reply_is_delivered_as_document() -> None:
-    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    update = SimpleNamespace(effective_message=message)
-    text = "# Full result\n" + ("x" * 200)
-
-    asyncio.run(
-        _reply_chunks(
-            update,
-            text,
-            4000,
-            file_threshold_chars=100,
-            reply_timeout_seconds=30.0,
-        )
-    )
-
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    kwargs = message.reply_document.await_args.kwargs
-    assert kwargs["filename"].startswith("nerdush-answer-")
-    assert kwargs["filename"].endswith(".md")
-    assert kwargs["parse_mode"] == ParseMode.HTML
-    assert "Full result attached" in kwargs["caption"]
-    assert len(kwargs["caption"]) < 800
-
-
-def test_oversized_nested_table_cell_is_delivered_intact_as_document() -> None:
-    """A code block containing an enormous cell must never be cut across messages."""
-    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    text = "| Host | Disks |\n|---|---|\n| node2 | " + ("nested-disk-data " * 500) + " |"
-    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
-                              file_threshold_chars=4096))
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    document = message.reply_document.await_args.kwargs["document"]
-    assert document.getvalue().decode("utf-8") == text
-
-
-def test_long_table_with_bounded_pages_stays_in_chat() -> None:
-    """Tables within the total response budget retain their configured chat pages."""
+def test_long_table_formatter_delivers_complete_balanced_blocks_without_file() -> None:
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     text = "| Host | Address |\n|---|---|\n" + "\n".join(
         f"| host-{index} | 192.0.2.{index} |" for index in range(78))
     asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
-                              file_threshold_chars=4096, table_page_rows=10))
+                              table_page_rows=10))
     message.reply_document.assert_not_awaited()
     assert message.reply_text.await_count == 8
+    assert "host-77" in message.reply_text.await_args.args[0]
 
 
-def test_large_table_uses_the_same_total_file_budget_as_other_answers() -> None:
-    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    text = "| Entity | Address |\n|---|---|\n" + "\n".join(
-        f"| entity-{index} | 192.0.2.{index} |" for index in range(180))
-    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
-                              file_threshold_chars=4096, table_page_rows=10))
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    assert message.reply_document.await_args.kwargs["document"].getvalue().decode() == text
-
-
-def test_oversized_formatted_page_is_not_split_when_total_budget_is_larger() -> None:
-    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    text = "| Entity | Evidence |\n|---|---|\n| last-entity | " + "x" * 3985 + " |"
-    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
-                              file_threshold_chars=100000))
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    assert message.reply_document.await_args.kwargs["document"].getvalue().decode() == text
-
-
-def test_large_full_detail_records_are_delivered_intact_as_document() -> None:
-    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    text = "Полная инвентаризация.\n\n" + "\n\n".join(
-        f"{i + 1}.\n- Host: node-{i}\n- Serial: serial-{i}" for i in range(120))
-    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
-                              file_threshold_chars=4096))
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    assert message.reply_document.await_args.kwargs["document"].getvalue().decode() == text
-
-
-# Regression case: document delivery falls back to plain caption on bad html.
-def test_document_delivery_falls_back_to_plain_caption_on_bad_html() -> None:
-    message = SimpleNamespace(
-        reply_document=AsyncMock(
-            side_effect=[BadRequest("Can't parse entities: unmatched end tag"), None]
-        )
-    )
-    update = SimpleNamespace(effective_message=message)
-
-    asyncio.run(
-        _reply_chunks(
-            update,
-            "# Full result\n" + ("x" * 200),
-            4000,
-            file_threshold_chars=100,
-            reply_timeout_seconds=30.0,
-        )
-    )
-
-    assert message.reply_document.await_count == 2
-    first = message.reply_document.await_args_list[0].kwargs
-    second = message.reply_document.await_args_list[1].kwargs
-    assert first["parse_mode"] == ParseMode.HTML
-    assert "parse_mode" not in second
-    assert second["caption"].startswith("Full result attached")
-
-
-# Regression case: large result caption preserves readable structure.
-def test_large_result_caption_preserves_readable_structure() -> None:
-    caption = _large_result_caption(
-        "# Incident summary\n\n"
-        "- Host: node3\n"
-        "- State: DOWN\n\n"
-        "Next steps:\n"
-        "1. Check power\n"
-        "2. Check the switch port"
-    )
-
-    assert caption.startswith("<b>Preview</b>\n\n<b>Incident summary</b>\n\n")
-    assert "• Host: node3\n• State: DOWN" in caption
-    assert "Next steps:\n1. Check power\n2. Check the switch port" in caption
-    assert "Incident summary • Host" not in caption
-    assert caption.endswith("Full result attached · 100 characters")
-
-
-# Regression case: large result caption converts markdown table to formatted list.
-def test_large_result_caption_converts_markdown_table_to_formatted_list() -> None:
-    caption = _large_result_caption(
-        "# Live status\n\n"
-        "| Category | Detail |\n"
-        "|---|---|\n"
-        "| **Host state** | **DOWN**<br>100% packet loss |\n"
-        "| Downtime | None |"
-    )
-
-    assert "|" not in caption
-    assert "• <b>Host state:</b> <b>DOWN</b>; 100% packet loss" in caption
-    assert "• <b>Downtime:</b> None" in caption
-
-
-# Regression case: oversized deterministic reply is delivered as document.
-def test_oversized_deterministic_reply_is_delivered_as_document() -> None:
+def test_long_deterministic_reply_uses_chat_blocks_without_file() -> None:
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     update = SimpleNamespace(effective_message=message)
-    container = SimpleNamespace(
-        settings=SimpleNamespace(
-            telegram=SimpleNamespace(
-                reply_chunk_size=4000,
-                reply_timeout_seconds=30.0,
-                reply_file_threshold_chars=100,
-            )
-        )
-    )
-    text = "Discovery result\n" + ("x" * 200)
-
+    container = SimpleNamespace(settings=SimpleNamespace(telegram=SimpleNamespace(
+        reply_chunk_size=500, reply_timeout_seconds=30.0)))
+    text = "Result\n" + "x" * 1600
     asyncio.run(_reply_text_chunks(update, text, container))
-
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    kwargs = message.reply_document.await_args.kwargs
-    assert kwargs["filename"].startswith("nerdush-result-")
-    assert kwargs["filename"].endswith(".txt")
+    message.reply_document.assert_not_awaited()
+    assert message.reply_text.await_count == 4
+    assert all(len(call.args[0]) <= 500 for call in message.reply_text.await_args_list)
 
 
 # Regression case: conversation id ignores thread id outside forum topics.

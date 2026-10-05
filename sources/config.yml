@@ -13,7 +13,9 @@ telegram:
   - -1003690235201
   reply_chunk_size: 4000
   reply_timeout_seconds: 30
-  reply_file_threshold_chars: 4096
+  # Retain already-rendered replies for user-requested next-N/all delivery.
+  reply_pending_ttl_seconds: 900
+  reply_pending_max_results: 8
   # Maximum rows in one mobile-friendly rendering of a Markdown data table.
   reply_table_page_rows: 10
   reply_table_width_chars: 100
@@ -489,6 +491,9 @@ agent:
     max_live_owners: 10000
     live_batch_size: 200
     max_live_batches: 100
+    # Refresh ahead of expiry; 0 disables the corresponding background refresh.
+    static_ttl_seconds: 900
+    live_ttl_seconds: 45
     sql_memory_mb: 256
     sql_threads: 1
     timeout_seconds: 45
@@ -545,8 +550,8 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: topology2-e0-intent-v4
-      catalog_version: topology2-duckdb-v5
+      prompt_version: topology2-e0-intent-v6
+      catalog_version: topology2-duckdb-v6
       background_validation_enabled: true
       validation_interval_seconds: 60
       validation_first_run_seconds: 5

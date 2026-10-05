@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import time
 
 import httpx
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
 
 from nerdush.bootstrap import Container
 
@@ -21,6 +25,7 @@ from .handlers import (
     live_crit_command,
     new_command,
     profile_command,
+    reply_page_callback,
     set_commands,
     status_command,
 )
@@ -53,6 +58,43 @@ def build_telegram_application(container: Container) -> Application:
             # conversations cannot expire during the preservation rollout.
             await container.sessions.run_janitor()
         await set_commands(application)
+        refresh = getattr(container.settings.agent, "topology2_query", None)
+        if refresh is not None and (
+            refresh.static_ttl_seconds > 0 or refresh.live_ttl_seconds > 0
+        ) and application.job_queue is None:
+            raise RuntimeError(
+                "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
+            )
+        if refresh is not None and refresh.static_ttl_seconds > 0:
+            interval = max(1.0, refresh.static_ttl_seconds * 0.8)
+            application.job_queue.run_repeating(
+                topology2_static_refresh_job,
+                interval=interval,
+                first=interval,
+                name="topology2-static-refresh",
+            )
+            logger.info(
+                "Topology2 static refresh scheduled ttl_seconds=%s interval_seconds=%s",
+                refresh.static_ttl_seconds,
+                interval,
+            )
+        if (
+            refresh is not None
+            and refresh.live_ttl_seconds > 0
+            and container.settings.agent.context_broker.collector_sources.checkmk
+        ):
+            interval = max(1.0, refresh.live_ttl_seconds * 0.8)
+            application.job_queue.run_repeating(
+                topology2_live_refresh_job,
+                interval=interval,
+                first=interval,
+                name="topology2-live-refresh",
+            )
+            logger.info(
+                "Topology2 Live refresh scheduled ttl_seconds=%s interval_seconds=%s",
+                refresh.live_ttl_seconds,
+                interval,
+            )
         if persistence.enabled:
             if application.job_queue is None:
                 raise RuntimeError(
@@ -152,11 +194,26 @@ def build_telegram_application(container: Container) -> Application:
 
     # Produce post shutdown for Telegram presentation and delivery.
     async def post_shutdown(application: Application) -> None:
+        container.topology2.close()
         await container.redis.close()
 
     # Produce error handler for Telegram presentation and delivery.
     async def error_handler(update: object, context) -> None:
         logger.error("Unhandled Telegram update error", exc_info=context.error)
+
+    async def topology2_static_refresh_job(context) -> None:
+        try:
+            resident = await container.topology2.refresh()
+            logger.info("Topology2 static refresh completed generation=%s", resident.generation)
+        except Exception:
+            logger.exception("Topology2 static refresh failed; previous generation retained")
+
+    async def topology2_live_refresh_job(context) -> None:
+        try:
+            reads = await container.topology2.refresh_live()
+            logger.info("Topology2 Live refresh completed source_reads=%s", reads)
+        except Exception:
+            logger.exception("Topology2 Live refresh failed; previous observations retained")
 
     # Produce chat warmup job for Telegram presentation and delivery.
     async def chat_warmup_job(context) -> None:
@@ -294,6 +351,8 @@ def build_telegram_application(container: Container) -> Application:
     application.add_handler(
         CommandHandler("graph2_dump", graph2_dump_command, filters=authorized)
     )
+    application.add_handler(CallbackQueryHandler(reply_page_callback,
+        pattern=r"^nerdush:page:[a-f0-9]{16}:(?:all|[1-9][0-9]*)$"))
     application.add_handler(
         MessageHandler(
             authorized

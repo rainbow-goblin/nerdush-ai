@@ -1,4 +1,4 @@
-"""Own one process-resident topology2 graph and its fresh Live reader."""
+"""Publish generation-consistent topology2 graphs and native SQL projections."""
 
 from __future__ import annotations
 
@@ -19,7 +19,9 @@ from .livestatus import LivestatusReader, build_reader
 from .model import Snapshot
 
 if TYPE_CHECKING:
-    from nerdush.config import CheckmkSettings
+    from nerdush.config import CheckmkSettings, Topology2QuerySettings
+
+    from .sql import SqlGeneration
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -36,6 +38,7 @@ class ResidentGraph:
     snapshot: Snapshot
     generation: str
     collected_at: str
+    sql: SqlGeneration | None = None
 
 
 class Topology2Repository:
@@ -43,11 +46,15 @@ class Topology2Repository:
 
     No request or dump recollects static data. Refresh stages a replacement away
     from callers and swaps one reference only after validation. Consumers pin
-    their generation before starting, while all Live accesses query anew.
+    their generation before starting. Live observations are refreshed in bulk and
+    transactionally replaced inside the current native generation.
     """
 
-    def __init__(self, reader: LivestatusReader) -> None:
+    def __init__(self, reader: LivestatusReader, query_limits: Topology2QuerySettings | None = None,
+                 *, live_enabled: bool = True) -> None:
         self.reader = reader
+        self.query_limits = query_limits
+        self.live_enabled = live_enabled
         self._resident: ResidentGraph | None = None
         self._lock = asyncio.Lock()
 
@@ -79,6 +86,13 @@ class Topology2Repository:
         """Explicitly replace static data; a failed attempt leaves the resident graph intact."""
         async with self._lock:
             return await self._publish()
+
+    async def refresh_live(self) -> int:
+        """Refresh the current generation's native Live tables as one transaction."""
+        resident = self.capture()
+        if resident.sql is None or not self.live_enabled or not self.query_limits:
+            return 0
+        return await resident.sql.ensure_live(self.query_limits, force=True)
 
     def resolve_reference(self, selector: str) -> list[str]:
         """Resolve only published topology2 identities and its own indexes."""
@@ -139,7 +153,11 @@ class Topology2Repository:
         for name in sorted(names, key=len, reverse=True):
             if not name:
                 continue
-            for match in re.finditer(r"(?<![\w.:-])" + re.escape(name) + r"(?![\w.:-])", text, re.I):
+            for match in re.finditer(
+                r"(?<![\w.:-])" + re.escape(name) + r"(?![\w.:-])",
+                text,
+                re.IGNORECASE,
+            ):
                 positions = set(range(match.start(), match.end()))
                 if positions & occupied:
                     continue
@@ -170,7 +188,18 @@ class Topology2Repository:
             snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue)
             if not snapshot.hosts and not snapshot.monitoring_targets:
                 raise Topology2Unavailable("topology2 collection returned no monitoring objects")
-            resident = ResidentGraph(snapshot, f"topology2-{uuid4().hex}", datetime.now(UTC).isoformat())
+            generation = f"topology2-{uuid4().hex}"
+            collected_at = datetime.now(UTC).isoformat()
+            projection = None
+            if self.query_limits is not None:
+                from .sql import SqlGeneration
+
+                projection = await asyncio.to_thread(
+                    SqlGeneration, snapshot, self.reader, self.query_limits
+                )
+                if self.live_enabled and self.query_limits.live_ttl_seconds > 0:
+                    await projection.ensure_live(self.query_limits, force=True)
+            resident = ResidentGraph(snapshot, generation, collected_at, projection)
             self._resident = resident
             logger.info(
                 "TOPOLOGY2 resident ready generation=%s collected_at=%s hosts=%s monitoring_targets=%s "
@@ -193,15 +222,21 @@ class Topology2Repository:
             self.reader.forget()
 
     async def request(self, consumer: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        """Run a querying function on the resident graph with same-access fresh Live properties."""
+        """Run a compatibility consumer against the pinned Python graph."""
         snapshot = self.capture().snapshot
         return await snapshot.request(self.reader, consumer, *args, **kwargs)
 
+    def close(self) -> None:
+        """Release the current native generation after request processing stops."""
+        if self._resident is not None and self._resident.sql is not None:
+            self._resident.sql.close()
 
-def build_repository(settings: CheckmkSettings) -> Topology2Repository:
+
+def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySettings | None = None,
+                     *, live_enabled: bool = True) -> Topology2Repository:
     """Load declarations once and reuse the existing socket, timeout and concurrency settings."""
     catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "topology2/queries.yml")
     return Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,
-    ))
+    ), query_limits, live_enabled=live_enabled)

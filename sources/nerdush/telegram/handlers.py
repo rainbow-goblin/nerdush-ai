@@ -6,12 +6,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
 import logging
 import re
 import tempfile
 from datetime import UTC, datetime, timedelta
+
+from telegram import (
+    BotCommand,
+    BotCommandScopeAllGroupChats,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, RetryAfter, TimedOut
+from telegram.ext import ContextTypes
 
 from nerdush import __version__
 from nerdush.bootstrap import Container
@@ -21,16 +31,19 @@ from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
 from nerdush.topology2.dump import write_graph2_dump
 from nerdush.topology2.repository import Topology2Unavailable
-from telegram import BotCommand, BotCommandScopeAllGroupChats, Update
-from telegram.constants import ParseMode
-from telegram.error import BadRequest, RetryAfter, TimedOut
-from telegram.ext import ContextTypes
 
 from .activity import TelegramActivity
 from .formatting import (
     markdown_to_plain_text,
     markdown_to_telegram_html,
-    split_message,
+)
+from .paging import (
+    PendingReply,
+    continuation_count,
+    labels,
+    render_table,
+    table_cells,
+    table_separator,
 )
 from .runtime import TelegramRuntime
 
@@ -222,88 +235,15 @@ def _service_line(item: dict) -> str:
     )
 
 
-# Produce large result caption for Telegram presentation and delivery.
-def _large_result_caption(text: str) -> str:
-    # Telegram does not render Markdown tables. Normalize them into list items,
-    # select only complete lines within the preview budget, and then use the same
-    # safe HTML renderer as ordinary replies. Selecting before rendering prevents
-    # truncation from producing unclosed Telegram HTML entities.
-    normalized = _normalize_caption_markdown(text)
-    selected: list[str] = []
-    visible_chars = 0
-    limit = 650
-    for line in normalized:
-        plain_line = markdown_to_plain_text(line).strip() if line else ""
-        added = len(plain_line) + (1 if selected else 0)
-        if visible_chars + added <= limit:
-            selected.append(line)
-            visible_chars += added
-            continue
-        if not selected and plain_line:
-            selected.append(plain_line[: limit - 1].rstrip() + "…")
-        break
-
-    preview_markdown = "\n".join(selected).strip() or "Result"
-    preview_html = markdown_to_telegram_html(preview_markdown)
-    return (
-        f"<b>Preview</b>\n\n{preview_html}\n\n"
-        f"📎 Full result attached · {len(text)} characters"
-    )
-
-
-# Normalize caption markdown.
-def _normalize_caption_markdown(text: str) -> list[str]:
-    lines: list[str] = []
-    table_headers: list[str] | None = None
-    previous_was_blank = False
-
-    for raw_line in text.splitlines():
-        line = re.sub(r"<br\s*/?>", "; ", raw_line, flags=re.IGNORECASE).strip()
-        if _is_markdown_table_separator(line):
-            continue
-
-        cells = _markdown_table_cells(line)
-        if cells is not None:
-            if table_headers is None:
-                table_headers = cells
-                continue
-            if len(cells) == 2:
-                label = re.sub(r"^(?:\*\*|__)(.+)(?:\*\*|__)$", r"\1", cells[0])
-                line = f"- **{label}:** {cells[1]}"
-            else:
-                parts = [
-                    f"**{table_headers[index]}:** {value}"
-                    if index < len(table_headers)
-                    else value
-                    for index, value in enumerate(cells)
-                ]
-                line = "- " + "; ".join(parts)
-        else:
-            table_headers = None
-
-        line = " ".join(line.split())
-        if line:
-            lines.append(line)
-            previous_was_blank = False
-        elif lines and not previous_was_blank:
-            lines.append("")
-            previous_was_blank = True
-
-    return lines
-
-
 # Parse the cells in a Markdown table row before Telegram pagination.
 def _markdown_table_cells(line: str) -> list[str] | None:
-    if not (line.startswith("|") and line.endswith("|")):
-        return None
-    cells = [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line[1:-1])]
-    return cells if cells and all(cells) else None
+    """Parse display cells using the same rules as retained delivery."""
+    return table_cells(line)
 
 
-# Check whether markdown table separator.
 def _is_markdown_table_separator(line: str) -> bool:
-    cells = _markdown_table_cells(line)
-    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+    """Recognize display table separators."""
+    return table_separator(line)
 
 
 def _telegram_table_pages(
@@ -368,160 +308,19 @@ def _render_telegram_table_pages(
     rows_per_page: int,
     width_chars: int = TelegramSettings.model_fields["reply_table_width_chars"].default,
 ) -> list[str]:
-    pages: list[str] = []
-    display_headers = [markdown_to_plain_text(value).strip() for value in headers]
-    display_rows = [
-        [markdown_to_plain_text(value).strip() for value in row] for row in rows
-    ]
-    total = len(display_rows)
-    for offset in range(0, total, rows_per_page):
-        page_rows = display_rows[offset : offset + rows_per_page]
-        widths = [
-            max(len(display_headers[column]), *(len(row[column]) for row in page_rows))
-            for column in range(len(display_headers))
-        ]
-        start = offset + 1
-        end = offset + len(page_rows)
-        if sum(widths) + 2 * (len(widths) - 1) > width_chars:
-            # Preserve values in labeled records; never pad a huge cell into a
-            # huge separator or force a wide grid onto a mobile screen.
-            cards = ["\n".join(f"{label}: {value}" for label, value in zip(display_headers, row, strict=True))
-                     for row in page_rows]
-            pages.append(f"> Rows {start}–{end} of {total}\n\n" + "\n\n".join(cards))
-            continue
-        header = "  ".join(
-            display_headers[column].ljust(widths[column])
-            for column in range(len(display_headers))
-        )
-        separator = "  ".join("-" * width for width in widths)
-        body = [
-            "  ".join(
-                row[column].ljust(widths[column])
-                for column in range(len(display_headers))
-            ).rstrip()
-            for row in page_rows
-        ]
-        body_text = "\n".join(body)
-        pages.append(
-            f"> Rows {start}–{end} of {total}\n\n"
-            f"```text\n{header}\n{separator}\n{body_text}\n```"
-        )
-    return pages
+    return [page for offset in range(0, len(rows), rows_per_page)
+            for page in render_table(headers, rows[offset:offset + rows_per_page],
+                                     start=offset + 1, total=len(rows), width_chars=width_chars,
+                                     chunk_size=TelegramSettings.model_fields["reply_chunk_size"].default,
+                                     language="en")]
 
-# Send a large result as a document and retry Telegram flood-limit responses.
-async def _reply_document_with_flood_retry(
-    message,
-    *,
-    text: str,
-    filename_prefix: str,
-    suffix: str,
-    timeout: float,
-    max_retries: int = 3,
-) -> object:
-    attempt = 0
-    use_plain_caption = False
-    while True:
-        payload = io.BytesIO(text.encode("utf-8"))
-        filename = (
-            f"{filename_prefix}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}{suffix}"
-        )
-        try:
-            delivery_kwargs = {
-                "document": payload,
-                "filename": filename,
-                "caption": (
-                    f"Full result attached · {len(text)} characters"
-                    if use_plain_caption
-                    else _large_result_caption(text)
-                ),
-                "read_timeout": timeout,
-                "write_timeout": timeout,
-                "connect_timeout": min(timeout, 10.0),
-                "pool_timeout": min(timeout, 10.0),
-            }
-            if not use_plain_caption:
-                delivery_kwargs["parse_mode"] = ParseMode.HTML
-            sent_message = await message.reply_document(
-                **delivery_kwargs,
-            )
-            return sent_message
-        except BadRequest as exc:
-            if use_plain_caption:
-                raise
-            use_plain_caption = True
-            logger.warning(
-                "Telegram rejected document caption HTML; retrying with a plain "
-                "caption: %s",
-                exc,
-            )
-        except RetryAfter as exc:
-            if attempt >= max_retries:
-                raise
-            attempt += 1
-            delay = _retry_after_seconds(exc) + 0.25
-            logger.warning(
-                "Telegram flood control while sending document; retrying in %.2fs "
-                "(attempt %d/%d)",
-                delay,
-                attempt,
-                max_retries,
-            )
-            await asyncio.sleep(delay)
-        except TimedOut:
-            if attempt >= max_retries:
-                raise
-            attempt += 1
-            delay = min(4.0, 0.5 * (2 ** (attempt - 1)))
-            logger.warning(
-                "Telegram timed out while sending document; retrying in %.2fs "
-                "(attempt %d/%d; the previous delivery state is unknown)",
-                delay,
-                attempt,
-                max_retries,
-            )
-            await asyncio.sleep(delay)
-
-
-# Send normal replies in Telegram-sized chunks with delivery accounting.
 async def _reply_text_chunks(
     update: Update,
     text: str,
     container: Container,
+    context: ContextTypes.DEFAULT_TYPE | None = None,
 ) -> None:
-    timeout = float(getattr(container.settings.telegram, "reply_timeout_seconds", 30.0))
-    threshold = int(
-        getattr(container.settings.telegram, "reply_file_threshold_chars", 12_000)
-    )
-    if len(text) > threshold:
-        await _reply_document_with_flood_retry(
-            update.effective_message,
-            text=text,
-            filename_prefix="nerdush-result",
-            suffix=".txt",
-            timeout=timeout,
-        )
-        logger.info(
-            "TELEGRAM_DELIVERY %s",
-            json.dumps(
-                {
-                    "response_chars": len(text),
-                    "delivery_mode": "chat_plus_file",
-                    "attachment_chars": len(text),
-                    "source": "deterministic",
-                },
-                sort_keys=True,
-            ),
-        )
-        return
-    for chunk in split_message(text, container.settings.telegram.reply_chunk_size):
-        await _reply_text_with_flood_retry(
-            update.effective_message,
-            chunk,
-            read_timeout=timeout,
-            write_timeout=timeout,
-            connect_timeout=min(timeout, 10.0),
-            pool_timeout=min(timeout, 10.0),
-        )
+    await _deliver_reply(update, context=context, container=container, text=text)
 
 
 # Deliver live error through the Telegram reply API.
@@ -706,6 +505,7 @@ async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     container = _container(context)
     conversation_id = _conversation_id(update)
     async with _runtime(context).conversation_lock(conversation_id):
+        _runtime(context).clear_reply(conversation_id)
         manager = getattr(container, "segment_manager", None)
         if manager is not None:
             thread_id = await manager.new_session(conversation_id)
@@ -722,6 +522,7 @@ async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     container = _container(context)
     conversation_id = _conversation_id(update)
     async with _runtime(context).conversation_lock(conversation_id):
+        _runtime(context).clear_reply(conversation_id)
         manager = getattr(container, "segment_manager", None)
         if manager is not None:
             thread_id = await manager.close_session(
@@ -908,46 +709,53 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 # Handle the Telegram /live_crit command.
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Read actionable service CRIT observations exclusively from topology2."""
-    from uuid import uuid4
-    from nerdush.agent.topology2_actions import critical_query
-    from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation, render_answer
+    """Read filtered services/hosts directly; fixed commands need no graph SQL scan."""
+    from time import perf_counter
     container = _container(context)
     selector = " ".join(context.args).strip()
-    scope = f"telegram-live-crit:{uuid4().hex}"
-    refs, caveats = [], []
-    try:
-        names = None
-        if selector:
-            assets = container.topology2.resolve_reference(selector)
-            if len(assets) == 1:
-                names = [container.topology2.snapshot.hosts[assets[0]].name]
-            elif selector in {t.name for t in container.topology2.snapshot.monitoring_targets.values()}:
-                names = [selector]
-            else:
-                await _reply_text_chunks(update, "Host reference is unknown or ambiguous in topology2: " + selector, container)
+    started = perf_counter()
+    async with _runtime(context).conversation_lock(_conversation_id(update)):
+        _runtime(context).clear_reply(_conversation_id(update))
+        try:
+            if not container.settings.agent.context_broker.collector_sources.checkmk:
+                await update.effective_message.reply_text("Check_MK source is disabled; current criticals were not checked.")
                 return
-        for root in ("hosts",):
-            query = critical_query(root=root, names=names, predicate=(
-                "l.state=2 AND l.hard_state=2 AND l.acknowledged=0 "
-                "AND l.scheduled_downtime_depth=0"
-            ))
-            result = await container.query_service.query(query, scope=scope)
-            if result.get("error"):
-                caveats.append("topology2: " + str(result["error"]))
-            elif result.get("result_ref"):
-                refs.append(result["result_ref"])
-            if not result.get("query_complete", False):
-                caveats.append("Service coverage is incomplete; absent rows are not confirmed healthy.")
-        draft = AnswerDraft(content=AnswerContent(paragraphs=["Critical Check_MK services: HARD, unacknowledged, outside scheduled downtime."],
-            caveats=[*caveats, "Host HARD-state filtering is unavailable in the current topology2 fields; this report covers services attached to registered hosts. Monitoring-only targets have no services branch."]),
-            presentation=Presentation(kind="table", result_refs=refs))
-        await _reply_text_chunks(update, render_answer(draft, container.query_service, scope=scope), container)
-    except Exception as exc:
-        await _reply_live_error(update, "live_crit", exc)
-    finally:
-        container.query_service.release(scope)
-
+            arguments = {}
+            suffix = ""
+            if selector:
+                identity = await container.topology2.resolve_host_identity(selector)
+                if identity.get("status") != "verified":
+                    await update.effective_message.reply_text("Host reference is unknown or ambiguous: " + selector)
+                    return
+                arguments["name"] = identity["locators"]["checkmk_host"]
+                suffix = "_host"
+            names = ["actionable_services" + suffix, "actionable_hosts" + suffix]
+            outcomes = await asyncio.gather(*(container.topology2.reader.run(name, fresh=True, **arguments)
+                                              for name in names), return_exceptions=True)
+            lines = ["Critical Check_MK problems", "Filters: HARD, unacknowledged, outside scheduled downtime."]
+            for heading, rows, service in zip(("Services", "Hosts"), outcomes, (True, False), strict=True):
+                if isinstance(rows, BaseException):
+                    lines.extend([f"{heading}: unavailable — current problems were not verified."])
+                    logger.warning("LIVE_CRIT source failed query=%s error_type=%s", heading, type(rows).__name__)
+                    continue
+                lines.append(f"{heading} ({len(rows)}):")
+                if not rows:
+                    lines.append("✅ No actionable critical services." if service else "✅ No actionable host outages.")
+                    continue
+                lines.extend(["| Host | Service | State | Age | Output |", "|---|---|---|---|---|"] if service
+                             else ["| Host | State | Age | Output |", "|---|---|---|---|"])
+                for row in rows:
+                    changed = _integer(row.get("last_state_change"))
+                    age = _age_text(datetime.now(UTC).timestamp() - changed) if changed > 0 else "n/a"
+                    if service:
+                        values = [row["host_name"], row["description"], "❗ CRIT", age, row.get("plugin_output", "")]
+                    else:
+                        values = [row["name"], {1: "❗ DOWN", 2: "❗ UNREACHABLE"}.get(row["state"], str(row["state"])), age, row.get("plugin_output", "")]
+                    lines.append("| " + " | ".join(str(value).replace("|", r"\|").replace("\n", " ") for value in values) + " |")
+            await _deliver_reply(update, context=context, container=container, text="\n\n".join(lines[:2]) + "\n\n" + "\n".join(lines[2:]))
+            logger.info("LIVE_CRIT completed duration_ms=%.3f source_requests=2", (perf_counter() - started) * 1000)
+        except Exception as exc:
+            await _reply_live_error(update, "live_crit", exc)
 
 
 # Handle the Telegram /live_summary command.
@@ -1002,7 +810,7 @@ async def live_problems_command(
         f"Hosts ({len(hosts)}):\n{host_text}\n\n"
         f"Services ({len(services)}):\n{service_text}",
         container,
-    )
+     context=context,)
 
 
 # Handle the Telegram /live_recent command.
@@ -1042,7 +850,7 @@ async def live_recent_command(
         f"Services ({len(services)}):",
         *([_service_line(item) for item in services] or ["None"]),
     ]
-    await _reply_text_chunks(update, "\n".join(lines), container)
+    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
 
 
 # Handle the Telegram /live_downtime command.
@@ -1069,7 +877,7 @@ async def live_downtime_command(
         f"Services ({len(services)}):",
         *([_service_line(item) for item in services] or ["None"]),
     ]
-    await _reply_text_chunks(update, "\n".join(lines), container)
+    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
 
 
 # Handle the Telegram /live_host command.
@@ -1110,7 +918,7 @@ async def live_host_command(
     ]
     if details.get("services_truncated"):
         lines.append("Service list was truncated at 250 entries.")
-    await _reply_text_chunks(update, "\n".join(lines), container)
+    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
 
 
 # Handle the Telegram /live_discovery command.
@@ -1173,7 +981,7 @@ async def live_discovery_command(
                 f"Fast TTL: {fast_result['fast_cache_ttl_seconds']} s",
             ]
             fast_lines.extend(_format_nmap_networks(fast_result["networks"]))
-            await _reply_text_chunks(update, "\n".join(fast_lines), container)
+            await _reply_text_chunks(update, "\n".join(fast_lines), container, context=context)
 
             # Publish reverse DNS and current TCP openness before starting the
             # expensive all-port/service/OS/NSE/UDP enrichment. Deep consumes
@@ -1229,7 +1037,7 @@ async def live_discovery_command(
                 update,
                 f"Network discovery failed: {type(exc).__name__}: {exc}",
                 container,
-            )
+             context=context,)
         except TimedOut:
             logger.exception(
                 "Telegram delivery also failed for network discovery error "
@@ -1240,7 +1048,7 @@ async def live_discovery_command(
         return
 
     try:
-        await _reply_text_chunks(update, "\n".join(lines), container)
+        await _reply_text_chunks(update, "\n".join(lines), container, context=context)
     except TimedOut:
         logger.exception(
             "Network discovery Telegram delivery failed action=%s network_id=%s; "
@@ -1406,7 +1214,7 @@ async def tools_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 summary = summary[:85].rstrip() + "…"
             lines.append(f"• {name} — {summary}")
 
-    await _reply_text_chunks(update, "\n".join(lines), container)
+    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
 
 
 # Format elapsed for display.
@@ -1446,7 +1254,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 lines.append(f"Last pstat: {status.last_pstat_path}")
             if status.last_text_path:
                 lines.append(f"Last text report: {status.last_text_path}")
-            await _reply_text_chunks(update, "\n".join(lines), container)
+            await _reply_text_chunks(update, "\n".join(lines), container, context=context)
             return
 
         if action == "start":
@@ -1483,7 +1291,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 f"Text report: {report.text_path}",
                 "Use /profiling top [N] [app|all] to show the slowest functions.",
             ]
-            await _reply_text_chunks(update, "\n".join(lines), container)
+            await _reply_text_chunks(update, "\n".join(lines), container, context=context)
             return
 
         if action == "top":
@@ -1521,7 +1329,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 f"Top {len(rows)} functions by total time ({scope}, {source}):\n"
                 + "\n".join(rows),
                 container,
-            )
+             context=context,)
             return
 
         if action == "requests":
@@ -1553,7 +1361,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     item.phases.items(), key=lambda pair: pair[1], reverse=True
                 ):
                     lines.append(f"  {phase}: {seconds:.3f}s")
-            await _reply_text_chunks(update, "\n".join(lines), container)
+            await _reply_text_chunks(update, "\n".join(lines), container, context=context)
             return
 
         await update.effective_message.reply_text(
@@ -1717,6 +1525,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
         return
 
+    async with runtime.conversation_lock(conversation_id):
+        if await _continue_reply(update, context, _message_text(update.effective_message)):
+            return
+
     routing_text = _message_text(update.effective_message)
     text = _compose_input(update)
     if not text:
@@ -1748,6 +1560,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         operation="agent_response",
     ) as request:
         async with runtime.conversation_lock(conversation_id):
+            runtime.clear_reply(conversation_id)
             pending_forwards = runtime.take_pending_forwards(conversation_id)
             explicit_reply_to_forward = bool(
                 getattr(
@@ -1852,31 +1665,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             request.state = "replying"
             delivered_message_ids: list[int] = []
             try:
-                await _reply_chunks(
-                    update,
-                    answer,
-                    container.settings.telegram.reply_chunk_size,
-                    file_threshold_chars=getattr(
-                        container.settings.telegram,
-                        "reply_file_threshold_chars",
-                        12_000,
-                    ),
-                    reply_timeout_seconds=getattr(
-                        container.settings.telegram,
-                        "reply_timeout_seconds",
-                        30.0,
-                    ),
-                    table_page_rows=getattr(
-                        container.settings.telegram,
-                        "reply_table_page_rows",
-                        10,
-                    ),
-                    table_width_chars=getattr(
-                        container.settings.telegram, "reply_table_width_chars",
-                        TelegramSettings.model_fields["reply_table_width_chars"].default,
-                    ),
-                    delivered_message_ids=delivered_message_ids,
-                )
+                delivery_complete = await _deliver_reply(update, context=context, container=container, text=answer,
+                                     request_id=request.request_id,
+                                     delivered_message_ids=delivered_message_ids)
             except Exception:
                 await _bind_turn_delivery(
                     container,
@@ -1891,7 +1682,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 request_id=request.request_id,
                 chat_id=update.effective_chat.id,
                 message_ids=delivered_message_ids,
-                status="complete",
+                status="complete" if delivery_complete else "partial",
             )
 
 
@@ -1967,86 +1758,150 @@ async def _reply_text_with_flood_retry(message, *args, max_retries: int = 3, **k
 # Send a response in Telegram-sized pieces while preserving the chosen rendering format.
 # This is the final delivery boundary; failures here must not be mistaken for model
 # failures.
+async def _send_reply_page(update: Update, text: str, timeout: float) -> object:
+    """Convert Markdown once and preserve flood retries and plain-text fallback."""
+    kwargs = {"read_timeout": timeout, "write_timeout": timeout,
+              "connect_timeout": min(timeout, 10.0), "pool_timeout": min(timeout, 10.0)}
+    try:
+        return await _reply_text_with_flood_retry(update.effective_message,
+            markdown_to_telegram_html(text), parse_mode=ParseMode.HTML, **kwargs)
+    except BadRequest:
+        return await _reply_text_with_flood_retry(update.effective_message,
+            markdown_to_plain_text(text), **kwargs)
+
+
+async def _send_pending(update: Update, reply: PendingReply, count: int | None,
+                        timeout: float) -> None:
+    """Commit cursor positions after sends, so undisplayed rows remain available."""
+    for page in reply.pages(count):
+        sent = await _send_reply_page(update, page.text, timeout)
+        reply.position = page.end
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            reply.message_ids.append(message_id)
+    if not reply.complete:
+        _, _, _, _, _, next_label, all_label, _ = labels(reply.language)
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton(f"{next_label} {min(reply.page_rows, reply.remaining)}",
+                callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
+            InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all"),
+        ]])
+        sent = await _reply_text_with_flood_retry(update.effective_message, reply.notice(),
+                                                reply_markup=keyboard, read_timeout=timeout)
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            reply.message_ids.append(message_id)
+
+
+async def _deliver_reply(update: Update, *, context, container, text: str,
+                         request_id: str | None = None,
+                         delivered_message_ids: list[int] | None = None) -> bool:
+    """Show the first configured block and retain the remaining presentation content."""
+    settings = container.settings.telegram
+    def setting(name):
+        return getattr(settings, name, TelegramSettings.model_fields[name].default)
+    language = None
+    receipts = getattr(container, "turn_receipts", None)
+    lookup = getattr(receipts, "get_by_request_id", None)
+    if request_id and lookup is not None:
+        try:
+            receipt = await lookup(request_id)
+            candidate = receipt.route.get("language") if receipt is not None else None
+            if candidate in {"en", "ru", "he", "es", "pt"}:
+                language = candidate
+        except Exception:  # noqa: BLE001 - delivery must not depend on metadata lookup
+            logger.warning("TELEGRAM_DELIVERY language metadata unavailable")
+    reply = PendingReply.parse(text, chunk_size=setting("reply_chunk_size"),
+        page_rows=setting("reply_table_page_rows"), width_chars=setting("reply_table_width_chars"),
+        language=language)
+    reply.request_id = request_id
+    if delivered_message_ids is not None:
+        reply.message_ids = delivered_message_ids
+    runtime = (
+        context.application.bot_data.get("telegram_runtime")
+        if context is not None
+        else None
+    )
+    if runtime is not None:
+        runtime.retain_reply(_conversation_id(update), reply,
+            ttl_seconds=setting("reply_pending_ttl_seconds"),
+            max_results=setting("reply_pending_max_results"))
+    # Non-tabular details use one transport-sized block initially. Tables count rows.
+    count = reply.page_rows if reply.tabular else (None if len(text) <= reply.chunk_size else 1)
+    await _send_pending(update, reply, count if runtime is not None else None,
+                        setting("reply_timeout_seconds"))
+    if reply.complete and runtime is not None:
+        runtime.clear_reply(_conversation_id(update))
+    logger.info("TELEGRAM_DELIVERY %s", json.dumps({"response_chars": len(text),
+        "delivery_mode": "chat" if reply.complete else "chat_paged",
+        "total_rows_or_blocks": reply.total, "shown_rows_or_blocks": reply.shown,
+        "source": "agent" if request_id else "deterministic"}))
+    return reply.complete
+
+
+async def _continue_reply(update: Update, context, text: str, *, token: str | None = None) -> bool:
+    """Serve exact next-N/all from retained delivery content, bypassing the agent."""
+    runtime, conversation_id = _runtime(context), _conversation_id(update)
+    reply = runtime.pending_reply(conversation_id)
+    default = reply.page_rows if reply else TelegramSettings.model_fields["reply_table_page_rows"].default
+    count = continuation_count(text, default)
+    if count is False:
+        return False
+    if reply is None or (token is not None and token != reply.token):
+        if token is not None or text.strip().casefold() in {"ещё", "еще", "дальше", "next", "more"}:
+            await update.effective_message.reply_text("Результат больше не доступен для продолжения. Повторите исходный запрос."
+                if not reply or reply.language == "ru" else "This result is no longer available. Repeat the original request.")
+            return True
+        return False
+    settings = _container(context).settings.telegram
+    timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
+    try:
+        await _send_pending(update, reply, count, timeout)
+    finally:
+        if reply.request_id:
+            await _bind_turn_delivery(_container(context), request_id=reply.request_id,
+                chat_id=update.effective_chat.id, message_ids=reply.message_ids,
+                status="complete" if reply.complete else "partial")
+    logger.info("TELEGRAM_DELIVERY_CONTINUE %s", json.dumps({"requested_rows": count,
+        "shown_rows_or_blocks": reply.shown, "remaining_rows_or_blocks": reply.remaining}))
+    if reply.complete:
+        runtime.clear_reply(conversation_id)
+    return True
+
+
+async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Authorize the requesting user and ignore stale/cross-conversation buttons."""
+    query = update.callback_query
+    settings = _container(context).settings.telegram
+    if (update.effective_user.id not in settings.allowed_user_ids or
+        (update.effective_chat.type != "private" and settings.allowed_chat_ids and
+         update.effective_chat.id not in settings.allowed_chat_ids)):
+        await query.answer("Access denied", show_alert=True)
+        return
+    await query.answer()
+    _, _, token, amount = query.data.split(":", 3)
+    text = "all" if amount == "all" else amount
+    async with _runtime(context).conversation_lock(_conversation_id(update)):
+        await _continue_reply(update, context, text, token=token)
+
+
 async def _reply_chunks(
-    update: Update,
-    text: str,
-    chunk_size: int,
-    *,
-    file_threshold_chars: int | None = None,
-    reply_timeout_seconds: float = 30.0,
-    table_page_rows: int = 10,
+    update: Update, text: str, chunk_size: int, *,
+    reply_timeout_seconds: float = 30.0, table_page_rows: int = 10,
     table_width_chars: int = TelegramSettings.model_fields["reply_table_width_chars"].default,
     delivered_message_ids: list[int] | None = None,
 ) -> tuple[int, ...]:
-    delivered_message_ids = (
-        delivered_message_ids if delivered_message_ids is not None else []
-    )
-    pages = _telegram_table_pages(text, table_page_rows, table_width_chars)
-    table_was_rendered = pages != [text]
-    if (
-        (file_threshold_chars is not None and len(text) > file_threshold_chars)
-        # Apply one response budget to all subjects/forms. A formatted table
-        # page must also fit its message intact, independently of total budget.
-        or (table_was_rendered and any(len(page) > chunk_size for page in pages))
-    ):
-        sent_message = await _reply_document_with_flood_retry(
-            update.effective_message,
-            text=text,
-            filename_prefix="nerdush-answer",
-            suffix=".md",
-            timeout=float(reply_timeout_seconds),
-        )
-        message_id = getattr(sent_message, "message_id", None)
+    """Send complete already-selected fragments with balanced table code fences."""
+    ids = delivered_message_ids if delivered_message_ids is not None else []
+    reply = PendingReply.parse(text, chunk_size=chunk_size, page_rows=table_page_rows,
+                               width_chars=table_width_chars)
+    for page in reply.pages(None):
+        sent = await _send_reply_page(update, page.text, reply_timeout_seconds)
+        message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
-            delivered_message_ids.append(message_id)
-        logger.info(
-            "TELEGRAM_DELIVERY %s",
-            json.dumps(
-                {
-                    "response_chars": len(text),
-                    "delivery_mode": "chat_plus_file",
-                    "attachment_chars": len(text),
-                    "source": "agent",
-                },
-                sort_keys=True,
-            ),
-        )
-        return tuple(delivered_message_ids)
+            ids.append(message_id)
+    return tuple(ids)
 
-    logger.info(
-        "TELEGRAM_DELIVERY %s",
-        json.dumps(
-            {
-                "response_chars": len(text),
-                "delivery_mode": "chat",
-                "attachment_chars": 0,
-                "source": "agent",
-            },
-            sort_keys=True,
-        ),
-    )
-    for page in pages:
-        for chunk in split_message(page, chunk_size):
-            rendered = markdown_to_telegram_html(chunk)
-            try:
-                sent_message = await _reply_text_with_flood_retry(
-                    update.effective_message,
-                    rendered,
-                    parse_mode=ParseMode.HTML,
-                )
-            except BadRequest as exc:
-                logger.warning(
-                    "Telegram rejected rendered HTML; sending normalized plain text: %s",
-                    exc,
-                )
-                sent_message = await _reply_text_with_flood_retry(
-                    update.effective_message,
-                    markdown_to_plain_text(chunk),
-                )
-            message_id = getattr(sent_message, "message_id", None)
-            if isinstance(message_id, int):
-                delivered_message_ids.append(message_id)
-    return tuple(delivered_message_ids)
 
 
 # Set commands.

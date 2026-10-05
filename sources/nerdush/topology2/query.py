@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections import OrderedDict
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -149,6 +150,7 @@ class GraphQueryService:
                     self.limits,
                     request,
                     live_enabled=live_enabled,
+                    projection=resident.sql,
                 )
             finally:
                 remaining = self.pending_results[scope] - 1
@@ -163,6 +165,23 @@ class GraphQueryService:
                 collected_at=resident.collected_at,
                 row_count=len(result["rows"]),
             )
+            try:
+                age = max(
+                    0.0,
+                    (
+                        datetime.now(UTC)
+                        - datetime.fromisoformat(resident.collected_at)
+                    ).total_seconds(),
+                )
+            except ValueError:
+                # Test/import adapters may supply an opaque collection marker.
+                age = 0.0
+            result["static_cache"] = {
+                "observed_at": resident.collected_at,
+                "age_seconds": round(age, 3),
+                "ttl_seconds": self.limits.static_ttl_seconds,
+                "stale": bool(self.limits.static_ttl_seconds and age >= self.limits.static_ttl_seconds),
+            }
             encoded = json.dumps(
                 result, ensure_ascii=False, separators=(",", ":"), allow_nan=False
             )

@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 from nerdush.agent import AgentService
 from nerdush.agent.topology2_tool import register_topology2_tools
-from nerdush.topology2.query import GraphQueryService
 from nerdush.agent.understanding_cache import UnderstandingSemanticCache
 from nerdush.config import Settings
 from nerdush.memory import (
@@ -28,6 +27,7 @@ from nerdush.memory import (
 from nerdush.models import EmbeddingRegistry, ModelRegistry
 from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
+from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository, build_repository
 
 
@@ -59,7 +59,8 @@ class Container:
 # once for the Telegram runtime.
 def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
-    topology2 = build_repository(settings.checkmk)
+    topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
+                                 live_enabled=settings.agent.context_broker.collector_sources.checkmk)
     query_service = GraphQueryService(topology2, settings.agent.topology2_query)
     models = ModelRegistry(
         settings.llm.connections,

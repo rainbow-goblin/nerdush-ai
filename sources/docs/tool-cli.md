@@ -33,8 +33,9 @@ docker exec -it nerdush-ai sh -lc '
 '
 ```
 
-A local query initializes this process's topology2 graph once, then evaluates its
-DuckDB SQL plan, including explicitly selected batch Live observations. It does not use the running bot's memory or any
+A local query initializes this process's topology2 graph and native DuckDB generation
+once, performs the initial configured bulk Live refresh, then evaluates its SQL plan.
+It does not use the running bot's memory or any
 legacy infrastructure repository. The CLI prints the complete bounded selection;
 no model context window or model-authored rendering is involved.
 
@@ -57,7 +58,8 @@ the full scope; lists retain every requested matching entity. Overview/compariso
 diagnosis may set `presentation.include_rows=false` to display named SQL summaries
 while retaining full selected rows. Lists/details always display rows; absent summaries
 fall back to rows. The renderer preserves every displayed projected value, formats
-deep structures as labeled records and delivers oversized results as complete files.
+deep structures as labeled records. Telegram shows a first block and serves next-N/all
+from retained presentation content; CLI continues returning its complete result.
 It never samples first-N objects or chooses which observation matters. Graph refs
 appear only with `show_references=true`. Byte column metadata controls units or exact
 byte output. Display precision is in `agent.e0.presentation`; Telegram grid width is

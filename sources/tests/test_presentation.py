@@ -320,11 +320,8 @@ async def test_large_nested_diagnosis_is_delivered_with_all_selected_evidence():
         SimpleNamespace(effective_message=message),
         answer,
         4000,
-        file_threshold_chars=4096,
     )
-    message.reply_text.assert_not_awaited()
-    message.reply_document.assert_awaited_once()
-    complete = message.reply_document.await_args.kwargs["document"].getvalue().decode()
-    assert complete == answer
+    message.reply_document.assert_not_awaited()
+    complete = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "event-0 / observation / status: ok" in complete
     assert "event-39 / observation / status: failed" in complete

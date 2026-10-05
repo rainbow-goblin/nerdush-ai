@@ -1,7 +1,7 @@
-"""Request-local DuckDB relations over the authoritative nested topology2 graph.
+"""Generation-resident DuckDB relations and isolated read-only query cursors.
 
-SQL never calls monitoring or Python object methods. All requested Live owners
-are selected statically and collected in bounded source batches before SQL runs.
+SQL never calls monitoring or Python object methods. Static and TTL Live tables
+are prepared outside foreground plans and published as one retained generation.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from threading import Event, Timer
 from typing import Any, Literal
@@ -100,12 +101,14 @@ def output(value: Any) -> Any:
 
 
 class SqlExecution:
-    """One pinned graph, one isolated in-memory connection, one bounded plan."""
+    """One pinned generation, one isolated cursor and one bounded read-only plan."""
 
-    def __init__(self, snapshot, reader, limits, *, live_enabled: bool):
+    def __init__(self, snapshot, reader, limits, *, live_enabled: bool, projection=None):
         initialization_started = time.perf_counter()
         self.snapshot, self.reader, self.limits = snapshot, reader, limits
         self.live_enabled = live_enabled
+        self.projection = projection
+        self.cached_live = False
         self.schema = QuerySchema(reader.catalogue)
         self.static = reader.catalogue.declaration.kinds
         self.live_records = {binding["record"] for binding in self.schema.bindings}
@@ -124,7 +127,7 @@ class SqlExecution:
         self.loaded: set[str] = set()
         self.cancelled = Event()
         self.started = time.monotonic()
-        self.connection = duckdb.connect(
+        self.connection = projection.connection.cursor() if projection else duckdb.connect(
             ":memory:",
             config={
                 "enable_external_access": "false",
@@ -136,7 +139,8 @@ class SqlExecution:
                 "temp_directory": "",
             },
         )
-        self.connection.execute("SET lock_configuration = true")
+        if not projection:
+            self.connection.execute("SET lock_configuration = true")
         self.timer = Timer(limits.timeout_seconds, self.interrupt)
         self.timer.start()
         self.relations = {
@@ -152,6 +156,10 @@ class SqlExecution:
         self.root_relations = dict(self.schema.roots)
         self.decimal_scale = 0
         self.decimal_integer_digits = 1
+        if projection:
+            self.owners = projection.owners
+            self.refs = projection.refs
+            self.loaded = set(projection.loaded)
         self.stage("initialize", initialization_started)
 
     def stage(self, name, started, **metadata):
@@ -368,20 +376,38 @@ class SqlExecution:
 
     def table(self, name, columns, rows):
         self.check()
-        sql_type = (
+        relation_type = (
             "STRUCT("
-            + ",".join(f"{identifier(key)} {value}" for key, value in columns.items())
+            + ",".join(
+                f"{identifier(column)} {sql_type}"
+                for column, sql_type in columns.items()
+            )
             + ")[]"
         )
-        payload = json.dumps(
-            [{key: row.get(key) for key in columns} for row in rows],
-            ensure_ascii=False,
-            allow_nan=False,
-        )
         self.connection.execute(
-            f"CREATE TABLE {identifier(name)} AS SELECT item.* FROM unnest(from_json_strict(?, ?)) AS t(item)",
-            [payload, json.dumps(sql_type)],
+            f"CREATE {'TEMP ' if self.projection else ''}TABLE {identifier(name)} ("
+            + ",".join(
+                f"{identifier(column)} {sql_type}"
+                for column, sql_type in columns.items()
+            )
+            + ")"
         )
+        # Vectorized JSON decoding is substantially faster than one INSERT per
+        # object. Bounded batches avoid the previous whole-graph JSON peak.
+        for offset in range(0, len(rows), 128):
+            payload = json.dumps(
+                [
+                    {column: row.get(column) for column in columns}
+                    for row in rows[offset : offset + 128]
+                ],
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            self.connection.execute(
+                f"INSERT INTO {identifier(name)} SELECT item.* "
+                "FROM unnest(from_json_strict(?, ?)) AS t(item)",
+                [payload, json.dumps(relation_type)],
+            )
         self.loaded.add(name)
 
     def materialize(self, name):
@@ -594,7 +620,8 @@ class SqlExecution:
         return [dict(zip(columns, output(row), strict=True)) for row in rows]
 
     def prepare(self, plan: SqlPlan):
-        self.index()
+        if not self.projection:
+            self.index()
         if plan.live:
             # Selection may only use static relations. Live/provenance placeholders
             # are for binding final SQL, never for determining source identities.
@@ -616,7 +643,16 @@ class SqlExecution:
         return refs
 
     async def collect(self, refs):
+        if self.projection and self.live_enabled and refs and self.limits.live_ttl_seconds > 0:
+            # Startup publishes the first Live generation. Foreground queries
+            # keep reading it while JobQueue stages the next transaction.
+            if self.projection.live_updated is None:
+                await self.projection.ensure_live(self.limits)
+            self.cached_live = True
+            self.selected_refs = refs
+            return
         components = (
+            self.projection.components if self.projection else
             bind_components(self.snapshot, self.reader.catalogue) if refs else {}
         )
         specs = {
@@ -651,85 +687,65 @@ class SqlExecution:
                 bindings[owner_id] = (name, spec, arguments)
             except (ValueError, KeyError) as exc:
                 bindings[owner_id] = str(exc)
-        batches = [
-            (
-                query,
-                list(arguments.values())[offset : offset + self.limits.live_batch_size],
-            )
-            for query, arguments in grouped.items()
-            for offset in range(0, len(arguments), self.limits.live_batch_size)
-        ]
+        batches = []
+        for query, arguments in grouped.items():
+            spec = next(spec for spec in self.reader.catalogue.live.values() if spec["query"] == query)
+            template = self.reader.queries[query]
+            expected = {f"{column} = {value}" for column, value in spec["identity"].items()}
+            # Widen a service selection to its hosts, then match exact identities
+            # locally. One host predicate replaces hundreds of host/service pairs.
+            scoped = (len(arguments) > self.limits.live_batch_size and
+                      set(template.filters) == expected and
+                      "$name" in spec["identity"].values() and template.filter_or is None)
+            if scoped:
+                names = list(dict.fromkeys(item["name"] for item in arguments.values()))
+                for offset in range(0, len(names), self.limits.live_batch_size):
+                    selected_names = set(names[offset:offset + self.limits.live_batch_size])
+                    batch = [item for item in arguments.values() if item["name"] in selected_names]
+                    batches.append((query, batch, True))
+            else:
+                values = list(arguments.values())
+                batches.extend((query, values[offset:offset + self.limits.live_batch_size], False)
+                               for offset in range(0, len(values), self.limits.live_batch_size))
         if len(batches) > self.limits.max_live_batches:
             raise QueryError("live_batch_limit")
         raw = {}
-        for query, arguments in batches:
+        source_times = {}
+        async def read_batch(query, arguments, scoped):
             self.check()
             if not self.live_enabled:
-                raw.update(
-                    (
-                        (query, tuple(sorted(item.items()))),
-                        (None, "not_collected", "source_disabled: checkmk"),
-                    )
-                    for item in arguments
-                )
-                continue
+                return query, arguments, {}, "not_collected", "source_disabled: checkmk", None
             self.reads += 1
+            spec = next(spec for spec in self.reader.catalogue.live.values() if spec["query"] == query)
             try:
-                rows = await self.reader.run_batch(query, arguments)
-                spec = next(
-                    spec
-                    for spec in self.reader.catalogue.live.values()
-                    if spec["query"] == query
-                )
-                if any(
-                    not any(
-                        all(
-                            row.get(column) == item[value[1:]]
-                            for column, value in spec["identity"].items()
-                        )
-                        for item in arguments
-                    )
-                    for row in rows
-                ):
-                    raise LivestatusError(
-                        "batch returned an unrequested monitoring identity"
-                    )
-                for item in arguments:
-                    matching = [
-                        row
-                        for row in rows
-                        if all(
-                            row.get(column) == item[value[1:]]
-                            for column, value in spec["identity"].items()
-                        )
-                    ]
-                    state = (
-                        "present"
-                        if len(matching) == spec["rows"]
-                        else "absent"
-                        if not matching
-                        else "failed"
-                    )
-                    reason = (
-                        None
-                        if state == "present"
-                        else "no matching monitoring object"
-                        if state == "absent"
-                        else "ambiguous monitoring identity"
-                    )
-                    raw[query, tuple(sorted(item.items()))] = (
-                        matching[0] if state == "present" else None,
-                        state,
-                        reason,
-                    )
+                rows = await (self.reader.run_scope(query, arguments) if scoped
+                              else self.reader.run_batch(query, arguments))
+                observed_at = datetime.now(UTC).isoformat()
+                indexed = defaultdict(list)
+                requested = {tuple(sorted(item.items())) for item in arguments}
+                names = {item["name"] for item in arguments} if scoped else set()
+                for row in rows:
+                    identity = tuple(sorted((value[1:], row.get(column))
+                                            for column, value in spec["identity"].items()))
+                    if (scoped and dict(identity).get("name") not in names) or (not scoped and identity not in requested):
+                        raise LivestatusError("batch returned an unrequested monitoring identity")
+                    indexed[identity].append(row)
+                return query, arguments, indexed, None, None, observed_at
             except (LivestatusError, OSError, ValueError) as exc:
-                raw.update(
-                    (
-                        (query, tuple(sorted(item.items()))),
-                        (None, "failed", f"{type(exc).__name__}: {exc}"),
-                    )
-                    for item in arguments
-                )
+                return query, arguments, {}, "failed", f"{type(exc).__name__}: {exc}", None
+        outcomes = await asyncio.gather(*(read_batch(*batch) for batch in batches))
+        for query, arguments, indexed, failure, failure_reason, observed_at in outcomes:
+            spec = next(spec for spec in self.reader.catalogue.live.values() if spec["query"] == query)
+            for item in arguments:
+                identity = tuple(sorted(item.items()))
+                matching = indexed.get(identity, [])
+                state = failure or ("present" if len(matching) == spec["rows"] else
+                                    "absent" if not matching else "failed")
+                reason = failure_reason or (None if state == "present" else
+                                           "no matching monitoring object" if state == "absent" else
+                                           "ambiguous monitoring identity")
+                raw[query, identity] = (matching[0] if state == "present" else None, state, reason)
+                source_times[query, identity] = observed_at
         decoded = {}
         decoded_sources = {}
         for owner_id, binding in bindings.items():
@@ -742,7 +758,13 @@ class SqlExecution:
                 source_key = (name, tuple(sorted(arguments.items())))
                 if source_key not in decoded_sources:
                     decoded_sources[source_key] = (
-                        self.reader.catalogue.decode(name, row)
+                        self.reader.catalogue.decode(
+                            name,
+                            row,
+                            observed_at=source_times[
+                                spec["query"], tuple(sorted(arguments.items()))
+                            ],
+                        )
                         if row is not None
                         else None
                     )
@@ -863,15 +885,25 @@ class SqlExecution:
             )
 
     def finish(self, plan):
+        if self.cached_live:
+            return self.finish_cached(plan)
         # Rebuild binding placeholders using the one set of collected observations.
         for name in list(
             self.loaded & (set(self.live_relations) | {"provenance", "value_states"})
         ):
+            if self.projection and name == "value_states":
+                if self.states:
+                    self.loaded.remove(name)
+                continue
             self.connection.execute(f"DROP TABLE {identifier(name)}")
             self.loaded.remove(name)
         self.validate(plan)
         for statement in plan.summaries.values():
             self.validate(statement)
+        if self.projection and self.states and "value_states" in self.loaded:
+            self.connection.execute("CREATE TEMP TABLE _observed_states AS SELECT * FROM value_states")
+            self.connection.execute("DROP TABLE value_states")
+            self.connection.execute("CREATE TEMP VIEW value_states AS SELECT * FROM memory.main.value_states UNION ALL SELECT * FROM _observed_states")
         rows = self.select(plan)
         summaries = {
             name: self.select(statement) for name, statement in plan.summaries.items()
@@ -891,13 +923,46 @@ class SqlExecution:
             "live_provenance": self.provenance,
         }
 
+    def finish_cached(self, plan):
+        """Read one MVCC snapshot of native Live tables, restricted to this scope."""
+        self.connection.execute("BEGIN TRANSACTION")
+        try:
+            for name in list(self.loaded & (set(self.live_relations) | {"provenance"})):
+                self.connection.execute(f"DROP TABLE {identifier(name)}")
+                self.loaded.remove(name)
+            self.connection.execute("CREATE TEMP TABLE _requested_live AS SELECT unnest(?) AS ref", [self.selected_refs])
+            for name in [*self.live_relations, "provenance"]:
+                self.connection.execute(f"CREATE TEMP VIEW {identifier(name)} AS SELECT l.* FROM _live.{identifier(name)} l JOIN _requested_live r USING(ref)")
+                self.loaded.add(name)
+            self.connection.execute("CREATE TEMP VIEW value_states AS SELECT * FROM memory.main.value_states UNION ALL SELECT l.* FROM _live.value_states l JOIN _requested_live r USING(ref)")
+            rows = self.select(plan)
+            summaries = {name: self.select(statement) for name, statement in plan.summaries.items()}
+            states = self.connection.execute("SELECT l.data_state,count(*) FROM _live.owner_states l JOIN _requested_live r USING(ref) GROUP BY l.data_state").fetchall()
+            issues = [json.loads(row[0]) for row in self.connection.execute("SELECT l.issue FROM _live.issues l JOIN _requested_live r USING(ref)").fetchall()]
+            provenance = self.select(SqlStatement(sql="SELECT * FROM provenance"))
+            stamp, ttl, reads = self.connection.execute("SELECT observed_at,ttl_seconds,source_reads FROM _live.metadata").fetchone()
+            self.connection.execute("COMMIT")
+            age = max(0, (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds())
+            return {"rows": rows, "summaries": summaries, "query_complete": not issues,
+                    "issues": issues, "coverage": {"graph_objects": len(self.owners),
+                    "live_owners": len(self.selected_refs), "live_source_reads": self.reads,
+                    "data_states": dict(states)}, "live_provenance": provenance,
+                    "live_cache": {"observed_at": stamp, "age_seconds": round(age, 3),
+                                   "ttl_seconds": ttl, "stale": age >= ttl,
+                                   "source_reads_at_refresh": reads,
+                                   "last_refresh_error": self.projection.live_last_error,
+                                   "last_refresh_attempted_at": self.projection.live_attempted_at}}
+        except BaseException:
+            self.connection.execute("ROLLBACK")
+            raise
 
-async def execute_sql(snapshot, reader, limits, request, *, live_enabled):
+
+async def execute_sql(snapshot, reader, limits, request, *, live_enabled, projection=None):
     try:
         plan = SqlPlan.model_validate(request)
     except ValueError as exc:
         raise QueryError(f"invalid_sql_plan: {exc}") from exc
-    execution = SqlExecution(snapshot, reader, limits, live_enabled=live_enabled)
+    execution = SqlExecution(snapshot, reader, limits, live_enabled=live_enabled, projection=projection)
     started = time.perf_counter()
     try:
         phase_started = time.perf_counter()
@@ -934,3 +999,115 @@ async def run_worker(execution, function, *arguments):
         except (duckdb.Error, QueryError):
             pass
         raise
+
+
+class SqlGeneration:
+    """Own native static and TTL Live tables for one published graph generation.
+
+    Each query duplicates the connection handle, sharing native storage but not
+    TEMP tables or transactions. A pinned caller keeps this owner alive during
+    refresh; an unreferenced old generation closes its owner connection.
+    """
+
+    def __init__(self, snapshot, reader, limits):
+        self.snapshot, self.reader, self.limits = snapshot, reader, limits
+        self.live_lock = asyncio.Lock()
+        self.live_updated = None
+        self.live_observed_at = None
+        self.live_attempted_at = None
+        self.live_last_error = None
+        self.live_reads = 0
+        self.connection = None
+        builder = SqlExecution(snapshot, reader, limits, live_enabled=False)
+        started = time.perf_counter()
+        try:
+            builder.index()
+            for name in sorted(set(builder.relations) | set(builder.root_relations) | {"value_states"}):
+                builder.materialize(name)
+            builder.connection.execute("CREATE SCHEMA _live")
+            self.connection = builder.connection
+            self.owners, self.refs = builder.owners, builder.refs
+            self.loaded = frozenset(builder.loaded)
+            self.components = bind_components(snapshot, reader.catalogue)
+            self.live_refs = [ref for ref, owner in self.owners.items()
+                              if type(owner).__name__ in {binding["owner"] for binding in builder.schema.bindings}]
+            memory = builder.connection.execute("SELECT sum(memory_usage_bytes) FROM duckdb_memory()").fetchone()[0]
+            builder.stage("generation_ready", started, graph_objects=len(self.owners),
+                          static_relations=len(self.loaded), native_memory_bytes=memory)
+        except BaseException:
+            builder.close()
+            self.connection = None
+            raise
+        else:
+            builder.timer.cancel()
+            builder.timer.join()
+            builder.timer = None
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def __del__(self):
+        self.close()
+
+    async def ensure_live(self, limits=None, *, force=False):
+        limits = limits or self.limits
+        async with self.live_lock:
+            if (not force and self.live_updated is not None and
+                    time.monotonic() - self.live_updated < limits.live_ttl_seconds):
+                return 0
+            if len(self.live_refs) > limits.max_live_owners:
+                raise QueryError("live_owner_limit: proactive fleet exceeds configured bound")
+            writer = SqlExecution(self.snapshot, self.reader,
+                                  limits.model_copy(update={"live_ttl_seconds": 0}),
+                                  live_enabled=True, projection=self)
+            observed_at = datetime.now(UTC).isoformat()
+            self.live_attempted_at = observed_at
+            try:
+                await asyncio.wait_for(writer.collect(self.live_refs), timeout=limits.timeout_seconds)
+                failed = [issue for issue in writer.issues if issue.get("data_state") == "failed"]
+                if failed and self.live_updated is not None:
+                    self.live_last_error = f"{len(failed)} Live owners failed during refresh"
+                    writer.stage("live_refresh", writer.started, live_owners=len(self.live_refs),
+                                 source_reads=writer.reads, retained_previous=True,
+                                 failed_owners=len(failed))
+                    return writer.reads
+                await run_worker(writer, self._publish_live, writer, observed_at, limits.live_ttl_seconds)
+                self.live_updated = time.monotonic()
+                self.live_observed_at = observed_at
+                self.live_last_error = (
+                    f"{len(failed)} Live owners failed during initial refresh" if failed else None
+                )
+                self.live_reads = writer.reads
+                writer.stage("live_refresh", writer.started, live_owners=len(self.live_refs),
+                             source_reads=writer.reads, ttl_seconds=limits.live_ttl_seconds)
+                return writer.reads
+            except BaseException as exc:
+                self.live_last_error = f"{type(exc).__name__}: Live refresh failed"
+                raise
+            finally:
+                writer.close()
+
+    def _publish_live(self, writer, stamp, ttl):
+        # Typed values/parsed decimals are built once per TTL, never per question.
+        for name in writer.live_relations:
+            writer.materialize(name)
+        writer.materialize("provenance")
+        writer.loaded.discard("value_states")
+        writer.materialize("value_states")
+        writer.table("_owner_states", {"ref": "VARCHAR", "data_state": "VARCHAR"},
+                     [{"ref": ref, "data_state": item[2]} for ref, item in writer.observations.items()])
+        writer.table("_issues", {"ref": "VARCHAR", "issue": "JSON"},
+                     [{"ref": item["ref"], "issue": json.dumps(item, ensure_ascii=False)} for item in writer.issues])
+        writer.table("_metadata", {"observed_at": "VARCHAR", "ttl_seconds": "DOUBLE", "source_reads": "BIGINT"},
+                     [{"observed_at": stamp, "ttl_seconds": ttl, "source_reads": writer.reads}])
+        writer.connection.execute("BEGIN TRANSACTION")
+        try:
+            for source, target in [(name, name) for name in [*writer.live_relations, "provenance", "value_states"]] + [
+                    ("_owner_states", "owner_states"), ("_issues", "issues"), ("_metadata", "metadata")]:
+                writer.connection.execute(f"CREATE OR REPLACE TABLE _live.{identifier(target)} AS SELECT * FROM temp.main.{identifier(source)}")
+            writer.connection.execute("COMMIT")
+        except BaseException:
+            writer.connection.execute("ROLLBACK")
+            raise

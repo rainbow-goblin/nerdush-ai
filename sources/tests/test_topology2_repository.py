@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
+from nerdush.config import Topology2QuerySettings
 from nerdush.topology2 import repository as resident_module
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.dump import as_tree, write_graph2_dump
@@ -188,6 +189,29 @@ def test_refresh_stages_a_new_generation_while_queries_keep_using_the_old_graph(
     asyncio.run(exercise())
 
 
+def test_native_sql_projection_is_published_and_replaced_with_its_graph(repo, monkeypatch):
+    collector(monkeypatch)
+    repo.query_limits = Topology2QuerySettings(live_ttl_seconds=0)
+    repo.live_enabled = False
+
+    async def exercise():
+        original = await repo.initialize()
+        assert original.sql is not None
+        assert original.sql.connection.execute("SELECT count(*) FROM hosts").fetchone() == (1,)
+
+        replacement = await repo.refresh()
+        assert replacement is repo.capture()
+        assert replacement is not original
+        assert replacement.snapshot is not original.snapshot
+        assert replacement.sql is not original.sql
+        assert replacement.sql.connection.execute("SELECT count(*) FROM hosts").fetchone() == (1,)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        repo.close()
+
+
 def test_cancelled_refresh_never_replaces_the_resident_graph(repo, monkeypatch):
     collector(monkeypatch)
 
@@ -274,23 +298,46 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
     disabled = SimpleNamespace(enabled=False)
     settings = SimpleNamespace(topology=SimpleNamespace(host_card_refresh_seconds=30, discovery_schedule_enabled=False),
                                agent=SimpleNamespace(persistence=disabled,
-                                                     context_broker=SimpleNamespace(semantic_cache=disabled)),
+                                                     topology2_query=SimpleNamespace(
+                                                         static_ttl_seconds=900,
+                                                         live_ttl_seconds=45,
+                                                     ),
+                                                     context_broker=SimpleNamespace(
+                                                         semantic_cache=disabled,
+                                                         collector_sources=SimpleNamespace(checkmk=True))),
                                session_lifecycle=SimpleNamespace(retention_cleanup_enabled=True, janitor_enabled=False),
                                llm=SimpleNamespace(chat_warmup=disabled, embedding_warmup=disabled))
     container = SimpleNamespace(settings=settings, topology2=repo,
                                 redis=SimpleNamespace(ping=async_step("redis")),
                                 agent=SimpleNamespace(initialize=async_step("agent", True)),
                                 conversation_segments=SimpleNamespace(ensure_index=async_step("segments", True)))
-    namespace = {"container": container, "set_commands": async_step("commands", True)}
+    jobs = []
+
+    class JobQueue:
+        def run_repeating(self, callback, **options):
+            jobs.append((callback, options))
+
+    namespace = {
+        "container": container,
+        "set_commands": async_step("commands", True),
+        "topology2_static_refresh_job": object(),
+        "topology2_live_refresh_job": object(),
+        "logger": SimpleNamespace(info=lambda *args: None),
+    }
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)  # noqa: S102 - trusted callback AST
     if source_failure:
         with pytest.raises(RuntimeError, match="startup socket failed"):
             asyncio.run(namespace["post_init"](SimpleNamespace(job_queue=None)))
         assert events == ["redis"] and not repo.ready
     else:
-        asyncio.run(namespace["post_init"](SimpleNamespace(job_queue=None)))
+        asyncio.run(namespace["post_init"](SimpleNamespace(job_queue=JobQueue())))
         assert events == ["redis", "agent", "segments", "commands"]
         assert repo.ready
+        assert [options["name"] for _, options in jobs] == [
+            "topology2-static-refresh",
+            "topology2-live-refresh",
+        ]
+        assert [options["interval"] for _, options in jobs] == [720, 36]
     assert len(calls) == 1
 
 

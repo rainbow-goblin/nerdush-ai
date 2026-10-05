@@ -16,7 +16,7 @@ import logging
 import math
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -214,6 +214,23 @@ class LivestatusReader:
                 ) from exc
         finally:
             _REQUEST_CONTEXT.reset(token)
+
+    async def run_scope(self, query_name: str, arguments: list[dict[str, str]]) -> list[dict[str, Any]]:
+        """Fetch all declared Live columns for selected hosts in one source read.
+
+        SQL execution has verified this is a pure identity template. The widened
+        host scope is intentional; callers still select exact service identities.
+        """
+        query = self.queries[query_name]
+        filters = tuple(item for item in query.filters if "$name" in item and "$service" not in item)
+        if len(filters) != 1:
+            raise ValueError("host scope requires one declared name predicate")
+        # A short-lived reader reuses the transport semaphore, never the cache.
+        scoped = replace(self, queries={query_name: replace(query, filters=filters, limit=None)})
+        if self._semaphore is None:
+            self._semaphore = asyncio.Semaphore(self.max_concurrent)
+        scoped._semaphore = self._semaphore
+        return await scoped.run_batch(query_name, [{"name": name} for name in dict.fromkeys(item["name"] for item in arguments)])
 
     @staticmethod
     def _substitute(template: str, arguments: dict[str, str]) -> str:

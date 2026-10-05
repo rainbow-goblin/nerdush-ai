@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from .paging import PendingReply
+
 
 @dataclass(slots=True)
 class ActiveRequest:
@@ -56,6 +58,7 @@ class TelegramRuntime:
         )
         self._pending_forwards: defaultdict[str, list[PendingForward]] = defaultdict(list)
         self._pending_forward_ttl_seconds = 86_400
+        self._pending_replies: dict[str, PendingReply] = {}
 
     # Produce conversation lock for Telegram presentation and delivery.
     def conversation_lock(self, conversation_id: str) -> asyncio.Lock:
@@ -99,6 +102,31 @@ class TelegramRuntime:
             else:
                 self._pending_forwards.pop(conversation_id, None)
         return expired
+
+    def retain_reply(self, conversation_id: str, reply: PendingReply, *, ttl_seconds: int,
+                     max_results: int) -> None:
+        """Keep only bounded, expiring presentation content; never a second graph."""
+        now = time.monotonic()
+        for key, value in list(self._pending_replies.items()):
+            if value.expires <= now:
+                self._pending_replies.pop(key, None)
+        self.clear_reply(conversation_id)
+        while len(self._pending_replies) >= max_results:
+            self._pending_replies.pop(next(iter(self._pending_replies)))
+        reply.expires = now + ttl_seconds
+        self._pending_replies[conversation_id] = reply
+
+    def pending_reply(self, conversation_id: str) -> PendingReply | None:
+        """Read a valid reply cursor isolated by chat, topic and requesting user."""
+        reply = self._pending_replies.get(conversation_id)
+        if reply is not None and reply.expires <= time.monotonic():
+            self.clear_reply(conversation_id)
+            return None
+        return reply
+
+    def clear_reply(self, conversation_id: str) -> None:
+        """Discard delivery state on a new question or session change."""
+        self._pending_replies.pop(conversation_id, None)
 
     # Produce track request for Telegram presentation and delivery.
     @asynccontextmanager

@@ -91,7 +91,7 @@ class QuerySchema:
         fields = self.kinds[owner]["fields"]
         fields["live"] = {
             "type": record,
-            "description": "Fresh request-time observation; selecting the static owner alone does not read Live.",
+            "description": "Latest retained TTL-bound Live observation; selecting the static owner alone does not include it.",
         }
         self.live_fields[owner, "live"] = "live"
         for name in sorted(exposed):
@@ -103,7 +103,7 @@ class QuerySchema:
         metric_type = "map[str -> MetricSet]" if "commands" in binding else "MetricSet"
         fields["metrics"] = {
             "type": metric_type,
-            "description": "Parsed metrics from this owner's fresh Live observation.",
+            "description": "Parsed metrics from this owner's latest retained TTL-bound Live observation.",
         }
         self.live_fields[owner, "metrics"] = "metrics"
         self.bindings.append(
@@ -195,14 +195,14 @@ class QuerySchema:
         return "\n".join(lines)
 
 
-QUERY_GUIDE = """Query the sole resident topology2 graph using DuckDB SQL, exclusively.
+QUERY_GUIDE = """Query the published topology2 generation using DuckDB SQL, exclusively.
 CALL SHAPE: the function has ONE required argument named request. Every call MUST
 be {"request":{...}}. Never pass operation, sql or summaries at the function's top level.
 Operations inside request: schema, query, continue, read_result.
 Complete query call: {"request":{"operation":"query","sql":"SELECT name, platform, device_type FROM hosts ORDER BY name",
 "parameters":[],
 "summaries":{"coverage":{"sql":"SELECT count(*) AS inputs, count(device_type) AS known, count(*)-count(device_type) AS unknown FROM hosts"}}}}.
-Fresh status call: {"request":{"operation":"query","sql":"SELECT h.name,l.state,l.data_state,l.observed_at FROM hosts h LEFT JOIN host_live l ON l.ref=h.ref WHERE h.name=?",
+Current status call: {"request":{"operation":"query","sql":"SELECT h.name,l.state,l.data_state,l.observed_at FROM hosts h LEFT JOIN host_live l ON l.ref=h.ref WHERE h.name=?",
 "parameters":["alpha"],"live":{"sql":"SELECT ref FROM hosts WHERE name=?","parameters":["alpha"]},
 "summaries":{"coverage":{"sql":"SELECT data_state,count(*) AS owners FROM host_live GROUP BY data_state"}}}}.
 Schema call: {"request":{"operation":"schema","kinds":["Host","Interface"]}}.
@@ -230,13 +230,15 @@ Do not silently filter virtual interfaces, internal addresses or link-local addr
 
 RESPONSE PURPOSE: applies to EVERY declared record type. Overview uses meaningful
 SQL aggregates/groups plus material exceptions and unknown counts over the entire
-requested scope. List preserves every requested matching entity/field; comparison
+requested scope. List preserves every requested matching entity/field; return one row per requested
+parent entity, pre-aggregating child values into distinct ordered lists/STRUCTs
+unless child-level rows were explicitly requested; comparison
 uses comparable facts and SQL differences; diagnosis retains relevant failures,
 contradictions, gaps and provenance; details preserves the requested depth/scope.
 Select named fields or SQL-computed lists/STRUCTs containing only needed facts.
 Avoid whole branches for an overview. Full requested structures are allowed for
 details. The renderer formats every projected value; it NEVER chooses first N
-nested objects or determines which observations matter. Excess output goes to a file.
+nested objects or determines which observations matter. Excess output is retained for user-requested Telegram next-N/all delivery, without re-querying.
 LIMIT/top-N requires an explicitly requested or disclosed meaningful ranked selection;
 never use it merely to shorten an overview. Keep full-scope summaries and exceptions
 in the SAME plan so a later failure or unknown is visible beyond the model preview.
@@ -266,9 +268,10 @@ CTEs to traverse all descendants. No field aliases invoke Live during SQL.
 live.sql selects a single ref column from STATIC relations, optionally UNIONing
 host, service and component refs. Filter and resolve all identity candidates
 inside this SQL, never by a cascade of tool calls. These refs are deduplicated;
-real named source queries run in bounded batches BEFORE final SQL and summaries.
-Repeated component/service sources are read once in this plan. No SQL UDF reads
-monitoring. Final SELECTs all see the same observations. Live relations have the
+the final SQL reads those owners from one transactionally published Live generation.
+JobQueue refreshes the generation in bulk before its TTL expires; ordinary plans do
+not call the source and remain on the previous generation while refresh is running.
+No SQL UDF reads monitoring. Final SELECTs all see the same observations. Live relations have the
 record's snake_case name: host_live, service_live, memory_live, cpu_live, etc.
 Each has ref (owner reference), data_state, reason, and the declared record fields.
 An unrequested owner has NO live row; LEFT JOIN and coalesce(data_state,
@@ -299,8 +302,8 @@ rules. Native division/AVG may return DOUBLE; do not describe these as exact
 decimal arithmetic. Decimals are exact {decimal:"..."} in output; values outside DuckDB's 38-digit
 capacity are rejected, never rounded silently. Preserve units from the catalogue.
 
-Use one complete plan for each substantive question: static selection -> batch
-Live -> final SQL plus summaries. Mechanical cascades for identity lookup,
+Use one complete plan for each substantive question: static selection -> retained
+Live generation -> final SQL plus summaries. Mechanical cascades for identity lookup,
 per-host reads, joins, totals or pagination are forbidden. The renderer consumes
 ALL rows via result_ref even when only the first page enters model context.
 Use continuation/evidence parts only when actual human-required reasoning needs

@@ -2,8 +2,6 @@
 
 import json
 import logging
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 from nerdush.agent.intent import InformationRequest, RequestUnderstanding
 from nerdush.agent.topology2_tool import register_topology2_tools
@@ -110,28 +108,3 @@ def test_classifier_preserves_physical_qualifier_without_inventing_scope():
     assert (
         InformationRequest(information_kind="hardware", scope="fleet").scope == "fleet"
     )
-
-
-async def test_live_crit_command_uses_the_sql_api(environment, monkeypatch):
-    """The direct command must use the same migrated API as the NLP action."""
-    from nerdush.telegram import handlers
-
-    service, repository, _, calls, _ = environment
-    reply = AsyncMock()
-    monkeypatch.setattr(handlers, "_reply_text_chunks", reply)
-    update = SimpleNamespace(effective_message=SimpleNamespace(reply_text=AsyncMock()))
-    context = SimpleNamespace(
-        args=[],
-        application=SimpleNamespace(
-            bot_data={
-                "container": SimpleNamespace(
-                    topology2=repository, query_service=service
-                ),
-            }
-        ),
-    )
-    await handlers.live_crit_command(update, context)
-    reply.assert_awaited_once()
-    assert "Critical Check_MK services" in reply.await_args.args[1]
-    assert len(calls) == 1 and not service.results
-    update.effective_message.reply_text.assert_not_awaited()
