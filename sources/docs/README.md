@@ -33,6 +33,8 @@ paths are not part of the active E0 bot.
 
 ## Guides
 
+- [Configuration usage and model policy audit](config-audit.md) — unused runtime
+  settings, supported disabled features, LLM stages and proposed E0/E1/E2 choices.
 - [Operations and deployment](operations.md) — deploy, restart, rebuild, inspect
   logs, validate monitoring connectivity, and recover from common startup failures.
 - [Tool CLI and renderers](tool-cli.md) — discover the configured tools, view the

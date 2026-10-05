@@ -1,3 +1,9 @@
+# Usage audit: docs/config-audit.md (2026-10-05).
+# UNUSED_RUNTIME means no operational consumer in the current bot/container/jobs;
+# retained legacy adapters or manual CLI utilities may still read these values.
+# UNUSED_CODE means no production consumer was found beyond config validation.
+# These comments do not change values. An implemented feature set to false is
+# disabled, not unused. Model profiles remain available for future assignments.
 paths:
   # Relative runtime/mounted paths below are resolved against this deployment root.
   base_dir: /opt/nerdush
@@ -65,7 +71,9 @@ checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 10
   max_concurrent_queries: 64
+  # UNUSED_RUNTIME: only the manual semantic_catalog census CLI consumes this.
   semantic_census_limit: 100000
+# UNUSED_RUNTIME: no Tavily service/tool is constructed or registered.
 web_search:
   enabled: true
   base_url: https://api.tavily.com
@@ -73,6 +81,7 @@ web_search:
   default_max_results: 5
   default_search_depth: basic
   cache_freshness_seconds: 300.0
+# UNUSED_RUNTIME: no NetworkDiscoveryService or Discovery job is constructed.
 network_discovery:
   enabled: true
   fping_binary: fping
@@ -117,6 +126,8 @@ network_discovery:
       dns_servers:
         - 192.168.75.230
 
+# UNUSED_RUNTIME: former discovery/SSH/SNMP/NETCONF/pfSense contour is not wired.
+# Some inventory/NETCONF fields remain useful to manual scripts; see the audit.
 topology:
   enabled: true
   bulk_inspection_concurrency: 4
@@ -259,6 +270,8 @@ llm:
       api_key_env: GEMINI_API_KEY
       base_url: null
 
+  # Per-profile mode is compatibility metadata only; the executor binds tools.
+  # priority has a consumer when chat_models is empty; explicit lists take precedence.
   models:        
     fireworks_deepseek-v4p1-flash:
       capability: chat
@@ -266,7 +279,7 @@ llm:
       connections:
       - fireworks_primary
       priority: 10
-      mode: tool_agent
+      mode: tool_agent  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -292,7 +305,7 @@ llm:
       connections:
       - fireworks_primary
       priority: 40
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -307,7 +320,7 @@ llm:
       connections:
       - openai_primary
       priority: 20
-      mode: tool_agent
+      mode: tool_agent  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -325,7 +338,7 @@ llm:
       connections:
       - openai_primary
       priority: 51
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -343,7 +356,7 @@ llm:
       connections:
       - fireworks_primary
       priority: 55
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -368,7 +381,7 @@ llm:
       connections:
       - openai_primary
       priority: 60
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -386,7 +399,7 @@ llm:
       connections:
       - openai_primary
       priority: 70
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -404,7 +417,7 @@ llm:
       connections:
       - gemini_primary
       priority: 75
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -418,7 +431,7 @@ llm:
       connections:
       - gemini_primary
       priority: 75
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -432,7 +445,7 @@ llm:
       connections:
       - gemini_primary
       priority: 80
-      mode: plain_chat
+      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -465,9 +478,10 @@ llm:
     - prompts/base.yml
     - prompts/understand.yml
     temperature: null
-    mode: tool_agent
+    mode: tool_agent  # UNUSED_RUNTIME: executor always uses the registered tool agent.
     options: {}
   embeddings:
+    # UNUSED_RUNTIME: no incident-memory service; current stores select knowledge explicitly.
     incidents:
       primary: embedding_qwen_fireworks
       query_fallbacks: []
@@ -528,27 +542,33 @@ agent:
   max_model_output_tokens: 4096
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:
+    # UNUSED_RUNTIME: no branch checks this flag; it does not disable routing/tools.
     enabled: true
+    # UNUSED_CODE: no production reader for former expensive-host throttling.
     min_expensive_host_interval_seconds: 60
+    # UNUSED_CODE: former collector fan-out is not constructed.
     max_concurrent_collectors: 16
+    # UNUSED_RUNTIME: only the manual semantic_catalog CLI consumes this order.
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
-    # Evidence collectors only. Redis remains available for sessions/checkpoints.
-    # Keep just cache for resident in-process evidence; add redis to allow
-    # inventory/topology reads without Checkmk, SNMP/NETCONF or SSH probes.
+    # Active policy reads cache for Static SQL and checkmk for retained Live SQL.
+    # Redis sessions/checkpoints are independent; the other flags are legacy.
     collector_sources:
       cache: true
+      # UNUSED_RUNTIME: only cache/checkmk are read by the active source policy.
       redis: true
       checkmk: true
+      # UNUSED_RUNTIME: these adapters/tools are absent from the current container.
       snmp_netconf: true
       ssh: false
       network_discovery: false
       network_probe: false
       web_search: true
-    # Explicit include: field meaning and source bindings live in this separate
-    # contract, while source ordering remains an operator policy here.
+    # The active data contract is topology_spec; this catalogue is retained for CLI.
     semantic_catalog:
+      # UNUSED_RUNTIME: file/raw key are retained for the manual semantic_catalog CLI.
       file: semantic-fields.yml
       raw_catalog_key: nerdush:semantic-fields:raw:v1
+      # UNUSED_CODE: no scan uses this limit; topology2 SQL supplies the current schema.
       redis_scan_count: 500
     # E0 is the only runtime profile. The main tool-using model interprets the
     # original request directly; a second LLM classifier only adds critical-path
@@ -589,12 +609,15 @@ agent:
       key_namespace: request-understanding
       schema_version: v2
     evidence_part_tokens: 4096
+    # UNUSED_RUNTIME: executor uses agent.max_model_tool_calls for every E0 request.
     investigation_model_tool_calls: 24
     deep_model_tool_calls: 40
     reserved_evidence_part_tool_calls: 6
+    # UNUSED_CODE: no investigation workspace or automatic context escalation reader.
     workspace_ttl_seconds: 604800
     auto_select_larger_context: true
     notify_on_partial_context: true
+    # UNUSED_RUNTIME: validated relative to each other, but no level-specific context selection.
     investigation_min_context_tokens: 65536
     deep_min_context_tokens: 131072
   response_language:
@@ -628,6 +651,7 @@ agent:
     fail_on_compile_error: true
     emit_compilation_analysis: false
     matcher_mode: grammar_v5
+    # UNUSED_RUNTIME: compatibility value; startup has no warn/fail policy reader.
     identity_index_startup_policy: warn
     asset_selector_allowlist:
       - monitoring.host_state
@@ -710,7 +734,9 @@ agent:
     reclaim_idle_seconds: 30
     max_attempts: 5
     done_ttl_seconds: 2592000
+  # UNUSED_RUNTIME: consult_model is not registered; this flag grants no model/tool.
   enable_model_consultation: true
+  # UNUSED_RUNTIME: old E2/E3/E4 delegation is not the new E0/E1/E2 execution policy.
   delegation:
     enabled: true
     max_level: 4
@@ -750,11 +776,13 @@ agent:
   max_concurrent_requests: 2
   tool_result_encoding: compact
   conversation_segments:
+    # UNUSED_RUNTIME: manager/checkpointer/stores are constructed regardless of this flag.
     enabled: true
     embedding_route: knowledge
     context_length: 1000000
     model_call_context_cap_tokens: 196608
     max_model_tool_result_tokens: 16384
+    # UNUSED_CODE: prefetch path has no production reader.
     prefetch_model_budget_tokens: 16384
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096
@@ -765,6 +793,7 @@ agent:
     per_message_overhead_tokens: 8
     automatic_retrieval_k: 3
     retrieval_candidate_k: 20
+    # UNUSED_CODE: automatic retrieval is current-session only; this toggle is never read.
     cross_session_retrieval_enabled: true
     hnsw_m: 16
     hnsw_ef_construction: 200
@@ -815,6 +844,8 @@ agent:
       index_namespace: session-passports
       key_namespace: session-passport
       schema_version: v1
+      # UNUSED_RUNTIME: SessionPassportStore.search has no active caller.
+      # Creation is implemented (disabled above); enabling it does not enable retrieval.
       search_limit: 5
       score_weights:
         vector: 0.70
@@ -832,6 +863,7 @@ agent:
         exact_literals_max_items: 30
         open_questions_max_items: 12
   tool_cache:
+    # UNUSED_RUNTIME: query_topology2 explicitly passes cache_enabled=false.
     enabled: true
     live_freshness_seconds: 120.0
   resilience:
@@ -844,22 +876,22 @@ agent:
       node_timeout_seconds:
         load_context: 60.0
         route_request: 30.0
-        understand_request: 180.0
-        resolve_target: 30.0
-        collect_evidence: 120.0
-        plan_context: 30.0
-        plan_response: 30.0
+        understand_request: 180.0  # UNUSED_RUNTIME: this graph node does not exist.
+        resolve_target: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
+        collect_evidence: 120.0  # UNUSED_RUNTIME: this graph node does not exist.
+        plan_context: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
+        plan_response: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
         prepare_prompt: 120.0
         respond: 600.0
-        delegate: 600.0
-        sanitize_output: 30.0
-        report_provenance: 30.0
+        delegate: 600.0  # UNUSED_RUNTIME: this graph node does not exist.
+        sanitize_output: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
+        report_provenance: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
       persistence_warning_seconds: 30.0
     retries:
       enabled: true
       node_max_attempts: 2
       provider_max_attempts: 2
-      tool_max_attempts: 2
+      tool_max_attempts: 2  # UNUSED_CODE: active tool execution does not read this.
       initial_delay_seconds: 0.25
       max_delay_seconds: 2.0
       rate_limit_max_delay_seconds: 20.0
@@ -867,8 +899,9 @@ agent:
       retryable_nodes:
       - load_context
       - route_request
-      - resolve_target
-      - collect_evidence
+      - resolve_target  # UNUSED_RUNTIME: this graph node does not exist.
+      - collect_evidence  # UNUSED_RUNTIME: this graph node does not exist.
+      # UNUSED_CODE: no production path consumes this retry allowlist.
       retryable_tools:
       - find_monitored_objects
       - get_critical_services
@@ -893,6 +926,7 @@ agent:
       - search_linux_log_anomalies
       - get_pfsense_config
       - query_topology2
+  # UNUSED_RUNTIME: no HITL service or approval handlers are registered.
   hitl:
     enabled: true
     allowed_user_ids: []
