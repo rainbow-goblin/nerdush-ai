@@ -147,7 +147,7 @@ class TelegramActivity:
                 pass
             self._progress_task = None
 
-        # Fast final stages can arrive before the coalesced edit. Flush once so
+        # The final status can arrive before the coalesced edit. Flush once so
         # completion/error never disappears merely because the request finished.
         if flush_final:
             await self.flush()
@@ -158,7 +158,7 @@ class TelegramActivity:
         await self._delete_group_ephemeral()
 
     async def flush(self) -> None:
-        """Deliver fast completed stages before the permanent answer replaces the draft."""
+        """Deliver the latest status before the permanent answer replaces the draft."""
         if self._visual_started and self._latest_event is not None and self._latest_event.request_id:
             text = self._timeline.render()
             if text != self._sent_progress_text:

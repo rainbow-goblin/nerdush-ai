@@ -242,8 +242,11 @@ class ConversationSegmentManager:
         if catalog_items:
             catalog = catalog_header + "".join(catalog_items)
 
-        retrieval = await self._automatic_retrieval(
-            user_text=user_text, identity=identity
+        # Retrieval is scoped to this session. An empty catalogue means there
+        # are no archived segments to search; avoid an external embedding call.
+        retrieval = (
+            await self._automatic_retrieval(user_text=user_text, identity=identity)
+            if passports else ""
         )
         user_message = HumanMessage(content=user_text)
         proposed = [*current_messages, user_message]

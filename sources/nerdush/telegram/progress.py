@@ -19,10 +19,10 @@ class ProgressRow:
 
 
 class ProgressTimeline:
-    """Keep every observed operation until bounded display history rolls forward.
+    """Track bounded operation timings and display only the current status line.
 
-    Coalescing Telegram edits never drops completed stages. Parallel operations
-    have independent identities; repeated model and tool calls produce new rows.
+    The same Telegram draft changes with each stage, tool call and retry. Internal
+    rows preserve start times across coalesced updates, never a visible checklist.
     Only metadata keys declared in YAML can appear in the user-facing view.
     """
 
@@ -34,6 +34,7 @@ class ProgressTimeline:
         self.rows: OrderedDict[str, ProgressRow] = OrderedDict()
         self.omitted = 0
         self.finished = False
+        self.current_row: ProgressRow | None = None
 
     def text(self, translations: dict | str) -> str:
         """Select a localized catalog value without consulting an LLM."""
@@ -65,6 +66,7 @@ class ProgressTimeline:
             existing.event = event
         else:
             self.rows[key] = ProgressRow(event, time.monotonic() - event.elapsed_seconds)
+        self.current_row = self.rows[key]
         while len(self.rows) > self.settings.progress_history_rows:
             # Active operations remain visible even during many short child calls.
             removable = next((k for k, r in self.rows.items() if r.event.status != "started"), None)
@@ -109,20 +111,8 @@ class ProgressTimeline:
         return f"{status} {icon} {label} · " + " · ".join(details)
 
     def render(self) -> str:
-        """Return a bounded timeline; clock ticks never add synthetic stages."""
-        now = time.monotonic()
-        visible = list(self.rows.values())
-        lines = [self._row(row, now) for row in visible]
-        footer = self.text(self.catalog.get("total", {})).format(seconds=f"{now - self.started_at:.1f}")
-        omitted = self.omitted
-        limit = self.settings.progress_max_chars
-        while lines and len("\n".join(lines + [footer])) > limit - 80:
-            index = next((i for i, row in enumerate(visible) if row.event.status != "started"), 0)
-            lines.pop(index)
-            visible.pop(index)
-            omitted += 1
-        if omitted:
-            lines.insert(0, self.text(self.catalog.get("earlier", {})).format(count=omitted))
-        if footer:
-            lines.append(footer)
-        return "\n".join(lines)[:limit]
+        """Replace the previous stage with one line, without history or a footer."""
+        if self.current_row is None:
+            return ""
+        text = self._row(self.current_row, time.monotonic())
+        return " ".join(text.split())[:self.settings.progress_max_chars]

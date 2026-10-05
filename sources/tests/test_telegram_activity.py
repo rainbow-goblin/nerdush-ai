@@ -221,7 +221,8 @@ def test_private_activity_coalesces_graph_progress_into_one_draft() -> None:
         assert chat.send_message_draft.await_count == 2
         first, progress_call = chat.send_message_draft.await_args_list
         assert "📥 Waiting for execution" in first.kwargs["text"]
-        assert "📥 Waiting for execution" in progress_call.kwargs["text"]
+        assert "📥 Waiting for execution" not in progress_call.kwargs["text"]
+        assert "\n" not in progress_call.kwargs["text"]
         assert "📚 Loading context" in progress_call.kwargs["text"]
         assert progress_call.kwargs["draft_id"] == first.kwargs["draft_id"]
 
@@ -304,7 +305,8 @@ def test_timeline_localizes_and_preserves_completed_parallel_operations():
                      status="completed", operation_id="second", elapsed_seconds=0.25,
                      metadata={"tool": "second", "rows": 78}))
     text = timeline.render()
-    assert "⏳ 🛠 Выполнение инструмента · first" in text
+    assert "first" not in text
+    assert "\n" not in text
     assert "✅ 🛠 Выполнение инструмента · second" in text
     assert "строк: 78" in text
     assert "secret" not in text
@@ -317,10 +319,13 @@ def test_timeline_repeated_model_calls_and_retry_are_distinct():
         timeline.publish(ProgressEvent.create(request_id="r", phase="model_call",
                          operation_id=identity, status="completed",
                          metadata={"model": "gpt-6-luna", "attempt": attempt}))
+        assert ("🧠" if attempt == 1 else "🔁") + " Calling model" in timeline.render()
+        assert "\n" not in timeline.render()
     timeline.publish(ProgressEvent.create(request_id="r", phase="retry_wait", operation_id="wait",
                      metadata={"reason": "rate_limited", "delay_seconds": 3.5, "attempt": 3}))
     text = timeline.render()
-    assert "🧠 Calling model" in text and "🔁 Calling model" in text
+    assert "Calling model" not in text
+    assert "\n" not in text
     assert "🔁 Waiting before retry" in text
     assert "Provider rate limit" in text and "wait: 3.50 s" in text
     assert len(timeline.rows) == 3
@@ -331,7 +336,7 @@ def test_timeline_detected_language_updates_all_retained_rows():
     timeline.publish(ProgressEvent.create(request_id="r", phase="loading_context"))
     timeline.publish(ProgressEvent.create(request_id="r", phase="loading_context", node="detect_language",
                      status="completed", metadata={"language": "he"}))
-    assert "טעינת הקשר" in timeline.render()
+    assert "זיהוי שפת התשובה" in timeline.render()
     assert "Loading context" not in timeline.render()
 
 
@@ -345,7 +350,9 @@ def test_timeline_bounds_history_without_hiding_active_operations():
     assert "active" in timeline.rows
     assert len(timeline.rows) == 5
     assert len(timeline.render()) <= 500
-    assert "Earlier operations:" in timeline.render()
+    assert "Earlier operations:" not in timeline.render()
+    assert "Calling model" not in timeline.render()
+    assert "\n" not in timeline.render()
 
 
 def test_timeline_request_failure_closes_active_operations():
@@ -354,7 +361,7 @@ def test_timeline_request_failure_closes_active_operations():
     timeline.publish(ProgressEvent.create(request_id="r", phase="completed", status="failed"))
     assert timeline.finished
     assert timeline.rows["active"].event.status == "failed"
-    assert "⚠️ 🧠" in timeline.render()
+    assert "⚠️ 🏁" in timeline.render()
 
 
 def test_activity_final_flush_keeps_fast_completed_stages():
@@ -366,7 +373,8 @@ def test_activity_final_flush_keeps_fast_completed_stages():
             activity.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="m", status="completed"))
             activity.publish(ProgressEvent.create(request_id="r", phase="completed", status="completed"))
         text = chat.send_message_draft.await_args.kwargs["text"]
-        assert "✅ 🧠 Calling model" in text and "✅ 🏁 Request finished" in text
+        assert "✅ 🏁 Request finished" in text
+        assert "Calling model" not in text and "\n" not in text
     asyncio.run(exercise())
 
 

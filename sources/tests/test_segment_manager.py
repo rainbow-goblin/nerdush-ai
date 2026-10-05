@@ -2,6 +2,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from langchain_core.messages import AIMessage, HumanMessage
 
 from nerdush.config import ConversationSegmentSettings, SessionLifecycleSettings
@@ -243,3 +245,29 @@ def test_rollover_queues_l3_archive_without_waiting_for_summary() -> None:
         outbox=outbox,
     )
     summarizer.summarize.assert_not_awaited()
+
+
+@pytest.mark.parametrize("has_archive", [False, True])
+def test_prepare_searches_only_when_session_archive_exists(has_archive):
+    """Empty sessions avoid embedding; archived sessions keep scoped retrieval."""
+    passport = build_passport(records=_records(), tenant_id="telegram", user_id="42",
+        session_id="sess", thread_id="telegram:1:0:42:sess", chunk_no=1,
+        close_reason="context_budget", summary=SegmentSummary(title="Greeting", summary="hello"),
+        summary_origin="local_llm", archive_status="complete")
+    sessions = SimpleNamespace(metadata=AsyncMock(return_value={"session_id": "sess"}))
+    store = SimpleNamespace(session_chunks=AsyncMock(return_value=[passport] if has_archive else []),
+        search=AsyncMock(return_value=[passport]))
+    manager = ConversationSegmentManager(sessions=sessions, store=store, summarizer=SimpleNamespace(),
+        settings=ConversationSegmentSettings(automatic_retrieval_k=3), lifecycle=SessionLifecycleSettings())
+    budget = InputBudget(model_context_length=196608, system_prompt_tokens=0, tool_schema_tokens=0,
+        max_output_tokens=0, tool_result_reserve_tokens=0, safety_margin_tokens=0)
+    prepared = asyncio.run(manager.prepare("telegram:1:0:42:sess", "hello",
+        current_messages=[], dynamic_context="", budget=budget))
+    assert prepared.messages[-1].content == "hello"
+    if has_archive:
+        store.search.assert_awaited_once_with("hello", tenant_id="telegram", user_id="42",
+            session_id="sess", limit=3)
+        assert "Greeting" in prepared.retrieval_context
+    else:
+        store.search.assert_not_awaited()
+        assert prepared.catalog_context == prepared.retrieval_context == ""

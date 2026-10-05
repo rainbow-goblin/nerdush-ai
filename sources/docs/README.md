@@ -28,6 +28,7 @@ Version 1.0.57 uses the [topology2 executor architecture](architecture.md). The
 [1.0.53 layered prompts](releases/1.0.53.md) separates identity, understanding, execution levels, SQL interaction and the shared multilingual answer contract;
 [1.0.54 model assignments](releases/1.0.54.md) configures main E0/E1/E2 executors and reserves, preserves disabled routing, and removes the old consultation engine;
 [1.0.55 primary models](releases/1.0.55.md) assigns GPT-6 Luna to E0, GPT-6.1 Sol to E1 and GPT-6 Astra to E2;
+[1.0.58 compact status and conversation latency](releases/1.0.58.md) restores one changing progress line, normalizes plain conversational replies locally and skips empty archive retrieval;
 [1.0.57 roles, styles and filtered problems](releases/1.0.57.md) adds `/persona`, shared role profiles, runtime identity and direct source-filtered monitoring reports;
 [1.0.56 detailed progress](releases/1.0.56.md) shows actual stages, models, tools, SQL, Live operations and retries with localized icons and timings;
 [Native DuckDB design and measurements](native-duckdb-plan.md) records the resident storage change and remaining collector migration;

@@ -499,7 +499,16 @@ class E0Nodes:
             text = sanitize_model_output(content_text(result["messages"][-1].content))
             try:
                 with progress_operation("answer_check", attempt=repair + 1):
-                    draft = parse_draft(text)
+                    try:
+                        draft = parse_draft(text)
+                    except ValueError:
+                        # A tool-free conversational answer needs no model round-trip
+                        # merely to add the transport envelope. Structured declarations
+                        # and evidence-bearing answers retain their reference checks.
+                        if (self._response_tools(state) or not text.strip()
+                                or text.lstrip().startswith(("{", "[", "```"))):
+                            raise
+                        draft = AnswerDraft(content=AnswerContent(paragraphs=[text]))
                     if (
                         not draft.content.paragraphs
                         and not draft.content.caveats

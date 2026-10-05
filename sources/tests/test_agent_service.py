@@ -33,6 +33,7 @@ class ScriptedModel(BaseChatModel):
     classifier_role: str = "auto"
     query: bool = False
     malformed: bool = False
+    plain_reply: str | list[dict] = ""
     flat_arguments: bool = False
     preview_size: int | None = None
     query_plan: dict | None = None
@@ -57,6 +58,8 @@ class ScriptedModel(BaseChatModel):
                 plan["page_size"] = self.preview_size
             arguments = plan if self.flat_arguments else {"request": plan}
             message = AIMessage(content="", tool_calls=[{"name": "query_topology2", "id": "q1", "args": arguments}])
+        elif self.plain_reply:
+            message = AIMessage(content=self.plain_reply)
         elif self.malformed:
             message = AIMessage(content="<b>not the requested contract</b>")
         elif self.query:
@@ -228,9 +231,11 @@ async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runt
     assert not model._seen
 
 
-async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
+@pytest.mark.parametrize("role", ["auto", "conversation"])
+async def test_invalid_model_contract_does_not_escape_as_markup(runtime, role):
     agent, model, sessions, _ = runtime
     model.malformed = True
+    model.classifier_role = role
     answer = await agent.respond("telegram:1:2:s", "hello")
     assert "not the requested contract" not in answer and "<b>" not in answer
     assert len(model._seen) == 3  # route plus bounded answer repair
@@ -343,3 +348,45 @@ async def test_meta_question_retains_previous_process_provenance(runtime):
             "decision_status": "selected", "destination": "execution_provenance", "route_plan": []})))
     await agent.respond("t", "Какие инструменты ты использовал?")
     assert sessions.save_context.await_args.args[1]["last_execution_manifest"] == manifest
+
+
+async def test_plain_conversation_normalizes_without_model_repair(runtime, caplog):
+    """Replay the production introduction using OpenAI text content blocks."""
+    agent, model, sessions, service = runtime
+    model.classifier_role = "conversation"
+    expected = "I’m Nerdush AI, version 1.0.58, running on scripted-model."
+    model.plain_reply = [{"type": "text", "text": expected}]
+    with caplog.at_level("WARNING", logger="nerdush.agent.e0_core"):
+        answer = await agent.respond("telegram:1:2:intro", "Who are you?")
+    assert answer == expected
+    assert len(model._seen) == 2  # classifier and one answer
+    assert "E0_OUTPUT_REPAIR" not in caplog.text
+    assert sessions.append_turn.await_args.args[2] == expected
+    assert not service.results
+
+
+async def test_conversation_does_not_accept_broken_json_as_plain_text(runtime):
+    agent, model, _, _ = runtime
+    model.classifier_role = "conversation"
+    model.plain_reply = '{"content":'
+    answer = await agent.respond("telegram:1:2:broken", "Who are you?")
+    assert model.plain_reply not in answer
+    assert len(model._seen) == 3
+
+
+async def test_plain_infrastructure_answer_still_requires_evidence_contract(runtime):
+    agent, model, _, _ = runtime
+    model.plain_reply = "Every server is healthy."
+    answer = await agent.respond("telegram:1:2:infra", "Server status")
+    assert model.plain_reply not in answer
+    assert len(model._seen) == 3
+
+
+async def test_conversation_still_validates_declared_result_references(runtime):
+    agent, model, _, _ = runtime
+    model.classifier_role = "conversation"
+    model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Intro"]),
+        presentation=Presentation(result_refs=["unknown-result"])).model_dump_json()
+    answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
+    assert "Intro" not in answer and "unknown-result" not in answer
+    assert len(model._seen) == 3
