@@ -229,10 +229,32 @@ An empty inventory address map alone does not prove physical absence; use value_
 Do not silently filter virtual interfaces, internal addresses or link-local addresses.
 
 PROJECTION: select named scalar fields and SQL-computed lists/STRUCTs containing
-only requested facts. For a hardware overview project vendor/model, CPU model/count,
-memory with units and disk model/count/capacity. Do not SELECT * or entire hardware,
+only requested facts. Default hardware answers are brief: vendor/model, CPU model,
+cores (sockets*cores_per_socket), threads (cores*threads_per_core), RAM and disk
+groups by model/count/capacity, aggregated in SQL. Preserve unknown inputs as NULL.
+Omit serials, WWNs, DIMMs, BIOS and partitions unless requested. Distinguish optical
+drives from storage disks. Do not SELECT * or entire hardware,
 storage, disk or partition records into the answer table: these contain internal refs
 and unrelated nested details. Explicit detail requests may select those facts.
+Role matters: physical is a machine type, not the server role. Server requests use
+device_type='server'; disclose relevant unknown roles in summaries. Switches and
+firewalls are not servers. installed_bytes is installed RAM; usable_bytes is RAM
+usable by the OS, NOT current free RAM. Free/used RAM needs fresh memory_live.
+Keep original byte values, declare presentation column unit='bytes' and display_unit
+(GiB for RAM, GB/TB for disks). Default auto columns ending in _bytes use GiB;
+explicit column metadata controls the display, including exact bytes when requested.
+Disk-group pattern (keep NULL model/capacity as unknown; do not infer an empty
+inventory means no disks): WITH groups AS (SELECT host_ref, model, size_bytes,
+count(*) AS quantity FROM disk WHERE type IS DISTINCT FROM 'optical'
+AND NOT regexp_matches(coalesce(model,''),'(?i)(CD[- ]?ROM|DVD[- ]?ROM)')
+GROUP BY host_ref, model, size_bytes), grouped AS (SELECT host_ref,
+list(struct_pack(model:=model, quantity:=quantity,
+capacity:=printf('%.2f GB',size_bytes/1000000000.0)) ORDER BY model,size_bytes)
+AS disks FROM groups GROUP BY host_ref)
+SELECT h.name, g.disks FROM hosts h LEFT JOIN grouped g ON g.host_ref=h.ref.
+Restrict the final hosts to the requested set; keep coverage/unknown counts in
+summaries. Do not sum unknown capacities as zero. Explicit optical type or an
+unambiguous optical model identifies optical devices; retain other unknown types.
 
 Every static record kind has a snake_case relation (Host -> host, Service -> service,
 ZfsPool -> zfs_pool). Snapshot root names are relations too (hosts, runs,

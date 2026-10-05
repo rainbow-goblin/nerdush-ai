@@ -16,6 +16,7 @@ telegram:
   reply_file_threshold_chars: 4096
   # Maximum rows in one mobile-friendly rendering of a Markdown data table.
   reply_table_page_rows: 10
+  reply_table_width_chars: 100
   concurrent_updates: 8
   # Durable idempotency window for repeated Telegram webhook/poll updates.
   update_dedup_ttl_seconds: 86400
@@ -478,6 +479,10 @@ llm:
 agent:
   e0:
     max_draft_repairs: 1
+    presentation:
+      nested_preview_items: 3
+      nested_preview_chars: 240
+      quantity_decimal_places: 2
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
     max_graph_objects: 200000
@@ -542,8 +547,8 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: topology2-e0-intent-v2
-      catalog_version: topology2-duckdb-v3
+      prompt_version: topology2-e0-intent-v3
+      catalog_version: topology2-duckdb-v4
       background_validation_enabled: true
       validation_interval_seconds: 60
       validation_first_run_seconds: 5

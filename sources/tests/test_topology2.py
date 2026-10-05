@@ -262,6 +262,21 @@ def test_classify_reads_the_product_string_when_check_mk_has_no_label():
     assert (platform, device, machine) == ("junos", "switch", "physical")
 
 
+@pytest.mark.parametrize("role", [None, "storage", "firewall", "vm"])
+def test_rack_server_evidence_fills_only_an_unknown_physical_role(role):
+    tree = _inventory([], system={"manufacturer": "GIGABYTE", "family": "Server"})
+    tree["Nodes"]["hardware"]["Nodes"]["chassis"] = {
+        "Attributes": {"Pairs": {"type": "Rack Mount Chassis"}}}
+    labels = {"cmk/os_family": "linux"}
+    if role:
+        labels["cmk/device_type"] = role
+    assert classify(tree, labels) == ("linux", role or "server", "virtual" if role == "vm" else "physical")
+
+
+def test_linux_alone_is_not_evidence_of_a_physical_server():
+    assert classify(_inventory([]), {"cmk/os_family": "linux"}) == ("linux", None, "unknown")
+
+
 def test_inventory_rows_without_a_tree_are_skipped():
     trees = parse_inventory([
         {"name": "node1", "mk_inventory": '{"Nodes": {}}'},

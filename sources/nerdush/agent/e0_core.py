@@ -439,7 +439,9 @@ class E0Nodes:
                 ):
                     raise ValueError("empty_answer_draft")
                 # Validate every reference and projected column before accepting a declaration.
-                render_answer(draft, self.query_service, scope=graph_scope())
+                render_answer(draft, self.query_service, scope=graph_scope(),
+                              settings=self.settings.e0.presentation,
+                              language=state.get("detected_language", "en"))
                 break
             except (ValueError, TypeError) as exc:
                 logger.warning(
@@ -490,7 +492,9 @@ class E0Nodes:
 
     async def _present_answer_node(self, state: dict) -> dict:
         draft = AnswerDraft.model_validate(state["draft"])
-        answer = render_answer(draft, self.query_service, scope=graph_scope())
+        answer = render_answer(draft, self.query_service, scope=graph_scope(),
+                               settings=self.settings.e0.presentation,
+                               language=state.get("detected_language", "en"))
         selected = state.get("response_plan", {}).get("selected_model", [])
         metadata = {
             "model": selected[1] if selected else "deterministic",

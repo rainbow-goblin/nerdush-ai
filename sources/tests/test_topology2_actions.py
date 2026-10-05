@@ -67,3 +67,41 @@ async def test_monitoring_summary_uses_one_plan_and_renders_sql_summary(environm
     assert len(calls) == 2  # One host batch and one contributing service batch.
     rendered = render_answer(draft, service, scope="action")
     assert "hosts" in rendered and "present" in rendered and "4" in rendered
+
+
+async def test_grouped_hardware_sql_preserves_unknown_capacity_and_separates_optical(environment):
+    from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation
+    from nerdush.topology2.records import Disk
+
+    service, repository, _, calls, _ = environment
+    host = next(iter(repository.snapshot.hosts.values()))
+    host.hardware.disks = {
+        "nvme0": Disk(model="WD Blue", size_bytes=1000204886016, type="nvme"),
+        "nvme1": Disk(model="WD Blue", size_bytes=1000204886016, type="nvme"),
+        "sr0": Disk(model="Virtual CDROM0", size_bytes=1073741312),
+        "unknown": Disk(model="Unreported capacity"),
+    }
+    result = await service.query({"sql": """
+        WITH groups AS (
+          SELECT host_ref,model,size_bytes,count(*) AS quantity FROM disk
+          WHERE type IS DISTINCT FROM 'optical'
+            AND NOT regexp_matches(coalesce(model,''),'(?i)(CD[- ]?ROM|DVD[- ]?ROM)')
+          GROUP BY host_ref,model,size_bytes
+        ), grouped AS (
+          SELECT host_ref,list(struct_pack(model:=model,quantity:=quantity,
+            capacity:=printf('%.2f GB',size_bytes/1000000000.0)) ORDER BY model,size_bytes) AS disks
+          FROM groups GROUP BY host_ref
+        ) SELECT h.name,g.disks FROM hosts h LEFT JOIN grouped g ON g.host_ref=h.ref ORDER BY h.name
+        """}, scope="hardware", live_enabled=False)
+    assert "error" not in result
+    rows = service.result(result["result_ref"], scope="hardware")["rows"]
+    assert rows[0]["disks"] == [
+        {"model": "Unreported capacity", "quantity": 1, "capacity": None},
+        {"model": "WD Blue", "quantity": 2, "capacity": "1000.20 GB"},
+    ]
+    draft = AnswerDraft(content=AnswerContent(), presentation=Presentation(
+        kind="table", result_refs=[result["result_ref"]]))
+    answer = render_answer(draft, service, scope="hardware")
+    assert "Virtual CDROM" not in answer and "WD Blue" in answer
+    assert "quantity: 2" in answer and '"model"' not in answer and "graph/" not in answer
+    assert not calls

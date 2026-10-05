@@ -49,7 +49,12 @@ workspace collection pass or extra model-visible tool in the active graph.
 
 `AnswerDraft` contains `content.paragraphs`, `content.caveats`, and a
 `presentation` declaration: `kind`, optional code `language`, exact `result_refs`,
-and optional `{key,label}` columns. Layout-bearing content is rejected and gets
+and optional `{key,label,unit,display_unit}` columns. Byte source units are explicit;
+display units support binary KiB/MiB/GiB/TiB and decimal kB/MB/GB/TB or exact bytes.
+`summary_columns` applies the same labels and units to named SQL summaries.
+`detail` defaults to `summary`; `full` is for requested detailed inventories.
+`show_references` defaults to false and is enabled only for requested graph IDs/paths.
+Layout-bearing content is rejected and gets
 at most `agent.e0.max_draft_repairs` repair calls; invalid final output receives an
 explicit failure message. General conversation can use no data references.
 
@@ -58,6 +63,24 @@ validates references and columns, preserves exact decimals/zeros, emits text,
 lists, tables or code fences, and includes graph coverage/issues. It does not call
 another model or recollect Live. Existing Telegram HTML conversion, chunking,
 large-response file delivery and delivery receipts run afterward.
+
+Overview SQL projects relevant scalars and disk groups instead of whole hardware
+objects. The renderer never dumps nested records as JSON cells: summary mode uses
+bounded nested previews with explicit omission counts and a localized detail offer.
+All selected hosts remain visible. Full mode emits complete labeled records, and
+large inventories use the existing file threshold. Refs are suppressed recursively
+in display, including aliased refs and recursive JSON edges; the retained SQL rows
+and resident graph are unchanged. Coverage counts and failure reasons remain visible.
+Decimal unit conversion is deterministic; only display precision changes. Auto columns
+whose keys end in `_bytes` use GiB; explicit column metadata can retain exact bytes.
+Other numeric columns retain their values. Unknown values are never replaced by zero.
+
+Presentation bounds live in `agent.e0.presentation` in config.yml. Telegram uses
+`reply_table_width_chars` to choose between narrow grids and labeled records;
+`reply_table_page_rows` still controls paging. Wide cells cannot create unbounded
+padding/separators. Oversized pages use full-file delivery. Explicit rack-server
+inventory evidence now supplies an otherwise unknown server role; physical type
+alone remains insufficient and explicit roles are preserved.
 
 A complete rendered table can be produced without exposing every row to the model.
 It is a presentation of code-selected data, not proof of full model review. The

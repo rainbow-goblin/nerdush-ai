@@ -50,3 +50,12 @@ request/process-local operations for the running model/tool cycle; references fr
 an earlier CLI process cannot be reused. SQL memory/thread, byte, Live-owner/batch and other graph
 limits remain in `config.yml: agent.topology2_query`. Coverage and failures stay
 explicit. See [E0 architecture](architecture.md) for model paging and presentation.
+
+Hardware overviews should select CPU/model/count fields and SQL disk groups.
+Whole nested records are summarized by default; `presentation.detail=full` renders
+requested detailed inventories as labeled records, with large output delivered as a
+file. Graph refs remain available for joins and collection, but appear in answers
+only with `show_references=true`. Original SQL values and the resident graph remain
+intact. Byte column declarations control GiB/GB/TB conversion or exact-byte output.
+Display bounds are configured in `agent.e0.presentation`; Telegram grid width is
+configured in `telegram.reply_table_width_chars`.

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 from nerdush import __version__
 from nerdush.bootstrap import Container
+from nerdush.config import TelegramSettings
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
@@ -295,7 +296,7 @@ def _normalize_caption_markdown(text: str) -> list[str]:
 def _markdown_table_cells(line: str) -> list[str] | None:
     if not (line.startswith("|") and line.endswith("|")):
         return None
-    cells = [cell.strip() for cell in line[1:-1].split("|")]
+    cells = [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line[1:-1])]
     return cells if cells and all(cells) else None
 
 
@@ -305,7 +306,10 @@ def _is_markdown_table_separator(line: str) -> bool:
     return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
 
 
-def _telegram_table_pages(text: str, rows_per_page: int) -> list[str]:
+def _telegram_table_pages(
+    text: str, rows_per_page: int,
+    width_chars: int = TelegramSettings.model_fields["reply_table_width_chars"].default,
+) -> list[str]:
     """Render Markdown data tables as short Telegram-safe code-block pages."""
 
     pages: list[str] = []
@@ -347,7 +351,7 @@ def _telegram_table_pages(text: str, rows_per_page: int) -> list[str]:
 
         prefix = "\n".join(prose).strip()
         prose.clear()
-        table_pages = _render_telegram_table_pages(headers, rows, rows_per_page)
+        table_pages = _render_telegram_table_pages(headers, rows, rows_per_page, width_chars)
         if prefix:
             table_pages[0] = f"{prefix}\n\n{table_pages[0]}"
         pages.extend(table_pages)
@@ -362,6 +366,7 @@ def _render_telegram_table_pages(
     headers: list[str],
     rows: list[list[str]],
     rows_per_page: int,
+    width_chars: int = TelegramSettings.model_fields["reply_table_width_chars"].default,
 ) -> list[str]:
     pages: list[str] = []
     display_headers = [markdown_to_plain_text(value).strip() for value in headers]
@@ -375,6 +380,15 @@ def _render_telegram_table_pages(
             max(len(display_headers[column]), *(len(row[column]) for row in page_rows))
             for column in range(len(display_headers))
         ]
+        start = offset + 1
+        end = offset + len(page_rows)
+        if sum(widths) + 2 * (len(widths) - 1) > width_chars:
+            # Preserve values in labeled records; never pad a huge cell into a
+            # huge separator or force a wide grid onto a mobile screen.
+            cards = ["\n".join(f"{label}: {value}" for label, value in zip(display_headers, row, strict=True))
+                     for row in page_rows]
+            pages.append(f"> Rows {start}–{end} of {total}\n\n" + "\n\n".join(cards))
+            continue
         header = "  ".join(
             display_headers[column].ljust(widths[column])
             for column in range(len(display_headers))
@@ -387,8 +401,6 @@ def _render_telegram_table_pages(
             ).rstrip()
             for row in page_rows
         ]
-        start = offset + 1
-        end = offset + len(page_rows)
         body_text = "\n".join(body)
         pages.append(
             f"> Rows {start}–{end} of {total}\n\n"
@@ -1859,6 +1871,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                         "reply_table_page_rows",
                         10,
                     ),
+                    table_width_chars=getattr(
+                        container.settings.telegram, "reply_table_width_chars",
+                        TelegramSettings.model_fields["reply_table_width_chars"].default,
+                    ),
                     delivered_message_ids=delivered_message_ids,
                 )
             except Exception:
@@ -1959,12 +1975,13 @@ async def _reply_chunks(
     file_threshold_chars: int | None = None,
     reply_timeout_seconds: float = 30.0,
     table_page_rows: int = 10,
+    table_width_chars: int = TelegramSettings.model_fields["reply_table_width_chars"].default,
     delivered_message_ids: list[int] | None = None,
 ) -> tuple[int, ...]:
     delivered_message_ids = (
         delivered_message_ids if delivered_message_ids is not None else []
     )
-    pages = _telegram_table_pages(text, table_page_rows)
+    pages = _telegram_table_pages(text, table_page_rows, table_width_chars)
     table_was_rendered = pages != [text]
     if (
         file_threshold_chars is not None

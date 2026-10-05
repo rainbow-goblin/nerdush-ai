@@ -300,6 +300,22 @@ def test_telegram_table_pages_render_single_column_host_list() -> None:
     assert "```text\nHost" in pages[0]
     assert "node3" in pages[1]
 
+
+def test_wide_hardware_table_becomes_labeled_records_without_padding() -> None:
+    model = "AMD EPYC 73F3 16-Core Processor"
+    text = f"| Host | CPU | RAM | Disks |\n|---|---|---|---|\n| pve1 | {model} | 1024 GiB | 4 × Samsung SSD 870, 500 GB each |"
+    pages = _telegram_table_pages(text, 10, width_chars=60)
+    assert len(pages) == 1
+    assert "Host: pve1" in pages[0] and f"CPU: {model}" in pages[0]
+    assert "RAM: 1024 GiB" in pages[0] and "500 GB each" in pages[0]
+    assert "```" not in pages[0] and "---" not in pages[0]
+
+
+def test_table_values_with_literal_pipe_keep_their_column() -> None:
+    pages = _telegram_table_pages("| Host | Model |\n|---|---|\n| node | vendor\\|model |", 10)
+    assert len(pages) == 1 and "vendor|model" in pages[0]
+    assert "> Rows 1–1 of 1" in pages[0]
+
 # Regression case: agent reply uses telegram html.
 def test_agent_reply_uses_telegram_html() -> None:
     message = SimpleNamespace(
@@ -764,6 +780,17 @@ def test_long_table_with_bounded_pages_stays_in_chat() -> None:
                               file_threshold_chars=100, table_page_rows=10))
     message.reply_document.assert_not_awaited()
     assert message.reply_text.await_count == 8
+
+
+def test_large_full_detail_records_are_delivered_intact_as_document() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    text = "Полная инвентаризация.\n\n" + "\n\n".join(
+        f"{i + 1}.\n- Host: node-{i}\n- Serial: serial-{i}" for i in range(120))
+    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
+                              file_threshold_chars=4096))
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    assert message.reply_document.await_args.kwargs["document"].getvalue().decode() == text
 
 
 # Regression case: document delivery falls back to plain caption on bad html.

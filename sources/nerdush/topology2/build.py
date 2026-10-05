@@ -81,15 +81,18 @@ def classify(inventory: Any, labels: Any) -> tuple[str, str | None, str]:
     if labels.get("cmk/device_type") in {"server", "vm", "switch", "firewall", "storage"}:
         device = labels["cmk/device_type"]
     manufacturer = system.get("manufacturer")
-    if manufacturer in _VIRTUAL_MANUFACTURERS or device == "vm":
-        machine = "virtual"
-    elif device in {"switch", "firewall"} or (
+    rack_server = bool(
         manufacturer and system.get("family") == "Server"
         and ipairs(inventory, "hardware/chassis").get("type") == "Rack Mount Chassis"
-    ):
+    )
+    if manufacturer in _VIRTUAL_MANUFACTURERS or device == "vm":
+        machine = "virtual"
+    elif device in {"switch", "firewall"} or rack_server:
         machine = "physical"
     else:
         machine = "unknown"
+    if device is None and machine == "physical" and rack_server:
+        device = "server"
     return platform, device, machine
 
 

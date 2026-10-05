@@ -72,6 +72,7 @@ class TelegramSettings(BaseModel):
     reply_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
     reply_file_threshold_chars: int = Field(default=4096, ge=500, le=1_000_000)
     reply_table_page_rows: int = Field(default=10, ge=1, le=50)
+    reply_table_width_chars: int = Field(default=100, ge=30, le=240)
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     update_dedup_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)
@@ -1389,10 +1390,18 @@ class Topology2QuerySettings(BaseModel):
     max_retained_results: int = Field(default=8, ge=1, le=128)
 
 
+class PresentationSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+    nested_preview_items: int = Field(default=3, ge=1, le=20)
+    nested_preview_chars: int = Field(default=240, ge=40, le=1000)
+    quantity_decimal_places: int = Field(default=2, ge=0, le=6)
+
+
 class E0Settings(BaseModel):
     """Only E0 executes today; E1/E2 remain architecture declarations."""
     model_config = {"extra": "forbid"}
     max_draft_repairs: int = Field(default=1, ge=0, le=3)
+    presentation: PresentationSettings = Field(default_factory=PresentationSettings)
 
 
 class AgentSettings(BaseModel):
@@ -1871,6 +1880,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
     semantic_config = context_broker.setdefault("semantic_catalog", {})
     # The namespace follows topology2 declarations, never the old field catalogue.
     import hashlib
+
     from nerdush.topology2.catalogue import default_catalogue
     from nerdush.topology2.query_schema import QuerySchema
     semantic_config["catalog_hash"] = hashlib.sha256(
@@ -1878,4 +1888,3 @@ def load_settings(path: str | Path | None = None) -> Settings:
     ).hexdigest()
 
     return Settings.model_validate(data)
-

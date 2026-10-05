@@ -23,11 +23,20 @@ def host_query(
     columns = "h.name AS host, l.state, l.plugin_output AS output, coalesce(l.data_state, 'not_collected') AS data_state"
     joins = "LEFT JOIN host_live l ON l.ref = h.ref"
     if resources:
-        columns += ", h.hardware.memory.usable_bytes AS ram_bytes, h.hardware.cpu AS cpu, h.storage, h.hardware.gpus AS gpu"
+        columns += (
+            ", h.hardware.memory.usable_bytes AS ram_bytes"
+            ", h.hardware.cpu.model AS cpu_model"
+            ", h.hardware.cpu.sockets * h.hardware.cpu.cores_per_socket AS cpu_cores"
+            ", h.hardware.cpu.sockets * h.hardware.cpu.cores_per_socket * h.hardware.cpu.threads_per_core AS cpu_threads"
+            ", h.hardware.cpu.vcpus"
+            ", cardinality(h.hardware.disks) AS inventoried_disks"
+            ", cardinality(h.storage.zfs) AS inventoried_zfs_pools"
+            ", cardinality(h.hardware.gpus) AS inventoried_gpus"
+        )
     if components:
         owners += f" UNION SELECT h.hardware.memory.ref FROM ({selected}) h WHERE h.hardware.memory IS NOT NULL"
         owners += f" UNION SELECT h.hardware.cpu.ref FROM ({selected}) h WHERE h.hardware.cpu IS NOT NULL"
-        columns += ", m AS memory_live, c AS cpu_live"
+        columns += ", m.mem_used_percent, m.data_state AS memory_data_state, c.util AS cpu_used_percent, c.data_state AS cpu_data_state"
         joins += " LEFT JOIN memory_live m ON m.ref = h.hardware.memory.ref LEFT JOIN cpu_live c ON c.ref = h.hardware.cpu.ref"
     # Each UNION arm has its own occurrence of the same positional parameter.
     copies = 1 + (2 if components else 0)

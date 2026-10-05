@@ -138,7 +138,7 @@ kinds:
       identity_interface: {type: str, description: "Interface used as the fallback MAC identity anchor, when applicable."}
       identity_mac:       {type: mac, description: "Canonical fallback MAC identity anchor; numerical MAC order does not establish identity priority."}
       platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true, description: "Classified operating system/device platform; unknown means classification was unavailable."}
-      machine_type:     {type: enum, values: [physical, virtual, unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty."}
+      machine_type:     {type: enum, values: [physical, virtual, unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty. Physical does not imply the server role; switches and firewalls can also be physical."}
       device_type:      {type: enum, values: [server, vm, switch, firewall, storage], description: "Classified infrastructure role, independent of platform and monitoring state."}
       criticality:      {type: str, required: true, description: "Static criticality classification reported or assigned during registration."}
       checkmk_address:  {type: ipv4, description: "Validated IPv4 monitoring address; not every reported monitoring address is an IPv4."}
@@ -273,7 +273,7 @@ kinds:
   Memory:
     description: "Physical/usable memory inventory and current monitoring binding; installed and usable capacities differ."
     fields:
-      usable_bytes:      {type: int, unit: byte, description: "Memory available to the operating system in bytes; differs from installed capacity. Unit: byte."}
+      usable_bytes:      {type: int, unit: byte, description: "Static RAM capacity usable by the operating system; differs from installed capacity. Never current free/available RAM; current usage requires MemoryLive. Unit: byte."}
       installed_bytes:   {type: int, unit: byte, description: "Installed physical memory capacity in bytes, independent of currently usable/free memory. Unit: byte."}
       error_correction:  {type: str, description: "Reported memory error correction technology."}
       modules:           {type: 'map[str -> MemoryModule]', key: {form: dimm_slot}, description: "RAM modules keyed by reported DIMM/slot identity."}
@@ -319,7 +319,7 @@ kinds:
       model:  {type: str, required: true, description: "Source-reported product/model identifier."}
 
   Disk:
-    description: "Physical/logical inventory disk identity; current disk activity is read through Live."
+    description: "Physical/logical inventory disk identity, including optical devices; separate optical drives from storage capacity summaries. Current disk activity is read through Live."
     platforms: [linux, freebsd, windows]
     fields:
       type:         {type: enum, values: [hdd, ssd, nvme, virtual, optical], description: "Normalized disk medium/device category."}
