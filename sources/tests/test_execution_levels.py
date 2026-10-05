@@ -40,8 +40,8 @@ def test_stage_assignments_and_disabled_switches(registry):
 
 @pytest.mark.parametrize("level, primary, reserve, third", [
     ("E0", "openai_gpt6_luna", "gemini_38_flash", "fireworks_deepseek-v4p1-flash"),
-    ("E1", "openai_gpt56_terra", "gemini_38_flash_thinking", "fireworks_deepseek-v4p1-flash_thinking"),
-    ("E2", "openai_gpt61_sol", "gemini_31_pro", "fireworks_deepseek_v4_pro_0813"),
+    ("E1", "openai_gpt61_sol", "gemini_38_flash_thinking", "fireworks_deepseek-v4p1-flash_thinking"),
+    ("E2", "openai_gpt6_astra", "gemini_31_pro", "fireworks_deepseek_v4_pro_0813"),
 ])
 def test_execution_policy_binds_level_models_to_matching_prompt(registry, level, primary, reserve, third):
     """A level selects one full failover pipeline with its own stable instructions."""
@@ -60,7 +60,7 @@ def test_execution_policy_binds_level_models_to_matching_prompt(registry, level,
     assert prompt.count("# Nerdush answer contract") == 1
 
 
-@pytest.mark.parametrize("profile", ["openai_gpt6_luna", "openai_gpt61_sol"])
+@pytest.mark.parametrize("profile", ["openai_gpt6_luna", "openai_gpt61_sol", "openai_gpt6_astra"])
 def test_gpt6_profiles_remove_incompatible_summary_overrides(registry, monkeypatch, profile):
     """Summary temperature is removed before SDK construction, not rejected remotely."""
     _, models = registry

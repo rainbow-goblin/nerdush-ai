@@ -304,6 +304,21 @@ llm:
         reasoning: {effort: high, summary: auto}
         verbosity: low
 
+    openai_gpt6_astra:
+      capability: chat
+      model: gpt-6-astra
+      connections: [openai_primary]
+      priority: 80
+      context_length: 1000000
+      max_output_tokens: 16384
+      excluded_options: [temperature, top_p, top_logprobs]
+      options:
+        timeout: 600
+        max_retries: 0
+        use_responses_api: true
+        reasoning: {effort: high, summary: auto}
+        verbosity: low
+
     fireworks_deepseek-v4p1-flash:
       capability: chat
       model: accounts/fireworks/models/deepseek-v4p1-flash
@@ -508,13 +523,13 @@ llm:
         system_prompt_files: &e0_prompts [prompts/base.yml, prompts/e0.yml]
       E1:
         models:
-        - openai_gpt56_terra
+        - openai_gpt61_sol
         - gemini_38_flash_thinking
         - fireworks_deepseek-v4p1-flash_thinking
         system_prompt_files: [prompts/base.yml, prompts/e1.yml]
       E2:
         models:
-        - openai_gpt61_sol
+        - openai_gpt6_astra
         - gemini_31_pro
         - fireworks_deepseek_v4_pro_0813
         system_prompt_files: [prompts/base.yml, prompts/e2.yml]
