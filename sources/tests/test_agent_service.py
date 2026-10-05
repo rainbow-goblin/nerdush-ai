@@ -30,6 +30,7 @@ from pydantic import PrivateAttr
 
 
 class ScriptedModel(BaseChatModel):
+    classifier_role: str = "auto"
     query: bool = False
     malformed: bool = False
     flat_arguments: bool = False
@@ -48,7 +49,7 @@ class ScriptedModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._seen.append(list(messages))
         if "ROUTING ONLY" in messages[0].text:
-            message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "confidence": .99}))
+            message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "role": self.classifier_role, "confidence": .99}))
         elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
             plan = dict(self.query_plan) if self.query_plan is not None else {
                 "sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}
@@ -73,7 +74,7 @@ class Models:
         self.instance = model
         root = Path(__file__).parents[1]
         self.defaults = SimpleNamespace(
-            system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/e0.yml"], relative_to=root),
+            system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/e0.yml", "prompts/answer.yml"], relative_to=root),
             routing_prompt=compose_prompt_files(["prompts/base.yml", "prompts/understand.yml"], relative_to=root),
             options={}, temperature=None,
             level_routing_enabled=False, execution_levels={},
@@ -119,7 +120,7 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert sessions.append_turn.await_args.args[2] == answer
     assert not service.results and not service.cursors and not service.active_scopes
     assert len(model._seen) == 3  # route, graph tool selection, semantic answer
-    assert [tool.name for tool in agent.tools] == ["query_topology2"]
+    assert [tool.name for tool in agent.tools] == ["query_topology2", "query_monitoring_problems"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
 

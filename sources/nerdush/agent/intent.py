@@ -125,6 +125,10 @@ class RequestUnderstanding(BaseModel):
     complexity: Complexity = "simple"
     conversation_level: Literal["E0", "E1", "E2"] = "E0"
     communication: dict[str, str] = Field(default_factory=dict)
+    role: str = Field(default="auto", max_length=24)
+    style: str = Field(default="auto", max_length=24)
+    role_explicit: bool = False
+    style_explicit: bool = False
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     explanation: str = Field(default="", max_length=2_000)
 

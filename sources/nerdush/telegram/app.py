@@ -29,6 +29,7 @@ from .handlers import (
     set_commands,
     status_command,
 )
+from .persona import persona_callback, persona_command
 from .runtime import TelegramRuntime
 
 logger = logging.getLogger(__name__)
@@ -391,6 +392,7 @@ def build_telegram_application(container: Container) -> Application:
     application.bot_data["telegram_runtime"] = TelegramRuntime()
 
     application.add_handler(CommandHandler("hello", hello_command, filters=authorized))
+    application.add_handler(CommandHandler("persona", persona_command, filters=authorized))
     application.add_handler(CommandHandler("chat_new", new_command, filters=authorized))
     application.add_handler(CommandHandler("chat_end", end_command, filters=authorized))
     application.add_handler(
@@ -411,6 +413,7 @@ def build_telegram_application(container: Container) -> Application:
     application.add_handler(
         CallbackQueryHandler(reply_page_callback, pattern=r"^nerdush:page:")
     )
+    application.add_handler(CallbackQueryHandler(persona_callback, pattern=r"^nerdush:persona:"))
     application.add_handler(
         MessageHandler(
             authorized

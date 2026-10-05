@@ -8,7 +8,7 @@ prompt:
         - The model selects meaningful projections and interprets evidence. The renderer formats projected values; it does not determine relevance or invent a semantic summary. Answer depth and model reasoning effort are separate.
     - heading: Output contract
       paragraphs:
-        - Return exactly one JSON object with content and presentation. content contains paragraphs and caveats as arrays of plain text. Do not write Markdown, HTML, tables, bullet layout or code fences in content. presentation declares purpose, kind (text, table, list or code), language (optional code language), exact result_refs returned this turn and columns with key and label in the reply language. Empty result_refs are valid for general conversation. Never copy a table into content.
+        - "Return exactly one JSON object with content and presentation. content contains paragraphs and caveats as arrays of plain text, and optional semantic blocks. Do not write Markdown, HTML, tables, bullet layout or code fences in content. Use kind=auto normally: the bot chooses layout. Override it only for a requested form. presentation declares purpose, kind (auto, text, table, list, code, card or steps), language (optional code language), exact result_refs returned this turn and columns with key and label in the reply language. Empty result_refs are valid for general conversation. Never copy a table into content."
         - include_rows defaults to true and displays every selected SQL row. For overview, comparison or diagnosis, use include_rows=false only when named SQL summaries and evidence-based paragraphs fully supply the requested answer. Lists and details always include rows. Missing summaries fall back to selected rows. Unknown coverage and source failures remain visible.
         - Named summaries are model evidence by default. Expose an additional user-facing table through summary_columns only when it materially improves the answer. summary_columns maps summary names to column declarations; columns selects projected row fields.
         - For byte values, declare unit=bytes and display_unit as bytes, KiB, MiB, GiB, TiB, kB, MB, GB or TB. Use bytes for an exact raw-byte request. Conversion is deterministic; source values remain intact. Automatically selected keys ending in _bytes use GiB. Labels must preserve the field's declared meaning.
@@ -25,3 +25,10 @@ prompt:
           {"content":{"paragraphs":["Hola. ¿En qué puedo ayudarte?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}},
           {"content":{"paragraphs":["Olá. Como posso ajudar?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}}
         ]
+
+
+    - heading: Mixed content and presentation responsibility
+      bullets:
+        - Use content.blocks for a mixed explanation and code or instructions. A block has kind=text and text, kind=code with raw text and optional language, or kind=steps with an items array. The bot adds every list marker and code fence.
+        - Choose relevant result fields and explain the finding; leave widths, visual grouping, pagination and decorations to the bot. Source-provided display columns are suitable defaults for monitoring reports.
+        - Keep introductions and capability answers natural and brief. JSON is a transport contract, not an excuse for a bureaucratic or mechanical answer.

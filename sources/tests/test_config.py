@@ -156,8 +156,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.topology2_query.sql_ingest_batch_bytes == 33_554_432
     assert not hasattr(settings.agent, "tool_prefetch")
     semantic_cache = settings.agent.context_broker.semantic_cache
-    assert settings.agent.context_broker.classifier_enabled is False
-    assert semantic_cache.enabled is False
+    assert settings.agent.context_broker.classifier_enabled is True
+    assert semantic_cache.enabled is True
     assert semantic_cache.embedding_route == "knowledge"
     assert semantic_cache.similarity_threshold == 0.94
     assert semantic_cache.ambiguity_margin == 0.02
@@ -165,7 +165,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_construction == 200
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
-    assert semantic_cache.prompt_version == "layered-understand-v1"
+    assert len(semantic_cache.prompt_version) == 64
     assert semantic_cache.catalog_version == "topology2-duckdb-v8"
     assert semantic_cache.background_validation_enabled is False
     assert semantic_cache.validation_interval_seconds == 60
@@ -174,7 +174,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.validation_scan_count == 100
     assert semantic_cache.validation_ttl_seconds == 86_400
     assert semantic_cache.schema_version == "v2"
-    assert settings.agent.context_broker.classifier_history_messages == 0
+    assert settings.agent.context_broker.classifier_history_messages == 3
     assert settings.agent.persistence.enabled is True
     assert settings.agent.persistence.worker_interval_seconds == 1.0
     assert settings.agent.persistence.batch_size == 8
@@ -182,7 +182,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.tool_cache.enabled is True
     assert settings.agent.tool_cache.live_freshness_seconds == 120.0
     assert "Scope and truth" in settings.llm.defaults.system_prompt
-    assert "Output contract" in settings.llm.defaults.system_prompt
+    assert "Output contract" in settings.agent.persona.answer_prompt
     assert settings.telegram.activity.typing_enabled is True
     assert settings.telegram.activity.progress_enabled is True
     assert settings.telegram.activity.progress_min_interval_seconds == 1.5
@@ -492,3 +492,4 @@ def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
         match="feedback.turn_receipt.redis_db must equal redis.session_db",
     ):
         Settings.model_validate(payload)
+

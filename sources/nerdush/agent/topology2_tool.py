@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
@@ -166,4 +167,29 @@ def register_topology2_tools(
         args_schema=arguments_schema,
     )
     query_tool._logging, query_tool._encoding = tool_logging, tool_result_encoding
-    return [query_tool]
+
+    async def query_monitoring_problems(severity: Literal["all", "critical"] = "all",
+                                        actionable: bool = False, host: str | None = None) -> str:
+        """Read only non-OK monitoring rows using two filtered Livestatus requests."""
+        from nerdush.topology2.problems import read_monitoring_problems
+
+        async def operation():
+            """Use the existing source switch, result bounds and request ownership."""
+            result = await read_monitoring_problems(repository, severity=severity,
+                actionable=actionable, host=host, live_enabled=collector_source_enabled("checkmk"))
+            return result if result.get("error") else service.retain_report(result, scope=graph_scope())
+
+        return await execute_tool("query_monitoring_problems",
+            {"severity": severity, "actionable": actionable, "host": host}, operation,
+            tool_logging, tool_result_encoding, cache_enabled=False)
+
+    problems_tool = StructuredTool.from_function(coroutine=query_monitoring_problems,
+        name="query_monitoring_problems", description=(
+            "Check current monitoring problems without scanning hosts or services in DuckDB. "
+            "Defaults return all services and hosts with state != OK/UP, including WARN and UNKNOWN, "
+            "acknowledged, SOFT and downtime problems. severity=critical selects CRIT services and host outages; "
+            "actionable=true selects HARD, unacknowledged, outside downtime. Optional host is resolved by runtime. "
+            "Returns verified counts, missing sources, a result_ref and bounded preview; renderer accesses all retained rows. "
+            "A successful empty result means no matching problems, not proof that all infrastructure is healthy. "
+            "Use this tool for check problems/current incidents; do not hydrate the whole fleet or requery to paginate."))
+    return [query_tool, problems_tool]

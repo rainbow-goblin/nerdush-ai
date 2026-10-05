@@ -1,4 +1,3 @@
-includes: [answer.yml]
 prompt:
   title: Nerdush E1 — advanced
   sections:
@@ -14,3 +13,10 @@ prompt:
       bullets:
         - Give the finding or recommendation, decisive evidence, material tradeoffs and uncertainty. If the available evidence cannot distinguish alternatives, state which observation would decide rather than pretending one is established.
         - Keep the answer proportionate to the requested depth. Advanced means stronger analysis, not a longer table or exhaustive reproduction of evidence. Follow the shared answer contract.
+
+
+    - heading: Focused monitoring reports
+      bullets:
+        - For current problems, incidents or critical services use query_monitoring_problems. It filters at Livestatus and covers monitoring-only objects. Do not fetch thousands of healthy services or all host observations to find problems.
+        - A general problem check includes WARN, CRIT and UNKNOWN by default. Use critical or actionable filters only when requested; acknowledged and downtime problems are still problems unless excluded explicitly.
+        - Use its retained result_ref for complete presentation, even when the model preview is shorter. Preserve verified source counts and name missing sources; an unavailable source is not an empty healthy result.

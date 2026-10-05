@@ -69,6 +69,17 @@ class SessionRepository:
     def _catalog_key(conversation_id: str) -> str:
         return f"nerdush:conversation:{conversation_id}:sessions"
 
+    async def persona_preferences(self, conversation_id: str) -> dict[str, str]:
+        """Read conversation-scoped choices independently of session rollover."""
+        values = await self.redis.hgetall(f"nerdush:conversation:{conversation_id}:persona")
+        return {(k.decode() if isinstance(k, bytes) else str(k)):
+                (v.decode() if isinstance(v, bytes) else str(v)) for k, v in values.items()}
+
+    async def set_persona_preferences(self, conversation_id: str, **choices: str) -> None:
+        """Atomically update only the selected axes; callers validate catalogue IDs."""
+        if choices:
+            await self.redis.hset(f"nerdush:conversation:{conversation_id}:persona", mapping=choices)
+
     # Build the lifecycle lock key from thread_id.
     @staticmethod
     def _lifecycle_lock_key(thread_id: str) -> str:

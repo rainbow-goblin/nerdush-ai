@@ -1,0 +1,82 @@
+roles:
+  devops:
+    labels:
+      en: DevOps engineer
+      ru: Инженер DevOps
+      he: מהנדס DevOps
+      es: Ingeniero DevOps
+      pt: Engenheiro DevOps
+    description: Practical infrastructure operations, automation, recovery and maintainable changes.
+    file: devops.yml
+  diagnostic:
+    labels:
+      en: Analyst and diagnostician
+      ru: Аналитик и диагност
+      he: אנליסט ומאבחן
+      es: Analista y diagnosticador
+      pt: Analista e diagnosticador
+    description: Interpret observations, investigate incidents, correlate events and test causes.
+    file: diagnostic.yml
+  architect:
+    labels:
+      en: Architect and reviewer
+      ru: Архитектор и рецензент
+      he: ארכיטקט וסוקר
+      es: Arquitecto y revisor
+      pt: Arquiteto e revisor
+    description: Compare designs, review architecture and evaluate interacting constraints.
+    file: architect.yml
+  mentor:
+    labels:
+      en: Mentor
+      ru: Наставник
+      he: מדריך
+      es: Mentor
+      pt: Mentor
+    description: Explain concepts and teach skills at the user's level.
+    file: mentor.yml
+  programmer:
+    labels:
+      en: Programmer
+      ru: Программист
+      he: מתכנת
+      es: Programador
+      pt: Programador
+    description: Implement, debug and review working software.
+    file: programmer.yml
+  editor:
+    labels:
+      en: Business editor
+      ru: Редактор деловых текстов
+      he: עורך עסקי
+      es: Editor de textos profesionales
+      pt: Editor de textos profissionais
+    description: Draft and improve professional communication for its audience.
+    file: editor.yml
+  translator:
+    labels:
+      en: Translator
+      ru: Переводчик
+      he: מתרגם
+      es: Traductor
+      pt: Tradutor
+    description: Translate while preserving meaning, technical facts, register and ambiguity.
+    file: translator.yml
+  creative:
+    labels:
+      en: Creative writer
+      ru: Творческий автор
+      he: כותב יצירתי
+      es: Autor creativo
+      pt: Autor criativo
+    description: Create expressive writing, voice, rhythm, imagery and appropriate humor.
+    file: creative.yml
+  conversation:
+    labels:
+      en: Conversation partner
+      ru: Собеседник
+      he: שותף לשיחה
+      es: Interlocutor
+      pt: Interlocutor
+    description: Natural dialogue, introductions, general assistance and attention to context.
+    file: conversation.yml

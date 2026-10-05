@@ -70,7 +70,7 @@ class Column(BaseModel):
 
 class Presentation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["text", "table", "list", "code"] = "text"
+    kind: Literal["auto", "text", "table", "list", "code", "card", "steps"] = "auto"
     language: str = Field(default="", pattern=r"^[A-Za-z0-9_+-]*$")
     result_refs: list[str] = Field(default_factory=list)
     columns: list[Column] = Field(default_factory=list)
@@ -102,10 +102,20 @@ class Presentation(BaseModel):
         return self
 
 
+class AnswerBlock(BaseModel):
+    """Semantic content blocks; the bot owns all Markdown and code fences."""
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["text", "code", "steps"] = "text"
+    text: str = ""
+    language: str = Field(default="", pattern=r"^[A-Za-z0-9_+-]*$")
+    items: list[str] = Field(default_factory=list)
+
+
 class AnswerContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     paragraphs: list[str] = Field(default_factory=list)
     caveats: list[str] = Field(default_factory=list)
+    blocks: list[AnswerBlock] = Field(default_factory=list)
 
 
 class AnswerDraft(BaseModel):
@@ -196,6 +206,7 @@ class _Values:
 
     def __init__(self, settings: PresentationSettings, language: str):
         self.settings = settings
+        self.language = language
         self.text = _DISPLAY_TEXT.get(language, _DISPLAY_TEXT["en"])
         self.unknown = False
 
@@ -257,6 +268,10 @@ class _Values:
                     return f"{rounded} {unit}"
             except (InvalidOperation, ValueError, TypeError) as exc:
                 raise QueryError("presentation_unit_requires_numeric_value") from exc
+        if not _complex(value) and value is not None:
+            labels = self.settings.value_labels.get(column.key, {}).get(str(value), {})
+            if labels:
+                return _scalar(labels.get(self.language, labels.get("en", str(value))))
         return self.compact(value, summarize=summarize)
 
     def details(self, value: object, path: str) -> list[str]:
@@ -270,13 +285,16 @@ class _Values:
         ]
 
 
-def _default_columns(keys: list[str]) -> list[Column]:
+def _default_columns(keys: list[str], settings: PresentationSettings | None = None,
+                     language: str = "en") -> list[Column]:
     # The schema and built-in SQL projections encode byte units in this suffix.
     # Other numeric fields are never assigned a unit by looking at their values.
     return [
         Column(
             key=key,
-            label=f"{key[:-6]}, GiB" if key.endswith("_bytes") else key,
+            label=((settings.field_labels.get(key, {}).get(language) or
+                    settings.field_labels.get(key, {}).get("en")) if settings else None)
+                  or (f"{key[:-6].replace('_', ' ')}, GiB" if key.endswith("_bytes") else key.replace("_", " ")),
             unit="bytes" if key.endswith("_bytes") else None,
         )
         for key in keys
@@ -326,6 +344,13 @@ def _render_rows(
         return "topology2: 0 rows"
     if not columns:
         return f"topology2: {len(rows)} rows (internal references hidden)"
+    kind = presentation.kind
+    if kind == "auto":
+        kind = "card" if presentation.purpose == "diagnosis" and len(rows) <= values.settings.card_max_rows else "table"
+    if kind == "card":
+        return "\n\n".join("\n".join(
+            f"- {_scalar(column.label)}: {values.cell(row.get(column.key), column)}"
+            for column in columns) for row in rows)
     if presentation.purpose == "details" or any(
         _requires_blocks(row.get(c.key)) for row in rows for c in columns
     ):
@@ -341,7 +366,7 @@ def _render_rows(
                             f"- {_scalar(column.label)}: {values.cell(value, column)}"
                     )
         return "\n".join(lines)
-    if presentation.kind == "table":
+    if kind == "table":
         lines = [
             "| " + " | ".join(_scalar(c.label) for c in columns) + " |",
             "| " + " | ".join("---" for _ in columns) + " |",
@@ -385,8 +410,21 @@ def render_answer(
         blocks = [f"```{draft.presentation.language}\n" + "\n\n".join(blocks) + "\n```"]
     elif draft.presentation.kind == "list":
         blocks = ["\n".join("- " + paragraph for paragraph in blocks)]
+    elif draft.presentation.kind == "steps":
+        blocks = ["\n".join(f"{i}. {paragraph}" for i, paragraph in enumerate(blocks, 1))]
+    for block in draft.content.blocks:
+        if block.kind == "code":
+            fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", block.text)), default=0))
+            blocks.append(f"{fence}{block.language}\n{block.text}\n{fence}")
+        elif block.kind == "steps":
+            blocks.append("\n".join(f"{i}. {item}" for i, item in enumerate(block.items, 1)))
+        else:
+            blocks.append(block.text)
     for reference in dict.fromkeys(draft.presentation.result_refs):
         result = service.result(reference, scope=scope)
+        if result.get("source") == "livestatus":
+            from nerdush.topology2.problems import problem_report_text
+            blocks.extend(line for line in problem_report_text(result, language) if line not in blocks)
         # Overview/analysis may deliberately display SQL summaries only. Missing
         # summaries fall back to selected rows, preserving evidence without repair.
         if draft.presentation.include_rows or not any(
@@ -394,7 +432,8 @@ def render_answer(
         ):
             rows = result["rows"]
             keys = list(dict.fromkeys(key for row in rows for key in row))
-            columns = draft.presentation.columns or _default_columns(keys)
+            selected_keys = result.get("display_columns") or keys
+            columns = draft.presentation.columns or _default_columns(selected_keys, values.settings, language)
             if any(column.key not in keys for column in columns) and rows:
                 raise QueryError("presentation_column_not_in_result")
             columns = _display_columns(
@@ -412,7 +451,7 @@ def render_answer(
             keys = list(dict.fromkeys(key for row in summary for key in row))
             summary_columns = draft.presentation.summary_columns.get(
                 name
-            ) or _default_columns(keys)
+            ) or _default_columns(keys, values.settings, language)
             if any(column.key not in keys for column in summary_columns):
                 raise QueryError("presentation_summary_column_not_in_result")
             summary_columns = _display_columns(
@@ -430,6 +469,8 @@ def render_answer(
             )
         # The source's coverage is always emitted, even if the model omits caveats.
         if not result.get("query_complete", False):
+            if result.get("source") == "livestatus":
+                continue
             blocks.append(
                 values.text[1]
                 + "\n"
@@ -459,3 +500,18 @@ def render_answer(
     if values.unknown:
         blocks.append(values.text[2])
     return "\n\n".join(block for block in blocks if block).strip()
+
+
+def render_problem_report(result: dict, *, settings: PresentationSettings, language: str) -> str:
+    """Fixed Telegram commands use the same content contract and renderer as the model."""
+    from nerdush.topology2.problems import problem_report_text
+
+    class Report:
+        def result(self, reference: str, *, scope: str) -> dict:
+            """Present already-read evidence without any graph or socket access."""
+            return result
+
+    draft = AnswerDraft(content=AnswerContent(paragraphs=problem_report_text(result, language)),
+        presentation=Presentation(kind="table", purpose="diagnosis",
+                                  result_refs=["report"] if result.get("rows") else []))
+    return render_answer(draft, Report(), scope="command", settings=settings, language=language)

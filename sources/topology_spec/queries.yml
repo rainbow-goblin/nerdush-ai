@@ -132,6 +132,168 @@ queries:
     columns: [name, state, plugin_output, last_state_change]
     filters: [name = $name, state != 0, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [name]
+  problems_services:
+    table: services
+    columns:
+    - host_name
+    - description
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - state != 0
+    order_by:
+    - host_name
+    - description
+  problems_services_host:
+    table: services
+    columns:
+    - host_name
+    - description
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - host_name = $name
+    - state != 0
+    order_by:
+    - host_name
+    - description
+  problems_hosts:
+    table: hosts
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - state != 0
+    order_by:
+    - name
+  problems_hosts_host:
+    table: hosts
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - name = $name
+    - state != 0
+    order_by:
+    - name
+  critical_services:
+    table: services
+    columns:
+    - host_name
+    - description
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - state = 2
+    order_by:
+    - host_name
+    - description
+  critical_services_host:
+    table: services
+    columns:
+    - host_name
+    - description
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - host_name = $name
+    - state = 2
+    order_by:
+    - host_name
+    - description
+  critical_hosts:
+    table: hosts
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - state != 0
+    order_by:
+    - name
+  critical_hosts_host:
+    table: hosts
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - name = $name
+    - state != 0
+    order_by:
+    - name
+  actionable_problems_services:
+    table: services
+    columns:
+    - host_name
+    - description
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - state != 0
+    - state_type = 1
+    - acknowledged = 0
+    - scheduled_downtime_depth = 0
+    order_by:
+    - host_name
+    - description
+  actionable_problems_services_host:
+    table: services
+    columns:
+    - host_name
+    - description
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - host_name = $name
+    - state != 0
+    - state_type = 1
+    - acknowledged = 0
+    - scheduled_downtime_depth = 0
+    order_by:
+    - host_name
+    - description
+  actionable_problems_hosts:
+    table: hosts
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - state != 0
+    - state_type = 1
+    - acknowledged = 0
+    - scheduled_downtime_depth = 0
+    order_by:
+    - name
+  actionable_problems_hosts_host:
+    table: hosts
+    columns:
+    - name
+    - state
+    - plugin_output
+    - last_state_change
+    filters:
+    - name = $name
+    - state != 0
+    - state_type = 1
+    - acknowledged = 0
+    - scheduled_downtime_depth = 0
+    order_by:
+    - name
 collection:
   hosts:
     query: all_hosts
@@ -1482,3 +1644,4 @@ components:
         column: plugin_output
       detail_text:
         column: long_plugin_output
+

@@ -25,8 +25,9 @@ telegram:
   # Maximum rows in one mobile-friendly rendering of a Markdown data table.
   reply_table_page_rows: 10
   reply_table_width_chars: 100
-  # Complete SQL results stay retained; a single chat-table cell is compacted to this preview size.
+  # Compact table cells; complete long values follow as labeled text blocks.
   reply_table_cell_max_chars: 600
+  reply_prose_page_blocks: 3
   concurrent_updates: 8
   # Durable idempotency window for repeated Telegram webhook/poll updates.
   update_dedup_ttl_seconds: 86400
@@ -538,7 +539,7 @@ llm:
         - gemini_31_pro
         - fireworks_deepseek_v4_pro_0813
         system_prompt_files: [prompts/base.yml, prompts/e2.yml]
-    # Order is stable. The selected execution profile includes its shared answer contract.
+    # Execution layers precede the runtime-selected role/style and shared answer contract.
     system_prompt_files: *e0_prompts
     # Routing receives identity + understand only; no execution rules or DuckDB schema.
     routing_prompt_files:
@@ -569,9 +570,18 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
+  persona:
+    enabled: true
+    catalog_file: prompts/roles/catalog.yml
+    styles_file: prompts/styles.yml
+    answer_file: prompts/answer.yml
+    default_role: conversation
+    default_style: neutral
   e0:
     max_draft_repairs: 1
     presentation:
+      catalog_file: presentation/answers.yml
+      card_max_rows: 3
       quantity_decimal_places: 2
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
@@ -637,22 +647,19 @@ agent:
       raw_catalog_key: nerdush:semantic-fields:raw:v1
       # UNUSED_CODE: no scan uses this limit; topology2 SQL supplies the current schema.
       redis_scan_count: 500
-    # E0 is the only runtime profile. The main tool-using model interprets the
-    # original request directly; a second LLM classifier only adds critical-path
-    # latency and duplicates that interpretation.
-    classifier_enabled: false
+    # Existing understand call selects intent, task role and independent tone.
+    classifier_enabled: true
     classifier_models:
     - gemini_38_flash
     - openai_gpt6_luna
     - fireworks_deepseek-v4p1-flash
-    # Zero keeps the compact, evidence-free understand history append-only.
-    classifier_history_messages: 0
-    classifier_max_output_tokens: 2048
+    # Keep three compact interpretation turns; no monitoring payloads go to the classifier.
+    classifier_history_messages: 3
+    classifier_max_output_tokens: 1024
     classifier_temperature: 0.0
     semantic_cache:
-      # This cache only serves the disabled LLM classifier. Conversation and
-      # topology2 caches are independent and remain enabled.
-      enabled: false
+      # Reuse validated task interpretations; manual persona choices are applied afterwards.
+      enabled: true
       embedding_route: knowledge
       similarity_threshold: 0.94
       ambiguity_margin: 0.02
@@ -661,7 +668,7 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: layered-understand-v1
+      prompt_version: layered-understand-persona-v2
       catalog_version: topology2-duckdb-v8
       background_validation_enabled: false
       validation_interval_seconds: 60
@@ -985,3 +992,4 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
+

@@ -68,6 +68,7 @@ def test_core_commands_are_registered(application: Application) -> None:
 
     assert registered_commands == {
         "hello",
+        "persona",
         "live_crit",
         "chat_status",
         "chat_new",
@@ -87,3 +88,4 @@ def test_polling_explicitly_requests_callback_queries() -> None:
     from telegram import Update
 
     assert Update.CALLBACK_QUERY in POLLING_ALLOWED_UPDATES
+

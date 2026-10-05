@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from nerdush.topology2.repository import Topology2Repository
 
-from .presentation import AnswerContent, AnswerDraft, Presentation
+from .presentation import AnswerContent, AnswerDraft, Column, Presentation
 
 
 def host_query(
@@ -20,7 +20,7 @@ def host_query(
     parameters = [names] if names else []
     selected = f"SELECT h.* FROM {root} h {predicate}"
     owners = f"SELECT h.ref FROM ({selected}) h"
-    columns = "h.name AS host, l.state, l.plugin_output AS output, coalesce(l.data_state, 'not_collected') AS data_state"
+    columns = "h.name AS host, CASE l.state WHEN 0 THEN 'UP' WHEN 1 THEN 'DOWN' WHEN 2 THEN 'UNREACHABLE' END AS state, l.plugin_output AS output, coalesce(l.data_state, 'not_collected') AS data_state"
     joins = "LEFT JOIN host_live l ON l.ref = h.ref"
     if resources:
         columns += (
@@ -85,14 +85,24 @@ def critical_query(
 
 class Topology2Actions:
     def __init__(
-        self, repository: Topology2Repository, query: Callable[[dict], Awaitable[dict]]
+        self, repository: Topology2Repository, query: Callable[[dict], Awaitable[dict]],
+        problems: Callable[..., Awaitable[dict]] | None = None,
     ) -> None:
         self.repository, self.query = repository, query
+        self.problems = problems
 
     async def execute(self, plan: list[dict], *, language: str) -> AnswerDraft:
         refs, caveats = [], []
         for item in plan:
             action, slots = item.get("action_id"), item.get("slots", {})
+            if self.problems and (action == "monitoring_summary" or
+                    (action == "host_group_report" and slots.get("selector") == "monitoring.problem_service")):
+                from nerdush.topology2.problems import problem_report_text
+                result = await self.problems(**({"host": str(slots["host"])} if slots.get("host") else {}))
+                caveats.extend(problem_report_text(result, language))
+                if result.get("result_ref"):
+                    refs.append(result["result_ref"])
+                continue
             if action not in {
                 "monitoring_summary",
                 "host_status",
@@ -178,5 +188,9 @@ class Topology2Actions:
                     caveats.append("topology2: incomplete query coverage")
         return AnswerDraft(
             content=AnswerContent(caveats=caveats),
-            presentation=Presentation(kind="table", result_refs=refs),
+            presentation=Presentation(kind="card" if len(plan) == 1 and plan[0].get("action_id") == "host_status" else "auto", purpose="diagnosis" if self.problems and any(
+                item.get("action_id") == "monitoring_summary" or item.get("slots", {}).get("selector") == "monitoring.problem_service"
+                for item in plan) else "overview", result_refs=refs,
+                summary_columns={"hosts": [Column(key=key, label=key) for key in ("data_state", "state", "hosts")]}
+                if self.problems is None and any(item.get("action_id") == "monitoring_summary" for item in plan) else {}),
         )

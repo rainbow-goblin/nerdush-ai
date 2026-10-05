@@ -146,7 +146,7 @@ def test_reference_alias_and_json_recursive_edge_cannot_leak_metadata():
 
 def test_all_unknown_columns_stay_visible_and_empty_collection_does_not_mean_absent():
     answer = render(Results([{"host": "node", "cpu_model": None, "disks": {}}]))
-    assert "cpu_model" in answer and "—" in answer
+    assert "cpu model" in answer and "—" in answer
     assert "не указано" in answer
 
 
@@ -366,3 +366,4 @@ async def test_large_nested_diagnosis_is_delivered_with_all_selected_evidence():
     complete = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "event-0 / observation / status: ok" in complete
     assert "event-39 / observation / status: failed" in complete
+

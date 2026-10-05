@@ -15,7 +15,7 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.56 uses the [topology2 executor architecture](architecture.md). The
+Version 1.0.57 uses the [topology2 executor architecture](architecture.md). The
 [DuckDB migration notes](releases/1.0.44.md) describe the SQL contract and required image rebuild;
 [1.0.45 corrections](releases/1.0.45.md) align the tool contract and query guidance;
 [1.0.46 presentation](releases/1.0.46.md) adds brief hardware answers and readable nested details;
@@ -28,6 +28,7 @@ Version 1.0.56 uses the [topology2 executor architecture](architecture.md). The
 [1.0.53 layered prompts](releases/1.0.53.md) separates identity, understanding, execution levels, SQL interaction and the shared multilingual answer contract;
 [1.0.54 model assignments](releases/1.0.54.md) configures main E0/E1/E2 executors and reserves, preserves disabled routing, and removes the old consultation engine;
 [1.0.55 primary models](releases/1.0.55.md) assigns GPT-6 Luna to E0, GPT-6.1 Sol to E1 and GPT-6 Astra to E2;
+[1.0.57 roles, styles and filtered problems](releases/1.0.57.md) adds `/persona`, shared role profiles, runtime identity and direct source-filtered monitoring reports;
 [1.0.56 detailed progress](releases/1.0.56.md) shows actual stages, models, tools, SQL, Live operations and retries with localized icons and timings;
 [Native DuckDB design and measurements](native-duckdb-plan.md) records the resident storage change and remaining collector migration;
 [1.0.42](releases/1.0.42.md) describes coverage limits and manual deployment.
@@ -59,3 +60,4 @@ paths are not part of the active E0 bot.
 
 The container recompiles the NLP catalogue on every normal startup. Its generated
 files are runtime data under `/data/nerdush/nlp-routing/`, not tracked source files.
+

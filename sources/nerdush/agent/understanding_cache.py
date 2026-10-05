@@ -262,6 +262,8 @@ def understanding_is_cacheable(
     return (
         understanding.request_type != "unknown"
         and understanding.confidence >= min_confidence
+        and not understanding.role_explicit
+        and not understanding.style_explicit
     )
 
 
@@ -347,6 +349,10 @@ def _semantic_signature(understanding: RequestUnderstanding) -> str:
             "request_type": understanding.request_type,
             "complexity": understanding.complexity,
             "conversation_level": understanding.conversation_level,
+            "role": understanding.role,
+            "style": understanding.style,
+            "role_explicit": understanding.role_explicit,
+            "style_explicit": understanding.style_explicit,
             "information_needed": information,
         },
         ensure_ascii=False,
@@ -462,6 +468,11 @@ def rebind_understanding(
     # Tone, reply language and requested style describe the original utterance,
     # not the reusable intent. Let the current user message govern communication.
     rebound.communication = {}
+    # A reusable task interpretation cannot carry a previous turn's explicit persona instruction.
+    if understanding.role_explicit or understanding.style_explicit:
+        return None
+    rebound.style = "auto"
+    rebound.style_explicit = False
 
     default_replacements: dict[str, str] = {}
     if old_entities and entities:

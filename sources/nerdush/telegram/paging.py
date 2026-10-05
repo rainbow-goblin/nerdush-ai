@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 from uuid import uuid4
 
-from .formatting import markdown_to_plain_text, split_message
+from .formatting import split_message
 
 
 def table_cells(line: str) -> list[str] | None:
@@ -137,14 +137,15 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                  width_chars: int, chunk_size: int, language: str,
                  cell_max_chars: int = 600) -> list[str]:
     """Render complete rows in adaptive column panels without splitting a row."""
-    headers = [markdown_to_plain_text(value).strip() for value in headers]
+    headers = [value.strip() for value in headers]
+    original_rows = [[value.strip() for value in row] for row in rows]
     transport_cell_limit = min(
         cell_max_chars,
         max(80, (chunk_size - 240) // max(1, min(len(headers), 4))),
     )
     rows = [
         [
-            _clip_cell(markdown_to_plain_text(value).strip(), transport_cell_limit)
+            _clip_cell(value.strip(), transport_cell_limit)
             for value in row
         ]
         for row in rows
@@ -213,6 +214,15 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                 flush()
                 pending.append(current)
         flush()
+    # Expand every clipped value alongside its row. Next/all therefore preserve
+    # the complete text, not just a preview whose hidden tail cannot be requested.
+    full_label = {"ru": "Полный текст", "he": "הטקסט המלא", "es": "Texto completo", "pt": "Texto completo"}.get(language, "Full text")
+    for offset, row in enumerate(original_rows):
+        for column, value in enumerate(row):
+            if len(value) > transport_cell_limit:
+                pieces.append(f"{full_label} · {start + offset} · {headers[column]}")
+                fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", value)), default=0))
+                pieces.extend(prose_blocks(f"{fence}text\n{value}\n{fence}", chunk_size))
     return pieces
 
 
@@ -228,7 +238,7 @@ def prose_blocks(text: str, chunk_size: int) -> list[str]:
     for line in text.splitlines():
         match = re.fullmatch(r"\s*(`{3,}|~{3,})([\w.+-]*)\s*", line)
         if fence is not None:
-            if match and match[1][0] == fence[0][0]:
+            if match and match[1][0] == fence[0][0] and len(match[1]) >= len(fence[0]) and not match[2]:
                 opening, closing = fence[1], fence[0]
                 payload = "\n".join(pending)
                 size = max(1, chunk_size - len(opening) - len(closing) - 2)
@@ -302,11 +312,15 @@ class PendingReply:
             # Blank-delimited records remain together unless transport size requires splitting.
             units.extend(Unit(text=part) for part in prose_blocks(value, chunk_size))
             prose.clear()
-        fenced = False
+        fenced = None
         while index < len(source):
             line = source[index]
-            if line.strip().startswith("```"):
-                fenced = not fenced
+            match = re.fullmatch(r"\s*(`{3,}|~{3,})([\w.+-]*)\s*", line)
+            if match:
+                if fenced is None:
+                    fenced = match[1]
+                elif match[1][0] == fenced[0] and len(match[1]) >= len(fenced) and not match[2]:
+                    fenced = None
             headers = None if fenced else table_cells(line)
             if headers is None or index + 1 == len(source) or not table_separator(source[index + 1]):
                 prose.append(line)

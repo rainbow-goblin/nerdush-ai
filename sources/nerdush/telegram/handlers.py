@@ -428,7 +428,7 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"Version: {__version__}\n"
         "Status: ready\n"
         f"{redis_status}\n\n"
-        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, "
+        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /persona, "
         "/graph2_dump, /profiling"
     )
 
@@ -721,39 +721,15 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             if not container.settings.agent.context_broker.collector_sources.checkmk:
                 await update.effective_message.reply_text("Check_MK source is disabled; current criticals were not checked.")
                 return
-            arguments = {}
-            suffix = ""
-            if selector:
-                identity = await container.topology2.resolve_host_identity(selector)
-                if identity.get("status") != "verified":
-                    await update.effective_message.reply_text("Host reference is unknown or ambiguous: " + selector)
-                    return
-                arguments["name"] = identity["locators"]["checkmk_host"]
-                suffix = "_host"
-            names = ["actionable_services" + suffix, "actionable_hosts" + suffix]
-            outcomes = await asyncio.gather(*(container.topology2.reader.run(name, fresh=True, **arguments)
-                                              for name in names), return_exceptions=True)
-            lines = ["Critical Check_MK problems", "Filters: HARD, unacknowledged, outside scheduled downtime."]
-            for heading, rows, service in zip(("Services", "Hosts"), outcomes, (True, False), strict=True):
-                if isinstance(rows, BaseException):
-                    lines.extend([f"{heading}: unavailable — current problems were not verified."])
-                    logger.warning("LIVE_CRIT source failed query=%s error_type=%s", heading, type(rows).__name__)
-                    continue
-                lines.append(f"{heading} ({len(rows)}):")
-                if not rows:
-                    lines.append("✅ No actionable critical services." if service else "✅ No actionable host outages.")
-                    continue
-                lines.extend(["| Host | Service | State | Age | Output |", "|---|---|---|---|---|"] if service
-                             else ["| Host | State | Age | Output |", "|---|---|---|---|"])
-                for row in rows:
-                    changed = _integer(row.get("last_state_change"))
-                    age = _age_text(datetime.now(UTC).timestamp() - changed) if changed > 0 else "n/a"
-                    if service:
-                        values = [row["host_name"], row["description"], "❗ CRIT", age, row.get("plugin_output", "")]
-                    else:
-                        values = [row["name"], {1: "❗ DOWN", 2: "❗ UNREACHABLE"}.get(row["state"], str(row["state"])), age, row.get("plugin_output", "")]
-                    lines.append("| " + " | ".join(str(value).replace("|", r"\|").replace("\n", " ") for value in values) + " |")
-            await _deliver_reply(update, context=context, container=container, text="\n\n".join(lines[:2]) + "\n\n" + "\n".join(lines[2:]))
+            from nerdush.agent.presentation import render_problem_report
+            from nerdush.config import PresentationSettings
+            from nerdush.topology2.problems import read_monitoring_problems
+            result = await read_monitoring_problems(container.topology2, severity="critical",
+                actionable=True, host=selector or None)
+            settings = getattr(getattr(container.settings.agent, "e0", None), "presentation", PresentationSettings())
+            language = (getattr(update.effective_user, "language_code", None) or "en").split("-")[0]
+            await _deliver_reply(update, context=context, container=container,
+                text=render_problem_report(result, settings=settings, language=language))
             logger.info("LIVE_CRIT completed duration_ms=%.3f source_requests=2", (perf_counter() - started) * 1000)
         except Exception as exc:
             await _reply_live_error(update, "live_crit", exc)
@@ -1837,8 +1813,8 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
         runtime.retain_reply(_conversation_id(update), reply,
             ttl_seconds=setting("reply_pending_ttl_seconds"),
             max_results=setting("reply_pending_max_results"))
-    # Non-tabular details use one transport-sized block initially. Tables count rows.
-    count = reply.page_rows if reply.tabular else (None if len(text) <= reply.chunk_size else 1)
+    # Deliver a useful initial prose section; tables continue counting exact rows.
+    count = reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
     await _send_pending(update, reply, count if runtime is not None else None,
                         setting("reply_timeout_seconds"))
     if reply.complete and runtime is not None:
@@ -1948,11 +1924,12 @@ async def _reply_chunks(
 async def set_commands(application) -> None:
     commands = [
         BotCommand("hello", "Show Nerdush AI version and health"),
-        BotCommand("live_crit", "Show actionable critical problems"),
         BotCommand("chat_status", "Show conversation and LLM usage status"),
         BotCommand("chat_new", "Start a new conversation"),
         BotCommand("chat_end", "End the active conversation"),
+        BotCommand("live_crit", "Show actionable critical problems"),
         BotCommand("profiling", "Control on-demand Python profiling"),
+        BotCommand("persona", "Choose bot role and style, or return to auto"),
     ]
     await application.bot.set_my_commands(commands)
     await application.bot.set_my_commands(

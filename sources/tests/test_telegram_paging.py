@@ -230,15 +230,17 @@ def test_partial_send_commits_only_delivered_rows():
     asyncio.run(exercise())
 
 
-def test_large_table_cell_is_compacted_and_row_stays_atomic():
+def test_large_table_cell_has_complete_details_and_commits_after_all_fragments():
     content = "x" * 12000 + "TAIL-END"
     reply = PendingReply.parse(f"| Entity | Evidence |\n|---|---|\n| last | {content} |",
                               chunk_size=500, page_rows=10, width_chars=60)
     pages = reply.pages(1)
-    assert len(pages) == 1
-    assert all(len(page.text) <= 500 and page.text.count("```") == 2 for page in pages)
-    assert pages[-1].end == len(reply.units)
-    assert "(+" in pages[0].text and "chars)" in pages[0].text
+    assert all(len(page.text) <= 500 for page in pages)
+    assert all(page.end == 0 for page in pages[:-1]) and pages[-1].end == 1
+    details = [page.text for page in pages if page.text.startswith("```text\n")]
+    reconstructed = "".join(value.split("```text\n", 1)[1].rsplit("\n```", 1)[0] for value in details)
+    assert reconstructed == content
+    assert "last" in pages[0].text and "chars" in pages[0].text
 
 
 def test_wide_table_uses_column_panels_and_gives_text_column_room():
@@ -308,7 +310,7 @@ def test_live_crit_filters_two_queries_at_source_without_graph_query():
         assert "Filter: state = 2" in requests[0] and "Filter: state != 0" in requests[1]
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "monitoring-only" in output and "down-host" in output
-        assert "Services (1)" in output and "Hosts (1)" in output and "<pre>" in output
+        assert "Problem services: 1" in output and "Problem hosts: 1" in output and "<pre>" in output
         assert "data_state" not in output and "availability" not in output
         container.query_service.query.assert_not_awaited()
     asyncio.run(exercise())
@@ -324,7 +326,7 @@ def test_live_crit_partial_source_failure_retains_successful_section():
         container.topology2 = SimpleNamespace(reader=SimpleNamespace(run=run))
         await live_crit_command(update, context)
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-        assert "ECC" in output and "Hosts: unavailable" in output
+        assert "ECC" in output and "Problem hosts: not checked" in output
         assert "No actionable host outages" not in output
     asyncio.run(exercise())
 
@@ -348,3 +350,4 @@ def test_delivery_controls_use_persisted_request_language():
         assert runtime.pending_reply("telegram:123:0:456").language == "es"
         assert "Restantes" in message.reply_text.await_args.args[0]
     asyncio.run(exercise())
+

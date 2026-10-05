@@ -1,0 +1,222 @@
+field_labels:
+  host:
+    en: Host
+    ru: Хост
+    he: מארח
+    es: Host
+    pt: Host
+  service:
+    en: Service
+    ru: Сервис
+    he: שירות
+    es: Servicio
+    pt: Serviço
+  state:
+    en: State
+    ru: Состояние
+    he: מצב
+    es: Estado
+    pt: Estado
+  age:
+    en: Time in state
+    ru: Время в состоянии
+    he: משך המצב
+    es: Tiempo en el estado
+    pt: Tempo no estado
+  output:
+    en: Finding
+    ru: Описание
+    he: ממצא
+    es: Descripción
+    pt: Descrição
+  name:
+    en: Name
+    ru: Название
+    he: שם
+    es: Nombre
+    pt: Nome
+  address:
+    en: Address
+    ru: Адрес
+    he: כתובת
+    es: Dirección
+    pt: Endereço
+  data_state:
+    en: Observation availability
+    ru: Доступность наблюдения
+    he: זמינות התצפית
+    es: Disponibilidad de observación
+    pt: Disponibilidade da observação
+  host_output:
+    en: Host observation
+    ru: Наблюдение хоста
+    he: תצפית מארח
+    es: Observación del host
+    pt: Observação do host
+  observed_at:
+    en: Observed at
+    ru: Время наблюдения
+    he: זמן תצפית
+    es: Hora de observación
+    pt: Hora da observação
+  non_ok_services:
+    en: Problem services
+    ru: Проблемные сервисы
+    he: שירותים עם בעיות
+    es: Servicios con problemas
+    pt: Serviços com problemas
+  services_without_live:
+    en: Services without observations
+    ru: Сервисы без наблюдений
+    he: שירותים ללא תצפיות
+    es: Servicios sin observaciones
+    pt: Serviços sem observações
+  service_issues:
+    en: Service problems
+    ru: Проблемы сервисов
+    he: בעיות שירותים
+    es: Problemas de servicios
+    pt: Problemas de serviços
+  ram_bytes:
+    en: RAM, GiB
+    ru: RAM, GiB
+    he: RAM, GiB
+    es: RAM, GiB
+    pt: RAM, GiB
+  cpu_model:
+    en: CPU model
+    ru: Модель CPU
+    he: דגם CPU
+    es: Modelo de CPU
+    pt: Modelo de CPU
+  cpu_cores:
+    en: CPU cores
+    ru: Ядра CPU
+    he: ליבות CPU
+    es: Núcleos CPU
+    pt: Núcleos CPU
+  cpu_threads:
+    en: CPU threads
+    ru: Потоки CPU
+    he: תהליכוני CPU
+    es: Hilos CPU
+    pt: Threads CPU
+  vcpus:
+    en: vCPUs
+    ru: vCPU
+    he: vCPU
+    es: vCPU
+    pt: vCPU
+  inventoried_disks:
+    en: Inventoried disks
+    ru: Диски в инвентаризации
+    he: דיסקים במלאי
+    es: Discos inventariados
+    pt: Discos inventariados
+  inventoried_zfs_pools:
+    en: Inventoried ZFS pools
+    ru: Пулы ZFS в инвентаризации
+    he: מאגרי ZFS במלאי
+    es: Pools ZFS inventariados
+    pt: Pools ZFS inventariados
+  inventoried_gpus:
+    en: Inventoried GPUs
+    ru: GPU в инвентаризации
+    he: מעבדי GPU במלאי
+    es: GPU inventariadas
+    pt: GPU inventariadas
+  memory_data_state:
+    en: Memory observations
+    ru: Наблюдения памяти
+    he: תצפיות זיכרון
+    es: Observaciones de memoria
+    pt: Observações de memória
+  cpu_data_state:
+    en: CPU observations
+    ru: Наблюдения CPU
+    he: תצפיות CPU
+    es: Observaciones CPU
+    pt: Observações CPU
+  mem_used_percent:
+    en: Memory used, %
+    ru: Память занята, %
+    he: שימוש בזיכרון, %
+    es: Memoria usada, %
+    pt: Memória usada, %
+  cpu_used_percent:
+    en: CPU used, %
+    ru: CPU занят, %
+    he: שימוש ב-CPU, %
+    es: CPU usada, %
+    pt: CPU usada, %
+value_labels:
+  data_state: &id001
+    present:
+      en: Available
+      ru: Есть наблюдение
+      he: זמין
+      es: Disponible
+      pt: Disponível
+    not_collected:
+      en: Not checked
+      ru: Не проверено
+      he: לא נבדק
+      es: Sin verificar
+      pt: Não verificado
+    unavailable:
+      en: Unavailable
+      ru: Недоступно
+      he: לא זמין
+      es: No disponible
+      pt: Indisponível
+    not_applicable:
+      en: Not applicable
+      ru: Не применимо
+      he: לא רלוונטי
+      es: No aplicable
+      pt: Não aplicável
+  memory_data_state: *id001
+  cpu_data_state: *id001
+  state:
+    UP:
+      en: 🟢 UP
+      ru: 🟢 UP
+      he: 🟢 UP
+      es: 🟢 UP
+      pt: 🟢 UP
+    DOWN:
+      en: 🔴 DOWN
+      ru: 🔴 DOWN
+      he: 🔴 DOWN
+      es: 🔴 DOWN
+      pt: 🔴 DOWN
+    UNREACHABLE:
+      en: 🔴 UNREACHABLE
+      ru: 🔴 UNREACHABLE
+      he: 🔴 UNREACHABLE
+      es: 🔴 UNREACHABLE
+      pt: 🔴 UNREACHABLE
+    WARN:
+      en: 🟠 WARN
+      ru: 🟠 WARN
+      he: 🟠 WARN
+      es: 🟠 WARN
+      pt: 🟠 WARN
+    CRIT:
+      en: 🔴 CRIT
+      ru: 🔴 CRIT
+      he: 🔴 CRIT
+      es: 🔴 CRIT
+      pt: 🔴 CRIT
+    UNKNOWN:
+      en: ⚪ UNKNOWN
+      ru: ⚪ UNKNOWN
+      he: ⚪ UNKNOWN
+      es: ⚪ UNKNOWN
+      pt: ⚪ UNKNOWN
+    OK:
+      en: 🟢 OK
+      ru: 🟢 OK
+      he: 🟢 OK
+      es: 🟢 OK
+      pt: 🟢 OK

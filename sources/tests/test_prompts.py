@@ -55,8 +55,10 @@ def test_execution_and_routing_use_distinct_layered_contracts(monkeypatch):
     settings = load_settings(root / "config.yml")
     prompt = settings.llm.defaults.system_prompt
     assert prompt.startswith("# Nerdush AI — identity and behaviour")
-    assert "exclusively from query_topology2" in prompt
-    assert prompt.index("# Nerdush E0 — usual") < prompt.index("# Nerdush answer contract")
+    assert "from query_topology2 and query_monitoring_problems" in prompt
+    resolved = settings.agent.persona.resolve({}, {})
+    composed = settings.agent.persona.execution_prompt(prompt, resolved)
+    assert composed.index("# Nerdush E0 — usual") < composed.index("# Nerdush role") < composed.index("# Nerdush style") < composed.index("# Nerdush answer contract")
     assert "ROUTING ONLY" not in prompt
     routing = settings.llm.defaults.routing_prompt
     assert routing.startswith("# Nerdush AI — identity and behaviour")
@@ -71,7 +73,7 @@ def test_profiles_share_one_valid_multilingual_answer_contract(name):
     from nerdush.agent.presentation import AnswerDraft
 
     root = Path(__file__).parents[1] / "prompts"
-    text = load_prompt_file(root / f"{name}.yml")
+    text = compose_prompt_files([f"{name}.yml", "answer.yml"], relative_to=root)
     assert text.count("# Nerdush answer contract") == 1
     contract = yaml.safe_load((root / "answer.yml").read_text())["prompt"]
     section = next(part for part in contract["sections"] if "code" in part)
@@ -108,3 +110,4 @@ def test_layer_composition_is_stable_and_rejects_scalar_path_lists():
     assert compose_prompt_files(paths, relative_to=root) == compose_prompt_files(paths, relative_to=root)
     with pytest.raises(ValueError, match="list of nonempty file paths"):
         compose_prompt_files("prompts/base.yml", relative_to=root)
+

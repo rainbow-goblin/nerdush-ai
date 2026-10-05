@@ -47,7 +47,9 @@ def markdown_to_telegram_html(text: str) -> str:
     for line in text.splitlines():
         fence_match = _FENCE_RE.match(line)
         if fence is not None:
-            if fence_match and fence_match.group(1)[0] == fence[0]:
+            if (fence_match and fence_match.group(1)[0] == fence[0]
+                    and len(fence_match.group(1)) >= len(fence)
+                    and not line.strip()[len(fence_match.group(1)):]):
                 rendered.append(_render_code_block(code_lines))
                 code_lines = []
                 fence = None

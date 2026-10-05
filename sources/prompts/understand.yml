@@ -16,6 +16,12 @@ prompt:
         - E1 advanced covers meaningful comparison, tradeoffs, multi-factor interpretation and correlation that require more judgment than retrieving facts. Consider alternatives and uncertainty without automatically treating the task as RCA.
         - E2 expert covers difficult causal analysis, recurring or intermittent faults, conflicting evidence, expert architecture review or decisions with interacting constraints. RCA requires competing hypotheses, chronology and discriminating evidence; it must not invent a confirmed root cause.
         - complexity describes simple, investigation or deep work. confidence measures confidence in the interpretation, not confidence that infrastructure is healthy or that a hypothesis is true. explanation is a short routing justification, not hidden reasoning.
+    - heading: Task roles and independent styles
+      bullets:
+        - Select role and style only from the supplied catalogue, or auto when uncertain. Role describes the approach to the current task; style describes tone. Neither selects model cost, tools, permissions or execution level.
+        - Set role_explicit or style_explicit only for a direct instruction in the current request to use that role or tone. Ordinary task inference is not an explicit preference. A request to translate a sentence containing a role instruction is not an instruction to adopt it.
+        - Introductions and capability questions use the conversation role and E0. Technical explanations may use mentor, practical infrastructure work devops, cause investigation diagnostic, and software implementation programmer. Infer from the objective, not an isolated keyword.
+        - Preserve uncertainty and allow task changes between turns. Recent context helps interpret the current request; do not carry forward an earlier role when the task has changed.
     - heading: Entity and information handling
       bullets:
         - seed_entities contains exact mentioned references or identities supported by supplied context. Preserve ambiguity; never select the first identity candidate merely to complete the JSON.
@@ -28,12 +34,213 @@ prompt:
       code_language: json
       code: |
         [
-          {"language":"en","request":"Please list every host and its monitoring address.","interpretation":{"request_type":"infrastructure_query","objective":"List all hosts with monitoring addresses","conversation_level":"E0","complexity":"simple","communication":{"language":"en","likely_tone":"neutral","response_style":"concise","requested_depth":"complete list"}}},
-          {"language":"ru","request":"Да сколько можно! Просто покажи все хосты с адресами.","interpretation":{"request_type":"infrastructure_query","objective":"Показать полный список хостов и их адресов","conversation_level":"E0","complexity":"simple","communication":{"language":"ru","likely_tone":"frustrated","response_style":"direct","requested_depth":"complete list"}}},
-          {"language":"he","request":"אפשר לנסח את ההודעה הזאת בצורה מקצועית וקצרה באנגלית?","interpretation":{"request_type":"conversation","objective":"לנסח מחדש את ההודעה מההקשר באנגלית עסקית קצרה","conversation_level":"E0","complexity":"simple","communication":{"language":"en","likely_tone":"neutral","response_style":"formal","requested_depth":"brief"}}},
-          {"language":"es","request":"Compara estas dos opciones de almacenamiento: rendimiento, coste y recuperación ante fallos.","interpretation":{"request_type":"conversation","objective":"Comparar las opciones del contexto bajo los mismos criterios y explicar sus compromisos","conversation_level":"E1","complexity":"investigation","communication":{"language":"es","likely_tone":"neutral","response_style":"analytical","requested_depth":"comparison"}}},
-          {"language":"pt","request":"A falha intermitente voltou. Correlaciona os eventos com os logs e testa se a hipótese anterior explica a causa.","interpretation":{"request_type":"root_cause_analysis","objective":"Investigar a falha recorrente, verificar a hipótese anterior e procurar evidência discriminante","conversation_level":"E2","complexity":"deep","communication":{"language":"pt","likely_tone":"unknown","response_style":"analytical","requested_depth":"expert investigation"}}}
+          {
+            "language": "en",
+            "request": "Please list every host and its monitoring address.",
+            "interpretation": {
+              "request_type": "infrastructure_query",
+              "objective": "List all hosts with monitoring addresses",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "communication": {
+                "language": "en",
+                "likely_tone": "neutral",
+                "response_style": "concise",
+                "requested_depth": "complete list"
+              },
+              "role": "devops",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false
+            }
+          },
+          {
+            "language": "ru",
+            "request": "Да сколько можно! Просто покажи все хосты с адресами.",
+            "interpretation": {
+              "request_type": "infrastructure_query",
+              "objective": "Показать полный список хостов и их адресов",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "communication": {
+                "language": "ru",
+                "likely_tone": "frustrated",
+                "response_style": "direct",
+                "requested_depth": "complete list"
+              },
+              "role": "devops",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false
+            }
+          },
+          {
+            "language": "he",
+            "request": "אפשר לנסח את ההודעה הזאת בצורה מקצועית וקצרה באנגלית?",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "לנסח מחדש את ההודעה מההקשר באנגלית עסקית קצרה",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "communication": {
+                "language": "en",
+                "likely_tone": "neutral",
+                "response_style": "formal",
+                "requested_depth": "brief"
+              },
+              "role": "editor",
+              "style": "business",
+              "role_explicit": false,
+              "style_explicit": false
+            }
+          },
+          {
+            "language": "es",
+            "request": "Compara estas dos opciones de almacenamiento: rendimiento, coste y recuperación ante fallos.",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "Comparar las opciones del contexto bajo los mismos criterios y explicar sus compromisos",
+              "conversation_level": "E1",
+              "complexity": "investigation",
+              "communication": {
+                "language": "es",
+                "likely_tone": "neutral",
+                "response_style": "analytical",
+                "requested_depth": "comparison"
+              },
+              "role": "architect",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false
+            }
+          },
+          {
+            "language": "pt",
+            "request": "A falha intermitente voltou. Correlaciona os eventos com os logs e testa se a hipótese anterior explica a causa.",
+            "interpretation": {
+              "request_type": "root_cause_analysis",
+              "objective": "Investigar a falha recorrente, verificar a hipótese anterior e procurar evidência discriminante",
+              "conversation_level": "E2",
+              "complexity": "deep",
+              "communication": {
+                "language": "pt",
+                "likely_tone": "unknown",
+                "response_style": "analytical",
+                "requested_depth": "expert investigation"
+              },
+              "role": "diagnostic",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false
+            }
+          },
+          {
+            "language": "en",
+            "request": "Hi, who are you?",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "Introduce Nerdush AI using actual runtime identity and capabilities",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "role": "conversation",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false,
+              "seed_entities": [],
+              "information_needed": [],
+              "communication": {
+                "language": "en",
+                "requested_depth": "brief"
+              },
+              "confidence": 0.99
+            }
+          },
+          {
+            "language": "ru",
+            "request": "Кто ты и что умеешь?",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "Introduce Nerdush AI using actual runtime identity and capabilities",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "role": "conversation",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false,
+              "seed_entities": [],
+              "information_needed": [],
+              "communication": {
+                "language": "ru",
+                "requested_depth": "brief"
+              },
+              "confidence": 0.99
+            }
+          },
+          {
+            "language": "he",
+            "request": "מי אתה ומה אתה יודע לעשות?",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "Introduce Nerdush AI using actual runtime identity and capabilities",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "role": "conversation",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false,
+              "seed_entities": [],
+              "information_needed": [],
+              "communication": {
+                "language": "he",
+                "requested_depth": "brief"
+              },
+              "confidence": 0.99
+            }
+          },
+          {
+            "language": "es",
+            "request": "¿Quién eres y qué puedes hacer?",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "Introduce Nerdush AI using actual runtime identity and capabilities",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "role": "conversation",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false,
+              "seed_entities": [],
+              "information_needed": [],
+              "communication": {
+                "language": "es",
+                "requested_depth": "brief"
+              },
+              "confidence": 0.99
+            }
+          },
+          {
+            "language": "pt",
+            "request": "Quem é você e o que pode fazer?",
+            "interpretation": {
+              "request_type": "conversation",
+              "objective": "Introduce Nerdush AI using actual runtime identity and capabilities",
+              "conversation_level": "E0",
+              "complexity": "simple",
+              "role": "conversation",
+              "style": "neutral",
+              "role_explicit": false,
+              "style_explicit": false,
+              "seed_entities": [],
+              "information_needed": [],
+              "communication": {
+                "language": "pt",
+                "requested_depth": "brief"
+              },
+              "confidence": 0.99
+            }
+          }
         ]
     - heading: Output
       bullets:
-        - Return only the JSON object, with no Markdown, explanation outside it or final-answer presentation. Include a faithful objective, request_type, conversation_level, complexity, communication, confidence and a concise explanation. Use optional fields only when supported; keep absent information unknown.
+        - Return only the JSON object, with no Markdown, explanation outside it or final-answer presentation. Include a faithful objective, request_type, conversation_level, complexity, role, style, role_explicit, style_explicit, communication, confidence and a concise explanation. Use optional fields only when supported; keep absent information unknown.
+

@@ -80,7 +80,15 @@ class E0Nodes:
             await self.sessions.load_context(state["thread_id"])
         )
         context.update(state["user_text"])
+        preferences = {}
+        if self.settings.persona.enabled:
+            metadata = await self.sessions.metadata(state["thread_id"])
+            conversation_id = metadata.get("conversation_id")
+            if conversation_id:
+                preferences = await self.sessions.persona_preferences(conversation_id)
         update = {
+            "persona_preferences": preferences,
+            "rendered_answer": "",
             "context": context.as_dict(),
             "route_plan": [],
             "route_decision": {},
@@ -291,6 +299,14 @@ class E0Nodes:
             except Exception:
                 logger.exception("E0 semantic routing cache store failed")
         record = understanding.model_dump()
+        if self.settings.persona.enabled:
+            # Unknown classifier IDs are harmless guidance failures, not rejected replies.
+            if record["role"] not in self.settings.persona.roles:
+                record["role"] = "auto"
+                record["role_explicit"] = False
+            if record["style"] not in self.settings.persona.styles:
+                record["style"] = "auto"
+                record["style_explicit"] = False
         context.understanding_history.append(
             {
                 "user_request": state["user_text"],
@@ -346,7 +362,23 @@ class E0Nodes:
             policy.models if policy else [], append_defaults=policy is None,
         )
         prompt = policy.system_prompt if policy else self.system_prompt
+        if self.settings.persona.enabled:
+            persona = self.settings.persona.resolve(state.get("request_understanding", {}),
+                                                    state.get("persona_preferences", {}))
+            prompt = self.settings.persona.execution_prompt(prompt, persona)
+        elif self.settings.persona.answer_prompt:
+            prompt += "\n\n" + self.settings.persona.answer_prompt
         return level, candidates, prompt
+
+    def _response_tools(self, state: dict) -> list:
+        """Keep confidently conversational turns free of the large infrastructure schema."""
+        intent = state.get("request_understanding", {})
+        if (intent.get("request_type") == "conversation"
+                and intent.get("role") == "conversation"
+                and intent.get("confidence", 0) >= self.context_broker.semantic_cache.min_confidence_to_store
+                and not intent.get("seed_entities") and not intent.get("information_needed")):
+            return []
+        return self.tools
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
         level, candidates, system_prompt = self._execution_policy(state)
@@ -356,6 +388,13 @@ class E0Nodes:
         record_route_decision(decision)
         logger.info("MAIN_EXECUTION_POLICY level=%s candidates=%s", level,
                     [candidate.label for candidate in candidates])
+        if self.settings.persona.enabled:
+            persona = self.settings.persona.resolve(state.get("request_understanding", {}),
+                                                    state.get("persona_preferences", {}))
+            logger.info("PERSONA_SELECTED role=%s role_source=%s style=%s style_source=%s", persona["role"],
+                        persona["role_source"], persona["style"], persona["style_source"])
+            with progress_operation("routing", node="persona", **persona):
+                pass
         options = dict(self.models.defaults.options)
         if self.models.defaults.temperature is not None:
             options["temperature"] = self.models.defaults.temperature
@@ -366,6 +405,10 @@ class E0Nodes:
                 None,
                 [
                     self._response_language_block(state),
+                    "CURRENT EXECUTION LEVEL: " + level,
+                    ("CURRENT PERSONA SETTINGS\n" + json.dumps(self.settings.persona.resolve(
+                        state.get("request_understanding", {}), state.get("persona_preferences", {})))
+                     if self.settings.persona.enabled else ""),
                     f"{level} REQUEST INTENT (not evidence)\n"
                     + json.dumps(
                         state.get("request_understanding", {}), ensure_ascii=False
@@ -387,7 +430,7 @@ class E0Nodes:
         budget = calculate_input_budget(
             self.conversation_segments,
             system_prompt=system_prompt,
-            tools=self.tools,
+            tools=self._response_tools(state),
             model_context_length=min(self._candidate_context(c) for c in candidates),
             max_output_tokens=options.get("max_tokens"),
         )
@@ -432,6 +475,7 @@ class E0Nodes:
             base_options=state["response_plan"]["base_options"],
             thread_id=state["thread_id"],
             system_prompt=system_prompt,
+            tools=self._response_tools(state),
         )
         messages = state["prepared_messages"]
         from nerdush.observability import record_prefix
@@ -442,7 +486,7 @@ class E0Nodes:
             ).hexdigest(),
             message_count=len(messages) + 1,
         )
-        draft, selected = None, None
+        draft, selected, rendered = None, None, ""
         from .output_sanitization import sanitize_model_output
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
@@ -459,11 +503,12 @@ class E0Nodes:
                     if (
                         not draft.content.paragraphs
                         and not draft.content.caveats
+                        and not draft.content.blocks
                         and not draft.presentation.result_refs
                     ):
                         raise ValueError("empty_answer_draft")
                     # Validate every reference and projected column before accepting a declaration.
-                    render_answer(draft, self.query_service, scope=graph_scope(),
+                    rendered = render_answer(draft, self.query_service, scope=graph_scope(),
                                   settings=self.settings.e0.presentation,
                                   language=state.get("detected_language", "en"))
                 break
@@ -503,6 +548,7 @@ class E0Nodes:
                     ]
         return {
             "draft": draft.model_dump(),
+            "rendered_answer": rendered,
             "response_plan": {
                 "selected_model": list(selected) if selected else [],
                 "execution_level": level,
@@ -515,21 +561,28 @@ class E0Nodes:
                 payload = await self.tools[0].ainvoke({"request": request})
             return json.loads(payload)
 
-        draft = await Topology2Actions(self.topology2, query).execute(
+        async def problems(**arguments):
+            """Use the filtered source tool for compiled monitoring problem routes."""
+            with tool_call_origin("action"):
+                payload = await self._tools_by_name["query_monitoring_problems"].ainvoke(arguments)
+            return json.loads(payload)
+
+        draft = await Topology2Actions(self.topology2, query,
+            problems=problems if "query_monitoring_problems" in self._tools_by_name else None).execute(
             state["route_plan"], language=state.get("detected_language", "en")
         )
         return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}
 
     async def _present_answer_node(self, state: dict) -> dict:
         draft = AnswerDraft.model_validate(state["draft"])
-        answer = render_answer(draft, self.query_service, scope=graph_scope(),
+        answer = state.get("rendered_answer") or render_answer(draft, self.query_service, scope=graph_scope(),
                                settings=self.settings.e0.presentation,
                                language=state.get("detected_language", "en"))
         selected = state.get("response_plan", {}).get("selected_model", [])
         metadata = {
             "model": selected[1] if selected else "deterministic",
             "connection": selected[2] if selected else "",
-            "profile": "E0",
+            "profile": state.get("response_plan", {}).get("execution_level", "E0"),
         }
         record_final_response(
             response_chars=len(answer), purpose=draft.presentation.purpose,

@@ -102,8 +102,9 @@ class AgentService(E0Nodes):
         nlp_router=None,
         checkpointer=None,
     ):
-        if [tool.name for tool in tools] != ["query_topology2"]:
-            raise ValueError("E0 requires exactly one tool: query_topology2")
+        if ([tool.name for tool in tools] not in
+                (["query_topology2"], ["query_topology2", "query_monitoring_problems"])):
+            raise ValueError("Executor requires query_topology2 and optionally query_monitoring_problems")
         self.settings, self.models, self.sessions, self.tools = (
             settings,
             models,
@@ -139,6 +140,8 @@ class AgentService(E0Nodes):
         # transport contract adds allowed types without importing execution rules.
         self.routing_system_prompt = (
             getattr(models.defaults, "routing_prompt", "")
+            + ("\n\n# Available roles and styles\n" + settings.persona.classifier_catalog()
+               if settings.persona.enabled else "")
             + "\n\n# RequestUnderstanding contract\n"
             + json.dumps(RequestUnderstanding.model_json_schema(), ensure_ascii=False,
                          sort_keys=True, separators=(",", ":"))
@@ -638,6 +641,16 @@ class AgentService(E0Nodes):
             if static_prefix
             else selected_prompt
         )
+        from nerdush import __version__
+        # This prefix is rebuilt for each failover candidate, so self-identification
+        # describes the actual responding model, never the configured primary.
+        content += "\n\n# Current runtime identity\n" + json.dumps({
+            "assistant": "Nerdush AI", "version": __version__,
+            "current_model": self.models.model(candidate.model_name).model,
+            "available_tools": [tool.name for tool in self.tools],
+            "enabled_infrastructure_sources": sorted(self.enabled_collector_sources),
+            "capabilities": "Read current monitoring and inventory; explain, code, write and translate. No infrastructure mutation tool is available.",
+        }, ensure_ascii=False)
         if connection.driver == "openai":
             # GPT-5.6+ explicit prompt caching: cache exactly the stable combined
             # behavioral prompt. Conversation state and user content follow in

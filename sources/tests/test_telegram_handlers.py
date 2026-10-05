@@ -141,11 +141,12 @@ def test_command_menu_contains_only_the_public_operator_commands() -> None:
     command_names = [command.command for command in commands]
     assert command_names == [
         "hello",
-        "live_crit",
         "chat_status",
         "chat_new",
         "chat_end",
+        "live_crit",
         "profiling",
+        "persona",
     ]
 
 
@@ -830,3 +831,4 @@ def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery
     assert events[0][0] == "draft" and "📥" in events[0][1]
     assert events[-1][0] == "answer"
     assert any(kind == "draft" and "✅ 🧠" in text and "📨" in text for kind, text in events)
+

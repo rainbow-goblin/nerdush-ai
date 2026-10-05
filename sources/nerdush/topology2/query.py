@@ -47,6 +47,24 @@ class GraphQueryService:
             raise QueryError("result_expired_or_unknown")
         return entry[2]
 
+    def retain_report(self, result: dict, *, scope: str) -> dict:
+        """Retain filtered source evidence under the same bounded presentation lifecycle."""
+        if len(result.get("rows", [])) > self.limits.max_rows:
+            raise QueryError("result_row_limit")
+        if len(json.dumps(result, ensure_ascii=False).encode()) > self.limits.max_result_bytes:
+            raise QueryError("result_bytes_limit")
+        for key, entry in list(self.results.items()):
+            if entry[1] not in self.active_scopes and time.monotonic() >= entry[0]:
+                del self.results[key]
+        if len(self.results) + sum(self.pending_results.values()) >= self.limits.max_retained_results:
+            raise QueryError("result_retention_limit")
+        reference = "topology2:" + uuid4().hex
+        retained = {**result, "result_ref": reference}
+        self.results[reference] = (time.monotonic() + self.limits.cursor_ttl_seconds, scope, retained)
+        return {**retained, "rows": retained["rows"][:self.limits.page_size],
+                "total_rows": len(retained["rows"]),
+                "preview_complete": len(retained["rows"]) <= self.limits.page_size}
+
     def release(self, scope: str) -> None:
         """Drop all selections once the owning turn has been persisted."""
         self.active_scopes.discard(scope)

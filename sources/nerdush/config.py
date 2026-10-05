@@ -24,6 +24,7 @@ from nerdush.linguistic_models import (
     STANZA_MODEL_DIR,
     STANZA_RESOURCES_VERSION,
 )
+from nerdush.persona import PersonaSettings, load_persona_settings
 from nerdush.prompts import compose_prompt_files, load_prompt_file
 
 ConnectionDriver = Literal["openai", "fireworks", "google", "ollama"]
@@ -108,6 +109,7 @@ class TelegramSettings(BaseModel):
     reply_table_page_rows: int = Field(default=10, ge=1, le=50)
     reply_table_width_chars: int = Field(default=100, ge=30, le=240)
     reply_table_cell_max_chars: int = Field(default=600, ge=80, le=4000)
+    reply_prose_page_blocks: int = Field(default=3, ge=1, le=50)
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     update_dedup_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)
@@ -1422,6 +1424,10 @@ class Topology2QuerySettings(BaseModel):
 class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
+    catalog_file: str | None = None
+    field_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
+    value_labels: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
+    card_max_rows: int = Field(default=3, ge=1, le=20)
 
 
 class E0Settings(BaseModel):
@@ -1432,6 +1438,7 @@ class E0Settings(BaseModel):
 
 
 class AgentSettings(BaseModel):
+    persona: PersonaSettings = Field(default_factory=PersonaSettings)
     e0: E0Settings = Field(default_factory=E0Settings)
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
@@ -1881,7 +1888,17 @@ def load_settings(path: str | Path | None = None) -> Settings:
         )
 
     agent = data.setdefault("agent", {})
+    agent["persona"] = load_persona_settings(agent.get("persona", {}), relative_to=config_path.parent)
+    presentation = agent.setdefault("e0", {}).setdefault("presentation", {})
+    if presentation.get("catalog_file"):
+        with (config_path.parent / presentation["catalog_file"]).open(encoding="utf-8") as stream:
+            presentation.update(yaml.safe_load(stream))
     context_broker = agent.setdefault("context_broker", {})
+    if agent["persona"].get("catalog_hash"):
+        cache = context_broker.setdefault("semantic_cache", {})
+        import hashlib
+        cache["prompt_version"] = hashlib.sha256((str(cache.get("prompt_version", ""))
+            + agent["persona"]["catalog_hash"] + defaults.get("routing_prompt", "")).encode()).hexdigest()
     semantic_config = context_broker.setdefault("semantic_catalog", {})
     # The namespace follows topology2 declarations, never the old field catalogue.
     import hashlib
