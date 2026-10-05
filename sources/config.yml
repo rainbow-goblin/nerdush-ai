@@ -62,7 +62,7 @@ feedback:
 checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 10
-  max_concurrent_queries: 4
+  max_concurrent_queries: 64
   semantic_census_limit: 100000
 web_search:
   enabled: true
