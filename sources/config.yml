@@ -494,7 +494,8 @@ agent:
     # Refresh ahead of expiry; 0 disables the corresponding background refresh.
     static_ttl_seconds: 900
     live_ttl_seconds: 45
-    sql_memory_mb: 256
+    # Maximum for resident Static plus atomic Live staging/replacement; not preallocated.
+    sql_memory_mb: 16384
     sql_threads: 1
     timeout_seconds: 45
     max_result_bytes: 8388608

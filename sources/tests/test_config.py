@@ -162,6 +162,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.max_model_calls == 24
     assert settings.agent.topology2_query.static_ttl_seconds == 900
     assert settings.agent.topology2_query.live_ttl_seconds == 45
+    assert settings.agent.topology2_query.sql_memory_mb == 16_384
     assert not hasattr(settings.agent, "tool_prefetch")
     semantic_cache = settings.agent.context_broker.semantic_cache
     assert semantic_cache.enabled is True

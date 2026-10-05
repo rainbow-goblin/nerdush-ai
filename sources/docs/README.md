@@ -15,12 +15,13 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.48 uses the [topology2 E0 architecture](architecture.md). The
+Version 1.0.49 uses the [topology2 E0 architecture](architecture.md). The
 [DuckDB migration notes](releases/1.0.44.md) describe the SQL contract and required image rebuild;
 [1.0.45 corrections](releases/1.0.45.md) align the tool contract and query guidance;
 [1.0.46 presentation](releases/1.0.46.md) adds brief hardware answers and readable nested details;
 [1.0.47 response contract](releases/1.0.47.md) generalizes response purpose and removes nested sampling;
 [1.0.48 delivery](releases/1.0.48.md) restores source-filtered criticals and user-controlled table paging;
+[1.0.49 memory correction](releases/1.0.49.md) sizes DuckDB for atomic Static and Live publication;
 [Native DuckDB design and measurements](native-duckdb-plan.md) records the resident storage change and remaining collector migration;
 [1.0.42](releases/1.0.42.md) describes coverage limits and manual deployment.
 Older collector/discovery guides below are historical operator references; those

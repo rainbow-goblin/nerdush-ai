@@ -1,4 +1,4 @@
-# E0 architecture and context model — 1.0.48
+# E0 architecture and context model — 1.0.49
 
 ## Authority and startup
 
@@ -213,6 +213,10 @@ by `agent.topology2_query`. Cancellation interrupts and joins the SQL worker
 before closing its cursor. The owner connection remains for the published generation.
 Cursors and rendering reuse retained results without another source call. Summaries
 are rendered from retained SQL rows too.
+
+`agent.topology2_query.sql_memory_mb` is explicitly 16384 MB. This maximum covers
+resident Static relations together with Live staging and transactional replacement;
+DuckDB does not preallocate the complete allowance at startup.
 
 E0's prompt forbids mechanical tool cascades and requires one complete SQL plan
 per substantive question. New meaningful investigations and rejected-query fixes

@@ -1383,7 +1383,7 @@ class Topology2QuerySettings(BaseModel):
     max_live_batches: int = Field(default=100, ge=1, le=1000)
     static_ttl_seconds: float = Field(default=900, ge=0, le=86400)
     live_ttl_seconds: float = Field(default=45, ge=0, le=3600)
-    sql_memory_mb: int = Field(default=256, ge=32, le=16_384)
+    sql_memory_mb: int = Field(default=16_384, ge=32, le=16_384)
     sql_threads: int = Field(default=1, ge=1, le=16)
     timeout_seconds: float = Field(default=45, gt=0, le=600)
     max_result_bytes: int = Field(default=8_388_608, ge=1024, le=67_108_864)
