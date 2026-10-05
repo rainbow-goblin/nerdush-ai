@@ -214,12 +214,27 @@ CTEs, expressions, grouping, ordering and aggregates use native DuckDB semantics
 SQL COUNTS: after one-to-many JOINs, count(*) counts joined rows, NOT owners.
 Count hosts using count(DISTINCT h.ref). Pre-aggregate child relations before
 joining if summing owner values; SUM(DISTINCT value) incorrectly merges equal values.
-An empty MAP/LIST is not SQL NULL. For interface address maps test
+An empty MAP/LIST is not SQL NULL. DuckDB cardinality(value) accepts MAP, not LIST.
+Use cardinality(map_value) for MAP and len(list_value) for LIST/ARRAY (len also
+accepts VARCHAR). Never apply cardinality() to the result of list(...), map_keys(...)
+or another LIST expression. For interface address maps test
 coalesce(cardinality(i.addresses),0)>0, NOT i.addresses IS NOT NULL.
 Example summary after hosts h LEFT JOIN interface i ON i.host_ref=h.ref:
 SELECT count(DISTINCT h.ref) AS hosts, count(DISTINCT i.ref) AS interfaces,
 count(DISTINCT i.ref) FILTER (WHERE coalesce(cardinality(i.addresses),0)>0)
 AS interfaces_with_addresses.
+
+SQL DISTINCT AGGREGATES: DuckDB requires every ORDER BY expression in a DISTINCT
+aggregate to match an aggregate argument. For a distinct, ordered nested child
+list, first SELECT DISTINCT the child columns in a CTE, then aggregate without
+DISTINCT, for example:
+WITH child_rows AS (
+  SELECT DISTINCT host_ref,name,map_keys(addresses) AS address_list FROM interface
+), child_lists AS (
+  SELECT host_ref,list(struct_pack(name := name, addresses := address_list)
+    ORDER BY name) AS children FROM child_rows GROUP BY host_ref
+)
+SELECT h.name,c.children FROM hosts h LEFT JOIN child_lists c ON c.host_ref=h.ref.
 
 ADDRESS MEANING: Host.checkmk_address is the monitoring endpoint; keys of
 Interface.addresses are inventoried interface addresses. For a general host/address

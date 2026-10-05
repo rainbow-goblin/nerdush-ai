@@ -23,6 +23,10 @@ size. Put totals and exceptions in named `summaries` in the same plan.
 
 After one-to-many joins count owners with `count(DISTINCT h.ref)`, not `count(*)`.
 Check nonempty address maps with `coalesce(cardinality(i.addresses),0)>0`.
+`cardinality()` is for maps; use `len()` for DuckDB lists and arrays. For a
+distinct ordered child aggregate, select distinct child columns in a CTE before
+calling `list(... ORDER BY ...)`; do not combine an unrelated `ORDER BY` expression
+with `list(DISTINCT ...)`.
 `checkmk_address` and inventoried interface addresses have different meanings;
 return separate columns for a generic host/address list.
 

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+
 from nerdush.config import (
     ContextBrokerSettings,
     DeadlineSettings,
@@ -57,6 +58,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     ]
     semantic_settings = settings.agent.context_broker.semantic_catalog
     from hashlib import sha256
+
     from nerdush.topology2.catalogue import default_catalogue
     from nerdush.topology2.query_schema import QuerySchema
     assert semantic_settings.catalog_hash == sha256(QuerySchema(default_catalogue()).description().encode()).hexdigest()
@@ -162,10 +164,16 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.max_model_calls == 24
     assert settings.agent.topology2_query.static_ttl_seconds == 900
     assert settings.agent.topology2_query.live_ttl_seconds == 45
+    assert settings.agent.topology2_query.refresh_ahead_ratio == 0.8
+    assert settings.agent.topology2_query.refresh_min_delay_seconds == 1
+    assert settings.agent.topology2_query.live_refresh_timeout_seconds == 180
     assert settings.agent.topology2_query.sql_memory_mb == 16_384
+    assert settings.agent.topology2_query.sql_ingest_batch_rows == 16_384
+    assert settings.agent.topology2_query.sql_ingest_batch_bytes == 33_554_432
     assert not hasattr(settings.agent, "tool_prefetch")
     semantic_cache = settings.agent.context_broker.semantic_cache
-    assert semantic_cache.enabled is True
+    assert settings.agent.context_broker.classifier_enabled is False
+    assert semantic_cache.enabled is False
     assert semantic_cache.embedding_route == "knowledge"
     assert semantic_cache.similarity_threshold == 0.94
     assert semantic_cache.ambiguity_margin == 0.02
@@ -175,7 +183,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.context_entries == 4
     assert semantic_cache.prompt_version == "topology2-e0-intent-v6"
     assert semantic_cache.catalog_version == "topology2-duckdb-v6"
-    assert semantic_cache.background_validation_enabled is True
+    assert semantic_cache.background_validation_enabled is False
     assert semantic_cache.validation_interval_seconds == 60
     assert semantic_cache.validation_first_run_seconds == 5
     assert semantic_cache.validation_batch_size == 64
@@ -263,8 +271,9 @@ def test_runtime_relative_path_cannot_escape_base_dir() -> None:
 
 # Regression case: redis search backed databases must be zero.
 def test_redis_search_backed_databases_must_be_zero() -> None:
-    from nerdush.config import RedisSettings
     from pydantic import ValidationError
+
+    from nerdush.config import RedisSettings
 
     for field in ("vector_db", "checkpoint_db"):
         try:
@@ -476,6 +485,7 @@ def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
     payload = load_settings(_config_path()).model_dump()
+    payload["agent"]["context_broker"]["semantic_cache"]["enabled"] = True
     payload["agent"]["context_broker"]["semantic_cache"]["embedding_route"] = "missing"
 
     with pytest.raises(

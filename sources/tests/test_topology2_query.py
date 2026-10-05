@@ -6,6 +6,7 @@ from dataclasses import fields
 from decimal import Decimal
 
 import pytest
+
 from nerdush.config import Topology2QuerySettings
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.livestatus import LivestatusError, build_reader
@@ -27,7 +28,7 @@ from nerdush.topology2.records import (
     ZfsPool,
 )
 from nerdush.topology2.repository import ResidentGraph, Topology2Repository
-from nerdush.topology2.sql import SqlGeneration
+from nerdush.topology2.sql import SqlExecution, SqlGeneration
 
 
 @pytest.fixture
@@ -489,6 +490,22 @@ async def test_failed_native_live_refresh_retains_previous_generation(environmen
         native.close()
 
 
+async def test_live_refresh_uses_its_own_timeout_budget(environment):
+    _, repository, snapshot, _, _ = environment
+    build_limits = Topology2QuerySettings(timeout_seconds=2)
+    refresh_limits = Topology2QuerySettings(
+        timeout_seconds=0.001,
+        live_refresh_timeout_seconds=2,
+    )
+    native = SqlGeneration(snapshot, repository.reader, build_limits)
+    try:
+        assert await native.ensure_live(refresh_limits, force=True) > 0
+        assert native.live_updated is not None
+        assert native.live_last_duration_seconds is not None
+    finally:
+        native.close()
+
+
 async def test_native_live_refresh_replaces_tables_without_changing_pinned_read(
     environment,
 ):
@@ -763,3 +780,84 @@ async def test_cte_can_shadow_its_input_relation(environment):
         "WITH hosts AS (SELECT ref,name FROM hosts WHERE name='alpha') SELECT name FROM hosts",
     )
     assert result["rows"] == [{"name": "alpha"}]
+
+
+def test_sql_ingest_batch_rows_controls_table_loading(environment):
+    repository = environment[0].repository
+    execution = SqlExecution(
+        repository._resident.snapshot,
+        repository.reader,
+        Topology2QuerySettings(sql_ingest_batch_rows=2),
+        live_enabled=False,
+    )
+
+    class TrackingConnection:
+        def __init__(self, inner):
+            self.inner = inner
+            self.inserts = 0
+
+        def execute(self, sql, parameters=None):
+            if sql.startswith('INSERT INTO "ingest_probe"'):
+                self.inserts += 1
+            if parameters is None:
+                return self.inner.execute(sql)
+            return self.inner.execute(sql, parameters)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    connection = TrackingConnection(execution.connection)
+    execution.connection = connection
+    try:
+        execution.table(
+            "ingest_probe",
+            {"value": "BIGINT"},
+            [{"value": value} for value in range(5)],
+        )
+        assert connection.inserts == 3
+        assert connection.execute('SELECT count(*) FROM "ingest_probe"').fetchone() == (5,)
+    finally:
+        execution.close()
+
+
+def test_sql_ingest_batch_bytes_controls_table_loading(environment):
+    repository = environment[0].repository
+    execution = SqlExecution(
+        repository._resident.snapshot,
+        repository.reader,
+        Topology2QuerySettings(
+            sql_ingest_batch_rows=10,
+            sql_ingest_batch_bytes=1_024,
+        ),
+        live_enabled=False,
+    )
+
+    class TrackingConnection:
+        def __init__(self, inner):
+            self.inner = inner
+            self.inserts = 0
+
+        def execute(self, sql, parameters=None):
+            if sql.startswith('INSERT INTO "ingest_byte_probe"'):
+                self.inserts += 1
+            if parameters is None:
+                return self.inner.execute(sql)
+            return self.inner.execute(sql, parameters)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    connection = TrackingConnection(execution.connection)
+    execution.connection = connection
+    try:
+        execution.table(
+            "ingest_byte_probe",
+            {"value": "VARCHAR"},
+            [{"value": str(value) * 700} for value in range(1, 4)],
+        )
+        assert connection.inserts == 3
+        assert connection.execute(
+            'SELECT count(*) FROM "ingest_byte_probe"'
+        ).fetchone() == (3,)
+    finally:
+        execution.close()

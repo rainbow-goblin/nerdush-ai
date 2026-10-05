@@ -9,12 +9,15 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
+
 from nerdush.config import Topology2QuerySettings
 from nerdush.topology2 import repository as resident_module
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.dump import as_tree, write_graph2_dump
 from nerdush.topology2.livestatus import build_reader
+from nerdush.topology2.model import Snapshot
 from nerdush.topology2.repository import (
+    ResidentGraph,
     Topology2Repository,
     Topology2Unavailable,
     build_repository,
@@ -234,6 +237,43 @@ def test_cancelled_refresh_never_replaces_the_resident_graph(repo, monkeypatch):
     asyncio.run(exercise())
 
 
+def test_static_and_live_refresh_share_one_coordinator(repo, monkeypatch):
+    static_entered = asyncio.Event()
+    static_release = asyncio.Event()
+    live_entered = asyncio.Event()
+
+    class Native:
+        live_updated = None
+
+        async def _ensure_live(self, limits, *, force=False):
+            live_entered.set()
+            return 2
+
+    resident = ResidentGraph(Snapshot(), "g1", "now", Native())
+    repo._resident = resident
+    repo.query_limits = Topology2QuerySettings()
+
+    async def staged_publish():
+        static_entered.set()
+        await static_release.wait()
+        return resident
+
+    monkeypatch.setattr(repo, "_publish", staged_publish)
+
+    async def exercise():
+        static_task = asyncio.create_task(repo.refresh())
+        await static_entered.wait()
+        live_task = asyncio.create_task(repo.refresh_live())
+        await asyncio.sleep(0)
+        assert not live_entered.is_set()
+        static_release.set()
+        assert await static_task is resident
+        assert await live_task == 2
+        assert live_entered.is_set()
+
+    asyncio.run(exercise())
+
+
 def test_resident_requests_reuse_static_objects_and_read_live_again_on_every_access(repo, monkeypatch):
     collections = collector(monkeypatch)
     queries = []
@@ -301,6 +341,8 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
                                                      topology2_query=SimpleNamespace(
                                                          static_ttl_seconds=900,
                                                          live_ttl_seconds=45,
+                                                         refresh_ahead_ratio=0.8,
+                                                         refresh_min_delay_seconds=1,
                                                      ),
                                                      context_broker=SimpleNamespace(
                                                          semantic_cache=disabled,
@@ -314,7 +356,7 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
     jobs = []
 
     class JobQueue:
-        def run_repeating(self, callback, **options):
+        def run_once(self, callback, **options):
             jobs.append((callback, options))
 
     namespace = {
@@ -337,8 +379,63 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
             "topology2-static-refresh",
             "topology2-live-refresh",
         ]
-        assert [options["interval"] for _, options in jobs] == [720, 36]
+        assert [options["when"] for _, options in jobs] == [720, 36]
     assert len(calls) == 1
+
+
+def test_live_refresh_job_reschedules_from_completion(monkeypatch):
+    path = Path(__file__).parents[1] / "nerdush/telegram/app.py"
+    tree = ast.parse(path.read_text())
+    app_builder = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "build_telegram_application"
+    )
+    callback = next(
+        node
+        for node in app_builder.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "topology2_live_refresh_job"
+    )
+    module = ast.Module(body=[callback], type_ignores=[])
+    scheduled = []
+
+    class JobQueue:
+        def run_once(self, callback, **options):
+            scheduled.append((callback, options))
+
+    async def refresh_live():
+        return 2
+
+    refresh = SimpleNamespace(
+        live_ttl_seconds=45,
+        refresh_ahead_ratio=0.8,
+        refresh_min_delay_seconds=1,
+    )
+    container = SimpleNamespace(
+        topology2=SimpleNamespace(refresh_live=refresh_live),
+        settings=SimpleNamespace(
+            agent=SimpleNamespace(topology2_query=refresh)
+        ),
+    )
+    application = SimpleNamespace(running=True, job_queue=JobQueue())
+    logger = SimpleNamespace(info=lambda *args: None, exception=lambda *args: None)
+    times = iter((100.0, 110.0))
+    monkeypatch.setattr("time.perf_counter", lambda: next(times))
+    namespace = {"container": container, "logger": logger, "time": __import__("time")}
+    exec(
+        compile(ast.fix_missing_locations(module), str(path), "exec"),
+        namespace,
+    )  # noqa: S102 - trusted callback AST
+
+    asyncio.run(
+        namespace["topology2_live_refresh_job"](
+            SimpleNamespace(application=application)
+        )
+    )
+    assert len(scheduled) == 1
+    assert scheduled[0][1] == {"when": 26.0, "name": "topology2-live-refresh"}
 
 
 def test_optional_source_failure_remains_visible_in_the_resident_graph(repo, monkeypatch):

@@ -494,9 +494,18 @@ agent:
     # Refresh ahead of expiry; 0 disables the corresponding background refresh.
     static_ttl_seconds: 900
     live_ttl_seconds: 45
+    refresh_ahead_ratio: 0.8
+    refresh_min_delay_seconds: 1
+    # End-to-end budget for collection, normalization, ingestion and atomic publish.
+    # Foreground SQL continues to use timeout_seconds below.
+    live_refresh_timeout_seconds: 180
     # Maximum for resident Static plus atomic Live staging/replacement; not preallocated.
     sql_memory_mb: 16384
     sql_threads: 1
+    # Stop a DuckDB ingestion batch at the first limit reached. A single row is
+    # always preserved even when its serialized representation exceeds the byte limit.
+    sql_ingest_batch_rows: 16384
+    sql_ingest_batch_bytes: 33554432
     timeout_seconds: 45
     max_result_bytes: 8388608
     page_size: 50
@@ -532,7 +541,10 @@ agent:
       file: semantic-fields.yml
       raw_catalog_key: nerdush:semantic-fields:raw:v1
       redis_scan_count: 500
-    classifier_enabled: true
+    # E0 is the only runtime profile. The main tool-using model interprets the
+    # original request directly; a second LLM classifier only adds critical-path
+    # latency and duplicates that interpretation.
+    classifier_enabled: false
     classifier_models:
     - gemini_38_flash
     - openai_gpt56_luna
@@ -542,7 +554,9 @@ agent:
     classifier_max_output_tokens: 2048
     classifier_temperature: 0.0
     semantic_cache:
-      enabled: true
+      # This cache only serves the disabled LLM classifier. Conversation and
+      # topology2 caches are independent and remain enabled.
+      enabled: false
       embedding_route: knowledge
       similarity_threshold: 0.94
       ambiguity_margin: 0.02
@@ -553,7 +567,7 @@ agent:
       context_entries: 4
       prompt_version: topology2-e0-intent-v6
       catalog_version: topology2-duckdb-v6
-      background_validation_enabled: true
+      background_validation_enabled: false
       validation_interval_seconds: 60
       validation_first_run_seconds: 5
       validation_batch_size: 64

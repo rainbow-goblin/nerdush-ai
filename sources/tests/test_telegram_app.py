@@ -15,11 +15,11 @@ import os
 from pathlib import Path
 
 import pytest
-from telegram.ext import Application
-
+from bot import POLLING_ALLOWED_UPDATES
 from nerdush.bootstrap import build_container
 from nerdush.config import load_settings
 from nerdush.telegram.app import build_telegram_application
+from telegram.ext import Application
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yml"
 
@@ -81,3 +81,9 @@ def test_core_commands_are_registered(application: Application) -> None:
 def test_application_uses_the_configured_bot_token(application: Application) -> None:
     assert application.bot.token == "123456:test-token"
 
+
+def test_polling_explicitly_requests_callback_queries() -> None:
+    """Do not inherit an older Telegram getUpdates filter that omitted buttons."""
+    from telegram import Update
+
+    assert Update.CALLBACK_QUERY in POLLING_ALLOWED_UPDATES

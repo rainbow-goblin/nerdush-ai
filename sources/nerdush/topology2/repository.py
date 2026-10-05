@@ -89,10 +89,21 @@ class Topology2Repository:
 
     async def refresh_live(self) -> int:
         """Refresh the current generation's native Live tables as one transaction."""
-        resident = self.capture()
-        if resident.sql is None or not self.live_enabled or not self.query_limits:
-            return 0
-        return await resident.sql.ensure_live(self.query_limits, force=True)
+        scheduled = self.capture()
+        scheduled_live_updated = scheduled.sql.live_updated if scheduled.sql else None
+        async with self._lock:
+            resident = self.capture()
+            if resident.sql is None or not self.live_enabled or not self.query_limits:
+                return 0
+            # Perform the proactive refresh unless another operation published
+            # newer Live data while this job waited. This preserves refresh-ahead
+            # behavior without rebuilding the generation that static refresh just
+            # prewarmed.
+            force = (
+                resident is scheduled
+                and resident.sql.live_updated == scheduled_live_updated
+            )
+            return await resident.sql._ensure_live(self.query_limits, force=force)
 
     def resolve_reference(self, selector: str) -> list[str]:
         """Resolve only published topology2 identities and its own indexes."""
@@ -195,10 +206,16 @@ class Topology2Repository:
                 from .sql import SqlGeneration
 
                 projection = await asyncio.to_thread(
-                    SqlGeneration, snapshot, self.reader, self.query_limits
+                    SqlGeneration,
+                    snapshot,
+                    self.reader,
+                    self.query_limits,
+                    refresh_coordinator=self._lock,
                 )
                 if self.live_enabled and self.query_limits.live_ttl_seconds > 0:
-                    await projection.ensure_live(self.query_limits, force=True)
+                    # initialize()/refresh() already owns the repository-wide
+                    # coordinator, so use the lock-free internal entry point.
+                    await projection._ensure_live(self.query_limits, force=True)
             resident = ResidentGraph(snapshot, generation, collected_at, projection)
             self._resident = resident
             logger.info(

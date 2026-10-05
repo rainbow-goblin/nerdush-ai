@@ -394,20 +394,34 @@ class SqlExecution:
         )
         # Vectorized JSON decoding is substantially faster than one INSERT per
         # object. Bounded batches avoid the previous whole-graph JSON peak.
-        for offset in range(0, len(rows), 128):
-            payload = json.dumps(
-                [
-                    {column: row.get(column) for column in columns}
-                    for row in rows[offset : offset + 128]
-                ],
-                ensure_ascii=False,
-                allow_nan=False,
-            )
+        max_rows = self.limits.sql_ingest_batch_rows
+        max_bytes = self.limits.sql_ingest_batch_bytes
+        relation_json = json.dumps(relation_type)
+        offset = 0
+        while offset < len(rows):
+            batch_count = min(max_rows, len(rows) - offset)
+            while True:
+                payload = json.dumps(
+                    [
+                        {column: row.get(column) for column in columns}
+                        for row in rows[offset : offset + batch_count]
+                    ],
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+                payload_bytes = len(payload.encode("utf-8"))
+                if payload_bytes <= max_bytes or batch_count == 1:
+                    break
+                # Scale directly by the measured UTF-8 size. At least one row
+                # must make progress; an indivisible oversized row is retained.
+                reduced = max(1, batch_count * max_bytes // payload_bytes)
+                batch_count = min(batch_count - 1, reduced)
             self.connection.execute(
                 f"INSERT INTO {identifier(name)} SELECT item.* "
                 "FROM unnest(from_json_strict(?, ?)) AS t(item)",
-                [payload, json.dumps(relation_type)],
+                [payload, relation_json],
             )
+            offset += batch_count
         self.loaded.add(name)
 
     def materialize(self, name):
@@ -1009,13 +1023,15 @@ class SqlGeneration:
     refresh; an unreferenced old generation closes its owner connection.
     """
 
-    def __init__(self, snapshot, reader, limits):
+    def __init__(self, snapshot, reader, limits, *, refresh_coordinator=None):
         self.snapshot, self.reader, self.limits = snapshot, reader, limits
+        self.refresh_coordinator = refresh_coordinator
         self.live_lock = asyncio.Lock()
         self.live_updated = None
         self.live_observed_at = None
         self.live_attempted_at = None
         self.live_last_error = None
+        self.live_last_duration_seconds = None
         self.live_reads = 0
         self.connection = None
         builder = SqlExecution(snapshot, reader, limits, live_enabled=False)
@@ -1052,6 +1068,14 @@ class SqlGeneration:
         self.close()
 
     async def ensure_live(self, limits=None, *, force=False):
+        """Coordinate lazy Live publication with static generation replacement."""
+        if self.refresh_coordinator is None:
+            return await self._ensure_live(limits, force=force)
+        async with self.refresh_coordinator:
+            return await self._ensure_live(limits, force=force)
+
+    async def _ensure_live(self, limits=None, *, force=False):
+        """Publish Live while the repository-wide refresh coordinator is held."""
         limits = limits or self.limits
         async with self.live_lock:
             if (not force and self.live_updated is not None and
@@ -1059,13 +1083,25 @@ class SqlGeneration:
                 return 0
             if len(self.live_refs) > limits.max_live_owners:
                 raise QueryError("live_owner_limit: proactive fleet exceeds configured bound")
-            writer = SqlExecution(self.snapshot, self.reader,
-                                  limits.model_copy(update={"live_ttl_seconds": 0}),
-                                  live_enabled=True, projection=self)
+            refresh_timeout = limits.live_refresh_timeout_seconds
+            writer = SqlExecution(
+                self.snapshot,
+                self.reader,
+                limits.model_copy(
+                    update={
+                        "live_ttl_seconds": 0,
+                        "timeout_seconds": refresh_timeout,
+                    }
+                ),
+                live_enabled=True,
+                projection=self,
+            )
             observed_at = datetime.now(UTC).isoformat()
             self.live_attempted_at = observed_at
             try:
-                await asyncio.wait_for(writer.collect(self.live_refs), timeout=limits.timeout_seconds)
+                await asyncio.wait_for(
+                    writer.collect(self.live_refs), timeout=refresh_timeout
+                )
                 failed = [issue for issue in writer.issues if issue.get("data_state") == "failed"]
                 if failed and self.live_updated is not None:
                     self.live_last_error = f"{len(failed)} Live owners failed during refresh"
@@ -1087,6 +1123,7 @@ class SqlGeneration:
                 self.live_last_error = f"{type(exc).__name__}: Live refresh failed"
                 raise
             finally:
+                self.live_last_duration_seconds = time.monotonic() - writer.started
                 writer.close()
 
     def _publish_live(self, writer, stamp, ttl):

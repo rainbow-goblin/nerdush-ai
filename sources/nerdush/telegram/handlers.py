@@ -20,7 +20,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, RetryAfter, TimedOut
+from telegram.error import BadRequest, RetryAfter, TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
 from nerdush import __version__
@@ -1872,17 +1872,46 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
 async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Authorize the requesting user and ignore stale/cross-conversation buttons."""
     query = update.callback_query
+    data = str(query.data or "")
+    match = re.fullmatch(r"nerdush:page:([a-f0-9]{16}):(all|[1-9][0-9]*)", data)
+    logger.info(
+        "TELEGRAM_PAGE_CALLBACK_RECEIVED %s",
+        json.dumps(
+            {
+                "chat_id": getattr(update.effective_chat, "id", None),
+                "user_id": getattr(update.effective_user, "id", None),
+                "amount": match.group(2) if match else "invalid",
+            }
+        ),
+    )
     settings = _container(context).settings.telegram
     if (update.effective_user.id not in settings.allowed_user_ids or
         (update.effective_chat.type != "private" and settings.allowed_chat_ids and
          update.effective_chat.id not in settings.allowed_chat_ids)):
         await query.answer("Access denied", show_alert=True)
         return
+    if match is None:
+        await query.answer("This paging control is invalid.", show_alert=True)
+        return
     await query.answer()
-    _, _, token, amount = query.data.split(":", 3)
+    token, amount = match.groups()
     text = "all" if amount == "all" else amount
     async with _runtime(context).conversation_lock(_conversation_id(update)):
-        await _continue_reply(update, context, text, token=token)
+        # Navigation is a delivery invariant: while retained rows remain, at
+        # least one usable keyboard must exist. _continue_reply sends a fresh
+        # keyboard after every partial delivery. Only then may the pressed
+        # keyboard be retired. If delivery fails, it remains available to retry.
+        handled = await _continue_reply(update, context, text, token=token)
+        if handled:
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except TelegramError as exc:
+                # A stale duplicate keyboard is preferable to losing access to
+                # retained pages; conversation locking still protects the cursor.
+                logger.warning(
+                    "Telegram paging keyboard could not be removed error=%s",
+                    type(exc).__name__,
+                )
 
 
 async def _reply_chunks(

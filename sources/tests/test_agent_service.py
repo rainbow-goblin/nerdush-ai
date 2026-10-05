@@ -7,12 +7,14 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from pydantic import PrivateAttr
-
 from nerdush.agent.intent import RequestUnderstanding
-from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation, render_answer
+from nerdush.agent.presentation import (
+    AnswerContent,
+    AnswerDraft,
+    Presentation,
+)
 from nerdush.agent.service import AgentService
-from nerdush.agent.topology2_tool import register_topology2_tools, graph_scope
+from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.config import AgentSettings, ToolLoggingSettings, Topology2QuerySettings
 from nerdush.models import ResolvedChatCandidate
 from nerdush.tool_runtime import remember_entry, tool_request_scope
@@ -20,8 +22,9 @@ from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.livestatus import build_reader
 from nerdush.topology2.model import Snapshot
 from nerdush.topology2.query import GraphQueryService, QueryError
-from nerdush.topology2.records import Host, Hardware, Memory
+from nerdush.topology2.records import Hardware, Host, Memory
 from nerdush.topology2.repository import ResidentGraph, Topology2Repository
+from pydantic import PrivateAttr
 
 
 class ScriptedModel(BaseChatModel):
@@ -179,6 +182,24 @@ async def test_semantic_cache_hit_skips_llm_router(runtime):
     assert await agent.respond("telegram:1:2:s", "hello") == "Привет."
     assert len(model._seen) == 1
     agent.understanding_cache.store.assert_not_awaited()
+
+
+async def test_disabled_classifier_goes_directly_to_main_model(runtime):
+    agent, model, _, _ = runtime
+    cache = AsyncMock()
+    agent.understanding_cache = cache
+    agent.context_broker = agent.context_broker.model_copy(
+        update={
+            "classifier_enabled": False,
+            "semantic_cache": agent.context_broker.semantic_cache.model_copy(
+                update={"enabled": False}
+            ),
+        }
+    )
+    assert await agent.respond("telegram:1:2:s", "hello") == "Привет."
+    assert len(model._seen) == 1
+    cache.lookup.assert_not_awaited()
+    cache.store.assert_not_awaited()
 
 
 async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runtime):

@@ -1,4 +1,4 @@
-# E0 architecture and context model — 1.0.49
+# E0 architecture and context model — 1.0.51
 
 ## Authority and startup
 
@@ -149,10 +149,12 @@ provider fails after a successful tool call.
 
 Stable system instructions and the complete generated tool description precede
 request-local content. Existing OpenAI explicit cache boundaries and Fireworks
-session affinity/automatic prefix caching remain. Compact routing history is
-append-only; a bounded classifier view omits oldest interpretations when necessary.
-Conversation segment preparation still archives old canonical dialogue and retrieves
-relevant segment context. Semantic-cache records are interpretations, never facts.
+session affinity/automatic prefix caching remain. The separate request-understanding
+LLM classifier and its semantic cache remain code-configurable but are disabled in
+the runtime configuration: E0 is the only execution profile, so the main tool-using
+model interprets the original request directly. Local NLP routing and exact host
+reference resolution still run before it. Conversation segment preparation still
+archives old canonical dialogue and retrieves relevant segment context.
 
 ## Persistence and limits
 
@@ -217,6 +219,15 @@ are rendered from retained SQL rows too.
 `agent.topology2_query.sql_memory_mb` is explicitly 16384 MB. This maximum covers
 resident Static relations together with Live staging and transactional replacement;
 DuckDB does not preallocate the complete allowance at startup.
+JSON ingestion is bounded by both `sql_ingest_batch_rows` and
+`sql_ingest_batch_bytes`; the first reached limit closes the batch. Foreground SQL
+uses `timeout_seconds`, while complete Live collection and atomic publication use
+the independent `live_refresh_timeout_seconds` budget.
+
+Static replacement and Live publication share one repository coordinator. The
+background jobs are completion-rescheduled one-shot jobs, so scheduler ticks do
+not create concurrent DuckDB generations. A waiting Live job rechecks whether a
+new static generation or another Live operation already published fresher data.
 
 E0's prompt forbids mechanical tool cascades and requires one complete SQL plan
 per substantive question. New meaningful investigations and rejected-query fixes

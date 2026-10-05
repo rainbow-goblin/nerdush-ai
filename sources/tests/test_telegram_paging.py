@@ -83,15 +83,126 @@ def test_stale_and_cross_user_buttons_do_not_read_new_result():
         await _deliver_reply(update, context=context, container=container, text=table())
         token = runtime.pending_reply("telegram:123:0:456").token
         await _deliver_reply(update, context=context, container=container, text=table(25))
-        update.callback_query = SimpleNamespace(data=f"nerdush:page:{token}:all", answer=AsyncMock())
+        update.callback_query = SimpleNamespace(
+            data=f"nerdush:page:{token}:all",
+            answer=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
         message.reply_text.reset_mock()
         await reply_page_callback(update, context)
         assert message.reply_text.await_count == 1
+        update.callback_query.edit_message_reply_markup.assert_awaited_once_with(
+            reply_markup=None
+        )
         assert runtime.pending_reply("telegram:123:0:456").shown == 10
         update.effective_user.id = 999
         await reply_page_callback(update, context)
         assert update.callback_query.answer.await_args.kwargs["show_alert"] is True
         container.agent.respond.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_invalid_paging_callback_is_answered_without_reading_result():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(update, context=context, container=container, text=table())
+        update.callback_query = SimpleNamespace(
+            data="nerdush:page:bad:all",
+            answer=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        message.reply_text.reset_mock()
+        await reply_page_callback(update, context)
+        assert update.callback_query.answer.await_args.kwargs["show_alert"] is True
+        update.callback_query.edit_message_reply_markup.assert_not_awaited()
+        assert message.reply_text.await_count == 0
+        assert runtime.pending_reply("telegram:123:0:456").shown == 10
+        container.agent.respond.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_current_all_button_delivers_every_retained_row():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(
+            update,
+            context=context,
+            container=container,
+            text=table(25),
+        )
+        reply = runtime.pending_reply("telegram:123:0:456")
+        update.callback_query = SimpleNamespace(
+            data=f"nerdush:page:{reply.token}:all",
+            answer=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        message.reply_text.reset_mock()
+        await reply_page_callback(update, context)
+        output = "\n".join(
+            call.args[0] for call in message.reply_text.await_args_list
+        )
+        assert "host-010" in output and "host-024" in output
+        assert runtime.pending_reply("telegram:123:0:456") is None
+        update.callback_query.answer.assert_awaited_once()
+        container.agent.respond.assert_not_awaited()
+
+    asyncio.run(exercise())
+
+
+def test_partial_button_delivery_publishes_replacement_navigation():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(
+            update,
+            context=context,
+            container=container,
+            text=table(25),
+        )
+        reply = runtime.pending_reply("telegram:123:0:456")
+        update.callback_query = SimpleNamespace(
+            data=f"nerdush:page:{reply.token}:10",
+            answer=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        message.reply_text.reset_mock()
+        await reply_page_callback(update, context)
+
+        assert (reply.shown, reply.remaining) == (20, 5)
+        replacement = message.reply_text.await_args
+        assert "reply_markup" in replacement.kwargs
+        buttons = replacement.kwargs["reply_markup"].inline_keyboard[0]
+        assert [button.text for button in buttons] == ["Следующие 5", "Всё"]
+        update.callback_query.edit_message_reply_markup.assert_awaited_once_with(
+            reply_markup=None
+        )
+
+    asyncio.run(exercise())
+
+
+def test_failed_button_delivery_preserves_pressed_navigation():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        await _deliver_reply(
+            update,
+            context=context,
+            container=container,
+            text=table(25),
+        )
+        reply = runtime.pending_reply("telegram:123:0:456")
+        update.callback_query = SimpleNamespace(
+            data=f"nerdush:page:{reply.token}:10",
+            answer=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        message.reply_text.reset_mock()
+        message.reply_text.side_effect = RuntimeError("delivery failed")
+
+        with pytest.raises(RuntimeError, match="delivery failed"):
+            await reply_page_callback(update, context)
+
+        update.callback_query.edit_message_reply_markup.assert_not_awaited()
+        assert runtime.pending_reply("telegram:123:0:456") is reply
+
     asyncio.run(exercise())
 
 

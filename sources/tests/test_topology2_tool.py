@@ -86,6 +86,8 @@ def test_tool_schema_and_description_share_configured_bound(environment):
     assert '"request":{"operation":"query"' in query_tool.description
     assert "request at most 2" in query_tool.description
     assert "do NOT continue just to inspect every row" in query_tool.description
+    assert "cardinality(value) accepts MAP, not LIST" in query_tool.description
+    assert "first SELECT DISTINCT the child columns in a CTE" in query_tool.description
 
 
 def test_classifier_preserves_physical_qualifier_without_inventing_scope():

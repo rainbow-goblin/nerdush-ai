@@ -202,8 +202,9 @@ class E0Nodes:
                     understanding = probe.hit.understanding
             except Exception:
                 logger.exception("E0 semantic routing cache lookup failed")
-        source = "semantic_cache" if understanding else "llm"
+        source = "semantic_cache" if understanding else "disabled"
         if understanding is None and broker.classifier_enabled:
+            source = "llm"
             candidates = self.models.resolve_chat_candidates(
                 [ModelCandidate(model=name) for name in broker.classifier_models],
                 append_defaults=not broker.classifier_models,
@@ -292,7 +293,13 @@ class E0Nodes:
                 source = "fallback"
         if understanding is None:
             understanding = RequestUnderstanding(
-                objective=state["user_text"], explanation="E0 fallback"
+                objective=state["user_text"],
+                seed_entities=entities,
+                explanation=(
+                    "E0 classifier disabled"
+                    if not broker.classifier_enabled
+                    else "E0 classifier fallback"
+                ),
             )
         if source == "llm" and self.understanding_cache:
             try:
