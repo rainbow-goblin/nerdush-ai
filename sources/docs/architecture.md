@@ -52,7 +52,12 @@ workspace collection pass or extra model-visible tool in the active graph.
 and optional `{key,label,unit,display_unit}` columns. Byte source units are explicit;
 display units support binary KiB/MiB/GiB/TiB and decimal kB/MB/GB/TB or exact bytes.
 `summary_columns` applies the same labels and units to named SQL summaries.
-`detail` defaults to `summary`; `full` is for requested detailed inventories.
+`purpose` is `overview` (default), `list`, `comparison`, `diagnosis` or `details`,
+chosen from the human request for any record type. `include_rows` defaults to true;
+overview/comparison/diagnosis may explicitly display named SQL summaries only.
+List/details normalize it to true to preserve their complete selected rows.
+Missing/empty summaries fall back to rows. Older `detail=summary/full` declarations
+normalize to overview/details; the provider-facing contract advertises only purpose.
 `show_references` defaults to false and is enabled only for requested graph IDs/paths.
 Layout-bearing content is rejected and gets
 at most `agent.e0.max_draft_repairs` repair calls; invalid final output receives an
@@ -64,23 +69,40 @@ lists, tables or code fences, and includes graph coverage/issues. It does not ca
 another model or recollect Live. Existing Telegram HTML conversion, chunking,
 large-response file delivery and delivery receipts run afterward.
 
-Overview SQL projects relevant scalars and disk groups instead of whole hardware
-objects. The renderer never dumps nested records as JSON cells: summary mode uses
-bounded nested previews with explicit omission counts and a localized detail offer.
-All selected hosts remain visible. Full mode emits complete labeled records, and
-large inventories use the existing file threshold. Refs are suppressed recursively
+Overview SQL computes meaningful groups, aggregates, material exceptions and unknown
+counts over the complete requested scope. Complete lists retain all matching requested
+entities/fields; comparison computes comparable differences; diagnosis includes relevant
+failures, contradictions and gaps; details retrieves the requested depth and scope.
+These policies are independent of the subject. Field meanings, units and roles belong
+to the catalogue. Arbitrary first-N sampling and LIMIT solely to shorten an overview
+are forbidden by the model/tool instructions. SQL summaries arrive with the first
+model preview so later failures and unknowns can be included without continuation.
+
+The renderer formats every displayed projected value. It neither selects relevant
+observations nor creates a semantic summary. There are no nested-item/character
+sampling limits. Complete shallow SQL groups can stay inline; deeper structures and
+explicit details become complete labeled records. Large results use the existing
+file threshold. A summary-only view retains full SQL rows, skips their display work,
+and still includes coverage/failure diagnostics. Refs are suppressed recursively
 in display, including aliased refs and recursive JSON edges; the retained SQL rows
 and resident graph are unchanged. Coverage counts and failure reasons remain visible.
 Decimal unit conversion is deterministic; only display precision changes. Auto columns
 whose keys end in `_bytes` use GiB; explicit column metadata can retain exact bytes.
 Other numeric columns retain their values. Unknown values are never replaced by zero.
 
-Presentation bounds live in `agent.e0.presentation` in config.yml. Telegram uses
+Byte display precision lives in `agent.e0.presentation` in config.yml. Obsolete
+`nested_preview_items` and `nested_preview_chars` are removed. Telegram uses
 `reply_table_width_chars` to choose between narrow grids and labeled records;
-`reply_table_page_rows` still controls paging. Wide cells cannot create unbounded
+`reply_table_page_rows` still controls paging. The same `reply_file_threshold_chars`
+total response budget applies to tables and other forms; a rendered table page must
+also fit `reply_chunk_size` intact. Wide cells cannot create unbounded
 padding/separators. Oversized pages use full-file delivery. Explicit rack-server
 inventory evidence now supplies an otherwise unknown server role; physical type
 alone remains insufficient and explicit roles are preserved.
+
+The existing orchestration final metadata records `purpose` and `include_rows`;
+this adds no node or workflow. E0 interprets the request and writes SQL, DuckDB
+computes the result, and the existing presentation/delivery nodes format and send it.
 
 A complete rendered table can be produced without exposing every row to the model.
 It is a presentation of code-selected data, not proof of full model review. The

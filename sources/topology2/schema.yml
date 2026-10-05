@@ -259,7 +259,7 @@ kinds:
       serial:        {type: str, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
 
   Cpu:
-    description: "CPU inventory and monitoring binding; static capacities differ from current utilization."
+    description: "CPU inventory and monitoring binding; static capacities differ from current utilization. Physical cores are sockets multiplied by cores_per_socket; logical threads also multiply threads_per_core. Missing factors remain unknown. vcpus is a separate reported virtual/logical count."
     require_one_of: [[model, sockets, cores_per_socket, threads_per_core, vcpus, checkmk_descriptions]]
     complete_fields: [model]
     fields:

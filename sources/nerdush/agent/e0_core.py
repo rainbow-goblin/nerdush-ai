@@ -501,7 +501,10 @@ class E0Nodes:
             "connection": selected[2] if selected else "",
             "profile": "E0",
         }
-        record_final_response(response_chars=len(answer), **metadata)
+        record_final_response(
+            response_chars=len(answer), purpose=draft.presentation.purpose,
+            include_rows=draft.presentation.include_rows, **metadata,
+        )
         return {
             "answer": answer,
             "messages": self._checkpoint_turn_update(

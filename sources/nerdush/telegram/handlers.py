@@ -1984,12 +1984,10 @@ async def _reply_chunks(
     pages = _telegram_table_pages(text, table_page_rows, table_width_chars)
     table_was_rendered = pages != [text]
     if (
-        file_threshold_chars is not None
-        and len(text) > file_threshold_chars
-        # Ordinary table pages fit Telegram and stay in chat. A huge nested cell
-        # cannot be split without breaking its code block; deliver the full answer
-        # as a file using the existing configured threshold instead.
-        and (not table_was_rendered or any(len(page) > chunk_size for page in pages))
+        (file_threshold_chars is not None and len(text) > file_threshold_chars)
+        # Apply one response budget to all subjects/forms. A formatted table
+        # page must also fit its message intact, independently of total budget.
+        or (table_was_rendered and any(len(page) > chunk_size for page in pages))
     ):
         sent_message = await _reply_document_with_flood_retry(
             update.effective_message,

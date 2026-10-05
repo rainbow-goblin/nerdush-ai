@@ -199,9 +199,9 @@ QUERY_GUIDE = """Query the sole resident topology2 graph using DuckDB SQL, exclu
 CALL SHAPE: the function has ONE required argument named request. Every call MUST
 be {"request":{...}}. Never pass operation, sql or summaries at the function's top level.
 Operations inside request: schema, query, continue, read_result.
-Complete query call: {"request":{"operation":"query","sql":"SELECT name, hardware.memory.usable_bytes AS ram_bytes FROM hosts",
+Complete query call: {"request":{"operation":"query","sql":"SELECT name, platform, device_type FROM hosts ORDER BY name",
 "parameters":[],
-"summaries":{"totals":{"sql":"SELECT count(*) AS inputs, count(hardware.memory.usable_bytes) AS known, sum(hardware.memory.usable_bytes) AS ram_bytes FROM hosts"}}}}.
+"summaries":{"coverage":{"sql":"SELECT count(*) AS inputs, count(device_type) AS known, count(*)-count(device_type) AS unknown FROM hosts"}}}}.
 Fresh status call: {"request":{"operation":"query","sql":"SELECT h.name,l.state,l.data_state,l.observed_at FROM hosts h LEFT JOIN host_live l ON l.ref=h.ref WHERE h.name=?",
 "parameters":["alpha"],"live":{"sql":"SELECT ref FROM hosts WHERE name=?","parameters":["alpha"]},
 "summaries":{"coverage":{"sql":"SELECT data_state,count(*) AS owners FROM host_live GROUP BY data_state"}}}}.
@@ -228,33 +228,29 @@ and no inventoried interface addresses. Do not describe it as having no address.
 An empty inventory address map alone does not prove physical absence; use value_states.
 Do not silently filter virtual interfaces, internal addresses or link-local addresses.
 
-PROJECTION: select named scalar fields and SQL-computed lists/STRUCTs containing
-only requested facts. Default hardware answers are brief: vendor/model, CPU model,
-cores (sockets*cores_per_socket), threads (cores*threads_per_core), RAM and disk
-groups by model/count/capacity, aggregated in SQL. Preserve unknown inputs as NULL.
-Omit serials, WWNs, DIMMs, BIOS and partitions unless requested. Distinguish optical
-drives from storage disks. Do not SELECT * or entire hardware,
-storage, disk or partition records into the answer table: these contain internal refs
-and unrelated nested details. Explicit detail requests may select those facts.
-Role matters: physical is a machine type, not the server role. Server requests use
-device_type='server'; disclose relevant unknown roles in summaries. Switches and
-firewalls are not servers. installed_bytes is installed RAM; usable_bytes is RAM
-usable by the OS, NOT current free RAM. Free/used RAM needs fresh memory_live.
-Keep original byte values, declare presentation column unit='bytes' and display_unit
-(GiB for RAM, GB/TB for disks). Default auto columns ending in _bytes use GiB;
-explicit column metadata controls the display, including exact bytes when requested.
-Disk-group pattern (keep NULL model/capacity as unknown; do not infer an empty
-inventory means no disks): WITH groups AS (SELECT host_ref, model, size_bytes,
-count(*) AS quantity FROM disk WHERE type IS DISTINCT FROM 'optical'
-AND NOT regexp_matches(coalesce(model,''),'(?i)(CD[- ]?ROM|DVD[- ]?ROM)')
-GROUP BY host_ref, model, size_bytes), grouped AS (SELECT host_ref,
-list(struct_pack(model:=model, quantity:=quantity,
-capacity:=printf('%.2f GB',size_bytes/1000000000.0)) ORDER BY model,size_bytes)
-AS disks FROM groups GROUP BY host_ref)
-SELECT h.name, g.disks FROM hosts h LEFT JOIN grouped g ON g.host_ref=h.ref.
-Restrict the final hosts to the requested set; keep coverage/unknown counts in
-summaries. Do not sum unknown capacities as zero. Explicit optical type or an
-unambiguous optical model identifies optical devices; retain other unknown types.
+RESPONSE PURPOSE: applies to EVERY declared record type. Overview uses meaningful
+SQL aggregates/groups plus material exceptions and unknown counts over the entire
+requested scope. List preserves every requested matching entity/field; comparison
+uses comparable facts and SQL differences; diagnosis retains relevant failures,
+contradictions, gaps and provenance; details preserves the requested depth/scope.
+Select named fields or SQL-computed lists/STRUCTs containing only needed facts.
+Avoid whole branches for an overview. Full requested structures are allowed for
+details. The renderer formats every projected value; it NEVER chooses first N
+nested objects or determines which observations matter. Excess output goes to a file.
+LIMIT/top-N requires an explicitly requested or disclosed meaningful ranked selection;
+never use it merely to shorten an overview. Keep full-scope summaries and exceptions
+in the SAME plan so a later failure or unknown is visible beyond the model preview.
+Presentation purpose selects the answer intent. include_rows=false can display named
+SQL summaries for overview/comparison/diagnosis while retaining full selected rows.
+Lists/details always display selected rows; missing summaries fall back to rows.
+Declared field meanings/units/roles come from the catalogue below. Preserve unknown
+inputs as NULL; never sum unknown values as zero.
+Non-NULL values may themselves encode UNKNOWN/sentinel states; count(value) counts
+reported values, not necessarily conclusive ones. Use declared field semantics to
+count value uncertainty separately from source availability.
+Declare byte display units in presentation columns; exact-byte requests use
+display_unit='bytes'. Default auto
+columns ending in _bytes use GiB; explicit column metadata controls conversion.
 
 Every static record kind has a snake_case relation (Host -> host, Service -> service,
 ZfsPool -> zfs_pool). Snapshot root names are relations too (hosts, runs,

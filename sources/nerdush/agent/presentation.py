@@ -26,39 +26,29 @@ _BYTE_FACTORS = {
 }
 _DISPLAY_TEXT = {
     "en": (
-        "{count} items",
         "not reported",
         "Incomplete topology2 coverage:",
         "—: value not reported; object absence is not confirmed.",
-        "Nested details are summarized. Would you like more detail?",
     ),
     "ru": (
-        "{count} элементов",
         "не указано",
         "Неполное покрытие topology2:",
         "—: значение не указано; отсутствие объекта не подтверждено.",
-        "Вложенные сведения показаны кратко. Нужны подробности?",
     ),
     "he": (
-        "{count} פריטים",
         "לא דווח",
         "כיסוי topology2 חלקי:",
         "—: הערך לא דווח; היעדר האובייקט לא אושר.",
-        "הפרטים המקוננים מוצגים בקצרה. להציג פרטים נוספים?",
     ),
     "es": (
-        "{count} elementos",
         "no indicado",
         "Cobertura incompleta de topology2:",
         "—: valor no indicado; no se ha confirmado la ausencia del objeto.",
-        "Se resumen los detalles anidados. ¿Quieres más detalles?",
     ),
     "pt": (
-        "{count} itens",
         "não informado",
         "Cobertura incompleta do topology2:",
         "—: valor não informado; a ausência do objeto não foi confirmada.",
-        "Os detalhes aninhados estão resumidos. Deseja mais detalhes?",
     ),
 }
 
@@ -84,8 +74,31 @@ class Presentation(BaseModel):
     result_refs: list[str] = Field(default_factory=list)
     columns: list[Column] = Field(default_factory=list)
     summary_columns: dict[str, list[Column]] = Field(default_factory=dict)
-    detail: Literal["summary", "full"] = "summary"
+    purpose: Literal["overview", "list", "comparison", "diagnosis", "details"] = (
+        "overview"
+    )
+    include_rows: bool = True
     show_references: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_detail(cls, value):
+        """Accept older turn declarations while advertising only the current contract."""
+        if isinstance(value, dict) and "detail" in value:
+            value = dict(value)
+            detail = value.pop("detail")
+            value.setdefault(
+                "purpose",
+                {"summary": "overview", "full": "details"}.get(detail, detail),
+            )
+        return value
+
+    @model_validator(mode="after")
+    def complete_selection(self):
+        """A declared complete list/detail request always includes its selected rows."""
+        if self.purpose in {"list", "details"}:
+            self.include_rows = True
+        return self
 
 
 class AnswerContent(BaseModel):
@@ -178,55 +191,28 @@ def _complex(value: object) -> bool:
 
 
 class _Values:
-    """One response's bounded display policy; never modifies retained SQL rows."""
+    """Format all projected values; never selects a sample or modifies SQL evidence."""
 
     def __init__(self, settings: PresentationSettings, language: str):
         self.settings = settings
-        self.language = language
         self.text = _DISPLAY_TEXT.get(language, _DISPLAY_TEXT["en"])
-        self.omitted = False
         self.unknown = False
 
-    def count(self, count: int) -> str:
-        return self.text[0].format(count=count)
-
     def compact(self, value: object) -> str:
+        """Inline a complete shallow projection; selection belongs to the SQL plan."""
         if not _complex(value):
             if value is None or value == "":
                 self.unknown = True
             return _scalar(value)
         if not value:
             self.unknown = True
-            return self.text[1]
-        items = (
-            list(value.items())
-            if isinstance(value, dict)
-            else list(enumerate(value, 1))
-        )
-        preview = []
-        for key, item in items[: self.settings.nested_preview_items]:
-            if isinstance(item, dict) and all(not _complex(v) for v in item.values()):
-                text = "; ".join(
-                    f"{_scalar(k)}: {self.compact(v)}" for k, v in item.items()
-                )
-            elif _complex(item):
-                text = self.count(len(item))
-                self.omitted = True
-            else:
-                text = self.compact(item)
-            preview.append(
-                f"{_scalar(key)}: {text}" if isinstance(value, dict) else text
+            return self.text[0]
+        if isinstance(value, dict):
+            return "; ".join(
+                f"{_scalar(key)}: {self.compact(item)}" for key, item in value.items()
             )
-        text = "; ".join(preview)
-        # Keep scalar lists (e.g. addresses) complete. Bound only nested data.
-        if isinstance(value, (list, tuple)) and all(not _complex(v) for v in value):
-            return ", ".join(self.compact(v) for v in value)
-        if len(items) > len(preview) or len(text) > self.settings.nested_preview_chars:
-            self.omitted = True
-            if len(text) > self.settings.nested_preview_chars:
-                return self.count(len(items))
-            return text + f"; … (+{len(items) - len(preview)})"
-        return text
+        separator = "; " if any(_complex(item) for item in value) else ", "
+        return separator.join(self.compact(item) for item in value)
 
     def cell(self, value: object, column: Column) -> str:
         if column.unit == "bytes" and value is not None:
@@ -295,6 +281,65 @@ def _display_columns(
     ]
 
 
+def _requires_blocks(value: object) -> bool:
+    """Use labeled blocks for deeper structures; shallow SQL groups can stay inline."""
+    if isinstance(value, dict) and _complex(value):
+        return any(
+            _complex(item)
+            and not (
+                isinstance(item, (list, tuple)) and all(not _complex(v) for v in item)
+            )
+            for item in value.values()
+        )
+    if isinstance(value, (list, tuple)):
+        return any(
+            _requires_blocks(item) or isinstance(item, (list, tuple)) for item in value
+        )
+    return False
+
+
+def _render_rows(
+    rows: list[dict], columns: list[Column], presentation: Presentation, values: _Values
+) -> str:
+    """Render every projected value using structure/form, without relevance heuristics."""
+    if not rows:
+        return "topology2: 0 rows"
+    if not columns:
+        return f"topology2: {len(rows)} rows (internal references hidden)"
+    if presentation.purpose == "details" or any(
+        _requires_blocks(row.get(c.key)) for row in rows for c in columns
+    ):
+        lines = []
+        for number, row in enumerate(rows, 1):
+            lines.append(f"\n{number}.")
+            for column in columns:
+                value = row.get(column.key)
+                if _complex(value):
+                    lines.extend(values.details(value, _scalar(column.label)))
+                else:
+                    lines.append(
+                        f"- {_scalar(column.label)}: {values.cell(value, column)}"
+                    )
+        return "\n".join(lines)
+    if presentation.kind == "table":
+        lines = [
+            "| " + " | ".join(_scalar(c.label) for c in columns) + " |",
+            "| " + " | ".join("---" for _ in columns) + " |",
+        ]
+        lines.extend(
+            "| " + " | ".join(values.cell(row.get(c.key), c) for c in columns) + " |"
+            for row in rows
+        )
+        return "\n".join(lines)
+    return "\n".join(
+        "- "
+        + "; ".join(
+            f"{_scalar(c.label)}: {values.cell(row.get(c.key), c)}" for c in columns
+        )
+        for row in rows
+    )
+
+
 def render_answer(
     draft: AnswerDraft,
     service: GraphQueryService,
@@ -303,7 +348,7 @@ def render_answer(
     settings: PresentationSettings | None = None,
     language: str = "en",
 ) -> str:
-    """Render every selected owner, with bounded nested detail unless requested."""
+    """Deliver the declared SQL projection and summaries without sampling their contents."""
     values = _Values(settings or PresentationSettings(), language)
     blocks = list(draft.content.paragraphs)
     if draft.presentation.kind == "code":
@@ -312,51 +357,21 @@ def render_answer(
         blocks = ["\n".join("- " + paragraph for paragraph in blocks)]
     for reference in dict.fromkeys(draft.presentation.result_refs):
         result = service.result(reference, scope=scope)
-        rows = result["rows"]
-        keys = list(dict.fromkeys(key for row in rows for key in row))
-        columns = draft.presentation.columns or _default_columns(keys)
-        if any(column.key not in keys for column in columns) and rows:
-            raise QueryError("presentation_column_not_in_result")
-        columns = _display_columns(columns, rows, draft.presentation.show_references)
-        rows = [_visible(row, draft.presentation.show_references) for row in rows]
-        if rows:
-            if not columns:
-                lines = [f"topology2: {len(rows)} rows (internal references hidden)"]
-            elif draft.presentation.detail == "full":
-                lines = []
-                for number, row in enumerate(rows, 1):
-                    lines.append(f"\n{number}.")
-                    for column in columns:
-                        value = row.get(column.key)
-                        if _complex(value):
-                            lines.extend(values.details(value, _scalar(column.label)))
-                        else:
-                            lines.append(
-                                f"- {_scalar(column.label)}: {values.cell(value, column)}"
-                            )
-            elif draft.presentation.kind == "table":
-                lines = [
-                    "| " + " | ".join(_scalar(c.label) for c in columns) + " |",
-                    "| " + " | ".join("---" for _ in columns) + " |",
-                ]
-                lines.extend(
-                    "| "
-                    + " | ".join(values.cell(row.get(c.key), c) for c in columns)
-                    + " |"
-                    for row in rows
-                )
-            else:
-                lines = [
-                    "- "
-                    + "; ".join(
-                        f"{_scalar(c.label)}: {values.cell(row.get(c.key), c)}"
-                        for c in columns
-                    )
-                    for row in rows
-                ]
-            blocks.append("\n".join(lines))
-        else:
-            blocks.append("topology2: 0 rows")
+        # Overview/analysis may deliberately display SQL summaries only. Missing
+        # summaries fall back to selected rows, preserving evidence without repair.
+        if draft.presentation.include_rows or not any(
+            result.get("summaries", {}).values()
+        ):
+            rows = result["rows"]
+            keys = list(dict.fromkeys(key for row in rows for key in row))
+            columns = draft.presentation.columns or _default_columns(keys)
+            if any(column.key not in keys for column in columns) and rows:
+                raise QueryError("presentation_column_not_in_result")
+            columns = _display_columns(
+                columns, rows, draft.presentation.show_references
+            )
+            rows = [_visible(row, draft.presentation.show_references) for row in rows]
+            blocks.append(_render_rows(rows, columns, draft.presentation, values))
         for name, summary in result.get("summaries", {}).items():
             if not summary:
                 continue
@@ -374,44 +389,15 @@ def render_answer(
             ]
             if not summary_columns:
                 continue
-            if draft.presentation.detail == "full" and any(
-                _complex(row.get(c.key)) for row in summary for c in summary_columns
-            ):
-                blocks.append(
-                    name
-                    + "\n"
-                    + "\n".join(
-                        line
-                        for number, row in enumerate(summary, 1)
-                        for c in summary_columns
-                        for line in (
-                            values.details(
-                                row.get(c.key), f"{number} / {_scalar(c.label)}"
-                            )
-                            if _complex(row.get(c.key))
-                            else [
-                                f"- {number} / {_scalar(c.label)}: {values.cell(row.get(c.key), c)}"
-                            ]
-                        )
-                    )
-                )
-                continue
-            lines = [
-                name,
-                "| " + " | ".join(_scalar(c.label) for c in summary_columns) + " |",
-                "| " + " | ".join("---" for _ in summary_columns) + " |",
-            ]
-            lines.extend(
-                "| "
-                + " | ".join(values.cell(row.get(c.key), c) for c in summary_columns)
-                + " |"
-                for row in summary
+            blocks.append(
+                name
+                + "\n"
+                + _render_rows(summary, summary_columns, draft.presentation, values)
             )
-            blocks.append("\n".join(lines))
         # The source's coverage is always emitted, even if the model omits caveats.
         if not result.get("query_complete", False):
             blocks.append(
-                values.text[2]
+                values.text[1]
                 + "\n"
                 + "\n".join(
                     values.details(
@@ -437,7 +423,5 @@ def render_answer(
                 )
     blocks.extend(draft.content.caveats)
     if values.unknown:
-        blocks.append(values.text[3])
-    if values.omitted:
-        blocks.append(values.text[4])
+        blocks.append(values.text[2])
     return "\n\n".join(block for block in blocks if block).strip()

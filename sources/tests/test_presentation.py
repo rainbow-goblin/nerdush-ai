@@ -33,7 +33,7 @@ def render(service, **presentation):
     return render_answer(draft, service, scope="turn", language="ru")
 
 
-def test_nested_inventory_is_bounded_and_original_evidence_is_unchanged():
+def test_nested_selected_values_are_complete_and_original_evidence_is_unchanged():
     disks = {
         f"disk-{i}": {
             "ref": REF,
@@ -47,11 +47,11 @@ def test_nested_inventory_is_bounded_and_original_evidence_is_unchanged():
     service = Results([{"host": f"node-{i}", "disks": disks} for i in range(21)])
     before = deepcopy(service.payload)
     answer = render(service)
-    assert len(answer) < 4000
     assert all(f"node-{i}" in answer for i in range(21))
     assert "graph/" not in answer and "sha256:" not in answer
-    assert '"partitions"' not in answer and "serial-25" not in answer
-    assert "+23" in answer and "Нужны подробности?" in answer
+    assert '"partitions"' not in answer and "serial-25" in answer
+    assert "partitions / part: 25" in answer
+    assert "(+" not in answer and "Нужны подробности?" not in answer
     assert service.payload == before
 
 
@@ -91,11 +91,11 @@ def test_full_detail_keeps_every_requested_fact_but_refs_are_opt_in():
             }
         ]
     )
-    answer = render(service, detail="full")
+    answer = render(service, purpose="details")
     assert all(f"serial-{i}" in answer for i in range(47))
     assert "partitions / p1: 47" in answer and "Нужны подробности?" not in answer
     assert REF not in answer and '"serial"' not in answer
-    explicit = render(service, detail="full", show_references=True)
+    explicit = render(service, purpose="details", show_references=True)
     assert REF in explicit
 
 
@@ -159,7 +159,7 @@ def test_small_positive_capacity_is_not_rounded_to_zero():
     assert f"{Decimal(1) / 1024**3:f}" in answer
 
 
-def test_units_on_summary_and_configurable_nested_preview():
+def test_units_on_summary_and_all_projected_groups_are_preserved():
     service = Results(
         [{"host": "node", "groups": [{"model": str(i)} for i in range(9)]}],
         summaries={"RAM": [{"total": 1024**4}]},
@@ -181,9 +181,10 @@ def test_units_on_summary_and_configurable_nested_preview():
         service,
         scope="turn",
         language="ru",
-        settings=PresentationSettings(nested_preview_items=1),
+        settings=PresentationSettings(quantity_decimal_places=3),
     )
-    assert "+8" in answer and "1 TiB" in answer and "Всего" in answer
+    assert all(f"model: {i}" in answer for i in range(9))
+    assert "1 TiB" in answer and "Всего" in answer
 
 
 def test_coverage_and_failure_reasons_remain_visible_without_raw_refs():
@@ -203,7 +204,7 @@ def test_full_flat_inventory_uses_complete_labeled_records():
     service = Results(
         [{"host": f"node-{i}", "serial": f"serial-{i}"} for i in range(80)]
     )
-    answer = render(service, detail="full")
+    answer = render(service, purpose="details")
     assert all(f"serial-{i}" in answer for i in range(80))
     assert "| ---" not in answer and "- host: node-79" in answer
     assert "Нужны подробности?" not in answer
@@ -211,19 +212,119 @@ def test_full_flat_inventory_uses_complete_labeled_records():
 
 @pytest.mark.parametrize(
     "language,phrase",
-    [("he", "פרטים נוספים"), ("es", "más detalles"), ("pt", "mais detalhes")],
+    [("he", "לא דווח"), ("es", "no indicado"), ("pt", "não informado")],
 )
-def test_nested_detail_offer_uses_reply_language(language, phrase):
-    service = Results(
-        [
-            {
-                "host": "node",
-                "objects": {str(i): {"nested": {"size": i}} for i in range(5)},
-            }
-        ]
-    )
+def test_missing_values_use_reply_language(language, phrase):
+    service = Results([{"host": "node", "objects": {}}])
     draft = AnswerDraft(
         content=AnswerContent(),
         presentation=Presentation(kind="table", result_refs=["result"]),
     )
     assert phrase in render_answer(draft, service, scope="turn", language=language)
+
+
+@pytest.mark.parametrize(
+    "purpose", ["overview", "list", "comparison", "diagnosis", "details"]
+)
+def test_last_nested_failure_is_never_replaced_by_a_first_n_sample(purpose):
+    service = Results(
+        [
+            {
+                "events": [
+                    {
+                        "sequence": i,
+                        "observation": {
+                            "status": "failed" if i == 39 else "ok",
+                            "reason": "late critical evidence" if i == 39 else None,
+                        },
+                    }
+                    for i in range(40)
+                ]
+            }
+        ]
+    )
+    answer = render(service, purpose=purpose)
+    assert "late critical evidence" in answer and "status: failed" in answer
+    assert "sequence: 39" in answer and "sequence: 0" in answer
+    assert "(+" not in answer and '{"' not in answer
+
+
+@pytest.mark.parametrize("purpose", ["overview", "comparison", "diagnosis"])
+def test_summary_view_is_explicit_and_full_evidence_remains_retained(purpose):
+    service = Results(
+        [{"message": "unnecessary exhaustive body"} for _ in range(80)],
+        summaries={
+            "totals": [{"inputs": 80, "failed": 1, "unknown": 4}],
+            "exceptions": [{"message": "late critical evidence"}],
+        },
+        query_complete=False,
+        coverage={"unknown_filters": 4},
+        issues=[{"reason": "source timeout"}],
+    )
+    before = deepcopy(service.payload)
+    answer = render(service, purpose=purpose, include_rows=False)
+    assert "unnecessary exhaustive body" not in answer
+    assert "80" in answer and "late critical evidence" in answer
+    assert "unknown_filters: 4" in answer and "source timeout" in answer
+    assert service.payload == before
+
+
+@pytest.mark.parametrize("purpose", ["list", "details"])
+def test_complete_purpose_normalizes_a_summary_only_declaration(purpose):
+    service = Results(
+        [{"entity": f"entity-{i}"} for i in range(78)],
+        summaries={"totals": [{"inputs": 78}]},
+    )
+    answer = render(service, purpose=purpose, include_rows=False)
+    assert all(f"entity-{i}" in answer for i in range(78))
+    assert Presentation(purpose=purpose, include_rows=False).include_rows is True
+
+
+def test_missing_summaries_fall_back_to_selected_rows_without_rejecting_answer():
+    service = Results(
+        [{"evidence": "last relevant observation"}], summaries={"empty": []}
+    )
+    assert "last relevant observation" in render(service, include_rows=False)
+
+
+def test_legacy_detail_is_normalized_to_generic_purpose():
+    assert Presentation.model_validate({"detail": "full"}).purpose == "details"
+    assert Presentation.model_validate({"detail": "summary"}).purpose == "overview"
+    assert "detail" not in Presentation.model_json_schema()["properties"]
+
+
+async def test_large_nested_diagnosis_is_delivered_with_all_selected_evidence():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from nerdush.telegram.handlers import _reply_chunks
+
+    service = Results(
+        [
+            {
+                "events": {
+                    f"event-{i}": {
+                        "observation": {
+                            "message": "complete evidence " * 10,
+                            "status": "failed" if i == 39 else "ok",
+                        }
+                    }
+                    for i in range(40)
+                }
+            }
+        ]
+    )
+    answer = render(service, purpose="diagnosis")
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    await _reply_chunks(
+        SimpleNamespace(effective_message=message),
+        answer,
+        4000,
+        file_threshold_chars=4096,
+    )
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    complete = message.reply_document.await_args.kwargs["document"].getvalue().decode()
+    assert complete == answer
+    assert "event-0 / observation / status: ok" in complete
+    assert "event-39 / observation / status: failed" in complete

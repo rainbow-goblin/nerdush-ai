@@ -1392,8 +1392,6 @@ class Topology2QuerySettings(BaseModel):
 
 class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
-    nested_preview_items: int = Field(default=3, ge=1, le=20)
-    nested_preview_chars: int = Field(default=240, ge=40, le=1000)
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
 
 

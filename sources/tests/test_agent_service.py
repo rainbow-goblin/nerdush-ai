@@ -29,6 +29,8 @@ class ScriptedModel(BaseChatModel):
     malformed: bool = False
     flat_arguments: bool = False
     preview_size: int | None = None
+    query_plan: dict | None = None
+    answer_presentation: dict | None = None
     _seen: list = PrivateAttr(default_factory=list)
 
     @property
@@ -43,7 +45,8 @@ class ScriptedModel(BaseChatModel):
         if "ROUTING ONLY" in messages[0].text:
             message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "confidence": .99}))
         elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
-            plan = {"sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}
+            plan = dict(self.query_plan) if self.query_plan is not None else {
+                "sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}
             if self.preview_size is not None:
                 plan["page_size"] = self.preview_size
             arguments = plan if self.flat_arguments else {"request": plan}
@@ -52,8 +55,9 @@ class ScriptedModel(BaseChatModel):
             message = AIMessage(content="<b>not the requested contract</b>")
         elif self.query:
             payload = json.loads(next(m.content for m in reversed(messages) if isinstance(m, ToolMessage)))
-            message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["Inventory values." ]),
-                presentation=Presentation(kind="table", result_refs=[payload["result_ref"]])).model_dump_json())
+            message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["SQL values." ]),
+                presentation=Presentation(**{"kind": "table", "result_refs": [payload["result_ref"]],
+                    **(self.answer_presentation or {})})).model_dump_json())
         else:
             message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["Привет."])).model_dump_json())
         return ChatResult(generations=[ChatGeneration(message=message)])
@@ -121,6 +125,41 @@ async def test_e0_production_call_shape_finishes_without_repair_or_pagination(ru
                                for record in caplog.records if record.message.startswith("ORCHESTRATION_BASELINE ")))
     assert baseline["tools"]["total_calls"] == 1
     assert not service.results and not service.active_scopes
+
+
+@pytest.mark.parametrize("purpose", ["overview", "diagnosis"])
+async def test_e0_network_summary_sees_failure_beyond_preview_in_one_plan(runtime, caplog, purpose):
+    from nerdush.topology2.records import Interface, NetworkSection
+
+    agent, model, _, service = runtime
+    host = next(iter(agent.topology2.snapshot.hosts.values()))
+    host.network = NetworkSection(interfaces={
+        f"eth{i}": Interface(name=f"eth{i}", oper_status=["up", "unknown", None, "down"][i])
+        for i in range(4)})
+    model.query = True
+    model.query_plan = {
+        "sql": "SELECT h.name AS host,i.name AS port,i.oper_status FROM interface i JOIN hosts h ON h.ref=i.host_ref ORDER BY port",
+        "summaries": {
+            "coverage": {"sql": "SELECT count(*) AS inputs,count(oper_status) AS reported,count(*) FILTER(WHERE oper_status IS NOT NULL AND oper_status<>'unknown') AS known,count(*) FILTER(WHERE oper_status IS NULL OR oper_status='unknown') AS unknown FROM interface"},
+            "exceptions": {"sql": "SELECT h.name AS host,i.name AS failed_port,i.oper_status FROM interface i JOIN hosts h ON h.ref=i.host_ref WHERE i.oper_status='down'"},
+        },
+    }
+    model.answer_presentation = {"purpose": purpose, "include_rows": False}
+    with caplog.at_level("INFO", logger="nerdush.orchestration"):
+        answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок", request_id="network-loop")
+    payload = json.loads(next(m.content for m in model._seen[-1] if isinstance(m, ToolMessage)))
+    assert payload["row_count"] == 4 and len(payload["rows"]) == 1
+    assert payload["rows"][0]["port"] == "eth0"
+    assert payload["summaries"]["coverage"] == [{"inputs": 4, "reported": 3, "known": 2, "unknown": 2}]
+    assert "eth3" in answer and "down" in answer and "unknown" in answer
+    assert "eth0" not in answer and "eth1" not in answer
+    assert len(model._seen) == 3  # classifier, one SQL plan, final declaration
+    baseline = json.loads(next(record.message.removeprefix("ORCHESTRATION_BASELINE ")
+                               for record in caplog.records if record.message.startswith("ORCHESTRATION_BASELINE ")))
+    assert baseline["tools"]["total_calls"] == 1
+    assert baseline["final"]["purpose"] == purpose
+    assert baseline["final"]["include_rows"] is False
+    assert not service.results and not service.cursors and not service.active_scopes
 
 
 async def test_conversation_persists_only_rendered_final_text(runtime):

@@ -772,14 +772,35 @@ def test_oversized_nested_table_cell_is_delivered_intact_as_document() -> None:
 
 
 def test_long_table_with_bounded_pages_stays_in_chat() -> None:
-    """The file threshold must not force ordinary paginated host lists into a file."""
+    """Tables within the total response budget retain their configured chat pages."""
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     text = "| Host | Address |\n|---|---|\n" + "\n".join(
         f"| host-{index} | 192.0.2.{index} |" for index in range(78))
     asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
-                              file_threshold_chars=100, table_page_rows=10))
+                              file_threshold_chars=4096, table_page_rows=10))
     message.reply_document.assert_not_awaited()
     assert message.reply_text.await_count == 8
+
+
+def test_large_table_uses_the_same_total_file_budget_as_other_answers() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    text = "| Entity | Address |\n|---|---|\n" + "\n".join(
+        f"| entity-{index} | 192.0.2.{index} |" for index in range(180))
+    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
+                              file_threshold_chars=4096, table_page_rows=10))
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    assert message.reply_document.await_args.kwargs["document"].getvalue().decode() == text
+
+
+def test_oversized_formatted_page_is_not_split_when_total_budget_is_larger() -> None:
+    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
+    text = "| Entity | Evidence |\n|---|---|\n| last-entity | " + "x" * 3985 + " |"
+    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
+                              file_threshold_chars=100000))
+    message.reply_text.assert_not_awaited()
+    message.reply_document.assert_awaited_once()
+    assert message.reply_document.await_args.kwargs["document"].getvalue().decode() == text
 
 
 def test_large_full_detail_records_are_delivered_intact_as_document() -> None:

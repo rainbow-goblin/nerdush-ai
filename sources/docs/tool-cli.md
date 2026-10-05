@@ -51,11 +51,14 @@ an earlier CLI process cannot be reused. SQL memory/thread, byte, Live-owner/bat
 limits remain in `config.yml: agent.topology2_query`. Coverage and failures stay
 explicit. See [E0 architecture](architecture.md) for model paging and presentation.
 
-Hardware overviews should select CPU/model/count fields and SQL disk groups.
-Whole nested records are summarized by default; `presentation.detail=full` renders
-requested detailed inventories as labeled records, with large output delivered as a
-file. Graph refs remain available for joins and collection, but appear in answers
-only with `show_references=true`. Original SQL values and the resident graph remain
-intact. Byte column declarations control GiB/GB/TB conversion or exact-byte output.
-Display bounds are configured in `agent.e0.presentation`; Telegram grid width is
-configured in `telegram.reply_table_width_chars`.
+Response purpose applies to all declared types: overview, list, comparison, diagnosis
+or details. SQL computes overview groups, totals, exceptions and unknown counts over
+the full scope; lists retain every requested matching entity. Overview/comparison/
+diagnosis may set `presentation.include_rows=false` to display named SQL summaries
+while retaining full selected rows. Lists/details always display rows; absent summaries
+fall back to rows. The renderer preserves every displayed projected value, formats
+deep structures as labeled records and delivers oversized results as complete files.
+It never samples first-N objects or chooses which observation matters. Graph refs
+appear only with `show_references=true`. Byte column metadata controls units or exact
+byte output. Display precision is in `agent.e0.presentation`; Telegram grid width is
+in `telegram.reply_table_width_chars`. Nested sampling settings have been removed.
