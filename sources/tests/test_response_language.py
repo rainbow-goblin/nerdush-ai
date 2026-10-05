@@ -1,12 +1,14 @@
-"""Response language is bound to the deterministically detected input language."""
+"""Detected language is the default; explicit user language takes priority."""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+import yaml
 from langchain_core.messages import HumanMessage
-
 from nerdush.agent.service import AgentService
 from nerdush.config import ResponseLanguageSettings
 
@@ -15,7 +17,12 @@ _block = AgentService._response_language_block
 
 # Set up the test scenario for service.
 def _service(**overrides) -> SimpleNamespace:
-    settings = ResponseLanguageSettings(**overrides)
+    document = yaml.safe_load(
+        (Path(__file__).parents[1] / "config.yml").read_text(encoding="utf-8")
+    )
+    settings = ResponseLanguageSettings(
+        **{**document["agent"]["response_language"], **overrides}
+    )
     return SimpleNamespace(settings=SimpleNamespace(response_language=settings))
 
 
@@ -28,15 +35,30 @@ def test_settings_defaults_cover_supported_languages() -> None:
 
 
 # Regression case: block names the detected language.
-def test_block_names_the_detected_language() -> None:
+@pytest.mark.parametrize(
+    ("language", "name"),
+    [("en", "English"), ("ru", "Russian"), ("he", "Hebrew"),
+     ("es", "Spanish"), ("pt", "Portuguese")],
+)
+def test_block_names_default_language_and_preserves_explicit_request(language, name) -> None:
     block = _block(
         _service(),
-        {"detected_language": "en", "language_confidence": 0.999996},
+        {"detected_language": language, "language_confidence": 0.999996},
     )
 
-    assert "English (en)" in block
-    assert "do not govern this answer" in block
+    assert f"{name} ({language})" in block
+    assert "default reply language" in block
+    assert "takes priority" in block
+    assert "translation target" in block
+    assert "Write the entire answer" not in block
     assert "verbatim" in block
+
+
+def test_context_template_is_configurable_and_validated() -> None:
+    service = _service(context_template="{name} {language} {confidence:.2f}")
+    assert _block(service, {"detected_language": "ru", "language_confidence": 0.9}) == "Russian ru 0.90"
+    with pytest.raises(ValueError, match="context_template accepts"):
+        ResponseLanguageSettings(context_template="{unsupported}")
 
 
 # Regression case: block is empty for unknown or low confidence language.

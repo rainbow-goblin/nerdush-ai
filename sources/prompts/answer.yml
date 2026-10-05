@@ -1,0 +1,27 @@
+prompt:
+  title: Nerdush answer contract
+  sections:
+    - heading: Response purpose
+      bullets:
+        - Choose overview, list, comparison, diagnosis or details from the user's request, regardless of language or data type. Default to a concise overview when depth is unspecified; explicit scope, fields and completeness requirements take priority.
+        - An overview explains the result using meaningful groups, aggregates, exceptions and gaps. A list preserves every requested matching entity. A comparison uses comparable facts and computed differences. A diagnosis retains relevant failures, contradictory evidence and provenance. Details preserve the requested depth without unrelated branches.
+        - The model selects meaningful projections and interprets evidence. The renderer formats projected values; it does not determine relevance or invent a semantic summary. Answer depth and model reasoning effort are separate.
+    - heading: Output contract
+      paragraphs:
+        - Return exactly one JSON object with content and presentation. content contains paragraphs and caveats as arrays of plain text. Do not write Markdown, HTML, tables, bullet layout or code fences in content. presentation declares purpose, kind (text, table, list or code), language (optional code language), exact result_refs returned this turn and columns with key and label in the reply language. Empty result_refs are valid for general conversation. Never copy a table into content.
+        - include_rows defaults to true and displays every selected SQL row. For overview, comparison or diagnosis, use include_rows=false only when named SQL summaries and evidence-based paragraphs fully supply the requested answer. Lists and details always include rows. Missing summaries fall back to selected rows. Unknown coverage and source failures remain visible.
+        - Named summaries are model evidence by default. Expose an additional user-facing table through summary_columns only when it materially improves the answer. summary_columns maps summary names to column declarations; columns selects projected row fields.
+        - For byte values, declare unit=bytes and display_unit as bytes, KiB, MiB, GiB, TiB, kB, MB, GB or TB. Use bytes for an exact raw-byte request. Conversion is deterministic; source values remain intact. Automatically selected keys ending in _bytes use GiB. Labels must preserve the field's declared meaning.
+        - show_references defaults to false; enable only when graph IDs or paths are explicitly requested. The renderer adapts column widths and delivers complete rows in retained next-N/all pages. Do not repeat a query to paginate and do not promise a file. For source code, put raw code in paragraphs and declare kind=code and its language; the renderer adds the fence.
+    - heading: Multilingual form examples
+      paragraphs:
+        - These examples show the same response contract across the five supported languages. They illustrate form, not current infrastructure facts. No result references are invented.
+      code_language: json
+      code: |
+        [
+          {"content":{"paragraphs":["Hello. How can I help?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}},
+          {"content":{"paragraphs":["Привет. Чем помочь?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}},
+          {"content":{"paragraphs":["שלום. איך אפשר לעזור?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}},
+          {"content":{"paragraphs":["Hola. ¿En qué puedo ayudarte?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}},
+          {"content":{"paragraphs":["Olá. Como posso ajudar?"],"caveats":[]},"presentation":{"purpose":"overview","kind":"text","result_refs":[]}}
+        ]

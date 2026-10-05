@@ -1,4 +1,4 @@
-# E0 architecture and context model — 1.0.52
+# E0 architecture and context model — 1.0.53
 
 ## Authority and startup
 
@@ -6,8 +6,11 @@
 `topology2.model.Snapshot`, its generation, capture time and native DuckDB projection.
 The declarative record schema, collection catalogue and their documentation live in
 `topology_spec/`; this directory is not another graph implementation.
-`schema.yml` declares record meanings and types. `queries.yml: llm` declares the SQL
-tool's guidance/examples, while `prompts/e0.yml` declares answer-selection rules.
+`schema.yml` declares record meanings and types. `queries.yml: llm_prompt_file`
+references `prompts/duckdb.yml` for SQL tool guidance/examples. Execution composes
+`prompts/base.yml`, `e0.yml` and the shared included `answer.yml`. The optional
+classifier composes `base.yml` and `understand.yml` with its typed routing contract.
+Prepared E1 advanced/E2 expert prompts do not yet activate tier-based model routing.
 Python contains generic execution, validation and rendering mechanisms.
 This Snapshot is the existing topology2 graph. There is no first-generation topology/card repository
 in the active container. `load_settings` namespaces semantic routing with the

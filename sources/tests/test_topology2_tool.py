@@ -107,7 +107,7 @@ def test_tool_schema_and_description_share_configured_bound(environment):
     assert size["maximum"] == environment[0].limits.page_size
     assert '"request":{"operation":"query"' in query_tool.description
     assert "request at most 2" in query_tool.description
-    assert "do NOT call the tool again to inspect schema" in query_tool.description
+    assert "Do not call the tool to inspect schema" in query_tool.description
     assert "SchemaRequest" not in schema["$defs"]
     assert "cardinality(value) accepts MAP, not LIST" in query_tool.description
     assert "first SELECT DISTINCT the child columns in a CTE" in query_tool.description

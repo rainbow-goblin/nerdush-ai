@@ -24,7 +24,7 @@ from nerdush.linguistic_models import (
     STANZA_MODEL_DIR,
     STANZA_RESOURCES_VERSION,
 )
-from nerdush.prompts import render_prompt
+from nerdush.prompts import compose_prompt_files, load_prompt_file
 
 ConnectionDriver = Literal["openai", "fireworks", "google", "ollama"]
 ModelCapability = Literal["chat", "embedding"]
@@ -582,7 +582,10 @@ class LLMDefaults(BaseModel):
     chat_models: list[ModelCandidate] = Field(default_factory=list)
     consultation_models: list[str] = Field(default_factory=list)
     system_prompt: str = ""
-    system_prompt_file: str | None = "prompts/default.yml"
+    system_prompt_file: str | None = None
+    system_prompt_files: list[str] = Field(default_factory=list)
+    routing_prompt: str = ""
+    routing_prompt_files: list[str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     mode: ChatMode = "tool_agent"
     options: dict[str, Any] = Field(default_factory=dict)
@@ -1212,15 +1215,11 @@ class HitlSettings(BaseModel):
 
 
 class ResponseLanguageSettings(BaseModel):
-    """Bind the answer language to the deterministically detected input language.
-
-    The runtime already knows the language of the current user message with high
-    confidence. Leaving that decision to model attention over a multilingual L1
-    history makes the answer language depend on earlier turns.
-    """
+    """Supply a default reply language without overriding an explicit request."""
 
     enabled: bool = True
     min_confidence: float = Field(default=0.60, ge=0.0, le=1.0)
+    context_template: str = ""
     names: dict[str, str] = Field(
         default_factory=lambda: {
             "en": "English",
@@ -1230,6 +1229,16 @@ class ResponseLanguageSettings(BaseModel):
             "pt": "Portuguese",
         }
     )
+
+    @model_validator(mode="after")
+    def validate_context_template(self) -> ResponseLanguageSettings:
+        try:
+            self.context_template.format(name="English", language="en", confidence=1.0)
+        except (KeyError, IndexError, ValueError, AttributeError) as exc:
+            raise ValueError(
+                "response_language.context_template accepts name, language and confidence"
+            ) from exc
+        return self
 
 
 class UnderstandingSemanticCacheSettings(BaseModel):
@@ -1713,14 +1722,8 @@ def _read_prompt_file(path_value: str, *, relative_to: Path, description: str) -
         path = relative_to / path
     if not path.is_file():
         raise RuntimeError(f"{description} does not exist: {path}")
-    with path.open("r", encoding="utf-8") as stream:
-        payload = yaml.safe_load(stream) or {}
-    if not isinstance(payload, dict) or "prompt" not in payload:
-        raise RuntimeError(
-            f"{description} must contain a top-level 'prompt' mapping: {path}"
-        )
     try:
-        return render_prompt(payload["prompt"])
+        return load_prompt_file(path)
     except ValueError as exc:
         raise RuntimeError(f"Invalid {description.lower()} in {path}: {exc}") from exc
 
@@ -1873,7 +1876,14 @@ def load_settings(path: str | Path | None = None) -> Settings:
     llm = data.setdefault("llm", {})
     defaults = llm.setdefault("defaults", {})
     prompt_file = defaults.get("system_prompt_file")
-    if prompt_file:
+    prompt_files = defaults.get("system_prompt_files", [])
+    if prompt_file and prompt_files:
+        raise ValueError("Configure system_prompt_file or system_prompt_files, not both")
+    if prompt_files:
+        defaults["system_prompt"] = compose_prompt_files(
+            prompt_files, relative_to=config_path.parent
+        )
+    elif prompt_file:
         defaults["system_prompt"] = _read_prompt_file(
             prompt_file,
             relative_to=config_path.parent,
@@ -1881,7 +1891,12 @@ def load_settings(path: str | Path | None = None) -> Settings:
         )
     if not str(defaults.get("system_prompt", "")).strip():
         raise RuntimeError(
-            "llm.defaults.system_prompt or llm.defaults.system_prompt_file is required"
+            "llm.defaults.system_prompt or configured prompt files are required"
+        )
+    routing_files = defaults.get("routing_prompt_files", [])
+    if routing_files:
+        defaults["routing_prompt"] = compose_prompt_files(
+            routing_files, relative_to=config_path.parent
         )
 
     agent = data.setdefault("agent", {})

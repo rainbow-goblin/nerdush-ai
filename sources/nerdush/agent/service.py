@@ -1,6 +1,7 @@
 """Bounded E0 runtime: topology2 is the sole infrastructure source."""
 
 from __future__ import annotations
+
 import asyncio
 import hashlib
 import json
@@ -10,6 +11,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain_core.messages import (
@@ -21,6 +23,7 @@ from langchain_core.messages import (
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
 from nerdush.config import CollectorSourcesSettings
 from nerdush.data_integrity import DataIntegrityError
 from nerdush.memory import EvidenceReceiptRef, OutboxJob, TurnReceiptDraft
@@ -41,13 +44,19 @@ from nerdush.tool_runtime import (
     set_tool_request_language,
     tool_request_scope,
 )
+
 from .context import ConversationContext
 from .delegation import operational_failure_answer
 from .e0_core import (
     E0Nodes,
+)
+from .e0_core import (
     canonical_transcript as _canonical_transcript,
+)
+from .e0_core import (
     content_text as _content_text,
 )
+from .intent import RequestUnderstanding
 from .model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
 from .progress import (
     ProgressCallback,
@@ -126,6 +135,14 @@ class AgentService(E0Nodes):
             max(128, self.conversation_segments.tool_result_reserve_tokens // 2),
         )
         self.system_prompt = models.defaults.system_prompt
+        # The routing stage has its own stable instruction prefix. The generated
+        # transport contract adds allowed types without importing execution rules.
+        self.routing_system_prompt = (
+            getattr(models.defaults, "routing_prompt", "")
+            + "\n\n# RequestUnderstanding contract\n"
+            + json.dumps(RequestUnderstanding.model_json_schema(), ensure_ascii=False,
+                         sort_keys=True, separators=(",", ":"))
+        )
         self._agents, self._locks, self._lock_users = {}, {}, {}
         self._locks_guard = asyncio.Lock()
         self._request_semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
@@ -373,6 +390,7 @@ class AgentService(E0Nodes):
         thread_id: str,
         static_prefix: str = "",
         tools: list | None = None,
+        system_prompt: str | None = None,
     ):
         active_tools = self.tools if tools is None else tools
         pipeline: list[ModelCallCandidate] = []
@@ -417,7 +435,7 @@ class AgentService(E0Nodes):
                         log_profile=f"combined:{candidate.label}",
                     ),
                     static_system_message=self._static_system_message(
-                        candidate, static_prefix=static_prefix
+                        candidate, static_prefix=static_prefix, system_prompt=system_prompt
                     ),
                     context_length=context_length,
                     max_output_tokens=configured_output,
@@ -426,11 +444,10 @@ class AgentService(E0Nodes):
 
         options_key = json.dumps(options_by_candidate, sort_keys=True, default=str)
         labels_key = ",".join(candidate.label for candidate in candidates)
-        static_hash = (
-            hashlib.sha256(static_prefix.encode("utf-8")).hexdigest()
-            if static_prefix
-            else "none"
-        )
+        stable_prompt = self.system_prompt if system_prompt is None else system_prompt
+        static_hash = hashlib.sha256(
+            (stable_prompt + "\n\n" + static_prefix).encode("utf-8")
+        ).hexdigest()
         cache_key = (
             f"pipeline:{labels_key}:{options_key}:{static_hash}:{len(active_tools)}"
         )
@@ -456,14 +473,14 @@ class AgentService(E0Nodes):
         return self._agents[cache_key]
 
     def _response_language_block(self, state: AgentState) -> str:
-        """Bind the answer language to the language detected for this message.
+        """Render the configured default-language context for this message.
 
         Placed in the request-local dynamic context, below the L1 history, so it
         never invalidates the static prompt prefix cache.
         """
 
         settings = getattr(self.settings, "response_language", None)
-        if settings is None or not settings.enabled:
+        if settings is None or not settings.enabled or not settings.context_template:
             return ""
         language = str(state.get("detected_language", "")).strip().lower()
         if not language or language == "xx":
@@ -474,14 +491,8 @@ class AgentService(E0Nodes):
         name = settings.names.get(language)
         if not name:
             return ""
-        return (
-            "RESPONSE LANGUAGE\n"
-            f"Write the entire answer in {name} ({language}). The current user "
-            "message was detected as that language with confidence "
-            f"{float(confidence):.3f}. Earlier turns in this conversation may use "
-            "other languages; they do not govern this answer. Host names, service "
-            "names, check names, metric names, field names and command output stay "
-            "verbatim in their original form."
+        return settings.context_template.format(
+            name=name, language=language, confidence=float(confidence)
         )
 
     async def _persist(self, state: AgentState) -> dict:
@@ -591,13 +602,15 @@ class AgentService(E0Nodes):
         return hashlib.sha256(f"nerdushbridge:{thread_id}".encode()).hexdigest()
 
     def _static_system_message(
-        self, candidate: ResolvedChatCandidate, *, static_prefix: str = ""
+        self, candidate: ResolvedChatCandidate, *, static_prefix: str = "",
+        system_prompt: str | None = None,
     ) -> SystemMessage:
         connection = self.models.connection(candidate.connection_name)
+        selected_prompt = self.system_prompt if system_prompt is None else system_prompt
         content = (
-            self.system_prompt + "\n\n" + static_prefix
+            selected_prompt + "\n\n" + static_prefix
             if static_prefix
-            else self.system_prompt
+            else selected_prompt
         )
         if connection.driver == "openai":
             # GPT-5.6+ explicit prompt caching: cache exactly the stable combined

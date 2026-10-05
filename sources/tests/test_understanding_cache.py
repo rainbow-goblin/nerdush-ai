@@ -1,10 +1,10 @@
 import pytest
-from nerdush.agent.intent import InformationRequest, RequestUnderstanding
 from nerdush.agent.context_broker import (
     understanding_prompt_context,
     understanding_prompt_history,
     understanding_prompt_request,
 )
+from nerdush.agent.intent import InformationRequest, RequestUnderstanding
 from nerdush.agent.understanding_cache import (
     UnderstandingCacheCandidate,
     UnderstandingSemanticCache,
@@ -18,6 +18,21 @@ from nerdush.agent.understanding_cache import (
 )
 from nerdush.config import UnderstandingSemanticCacheSettings
 from nerdush.models.embeddings import EmbeddingDescriptor
+
+
+def test_cached_understanding_does_not_transfer_utterance_tone_or_language():
+    cached = _understanding("old-host")
+    cached.conversation_level = "E1"
+    cached.communication = {
+        "language": "ru", "likely_tone": "frustrated", "response_style": "formal"
+    }
+    rebound = rebind_understanding(
+        cached, "Show problems on new-host", current_entities=["new-host"], similarity=0.99
+    )
+    assert rebound is not None
+    assert rebound.conversation_level == "E1"
+    assert rebound.communication == {}
+    assert cached.communication["likely_tone"] == "frustrated"
 
 
 class _ValidationRedis:
@@ -245,10 +260,6 @@ async def test_background_validator_promotes_candidate_and_adds_tags() -> None:
     assert "background_checked" in redis.record["validation_tags"]
 
 
-# Regression case: background validator repairs cached correlation dependencies.
-@pytest.mark.asyncio
-
-
 # Regression case: cached intent is rebound to another host.
 def test_cached_intent_is_rebound_to_another_host() -> None:
     rebound = rebind_understanding(
@@ -313,6 +324,20 @@ def test_nearby_templates_for_different_hosts_are_not_ambiguous() -> None:
 
     assert hit is not None
     assert hit.cache_id == "one"
+
+
+def test_nearby_templates_with_different_levels_require_fresh_understanding():
+    candidates = []
+    for index, level in enumerate(("E0", "E2")):
+        understanding = _understanding("node1")
+        understanding.conversation_level = level
+        candidates.append(UnderstandingCacheCandidate(
+            cache_id=level, redis_key=f"cache:{level}", query_text="problems node1",
+            understanding=understanding, similarity=0.98 - index * 0.01,
+        ))
+    assert select_understanding_cache_hit(
+        candidates, similarity_threshold=0.94, ambiguity_margin=0.02
+    ) is None
 
 
 # Regression case: nearby templates with different intents go to llm.

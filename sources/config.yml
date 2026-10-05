@@ -456,7 +456,14 @@ llm:
     - openai_gpt56_luna
     - fireworks_deepseek-v4p1-flash
     - gemini_38_flash_thinking
-    system_prompt_file: prompts/e0.yml
+    # Order is stable. The selected execution profile includes its shared answer contract.
+    system_prompt_files:
+    - prompts/base.yml
+    - prompts/e0.yml
+    # Routing receives identity + understand only; no execution rules or DuckDB schema.
+    routing_prompt_files:
+    - prompts/base.yml
+    - prompts/understand.yml
     temperature: null
     mode: tool_agent
     options: {}
@@ -567,8 +574,8 @@ agent:
       retention_seconds: 15552000
       max_query_chars: 4000
       context_entries: 4
-      prompt_version: topology2-e0-intent-v7
-      catalog_version: topology2-duckdb-v7
+      prompt_version: layered-understand-v1
+      catalog_version: topology2-duckdb-v8
       background_validation_enabled: false
       validation_interval_seconds: 60
       validation_first_run_seconds: 5
@@ -593,6 +600,15 @@ agent:
   response_language:
     enabled: true
     min_confidence: 0.60
+    # Request-local context; explicit reply/translation language takes priority.
+    context_template: >-
+      RESPONSE LANGUAGE
+      The current message was detected as {name} ({language}) with confidence
+      {confidence:.3f}. Use this as the default reply language. An explicit
+      language requested by the user, including a translation target, takes
+      priority. Earlier turns may use other languages; they do not govern this
+      answer by themselves. Host names, service names, check names, metric names,
+      field names and command output stay verbatim in their original form.
     names:
       en: English
       ru: Russian

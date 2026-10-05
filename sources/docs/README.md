@@ -15,7 +15,7 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.52 uses the [topology2 E0 architecture](architecture.md). The
+Version 1.0.53 uses the [topology2 E0 architecture](architecture.md). The
 [DuckDB migration notes](releases/1.0.44.md) describe the SQL contract and required image rebuild;
 [1.0.45 corrections](releases/1.0.45.md) align the tool contract and query guidance;
 [1.0.46 presentation](releases/1.0.46.md) adds brief hardware answers and readable nested details;
@@ -25,6 +25,7 @@ Version 1.0.52 uses the [topology2 E0 architecture](architecture.md). The
 [1.0.50 callback and query latency](releases/1.0.50.md) makes paging callbacks explicit and removes duplicate request classification;
 [1.0.51 navigation invariant](releases/1.0.51.md) keeps paging controls available until retained output is exhausted;
 [1.0.52 query and table policy](releases/1.0.52.md) removes schema/page cascades, compacts repeated structures and renders wide tables as readable panels;
+[1.0.53 layered prompts](releases/1.0.53.md) separates identity, understanding, execution levels, SQL interaction and the shared multilingual answer contract;
 [Native DuckDB design and measurements](native-duckdb-plan.md) records the resident storage change and remaining collector migration;
 [1.0.42](releases/1.0.42.md) describes coverage limits and manual deployment.
 Older collector/discovery guides below are historical operator references; those

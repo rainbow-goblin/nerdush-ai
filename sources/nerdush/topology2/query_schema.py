@@ -30,7 +30,7 @@ class QuerySchema:
         self.catalogue = catalogue
         self.policy = catalogue.document.get("llm", {})
         if not isinstance(self.policy, dict):
-            raise ValueError("queries.yml llm must be a mapping")
+            raise ValueError("DuckDB prompt policy must be a mapping")
         required = (
             "guide", "lifecycle", "delivery_limit", "catalogue_heading",
             "bindings_heading", "path_rules", "live_metrics_description",
@@ -39,7 +39,7 @@ class QuerySchema:
         )
         for name in required:
             if not isinstance(self.policy.get(name), str) or not self.policy[name].strip():
-                raise ValueError(f"queries.yml lacks llm.{name}")
+                raise ValueError(f"DuckDB prompt lacks {name}")
         self.policy = {name: self.policy[name].rstrip() for name in required}
         self.kinds = deepcopy(catalogue.declaration.kinds)
         for kind, spec in self.kinds.items():

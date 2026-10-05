@@ -1,6 +1,40 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+import yaml
+
+
+def load_prompt_file(path: Path, *, _stack: tuple[Path, ...] = ()) -> str:
+    """Render a YAML layer and its ordered includes without injecting dynamic context."""
+    path = path.resolve()
+    if path in _stack:
+        raise ValueError(f"Cyclic prompt include: {path}")
+    with path.open(encoding="utf-8") as stream:
+        document = yaml.safe_load(stream)
+    if not isinstance(document, dict) or "prompt" not in document:
+        raise ValueError(f"Prompt file must contain a top-level prompt: {path}")
+    includes = document.get("includes", [])
+    if not isinstance(includes, list) or any(
+        not isinstance(item, str) or not item.strip() for item in includes
+    ):
+        raise ValueError(f"Prompt includes must be a list of file paths: {path}")
+    parts = [render_prompt(document["prompt"])]
+    parts.extend(
+        load_prompt_file(path.parent / item, _stack=(*_stack, path))
+        for item in includes
+    )
+    return "\n\n".join(parts)
+
+
+def compose_prompt_files(paths: list[str], *, relative_to: Path) -> str:
+    """Compose configured layers in a deterministic order, preserving their bytes."""
+    if not isinstance(paths, list) or any(
+        not isinstance(path, str) or not path.strip() for path in paths
+    ):
+        raise ValueError("Prompt layers must be a list of nonempty file paths")
+    return "\n\n".join(load_prompt_file(relative_to / path) for path in paths)
 
 
 # Produce as lines for this module's workflow.

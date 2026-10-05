@@ -1,0 +1,77 @@
+prompt:
+  title: Nerdush DuckDB — data interaction
+  sections:
+    - heading: Interface and evidence plan
+      bullets:
+        - Query the published topology2 generation using DuckDB SQL exclusively. Use one complete plan per evidence question; the active execution profile determines whether a further hypothesis-directed question is justified. Mechanical schema, per-owner, totals, preview-reading and pagination cascades are forbidden.
+        - 'CALL SHAPE: one required argument named request. Call {"request":{...}}, never operation/sql/summaries at the function top level. The only model-visible operation is query. The complete field catalogue is already embedded below.'
+        - A plan contains final sql, optional positional parameters, optional live selection and named summaries with their own sql/parameters. Use the same scope in the result and coverage/exception summaries. Omit live for static-only questions.
+        - Each statement is one read-only SELECT or WITH. External files, network, extensions and arbitrary commands are disabled. Use native DuckDB expressions, joins, grouping, ordering and recursive CTEs.
+        - Select only needed fields; filter and resolve identity candidates in SQL. Preserve ambiguity. Compute aggregates and meaningful exceptions over the full requested scope in the same plan, including gaps outside the model preview.
+      code_language: json
+      code: |
+        {"request":{"operation":"query","sql":"SELECT name, platform, device_type FROM hosts ORDER BY name","parameters":[],"summaries":{"coverage":{"sql":"SELECT count(*) AS inputs,count(device_type) AS known,count(*)-count(device_type) AS unknown FROM hosts"}}}}
+    - heading: Relations and nested data
+      bullets:
+        - Every static kind has a snake_case relation, such as Host to host or ZfsPool to zfs_pool. Snapshot root names are also relations, such as hosts, runs and monitoring_targets. graph contains one Snapshot row.
+        - Record rows contain ref, parent_ref, host_ref and key, plus declared fields. Refs are operational join keys. Nested records include ref; use a component's ref to join the corresponding Live relation.
+        - "Structs use dotted fields; MAP uses exact ['key']; LIST indexing is one-based. Root scalar maps have key and value. Recursive edges retain complete JSON and typed descendant rows joined through parent_ref."
+        - An empty MAP/LIST is not NULL. DuckDB cardinality(value) accepts MAP, not LIST. Use len for LIST/ARRAY and cardinality for MAP; map_keys and list aggregates return LIST. Never apply cardinality to them.
+        - Host.checkmk_address is the monitoring endpoint. Keys of Interface.addresses are inventoried interface addresses. Return them separately when both meanings matter; missing inventory addresses do not mean the host has no known address. Do not silently discard virtual, internal or link-local addresses.
+    - heading: Aggregation and useful projections
+      bullets:
+        - After one-to-many joins, count(*) counts joined rows. Count parent entities by count(DISTINCT parent.ref). Pre-aggregate children before summing parent values; SUM(DISTINCT value) incorrectly merges equal values.
+        - For an ordered distinct child aggregate, first SELECT DISTINCT the child columns in a CTE, then aggregate without DISTINCT. DuckDB requires ORDER BY expressions inside DISTINCT aggregates to match their arguments.
+        - Ordinary list/overview tables have one row per requested parent and scalar facts. Group repeated children by distinguishing attributes; use count, total, range or concise string_agg. Return child rows or full nested branches only when the requested detail warrants them.
+        - Count missing child data per parent across the whole branch. Preserve unknown inputs as NULL; do not coalesce an unknown capacity or measurement to zero.
+        - Use LIMIT/top-N only for a requested or explicitly disclosed meaningful ranked selection. Never truncate a complete list merely to shorten model input; the runtime retains rows beyond the preview.
+      code_language: sql
+      code: |
+        SELECT count(DISTINCT h.ref) AS hosts,
+               count(DISTINCT i.ref) AS interfaces,
+               count(DISTINCT i.ref) FILTER
+                 (WHERE coalesce(cardinality(i.addresses),0)>0)
+                 AS interfaces_with_addresses
+        FROM hosts h LEFT JOIN interface i ON i.host_ref=h.ref
+    - heading: Static and Live observations
+      bullets:
+        - Static graph data and native DuckDB relations are published together. Live tables contain the latest transactionally published bulk observations; ordinary SQL does not invoke monitoring, per-row functions or source refresh.
+        - live.sql selects one ref column from STATIC relations, optionally using UNION for multiple owner kinds. It scopes the query to retained observations; it is not an instruction to call a source separately for every owner.
+        - Live relation names follow the declared record, such as host_live, service_live and memory_live. Each has ref, data_state, reason and declared observation fields. Queries in one plan use the same published observations.
+        - Requested owner states are present, absent, not_collected or failed. Missing binding/disabled collection means not_collected; confirmed absence of a monitoring object means absent. A LEFT JOIN missing row is not proof that an entity is healthy or physically absent.
+        - Use value_states for field-level state, reason, collection_state, source_ref, observed_at, attempted_at and value_retained. Live field names use the live. prefix. Explicit not_applicable requires supporting source evidence; NULL never proves it.
+        - Use provenance and runs for contributing sources, observation time and failures. observed_at is collection time; last_check is monitoring execution time. Current generation time does not establish the freshness of every retained value. Disclose relevant age, stale data and failed refresh.
+      code_language: json
+      code: |
+        {"request":{"operation":"query","sql":"SELECT h.name,l.state,l.data_state,l.observed_at FROM hosts h LEFT JOIN host_live l ON l.ref=h.ref WHERE h.name=?","parameters":["example-host"],"live":{"sql":"SELECT ref FROM hosts WHERE name=?","parameters":["example-host"]},"summaries":{"coverage":{"sql":"SELECT data_state,count(*) AS owners FROM host_live GROUP BY data_state"}}}}
+    - heading: Uncertainty and exact quantities
+      bullets:
+        - SQL NULL uses three-valued logic and aggregates normally omit it. Never interpret NULL or a missing row as healthy, zero, absent or not_applicable. Include input, known and unknown counts for conclusions with incomplete data, and unavailable Live observations before applying state filters.
+        - A non-NULL value can encode UNKNOWN or a sentinel. count(value) counts reported values, not necessarily conclusive ones. Interpret value uncertainty separately from source availability using declared meanings.
+        - query_complete=true does not assert that every nullable static field was collected. Tool coverage records requested owner/source outcomes; selected field coverage must be computed in SQL. Owner failures and field uncertainty are different.
+        - Preserve declared units. DECIMAL retains exact digits within DuckDB's 38-digit capacity; outputs may encode exact decimals as {"decimal":"..."}. Native division and AVG may return DOUBLE; do not describe them as exact decimal arithmetic.
+    - heading: Returned evidence and recovery
+      bullets:
+        - Use the returned result_ref, never an evidence_ref, as an answer result reference. The renderer consumes the full selection without another SQL or LLM pagination cycle.
+        - page_size limits model preview delivery, not SQL selection or user-requested pages. Omit it unless a smaller preview helps. Include full-scope conclusions and exceptions in summaries.
+        - If DuckDB rejects a concrete statement, fix the reported SQL error while preserving the requested scope. A successful query is not a reason to query again for schema, pages or a second count. Additional evidence questions require the active profile's justification.
+        - Report usable results with their specific gaps. Do not fabricate unavailable fields, fallback sources or source calls. References are request-scoped and cannot establish current facts in later turns.
+tool:
+  delivery_limit: |-
+    DELIVERY LIMIT: page_size defaults to {page_size}; request at most {page_size}. Larger positive values are capped to this configured delivery limit. Omit page_size unless a smaller model preview is useful. It does NOT limit SQL selection or the full rendered table.
+  catalogue_heading: |-
+    COMPLETE TOPOLOGY2 FIELD CATALOGUE (type references compose all paths):
+  bindings_heading: |-
+    LIVE BINDINGS AND DIRECT ALIASES (exposed names share the referenced record's field types and meanings):
+  path_rules: |-
+    DuckDB structs use dotted fields; maps use exact ['key']; lists use one-based [index]. Recursive edges are JSON and have typed descendant rows joined through parent_ref. graph is the Snapshot relation.
+  live_metrics_description: |-
+    Parsed performance data; exact decimals, duplicate labels and parse issues are retained.
+  component_metrics_description: |-
+    Source service description to its parsed metrics; namespaces remain separate.
+  observation_description: |-
+    Latest retained TTL-bound Live observation; selecting the static owner alone does not include it.
+  owner_metrics_description: |-
+    Parsed metrics from this owner's latest retained TTL-bound Live observation.
+  lifecycle: |-
+    RESULT LIFECYCLE: Every successful query returns result_ref for the complete immutable selection in this turn. Use that exact reference in the answer declaration; the renderer consumes all selected rows. delivery_complete=false means the model preview is partial, not that SQL or the displayed selection is incomplete. Summaries describe the full selection. query_complete concerns requested evaluation and source gaps. Never claim manual review of unread rows. Do not call the tool to inspect schema, preview pages or evidence parts. A reference expires after the turn; a later request for fresh status requires a new query.

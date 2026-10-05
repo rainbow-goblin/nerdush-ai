@@ -346,6 +346,7 @@ def _semantic_signature(understanding: RequestUnderstanding) -> str:
         {
             "request_type": understanding.request_type,
             "complexity": understanding.complexity,
+            "conversation_level": understanding.conversation_level,
             "information_needed": information,
         },
         ensure_ascii=False,
@@ -458,6 +459,9 @@ def rebind_understanding(
     rebound.objective = _normalized_text(query_text)
     rebound.seed_entities = list(entities)
     rebound.time_window = current_time_window
+    # Tone, reply language and requested style describe the original utterance,
+    # not the reusable intent. Let the current user message govern communication.
+    rebound.communication = {}
 
     default_replacements: dict[str, str] = {}
     if old_entities and entities:

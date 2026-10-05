@@ -135,7 +135,7 @@ def register_topology2_tools(
     )
 
     async def query_topology2(
-        request: DeliveryPlan,
+        request: SqlPlan,
     ) -> str:
         """Execute one complete SQL plan against the published graph generation."""
         request = request.model_dump(exclude_none=True, exclude_unset=True)

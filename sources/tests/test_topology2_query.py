@@ -170,7 +170,7 @@ def test_missing_tool_policy_is_reported_explicitly():
     catalogue = default_catalogue()
     document = deepcopy(catalogue.document)
     del document["llm"]["guide"]
-    with pytest.raises(ValueError, match=r"queries.yml lacks llm.guide"):
+    with pytest.raises(ValueError, match=r"DuckDB prompt lacks guide"):
         QuerySchema(replace(catalogue, document=document))
 
 

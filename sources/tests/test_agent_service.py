@@ -1,5 +1,6 @@
 """E0 end-to-end contracts, including real LangChain model/tool middleware."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,7 @@ from nerdush.agent.service import AgentService
 from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.config import AgentSettings, ToolLoggingSettings, Topology2QuerySettings
 from nerdush.models import ResolvedChatCandidate
+from nerdush.prompts import compose_prompt_files
 from nerdush.tool_runtime import remember_entry, tool_request_scope
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.livestatus import build_reader
@@ -69,7 +71,12 @@ class ScriptedModel(BaseChatModel):
 class Models:
     def __init__(self, model):
         self.instance = model
-        self.defaults = SimpleNamespace(system_prompt="E0 JSON contract", options={}, temperature=None)
+        root = Path(__file__).parents[1]
+        self.defaults = SimpleNamespace(
+            system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/e0.yml"], relative_to=root),
+            routing_prompt=compose_prompt_files(["prompts/base.yml", "prompts/understand.yml"], relative_to=root),
+            options={}, temperature=None,
+        )
     def resolve_chat_candidates(self, *args, **kwargs):
         return [ResolvedChatCandidate("main", "openai")]
     def model(self, name):
@@ -147,7 +154,13 @@ async def test_e0_network_summary_sees_failure_beyond_preview_in_one_plan(runtim
             "exceptions": {"sql": "SELECT h.name AS host,i.name AS failed_port,i.oper_status FROM interface i JOIN hosts h ON h.ref=i.host_ref WHERE i.oper_status='down'"},
         },
     }
-    model.answer_presentation = {"purpose": purpose, "include_rows": False}
+    model.answer_presentation = {
+        "purpose": purpose, "include_rows": False,
+        "summary_columns": {
+            "coverage": [{"key": "inputs", "label": "inputs"}, {"key": "unknown", "label": "unknown"}],
+            "exceptions": [{"key": "failed_port", "label": "port"}, {"key": "oper_status", "label": "state"}],
+        },
+    }
     with caplog.at_level("INFO", logger="nerdush.orchestration"):
         answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок", request_id="network-loop")
     payload = json.loads(next(m.content for m in model._seen[-1] if isinstance(m, ToolMessage)))
@@ -238,19 +251,18 @@ async def test_result_scope_ttl_and_cleanup(runtime, monkeypatch):
         service.result(result["result_ref"], scope="owner")
 
 
-async def test_same_graph_tool_can_page_only_its_own_evidence(runtime):
-    agent, _, _, _ = runtime
-    with tool_request_scope("parts", evidence_part_tokens=128) as state:
-        state.model_input_available_tokens = 2000
-        graph = remember_entry(name="query_topology2", arguments={"request": {}}, payload="x" * 1500, payload_chars=1500, baseline_chars=1500, encoding="json", visible_to_model=True)
-        old = remember_entry(name="legacy_inventory", arguments={}, payload="secret old inventory", payload_chars=20, baseline_chars=20, encoding="json", visible_to_model=True)
-        result = json.loads(await agent.tools[0].ainvoke({"request": {"operation": "read_result", "evidence_refs": graph.evidence_ref, "max_parts": 1}}))
-        assert result["loaded"][0]["result"] == "x" * 384
-        assert result["next_part"] == 2
-        reread = json.loads(await agent.tools[0].ainvoke({"request": {"operation": "read_result", "evidence_refs": graph.evidence_ref, "max_parts": 1}}))
-        assert reread["loaded"][0]["result"] == "x" * 384
-        denied = json.loads(await agent.tools[0].ainvoke({"request": {"operation": "read_result", "evidence_refs": old.evidence_ref}}))
-        assert denied["unknown"] == [old.evidence_ref]
+@pytest.mark.parametrize("operation", ["schema", "continue", "read_result"])
+async def test_model_cannot_start_preparatory_evidence_cascades(runtime, operation):
+    agent, _, _, service = runtime
+    with tool_request_scope("parts", evidence_part_tokens=128):
+        graph = remember_entry(name="query_topology2", arguments={"request": {}},
+            payload="retained evidence", payload_chars=17, baseline_chars=17,
+            encoding="json", visible_to_model=True)
+        result = json.loads(await agent.tools[0].ainvoke({
+            "request": {"operation": operation, "evidence_refs": graph.evidence_ref}}))
+        assert result["error"] == "invalid_tool_arguments"
+        assert graph.payload == "retained evidence"
+        assert not service.results
 
 
 async def test_graph_refs_are_never_checkpointed_as_live_evidence(runtime):
@@ -294,23 +306,20 @@ async def test_parallel_queries_reserve_retention_before_collection(runtime):
     assert len(service.results) == 1 and not service.pending_results
 
 
-async def test_rereading_with_changed_budget_keeps_previous_evidence_bytes(runtime):
-    agent, _, _, _ = runtime
-    with tool_request_scope("reread", max_model_tool_calls=10, evidence_part_tokens=128) as state:
-        source = remember_entry(name="query_topology2", arguments={"request": {}}, payload="x" * 3000,
-            payload_chars=3000, baseline_chars=3000, encoding="json", visible_to_model=True)
-        state.model_input_available_tokens = 600
-        request = {"operation": "read_result", "evidence_refs": source.evidence_ref, "max_parts": 4}
-        await agent.tools[0].ainvoke({"request": request})
-        previous = list(state.entries.values())[-1]
-        exact = previous.payload
-        state.model_input_available_tokens = 5000
-        await agent.tools[0].ainvoke({"request": request})
-        retained = next(entry for entry in state.entries.values() if entry.evidence_ref == previous.evidence_ref)
-        assert retained.payload == exact
-        from nerdush.tool_runtime import lookup_entry
-        latest = lookup_entry("query_topology2", {"request": request})
-        assert latest.payload != exact and latest.evidence_ref != previous.evidence_ref
+async def test_routing_prefix_is_stable_and_excludes_execution_contract(runtime):
+    agent, model, _, _ = runtime
+    await agent.respond("telegram:1:2:prefix", "Привет")
+    await agent.respond("telegram:1:2:prefix", "Hello again")
+    routing = [call[0].text for call in model._seen if "ROUTING ONLY" in call[0].text]
+    execution = [call[0].text for call in model._seen if "ROUTING ONLY" not in call[0].text]
+    assert len(routing) == 2 and routing[0] == routing[1]
+    assert len(execution) == 2 and execution[0] == execution[1]
+    assert routing[0] != execution[0]
+    assert "# Nerdush answer contract" not in routing[0]
+    assert "# Nerdush E0" not in routing[0]
+    assert "# RequestUnderstanding contract" in routing[0]
+    assert "# Nerdush answer contract" in execution[0]
+    assert all(text.startswith("# Nerdush AI — identity and behaviour") for text in [*routing, *execution])
 
 
 async def test_transition_cleans_old_tool_payloads_from_checkpoint(runtime):

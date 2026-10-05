@@ -25,7 +25,7 @@ from nerdush.observability import (
 from nerdush.tool_runtime import tool_call_origin
 
 from .context import ConversationContext
-from .intent import InformationRequest, RequestUnderstanding
+from .intent import RequestUnderstanding
 from .model_pipeline import selected_model_candidate
 from .presentation import AnswerContent, AnswerDraft, parse_draft, render_answer
 from .runtime_context import AgentRuntimeContext
@@ -34,29 +34,6 @@ from .topology2_tool import graph_scope
 
 logger = logging.getLogger(__name__)
 
-ROUTE_PROMPT = """ROUTING ONLY: override the final-answer output contract for this invocation.
-Return one JSON object interpreting the request, without collecting or answering it.
-Keys: request_type (conversation,infrastructure_query,network_diagnostics,incident_investigation,root_cause_analysis,unknown),
-objective (plain text), seed_entities (exact mentioned host references), information_needed (array of objects with information_kind,
-subject and target), complexity (simple,investigation,deep), confidence (0..1), explanation.
-Information kinds: current_state,state_history,service_health,service_dependencies,network_path,interface_health,logs,
-configuration,topology_neighborhood,comparison_group,hardware,downtime,dynamic_data.
-These are semantic intentions, not facts or collection contracts. Do not name old data paths, tools, snapshots or collectors.
-Every non-deterministic request goes to E0. E1/E2 are declarations only.
-The preceding compact interpretation history provides dialogue continuity, never current infrastructure evidence."""
-
-# Derive cardinality/type vocabulary from the contract consumed below, so model
-# instructions cannot drift from the runtime's enum values.
-ROUTE_PROMPT += (
-    "\nOptional information_needed.scope describes cardinality only; allowed values: "
-    + json.dumps(InformationRequest.model_json_schema()["properties"]["scope"]["enum"])
-    + ". Physical/virtual are selection qualifiers, never scope values. Put such "
-    "qualifiers in subject/target or predicates. Optional target_kind values: "
-    + json.dumps(
-        InformationRequest.model_json_schema()["properties"]["target_kind"]["enum"]
-    )
-    + ". Omit optional fields when uncertain."
-)
 
 
 def content_text(value: object) -> str:
@@ -217,7 +194,7 @@ class E0Nodes:
                 candidates,
                 base_options=options,
                 thread_id=state["thread_id"],
-                static_prefix=ROUTE_PROMPT,
+                system_prompt=self.routing_system_prompt,
                 tools=[],
             )
             # Prepare the compact append-only interpretation history with the same budget/rollover mechanism.
@@ -249,7 +226,7 @@ class E0Nodes:
                 )
             budget = calculate_input_budget(
                 self.conversation_segments,
-                system_prompt=self.system_prompt + ROUTE_PROMPT,
+                system_prompt=self.routing_system_prompt,
                 tools=[],
                 model_context_length=min(
                     self._candidate_context(c) for c in candidates
