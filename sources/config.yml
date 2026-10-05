@@ -612,6 +612,20 @@ agent:
     page_chars: 12000
     cursor_ttl_seconds: 300
     max_retained_results: 8
+  # Direct model-visible LQL; uses the same checkmk.livestatus_socket via socat.
+  # Full results share topology2_query retention bounds and result_ref rendering.
+  livestatus_query:
+    enabled: true
+    language_file: prompts/livestatus.yml
+    socat_binary: socat
+    timeout_seconds: 45
+    timelimit_seconds: 30
+    max_concurrent_queries: 4
+    socat_close_timeout_seconds: 45
+    socat_inactivity_timeout_seconds: 60
+    max_query_bytes: 65536
+    max_response_bytes: 8388608
+    max_error_bytes: 4096
   max_tool_iterations: 24
   max_model_calls: 24
   max_model_tool_calls: 24

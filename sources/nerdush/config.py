@@ -1421,6 +1421,24 @@ class Topology2QuerySettings(BaseModel):
     max_retained_results: int = Field(default=8, ge=1, le=128)
 
 
+class LivestatusQuerySettings(BaseModel):
+    """Direct LQL transport bounds, independent of graph collection limits."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    language_file: str = "prompts/livestatus.yml"
+    language_description: str = Field(default="", exclude=True)
+    socat_binary: str = "socat"
+    timeout_seconds: float = Field(default=45, gt=0, le=600)
+    timelimit_seconds: int = Field(default=30, ge=1, le=600)
+    max_concurrent_queries: int = Field(default=4, ge=1, le=64)
+    socat_close_timeout_seconds: float = Field(default=45, gt=0, le=600)
+    socat_inactivity_timeout_seconds: float = Field(default=60, gt=0, le=600)
+    max_query_bytes: int = Field(default=65536, ge=256, le=1048576)
+    max_response_bytes: int = Field(default=8388608, ge=1024, le=67108864)
+    max_error_bytes: int = Field(default=4096, ge=256, le=65536)
+
+
 class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
@@ -1449,6 +1467,7 @@ class AgentSettings(BaseModel):
     tool_result_encoding: ToolResultEncoding = "compact"
     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
     topology2_query: Topology2QuerySettings = Field(default_factory=Topology2QuerySettings)
+    livestatus_query: LivestatusQuerySettings = Field(default_factory=LivestatusQuerySettings)
     nlp_routing: NlpRoutingSettings = Field(default_factory=NlpRoutingSettings)
     response_language: ResponseLanguageSettings = Field(
         default_factory=ResponseLanguageSettings
@@ -1902,6 +1921,11 @@ def load_settings(path: str | Path | None = None) -> Settings:
         )
 
     agent = data.setdefault("agent", {})
+    livestatus = agent.setdefault("livestatus_query", {})
+    if livestatus.get("enabled", True):
+        livestatus["language_description"] = _read_prompt_file(
+            livestatus.get("language_file", "prompts/livestatus.yml"),
+            relative_to=config_path.parent, description="Livestatus language description")
     agent["persona"] = load_persona_settings(agent.get("persona", {}), relative_to=config_path.parent)
     presentation = agent.setdefault("e0", {}).setdefault("presentation", {})
     if presentation.get("catalog_file"):

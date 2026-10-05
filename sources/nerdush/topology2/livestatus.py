@@ -5,7 +5,8 @@ the reader, allowed tables and column identifiers checked when the catalogue loa
 and a cache that lasts one collection pass so the services of a host are
 fetched once however many branches ask for them.
 
-Nothing outside this module builds an LQL line.
+The direct model tool also uses this transport, through request_lql; its single
+read-only request boundary lives in nerdush.lql.
 """
 
 from __future__ import annotations
@@ -56,6 +57,49 @@ _FORBIDDEN_IN_VALUE = re.compile(r"[\r\n]")
 class LivestatusError(RuntimeError):
     """The socket refused, timed out or answered something unusable."""
 
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+async def _bounded_communicate(process, payload: bytes, limit: int, error_limit: int):
+    """Drain both pipes while bounding memory and detecting oversized frames early."""
+    async def send():
+        process.stdin.write(payload)
+        await process.stdin.drain()
+        process.stdin.close()
+
+    async def read_output():
+        result = bytearray()
+        while chunk := await process.stdout.read(65536):
+            result.extend(chunk)
+            if len(result) > limit + 16:
+                raise LivestatusError("response_bytes_limit: narrow the selection or use Stats")
+            if len(result) >= 16:
+                try:
+                    declared = int(bytes(result[:16]).decode("ascii").strip().split()[1])
+                except (ValueError, IndexError, UnicodeDecodeError):
+                    declared = 0  # The common framing parser reports malformed headers.
+                if declared > limit:
+                    raise LivestatusError("response_bytes_limit: narrow the selection or use Stats")
+        return bytes(result)
+
+    async def read_errors():
+        result = bytearray()
+        while chunk := await process.stderr.read(65536):
+            result.extend(chunk[:max(0, error_limit - len(result))])
+        return bytes(result)
+
+    tasks = [asyncio.create_task(call()) for call in (send, read_output, read_errors, process.wait)]
+    try:
+        _, stdout, stderr, _ = await asyncio.gather(*tasks)
+        return stdout, stderr
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
 
 @dataclass(slots=True)
 class LivestatusReader:
@@ -65,6 +109,8 @@ class LivestatusReader:
     socat_binary: str = "socat"
     timeout_seconds: float = 30.0
     max_concurrent: int = 4
+    socat_close_timeout_seconds: float = _SOCAT_CLOSE_TIMEOUT_SECONDS
+    socat_inactivity_timeout_seconds: float = _SOCAT_INACTIVITY_TIMEOUT_SECONDS
     queries: dict[str, Query] = field(default_factory=dict)
     catalogue: Catalogue = field(default_factory=default_catalogue)
     _cache: dict[tuple[str, tuple[tuple[str, str], ...]], list[dict[str, Any]]] = field(
@@ -242,7 +288,19 @@ class LivestatusReader:
 
         return re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", replace, template)
 
-    async def _request(self, lines: list[str]) -> Any:
+    async def request_lql(self, lines: list[str], *, request_id: str,
+                          max_response_bytes: int, max_error_bytes: int) -> Any:
+        """Send one validated direct GET, without catalogue lookup or graph hydration."""
+        token = _REQUEST_CONTEXT.set(("query_livestatus", request_id))
+        try:
+            return await asyncio.wait_for(self._request(
+                lines, max_response_bytes=max_response_bytes, max_error_bytes=max_error_bytes),
+                timeout=self.timeout_seconds)
+        finally:
+            _REQUEST_CONTEXT.reset(token)
+
+    async def _request(self, lines: list[str], *, max_response_bytes: int | None = None,
+                       max_error_bytes: int = 4096) -> Any:
         """Log transport/framing measurements, keeping response content out of logs."""
 
         if self._semaphore is None:
@@ -257,12 +315,12 @@ class LivestatusReader:
                 "request_bytes=%s timeout_s=%s socat_close_timeout_s=%s "
                 "socat_inactivity_timeout_s=%s",
                 query, request_id, started - queued, len(payload), self.timeout_seconds,
-                _SOCAT_CLOSE_TIMEOUT_SECONDS, _SOCAT_INACTIVITY_TIMEOUT_SECONDS,
+                self.socat_close_timeout_seconds, self.socat_inactivity_timeout_seconds,
             )
             try:
                 process = await asyncio.create_subprocess_exec(
-                    self.socat_binary, "-t", str(_SOCAT_CLOSE_TIMEOUT_SECONDS),
-                    "-T", str(_SOCAT_INACTIVITY_TIMEOUT_SECONDS),
+                    self.socat_binary, "-t", str(self.socat_close_timeout_seconds),
+                    "-T", str(self.socat_inactivity_timeout_seconds),
                     "-", f"UNIX-CONNECT:{self.socket_path}",
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
@@ -274,7 +332,9 @@ class LivestatusReader:
                 raise
             try:
                 stdout, stderr = await asyncio.wait_for(
-                    process.communicate(payload), timeout=self.timeout_seconds
+                    (process.communicate(payload) if max_response_bytes is None else
+                     _bounded_communicate(process, payload, max_response_bytes, max_error_bytes)),
+                    timeout=self.timeout_seconds
                 )
             except asyncio.CancelledError:
                 # A cancelled request must not leave a socat client occupying
@@ -292,13 +352,18 @@ class LivestatusReader:
                     query, request_id, perf_counter() - started, self.timeout_seconds, process.returncode,
                 )
                 raise LivestatusError("Livestatus did not answer in time") from exc
+            except Exception:
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
+                raise
         logger.info(
             "TOPOLOGY2 transport completed query=%s request_id=%s elapsed_s=%.3f "
             "queue_s=%.3f returncode=%s stdout_bytes=%s stderr_bytes=%s stderr_reason=%s "
             "timeout_s=%s socat_close_timeout_s=%s socat_inactivity_timeout_s=%s",
             query, request_id, perf_counter() - started, started - queued, process.returncode,
             len(stdout), len(stderr), _stderr_reason(stderr), self.timeout_seconds,
-            _SOCAT_CLOSE_TIMEOUT_SECONDS, _SOCAT_INACTIVITY_TIMEOUT_SECONDS,
+            self.socat_close_timeout_seconds, self.socat_inactivity_timeout_seconds,
         )
         if process.returncode:
             detail = _stderr_reason(stderr)
@@ -338,9 +403,12 @@ class LivestatusReader:
         if status != 200:
             logger.error("TOPOLOGY2 protocol rejected query=%s request_id=%s stage=status status=%s",
                          query, request_id, status)
-            raise LivestatusError(
-                f"Livestatus returned status {status}"
-            )
+            message = f"Livestatus returned status {status}"
+            if max_response_bytes is not None:
+                # A direct language call needs the core diagnostic for repair.
+                # Named collectors retain their existing payload-free failures.
+                message += ": " + body[:max_error_bytes].decode("utf-8", errors="replace")
+            raise LivestatusError(message, status=status)
         try:
             return json.loads(body)
         except (ValueError, UnicodeDecodeError) as exc:

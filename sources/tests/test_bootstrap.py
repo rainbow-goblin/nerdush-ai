@@ -13,7 +13,7 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service is container.query_service
     assert container.agent.nlp_router is container.nlp_router
-    assert [t.name for t in container.agent.tools] == ["query_topology2"]
+    assert [t.name for t in container.agent.tools] == ["query_topology2", "query_monitoring_problems", "query_livestatus"]
     assert set(container.agent.enabled_collector_sources) <= {"cache", "checkmk"}
     assert not hasattr(container, "topology_repository")
     assert not hasattr(container, "network_discovery")

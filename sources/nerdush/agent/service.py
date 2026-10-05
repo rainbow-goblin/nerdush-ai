@@ -104,9 +104,10 @@ class AgentService(E0Nodes):
         checkpointer=None,
         classifier_logging: ClassifierLoggingSettings | None = None,
     ):
-        if ([tool.name for tool in tools] not in
-                (["query_topology2"], ["query_topology2", "query_monitoring_problems"])):
-            raise ValueError("Executor requires query_topology2 and optionally query_monitoring_problems")
+        tool_names = [tool.name for tool in tools]
+        if ("query_topology2" not in tool_names or len(tool_names) != len(set(tool_names))
+                or set(tool_names) - {"query_topology2", "query_monitoring_problems", "query_livestatus"}):
+            raise ValueError("Executor requires query_topology2; optional tools are query_monitoring_problems and query_livestatus")
         self.settings, self.models, self.sessions, self.tools = (
             settings,
             models,
@@ -119,7 +120,8 @@ class AgentService(E0Nodes):
         self._tools_by_name = {tool.name: tool for tool in tools}
         self.topology2, self.query_service = topology2, query_service
         self.schema_hash = hashlib.sha256(
-            query_service.schema.description().encode()
+            (query_service.schema.description() + settings.livestatus_query.language_description
+             + str(settings.livestatus_query.enabled)).encode()
         ).hexdigest()
         self.understanding_cache, self.nlp_router = understanding_cache, nlp_router
         self.request_timings = request_timings or RequestTimingRegistry()

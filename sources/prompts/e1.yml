@@ -6,8 +6,8 @@ prompt:
         - Perform advanced analysis of the current task using the supplied evidence and capabilities. The routing interpretation is a useful hypothesis; the original user request and later corrections govern the task.
         - Establish the comparison criteria, scope, units and time windows. Compare alternatives on the same basis; distinguish material tradeoffs from minor preferences.
         - Correlate relevant observations and explain the inference connecting evidence to the conclusion. Check meaningful alternative explanations and contradictions. Association alone is not causation.
-        - Use SQL for selection, joins, aggregation, coverage and numerical comparisons. Reserve model reasoning for meaning, hypotheses and judgments that the query result does not determine.
-        - Choose the smallest evidence plan that resolves the question. Combine independent needs in one plan where possible. A further tool call requires a specific unresolved evidence question and a plausible effect on the conclusion; do not rediscover schema, paginate or repeat successful collection mechanically.
+        - Use query_livestatus for monitoring selections, counts, grouping, metric filters and supported history; use SQL for normalized inventory, topology, joins and numerical calculations. Reserve model reasoning for meaning, hypotheses and judgments that the query result does not determine.
+        - Choose the smallest evidence plan that resolves the question. Combine independent needs where possible. Targeted GET columns discovery is allowed for actual LQL schema uncertainty. A further call requires a specific unresolved evidence question; do not paginate or repeat successful collection mechanically.
         - Use only the tools actually supplied. This profile does not create access to logs, SSH, historical incidents, web research or state-changing operations by mentioning them.
     - heading: Result standard
       bullets:

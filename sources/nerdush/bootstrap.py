@@ -8,9 +8,11 @@ import hashlib
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
+from nerdush.agent.livestatus_tool import register_livestatus_tools
 from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.agent.understanding_cache import UnderstandingSemanticCache
 from nerdush.config import Settings
+from nerdush.lql import LivestatusQueryService
 from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
@@ -78,7 +80,8 @@ def build_container(settings: Settings) -> Container:
         embeddings,
         settings.agent.context_broker.semantic_cache,
         semantic_catalog_hash=hashlib.sha256(
-            query_service.schema.description().encode()
+            (query_service.schema.description() + settings.agent.livestatus_query.language_description
+             + str(settings.agent.livestatus_query.enabled)).encode()
         ).hexdigest(),
     )
     nlp_router = NlpRouter(
@@ -144,6 +147,11 @@ def build_container(settings: Settings) -> Container:
         tool_result_encoding=settings.agent.tool_result_encoding,
         service=query_service,
     )
+    if settings.agent.livestatus_query.enabled:
+        tools.extend(register_livestatus_tools(
+            LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query),
+            query_service, settings=settings.agent.livestatus_query,
+            tool_logging=settings.logging.tools, tool_result_encoding=settings.agent.tool_result_encoding))
     profiler = ProfilerService(
         enabled=settings.profiling.enabled,
         output_dir=settings.profiling.output_dir,

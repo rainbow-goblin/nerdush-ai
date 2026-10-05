@@ -422,7 +422,7 @@ def render_answer(
             blocks.append(block.text)
     for reference in dict.fromkeys(draft.presentation.result_refs):
         result = service.result(reference, scope=scope)
-        if result.get("source") == "livestatus":
+        if result.get("source") == "livestatus" and result.get("query_language") != "lql":
             from nerdush.topology2.problems import problem_report_text
             blocks.extend(line for line in problem_report_text(result, language) if line not in blocks)
         # Overview/analysis may deliberately display SQL summaries only. Missing
@@ -469,7 +469,7 @@ def render_answer(
             )
         # The source's coverage is always emitted, even if the model omits caveats.
         if not result.get("query_complete", False):
-            if result.get("source") == "livestatus":
+            if result.get("source") == "livestatus" and result.get("query_language") != "lql":
                 continue
             blocks.append(
                 values.text[1]

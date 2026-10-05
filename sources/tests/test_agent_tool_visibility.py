@@ -1,4 +1,4 @@
-"""The active E0 tool surface is exactly the topology2 graph."""
+"""The active executor exposes graph, focused reports and direct read-only LQL."""
 from __future__ import annotations
 
 import os
@@ -16,23 +16,23 @@ def _container():
     return build_container(load_settings(str(CONFIG_PATH)))
 
 
-def test_model_visible_tools_are_exactly_the_graph_tool():
+def test_model_visible_tools_are_the_configured_query_tools():
     agent = _container().agent
-    assert [tool.name for tool in agent.tools] == ["query_topology2"]
+    assert [tool.name for tool in agent.tools] == ["query_topology2", "query_monitoring_problems", "query_livestatus"]
 
 
 def test_no_hidden_collector_or_delegation_tools_are_wired_to_e0():
     agent = _container().agent
-    assert set(agent._tools_by_name) == {"query_topology2"}
+    assert set(agent._tools_by_name) == {"query_topology2", "query_monitoring_problems", "query_livestatus"}
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
 
 
 def test_cli_reports_the_same_active_tool_surface():
     catalog = describe_tools(_container().agent)
-    assert len(catalog) == 1
-    assert catalog[0]["name"] == "query_topology2"
-    assert catalog[0]["llm_visible"] is True
+    assert len(catalog) == 3
+    assert {item["name"] for item in catalog} == {"query_topology2", "query_monitoring_problems", "query_livestatus"}
+    assert all(item["llm_visible"] for item in catalog)
 
 
 def test_graph_tool_uses_the_shared_request_result_service():

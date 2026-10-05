@@ -110,6 +110,7 @@ _internal_tool_call: ContextVar[bool] = ContextVar(
 # pass through execute_tool and are checked individually. Keep this registry in
 # one place so an internal call cannot bypass the same request policy.
 _COLLECTOR_TO_SOURCE: dict[str, str] = {
+    "query_livestatus": "checkmk",
     **dict.fromkeys((
         "get_monitoring_summary", "get_critical_services", "get_problem_hosts",
         "get_problem_services", "get_recent_state_changes", "get_downtime_problems",
@@ -469,6 +470,8 @@ def _normalized_evidence_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 
 # Produce evidence source for tool caching and evidence tracking.
 def _evidence_source(name: str) -> str:
+    if name == "query_livestatus":
+        return "checkmk"
     if name == "query_topology2":
         return "topology2"
     lowered = name.lower()

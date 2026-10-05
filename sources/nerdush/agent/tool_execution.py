@@ -103,16 +103,16 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         "part_count": len(parts),
         "complete": False,
         "instruction": (
-            "The complete SQL selection is retained for deterministic rendering. "
+            "The complete selection is retained for deterministic rendering. "
             "Use the top-level result_ref in the final presentation and do not call "
             "the tool again to read rows or pagination."
-            if entry.name == "query_topology2"
+            if entry.name in {"query_topology2", "query_monitoring_problems", "query_livestatus"}
             else "The complete result is retained. Call read_evidence_parts with "
             "evidence_refs=evidence_ref and start_part matching next_ref; "
             "continue using the returned next_part until every part is read."
         ),
     }
-    if entry.name == "query_topology2":
+    if entry.name in {"query_topology2", "query_monitoring_problems", "query_livestatus"}:
         try:
             decoded = json.loads(payload)
         except (TypeError, ValueError):
@@ -121,6 +121,15 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
             for key in (
                 "result_ref",
                 "row_count",
+                "total_rows",
+                "preview_complete",
+                "query",
+                "coverage",
+                "columns",
+                "error",
+                "status",
+                "source",
+                "counts",
                 "query_complete",
                 "delivery_complete",
                 "page",
