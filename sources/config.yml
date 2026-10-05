@@ -971,6 +971,15 @@ agent:
     max_description_chars: 2000
 logging:
   level: INFO
+  classifier:
+    # Independent JSON events in nerdush.classifier, correlated by request_id.
+    enabled: true
+    level: INFO
+    # Include redacted input and typed interpretation; no tool evidence or full prompt.
+    content: true
+    # Optional compact interpretation history; requires content=true.
+    history: false
+    max_content_chars: 8000
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
     level: INFO
@@ -992,4 +1001,3 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
-

@@ -1475,6 +1475,19 @@ class ToolLoggingSettings(BaseModel):
 
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class ClassifierLoggingSettings(BaseModel):
+    """Independent routing diagnostics; content is opt-in and bounded per event."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    level: LogLevel = "INFO"
+    content: bool = False
+    history: bool = False
+    max_content_chars: int = Field(default=8000, ge=100, le=100_000)
+
+
 Topology2LogComponent = Literal[
     "build", "catalogue", "collectors", "components", "dump", "identity", "inventory", "livestatus", "live",
     "merge", "normalization", "repository", "schema", "sources",
@@ -1497,6 +1510,7 @@ class Topology2LoggingSettings(BaseModel):
 
 class LoggingSettings(BaseModel):
     level: str = "INFO"
+    classifier: ClassifierLoggingSettings = Field(default_factory=ClassifierLoggingSettings)
     llm: LLMLoggingSettings = Field(default_factory=LLMLoggingSettings)
     tools: ToolLoggingSettings = Field(default_factory=ToolLoggingSettings)
     topology2: Topology2LoggingSettings = Field(default_factory=Topology2LoggingSettings)

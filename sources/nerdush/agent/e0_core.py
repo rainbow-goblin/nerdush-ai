@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 
 from langchain_core.messages import (
     AIMessage,
@@ -140,6 +141,11 @@ class E0Nodes:
         # Old delegation policy has no effect in the new runtime.
         observation.pop("delegation_policy", None)
         observation["policy"] = {"profile": "E0"}
+        if deterministic:
+            self.classifier_diagnostics.emit(
+                "classifier_bypass", reason="deterministic_action",
+                actions=[plan.get("action_id") for plan in plans],
+            )
         record_route_decision(observation)
         return {
             "route_decision": observation,
@@ -157,6 +163,8 @@ class E0Nodes:
         )
 
     async def _route_llm_node(self, state: dict) -> dict:
+        started = time.perf_counter()
+        diagnostics = self.classifier_diagnostics
         broker = self.context_broker
         context = ConversationContext.from_dict(state["context"])
         limit = broker.classifier_history_messages
@@ -164,6 +172,15 @@ class E0Nodes:
             context.understanding_history[-limit:]
             if limit
             else context.understanding_history
+        )
+        input_content = {"user_request": state["user_text"]}
+        if diagnostics.settings.history:
+            input_content["interpretation_history"] = history
+        diagnostics.emit(
+            "classifier_start", classifier_enabled=broker.classifier_enabled,
+            cache_enabled=broker.semantic_cache.enabled,
+            language=state.get("detected_language", "xx"),
+            history_entries=len(history), content=input_content,
         )
         with progress_operation("resolving_target", node="resolve_references") as measured:
             bindings = await self.topology2.find_host_references(state["user_text"])
@@ -177,6 +194,7 @@ class E0Nodes:
         mentions = [ref["text"] for ref in unique]
         context_entities = history[-1].get("seed_entities", []) if history else []
         probe, understanding = None, None
+        cache_started = time.perf_counter()
         if self.understanding_cache and broker.semantic_cache.enabled:
             try:
                 with progress_operation("routing", node="semantic_cache") as measured:
@@ -192,9 +210,24 @@ class E0Nodes:
                     if probe and probe.hit:
                         understanding = probe.hit.understanding
                     measured["cached"] = understanding is not None
-            except Exception:
+                diagnostics.emit(
+                    "classifier_cache", status="hit" if understanding else "miss" if probe else "skipped",
+                    cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
+                    similarity=probe.hit.similarity if probe and probe.hit else None,
+                    similarity_threshold=broker.semantic_cache.similarity_threshold,
+                    contextual=getattr(probe, "contextual", False),
+                    context_digest=getattr(probe, "context_digest", ""),
+                    elapsed_ms=round((time.perf_counter() - cache_started) * 1000, 3),
+                )
+            except Exception as exc:
+                diagnostics.emit("classifier_cache", status="error", error=True,
+                                 error_type=type(exc).__name__,
+                                 elapsed_ms=round((time.perf_counter() - cache_started) * 1000, 3))
                 logger.exception("E0 semantic routing cache lookup failed")
+        else:
+            diagnostics.emit("classifier_cache", status="disabled" if not broker.semantic_cache.enabled else "unavailable")
         source = "semantic_cache" if understanding else "disabled"
+        selected = None
         if understanding is None and broker.classifier_enabled:
             source = "llm"
             candidates = self.models.resolve_chat_candidates(
@@ -262,6 +295,11 @@ class E0Nodes:
                 > budget.effective_input_budget // 2
             ):
                 del routing_messages[:2]
+            call_started = time.perf_counter()
+            diagnostics.emit("classifier_call", candidates=[candidate.label for candidate in candidates],
+                             history_entries=len(routing_messages) // 2,
+                             max_output_tokens=broker.classifier_max_output_tokens)
+            response_text = ""
             try:
                 result = await agent.ainvoke(
                     {
@@ -272,14 +310,26 @@ class E0Nodes:
                     },
                     context=await self._runtime_context(state["thread_id"]),
                 )
+                selected = selected_model_candidate(result["messages"])
+                response_text = content_text(result["messages"][-1].content)
                 understanding = RequestUnderstanding.model_validate_json(
-                    content_text(result["messages"][-1].content)
+                    response_text
                     .strip()
                     .removeprefix("```json")
                     .removesuffix("```")
                     .strip()
                 )
-            except Exception:
+                diagnostics.emit("classifier_response", status="success",
+                                 model=selected[1] if selected else "",
+                                 connection=selected[2] if selected else "",
+                                 elapsed_ms=round((time.perf_counter() - call_started) * 1000, 3))
+            except Exception as exc:
+                diagnostics.emit("classifier_response", status="error", error=True,
+                                 error_type=type(exc).__name__,
+                                 model=selected[1] if selected else "",
+                                 connection=selected[2] if selected else "",
+                                 content={"response": response_text} if response_text else None,
+                                 elapsed_ms=round((time.perf_counter() - call_started) * 1000, 3))
                 # Route failure does not block the bounded E0 model/tool loop.
                 logger.exception("E0 LLM routing unavailable")
                 source = "fallback"
@@ -295,8 +345,11 @@ class E0Nodes:
             )
         if source == "llm" and self.understanding_cache:
             try:
-                await self.understanding_cache.store(probe, understanding)
-            except Exception:
+                stored = await self.understanding_cache.store(probe, understanding)
+                diagnostics.emit("classifier_cache_store", stored=bool(stored))
+            except Exception as exc:
+                diagnostics.emit("classifier_cache_store", stored=False, error=True,
+                                 error_type=type(exc).__name__)
                 logger.exception("E0 semantic routing cache store failed")
         record = understanding.model_dump()
         if self.settings.persona.enabled:
@@ -307,6 +360,17 @@ class E0Nodes:
             if record["style"] not in self.settings.persona.styles:
                 record["style"] = "auto"
                 record["style_explicit"] = False
+        diagnostics.emit(
+            "classifier_result", source=source, request_type=record["request_type"],
+            role=record["role"], style=record["style"], confidence=record["confidence"],
+            role_explicit=record["role_explicit"], style_explicit=record["style_explicit"],
+            recommended_level=record["conversation_level"],
+            entity_count=len(record["seed_entities"]), information_count=len(record["information_needed"]),
+            cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
+            cache_similarity=probe.hit.similarity if probe and probe.hit else None,
+            model=selected[1] if selected else "", connection=selected[2] if selected else "",
+            elapsed_ms=round((time.perf_counter() - started) * 1000, 3), content=record,
+        )
         context.understanding_history.append(
             {
                 "user_request": state["user_text"],
@@ -395,6 +459,15 @@ class E0Nodes:
                         persona["role_source"], persona["style"], persona["style_source"])
             with progress_operation("routing", node="persona", **persona):
                 pass
+        self.classifier_diagnostics.emit(
+            "classifier_applied", actual_level=level,
+            recommended_level=state.get("request_understanding", {}).get("conversation_level", "E0"),
+            level_routing_enabled=self.models.defaults.level_routing_enabled,
+            persona=(self.settings.persona.resolve(state.get("request_understanding", {}),
+                                                  state.get("persona_preferences", {}))
+                     if self.settings.persona.enabled else {}),
+            tools=[tool.name for tool in self._response_tools(state)],
+        )
         options = dict(self.models.defaults.options)
         if self.models.defaults.temperature is not None:
             options["temperature"] = self.models.defaults.temperature

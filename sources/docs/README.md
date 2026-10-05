@@ -31,6 +31,7 @@ Version 1.0.57 uses the [topology2 executor architecture](architecture.md). The
 [1.0.58 compact status and conversation latency](releases/1.0.58.md) restores one changing progress line, normalizes plain conversational replies locally and skips empty archive retrieval;
 [1.0.57 roles, styles and filtered problems](releases/1.0.57.md) adds `/persona`, shared role profiles, runtime identity and direct source-filtered monitoring reports;
 [1.0.56 detailed progress](releases/1.0.56.md) shows actual stages, models, tools, SQL, Live operations and retries with localized icons and timings;
+[1.0.59 classifier diagnostics](releases/1.0.59.md) adds independently configurable routing input, results, cache outcomes, timings and applied persona logging;
 [Native DuckDB design and measurements](native-duckdb-plan.md) records the resident storage change and remaining collector migration;
 [1.0.42](releases/1.0.42.md) describes coverage limits and manual deployment.
 Older collector/discovery guides below are historical operator references; those
@@ -61,4 +62,3 @@ paths are not part of the active E0 bot.
 
 The container recompiles the NLP catalogue on every normal startup. Its generated
 files are runtime data under `/data/nerdush/nlp-routing/`, not tracked source files.
-

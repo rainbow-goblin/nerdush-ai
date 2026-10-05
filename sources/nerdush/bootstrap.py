@@ -156,6 +156,7 @@ def build_container(settings: Settings) -> Container:
     )
     agent = AgentService(
         settings=settings.agent,
+        classifier_logging=settings.logging.classifier,
         models=models,
         sessions=sessions,
         tools=tools,

@@ -24,7 +24,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from nerdush.config import CollectorSourcesSettings
+from nerdush.config import ClassifierLoggingSettings, CollectorSourcesSettings
 from nerdush.data_integrity import DataIntegrityError
 from nerdush.memory import EvidenceReceiptRef, OutboxJob, TurnReceiptDraft
 from nerdush.models import ResolvedChatCandidate
@@ -39,6 +39,7 @@ from nerdush.observability import (
     record_node_outcome,
     record_resilience_event,
 )
+from nerdush.observability.classifier_logging import ClassifierDiagnostics
 from nerdush.tool_runtime import (
     request_snapshot,
     set_tool_request_language,
@@ -101,6 +102,7 @@ class AgentService(E0Nodes):
         persistence_outbox=None,
         nlp_router=None,
         checkpointer=None,
+        classifier_logging: ClassifierLoggingSettings | None = None,
     ):
         if ([tool.name for tool in tools] not in
                 (["query_topology2"], ["query_topology2", "query_monitoring_problems"])):
@@ -110,6 +112,9 @@ class AgentService(E0Nodes):
             models,
             sessions,
             tools,
+        )
+        self.classifier_diagnostics = ClassifierDiagnostics(
+            classifier_logging or ClassifierLoggingSettings()
         )
         self._tools_by_name = {tool.name: tool for tool in tools}
         self.topology2, self.query_service = topology2, query_service
