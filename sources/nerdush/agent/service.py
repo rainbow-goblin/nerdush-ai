@@ -183,6 +183,7 @@ class AgentService(E0Nodes):
         # Execute the wrapped graph node and record its progress and outcome.
         async def observed(state: AgentState) -> dict:
             started = time.perf_counter()
+            operation_id = uuid.uuid4().hex
             phase = progress_phase_for_node(name)
             if phase is not None:
                 emit_graph_progress(
@@ -191,6 +192,7 @@ class AgentService(E0Nodes):
                         phase=phase,
                         status="started",
                         node=name,
+                        operation_id=operation_id,
                     )
                 )
             try:
@@ -244,6 +246,9 @@ class AgentService(E0Nodes):
                             status="failed",
                             node=name,
                             detail=type(exc).__name__,
+                            operation_id=operation_id,
+                            elapsed_seconds=time.perf_counter() - started,
+                            metadata={"error": type(exc).__name__},
                         )
                     )
                 record_node_outcome(
@@ -261,6 +266,9 @@ class AgentService(E0Nodes):
                             phase=phase,
                             status="completed",
                             node=name,
+                            operation_id=operation_id,
+                            elapsed_seconds=time.perf_counter() - started,
+                            metadata=self._node_progress_metadata(name, state, result),
                         )
                     )
                 return result
@@ -272,6 +280,23 @@ class AgentService(E0Nodes):
                 )
 
         return observed
+
+    @staticmethod
+    def _node_progress_metadata(name: str, state: dict, result: dict) -> dict:
+        """Expose measured node outcomes, without user text or conversation content."""
+        if name == "load_context":
+            messages = result.get("messages", state.get("messages", []))
+            return {"messages": sum(not isinstance(message, RemoveMessage) for message in messages)}
+        if name == "detect_language":
+            return {"language": result.get("detected_language", "xx")}
+        if name == "route_request":
+            return {"route": result.get("route_decision", {}).get("destination", "")}
+        if name == "route_llm":
+            return {"entities": len(result.get("request_understanding", {}).get("seed_entities", []))}
+        if name == "prepare_prompt":
+            return {"level": result.get("response_plan", {}).get("execution_level", "E0"),
+                    "messages": len(result.get("prepared_messages", []))}
+        return {}
 
     @asynccontextmanager
     async def _thread_execution_lock(self, thread_id: str):
@@ -427,6 +452,7 @@ class AgentService(E0Nodes):
                 ModelCallCandidate(
                     label=candidate.label,
                     model_name=candidate.model_name,
+                    api_model_name=profile.model,
                     connection_name=candidate.connection_name,
                     model=self.models.chat(
                         candidate.model_name,
@@ -703,6 +729,7 @@ class AgentService(E0Nodes):
             llm_request_context(request_id),
             orchestration_trace_context(request_id),
             request_deadline_scope(request_timeout),
+            progress_callback_scope(progress_callback),
         ):
             try:
                 lock_started = time.perf_counter()
@@ -759,6 +786,7 @@ class AgentService(E0Nodes):
                         phase="completed",
                         status="failed",
                         detail=exc.code,
+                        metadata={"error": exc.code},
                     ),
                 )
                 logger.warning(
@@ -789,6 +817,7 @@ class AgentService(E0Nodes):
                         phase="completed",
                         status="failed",
                         detail=failure_type,
+                        metadata={"error": failure_type},
                     ),
                 )
                 logger.error("DATA_INTEGRITY_FAILED request_id=%s", request_id)
@@ -815,6 +844,7 @@ class AgentService(E0Nodes):
                         phase="completed",
                         status="failed",
                         detail=failure_type,
+                        metadata={"error": failure_type},
                     ),
                 )
                 logger.warning(
@@ -831,6 +861,7 @@ class AgentService(E0Nodes):
                         phase="completed",
                         status="failed",
                         detail=failure_type,
+                        metadata={"error": failure_type},
                     ),
                 )
                 logger.exception("Agent request failed request_id=%s", request_id)

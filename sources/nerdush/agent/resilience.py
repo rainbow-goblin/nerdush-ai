@@ -14,6 +14,8 @@ from typing import TypeVar
 
 from nerdush.observability import record_resilience_event
 
+from .progress import progress_operation
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -312,7 +314,9 @@ async def retry_async(
                     sort_keys=True,
                 ),
             )
-            await _bounded_sleep(delay, operation=safe_name)
+            with progress_operation("retry_wait", operation=safe_name, attempt=attempt + 1,
+                                    reason=disposition.code, delay_seconds=round(delay, 3)):
+                await _bounded_sleep(delay, operation=safe_name)
 
     raise RuntimeError("retry loop exhausted without returning or raising")
 
@@ -329,10 +333,11 @@ async def bounded_acquire(
     safe_name = str(operation_name)[:96]
     timeout = effective_timeout(timeout_seconds)
     try:
-        if timeout is None:
-            await primitive.acquire()
-        else:
-            await asyncio.wait_for(primitive.acquire(), timeout=timeout)
+        with progress_operation("queued", node="queue_wait", operation=safe_name):
+            if timeout is None:
+                await primitive.acquire()
+            else:
+                await asyncio.wait_for(primitive.acquire(), timeout=timeout)
     except TimeoutError as exc:
         record_resilience_event(
             kind="deadline",

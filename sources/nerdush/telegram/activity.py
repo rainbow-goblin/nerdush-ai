@@ -12,6 +12,8 @@ from telegram.error import TelegramError
 from nerdush.agent.progress import ProgressEvent
 from nerdush.config import TelegramActivitySettings
 
+from .progress import ProgressTimeline
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,7 +21,7 @@ class TelegramActivity:
     """Best-effort, rate-limited progress surface for agent requests.
 
     The adapter consumes bounded graph progress events. It does not stream model
-    tokens or reasoning, and it never sends periodic heartbeat traffic:
+    tokens or reasoning. Clock updates are configurable and rate-limited:
 
     * private chats update one ephemeral ``sendMessageDraft`` draft;
     * groups/supergroups use one Bot API ephemeral text message addressed only to
@@ -52,6 +54,12 @@ class TelegramActivity:
         self._last_progress_text = ""
         self._last_progress_update = 0.0
         self._stopped = False
+        language = getattr(getattr(message, "from_user", None), "language_code", "en") or "en"
+        self._timeline = ProgressTimeline(settings, language)
+        self._latest_event: ProgressEvent | None = None
+        self._sent_progress_text = ""
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._visual_lock = asyncio.Lock()
 
     # Asynchronously enter the managed context and return its active resource.
     async def __aenter__(self) -> Self:
@@ -67,14 +75,22 @@ class TelegramActivity:
         if not self._settings.enabled:
             return
 
+        self._loop = asyncio.get_running_loop()
         visual_started = False
+        initial_text = ""
+        if self._settings.progress_enabled and self._settings.progress_catalog:
+            event = ProgressEvent.create(request_id="", phase="queued")
+            self._timeline.publish(event)
+            self._latest_event = event
+            initial_text = self._timeline.render()
         if self._settings.spinner_enabled:
             if self._is_private_chat() and self._settings.native_draft_enabled:
-                visual_started = await self._send_native_draft()
+                visual_started = await self._send_native_draft(initial_text)
             elif self._is_group_chat() and self._settings.group_ephemeral_enabled:
-                visual_started = await self._send_group_ephemeral()
+                visual_started = await self._send_group_ephemeral(initial_text)
 
         self._visual_started = visual_started
+        self._sent_progress_text = initial_text if visual_started else ""
         if visual_started and self._settings.progress_enabled:
             self._progress_task = asyncio.create_task(
                 self._progress_worker(),
@@ -95,7 +111,18 @@ class TelegramActivity:
             or not self._settings.progress_enabled
         ):
             return
-        text = self._render_progress(event)
+        # Worker-thread SQL events re-enter the owning event loop before queue access.
+        if self._loop is not None:
+            try:
+                owner_loop = asyncio.get_running_loop() is self._loop
+            except RuntimeError:
+                owner_loop = False
+            if not owner_loop:
+                self._loop.call_soon_threadsafe(self.publish, event)
+                return
+        self._timeline.publish(event)
+        self._latest_event = event
+        text = self._timeline.render()
         if not text or text == self._last_progress_text:
             return
         while self._progress_queue.full():
@@ -107,7 +134,7 @@ class TelegramActivity:
         self._last_progress_text = text
 
     # Stop the requested value.
-    async def stop(self) -> None:
+    async def stop(self, *, flush_final: bool = True) -> None:
         if self._stopped:
             return
         self._stopped = True
@@ -120,10 +147,22 @@ class TelegramActivity:
                 pass
             self._progress_task = None
 
+        # Fast final stages can arrive before the coalesced edit. Flush once so
+        # completion/error never disappears merely because the request finished.
+        if flush_final:
+            await self.flush()
+
         # sendMessageDraft is a temporary private-chat preview and has no stop
         # method. Group ephemeral messages can be explicitly deleted if Telegram
         # returned an ephemeral message id.
         await self._delete_group_ephemeral()
+
+    async def flush(self) -> None:
+        """Deliver fast completed stages before the permanent answer replaces the draft."""
+        if self._visual_started and self._latest_event is not None and self._latest_event.request_id:
+            text = self._timeline.render()
+            if text != self._sent_progress_text:
+                await self._update_visual(text)
 
     # Check whether private chat.
     def _is_private_chat(self) -> bool:
@@ -167,7 +206,15 @@ class TelegramActivity:
     async def _progress_worker(self) -> None:
         try:
             while True:
-                text, event = await self._progress_queue.get()
+                try:
+                    text, event = await asyncio.wait_for(
+                        self._progress_queue.get(), timeout=self._settings.progress_refresh_seconds
+                    )
+                except TimeoutError:
+                    if self._latest_event is None or self._timeline.finished:
+                        continue
+                    event = self._latest_event
+                    text = self._timeline.render()
                 delay = max(
                     0.0,
                     self._settings.progress_min_interval_seconds
@@ -177,6 +224,9 @@ class TelegramActivity:
                     await asyncio.sleep(delay)
                 while not self._progress_queue.empty():
                     text, event = self._progress_queue.get_nowait()
+                text = self._timeline.render()
+                if text == self._sent_progress_text:
+                    continue
                 updated = await self._update_visual(text)
                 if updated:
                     self._last_progress_update = time.monotonic()
@@ -194,6 +244,17 @@ class TelegramActivity:
 
     # Update visual.
     async def _update_visual(self, text: str) -> bool:
+        """Serialize clock/event/final updates and avoid sending stale queued text."""
+        async with self._visual_lock:
+            text = self._timeline.render()
+            updated = await self._update_visual_unlocked(text)
+            if updated:
+                self._sent_progress_text = text
+                self._last_progress_update = time.monotonic()
+            return updated
+
+    async def _update_visual_unlocked(self, text: str) -> bool:
+        """Update the existing draft or ephemeral message under the visual lock."""
         if self._is_private_chat() and self._draft_id is not None:
             return await self._send_native_draft(text)
         if (
@@ -223,38 +284,8 @@ class TelegramActivity:
                 logger.exception("Unexpected Telegram ephemeral progress edit failure")
         return False
 
-    # Render progress for the response surface.
-    @staticmethod
-    def _render_progress(event: ProgressEvent) -> str:
-        if event.status != "started":
-            return ""
-        labels = {
-            "queued": "Processing request",
-            "loading_context": "📚 Loading context",
-            "routing": "🧭 Selecting route",
-            "resolving_target": "🎯 Resolving target",
-            "collecting_evidence": "🔎 Collecting evidence",
-            "delegating": "🧠 Consulting specialist model",
-            "generating_response": "✍️ Preparing response",
-            "validating": "✅ Validating response",
-            "persisting": "💾 Saving conversation",
-        }
-        text = labels.get(event.phase, "")
-        if not text:
-            return ""
-        if event.phase == "collecting_evidence" and event.current:
-            suffix = (
-                f"{event.current}/{event.total}"
-                if event.total
-                else f"source {event.current}"
-            )
-            return f"{text} · {suffix}"
-        if event.phase == "delegating" and event.detail in {"E2", "E3", "E4"}:
-            return f"{text} · {event.detail}"
-        return text
-
     # Send group ephemeral.
-    async def _send_group_ephemeral(self) -> bool:
+    async def _send_group_ephemeral(self, text: str = "") -> bool:
         bot = self._get_bot()
         receiver_user_id = self._requesting_user_id()
         chat_id = getattr(self._chat, "id", None)
@@ -268,7 +299,7 @@ class TelegramActivity:
         data = {
             "chat_id": chat_id,
             "receiver_user_id": receiver_user_id,
-            "text": self._settings.group_ephemeral_text,
+            "text": text or self._settings.group_ephemeral_text,
             "disable_notification": True,
         }
         thread_id = getattr(self._message, "message_thread_id", None)

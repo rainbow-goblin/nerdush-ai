@@ -61,6 +61,39 @@ class TelegramActivitySettings(BaseModel):
     spinner_enabled: bool = True
     progress_enabled: bool = True
     progress_min_interval_seconds: float = Field(default=1.5, ge=0.1, le=30.0)
+    progress_refresh_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
+    progress_history_rows: int = Field(default=40, ge=5, le=100)
+    progress_max_chars: int = Field(default=3800, ge=500, le=4000)
+    progress_catalog_file: str | None = None
+    progress_catalog: dict = Field(default_factory=dict, exclude=True, repr=False)
+
+    @model_validator(mode="after")
+    def validate_progress_catalog(self):
+        """Validate localized presentation policy once, before requests start."""
+        if not self.progress_catalog:
+            return self
+        from string import Formatter
+
+        catalog = self.progress_catalog
+        languages = set(catalog.get("languages", []))
+        if languages != {"en", "ru", "he", "es", "pt"}:
+            raise ValueError("Progress catalog must declare all five supported languages")
+        entries = [(item["label"], set()) for item in catalog["stages"].values()]
+        entries += [(item, {"value"}) for item in catalog["fields"].values()]
+        entries += [(item, set()) for item in catalog["reasons"].values()]
+        entries += [(catalog[key], placeholders) for key, placeholders in (
+            ("yes", set()), ("no", set()), ("duration", {"seconds"}),
+            ("total", {"seconds"}), ("earlier", {"count"}))]
+        for translations, placeholders in entries:
+            if not isinstance(translations, dict) or set(translations) != languages:
+                raise ValueError("Each progress label must have all five translations")
+            for text in translations.values():
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("Progress labels must be nonempty text")
+                names = {name for _, name, _, _ in Formatter().parse(text) if name is not None}
+                if names != placeholders:
+                    raise ValueError("Progress label has invalid format placeholders")
+        return self
 
 
 class TelegramSettings(BaseModel):
@@ -1791,6 +1824,15 @@ def load_settings(path: str | Path | None = None) -> Settings:
     _resolve_runtime_paths(data)
 
     telegram = data.get("telegram", {})
+    activity = telegram.get("activity", {})
+    if activity.get("progress_catalog_file"):
+        catalog_path = Path(activity["progress_catalog_file"])
+        if not catalog_path.is_absolute():
+            catalog_path = config_path.parent / catalog_path
+        with catalog_path.open(encoding="utf-8") as stream:
+            activity["progress_catalog"] = yaml.safe_load(stream)
+        if not isinstance(activity["progress_catalog"], dict):
+            raise ValueError("Progress catalog must be a YAML mapping")
     token_env = telegram.get("token_env", "NERDUSH_TELEGRAM_BOT_TOKEN")
     configured_token = telegram.get("bot_token")
     token = os.environ.get(token_env) or configured_token

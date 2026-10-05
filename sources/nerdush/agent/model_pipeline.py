@@ -19,8 +19,9 @@ from nerdush.observability import (
 from nerdush.tool_runtime import current_tool_state
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
-from .resilience import classify_failure, retry_async
 from .output_sanitization import sanitize_model_response
+from .progress import progress_operation
+from .resilience import classify_failure, retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ class ModelCallCandidate:
     static_system_message: SystemMessage
     context_length: int
     max_output_tokens: int
+    api_model_name: str = ""
 
 
 def selected_model_candidate(messages: list) -> tuple[str, str, str] | None:
@@ -249,6 +251,12 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         last_exception: Exception | None = None
         model_call_index = begin_model_call()
         for index, candidate in enumerate(self.candidates):
+            if index:
+                with progress_operation("model_fallback", model=candidate.api_model_name or candidate.model_name,
+                                        connection=candidate.connection_name,
+                                        call=model_call_index,
+                                        reason=classify_failure(last_exception, component="provider").code):
+                    pass
             messages = _candidate_messages(
                 request.messages,
                 candidate.static_system_message,
@@ -285,13 +293,21 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                     sort_keys=True,
                 ),
             )
+            provider_attempt = 0
             # Invoke candidate.
             async def invoke_candidate(
                 bound_request: ModelRequest = candidate_request,
             ) -> ModelResponse:
-                response = sanitize_model_response(await handler(bound_request))
-                _ensure_response_present(response)
-                return response
+                nonlocal provider_attempt
+                provider_attempt += 1
+                with progress_operation("model_call", model=candidate.api_model_name or candidate.model_name,
+                                        connection=candidate.connection_name, call=model_call_index,
+                                        attempt=provider_attempt) as measured:
+                    response = sanitize_model_response(await handler(bound_request))
+                    _ensure_response_present(response)
+                    message = _response_ai_message(response)
+                    measured["tools"] = len(message.tool_calls) if message else 0
+                    return response
 
             try:
                 response = await retry_async(

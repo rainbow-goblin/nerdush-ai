@@ -885,3 +885,34 @@ def test_sql_ingest_batch_bytes_controls_table_loading(environment):
         ).fetchone() == (3,)
     finally:
         execution.close()
+
+
+async def test_native_sql_progress_reports_refresh_then_cache_without_extra_reads(environment):
+    from nerdush.agent.progress import progress_callback_scope
+    from nerdush.observability import llm_request_context
+    service, repository, snapshot, calls, _ = environment
+    limits = Topology2QuerySettings(page_size=10, live_ttl_seconds=45)
+    native = SqlGeneration(snapshot, repository.reader, limits)
+    repository._resident = ResidentGraph(snapshot, "native", "static-time", native)
+    service.limits = limits
+    request = {"sql": "SELECT h.name,l.plugin_output FROM hosts h JOIN host_live l USING(ref)",
+               "live": {"sql": "SELECT ref FROM hosts"}}
+    events = []
+    try:
+        with llm_request_context("progress-query"), progress_callback_scope(events.append):
+            first = await service.query(request, scope="first")
+            assert "error" not in first
+            assert any(e.phase == "live_refresh" and e.status == "completed" for e in events)
+            assert any(e.phase == "source_read" and e.status == "completed" for e in events)
+            assert any(e.phase == "sql_execute" and e.status == "completed" and e.metadata["rows"] == 3 for e in events)
+            reads = len(calls)
+            events.clear()
+            second = await service.query(request, scope="second")
+            assert "error" not in second
+        assert len(calls) == reads
+        assert not any(e.phase in {"source_read", "live_refresh"} for e in events)
+        cache = [e for e in events if e.phase == "live_cache" and e.status == "completed"]
+        assert cache and cache[0].metadata["cached"] and not cache[0].metadata["stale"]
+        assert cache[0].metadata["ttl_seconds"] == 45
+    finally:
+        native.close()

@@ -1,12 +1,9 @@
 import asyncio
 import time
-from types import SimpleNamespace
 
 from langgraph.graph import END, START, StateGraph
-
 from nerdush.agent import progress
 from nerdush.agent import tool_execution as agent_tool_execution
-from test_agent_service import runtime
 from nerdush.agent.progress import (
     PROGRESS_SCHEMA,
     ProgressEvent,
@@ -16,8 +13,9 @@ from nerdush.agent.progress import (
     split_stream_part,
 )
 from nerdush.agent.service import AgentService
-from nerdush.config import AgentSettings, ToolLoggingSettings
+from nerdush.config import ToolLoggingSettings
 from nerdush.tool_runtime import tool_request_scope
+from test_agent_service import runtime as runtime
 
 
 # Regression case: progress event round trip is bounded and content free.
@@ -51,6 +49,9 @@ def test_progress_event_round_trip_is_bounded_and_content_free() -> None:
         "detail",
         "current",
         "total",
+        "operation_id",
+        "elapsed_seconds",
+        "metadata",
     }
 
 
@@ -186,36 +187,9 @@ def test_inner_tool_runtime_publishes_evidence_and_resume_phases(monkeypatch) ->
     assert [(event.phase, event.status) for event in emitted] == [
         ("collecting_evidence", "started"),
         ("collecting_evidence", "completed"),
-        ("generating_response", "started"),
     ]
     assert emitted[0].current == 1
     assert all("node2" not in event.detail for event in emitted)
-
-
-# Regression case: inner delegation progress exposes only allowlisted level.
-def test_inner_delegation_progress_exposes_only_allowlisted_level(monkeypatch) -> None:
-    emitted: list[ProgressEvent] = []
-    monkeypatch.setattr(agent_tool_execution, "emit_graph_progress", emitted.append)
-
-    # Set up the test scenario for operation.
-    async def operation() -> object:
-        return {"delegated_final": True, "answer": "ok"}
-
-    with tool_request_scope("request-1"):
-        asyncio.run(
-            agent_tool_execution.execute_tool(
-                "consult_model",
-                {"level": "E3", "task": "secret task"},
-                operation,
-                ToolLoggingSettings(enabled=False),
-                "compact",
-                cache_enabled=False,
-            )
-        )
-
-    assert emitted[0].phase == "delegating"
-    assert emitted[0].detail == "E3"
-    assert all("secret" not in event.detail for event in emitted)
 
 
 # Regression case: nested agent tool progress reaches outer consumer.
@@ -272,6 +246,21 @@ def test_nested_agent_tool_progress_reaches_outer_consumer() -> None:
     assert [(event.phase, event.status) for event in events] == [
         ("collecting_evidence", "started"),
         ("collecting_evidence", "completed"),
-        ("generating_response", "started"),
     ]
 
+
+def test_progress_operation_cancellation_preserves_identity_and_failure():
+    from nerdush.agent.progress import progress_operation
+    events = []
+    async def exercise():
+        with progress_callback_scope(events.append):
+            try:
+                with progress_operation("source_read", request_id="r", operation="host_live"):
+                    raise asyncio.CancelledError()
+            except asyncio.CancelledError:
+                pass
+    asyncio.run(exercise())
+    assert [e.status for e in events] == ["started", "failed"]
+    assert events[0].operation_id == events[1].operation_id
+    assert events[1].metadata["error"] == "CancelledError"
+    assert events[1].elapsed_seconds >= 0

@@ -4,9 +4,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from telegram.constants import ParseMode
-from telegram.error import BadRequest, RetryAfter, TimedOut
-
 from nerdush import __version__
 from nerdush.config import TelegramActivitySettings
 from nerdush.hitl import ActionProposal
@@ -14,9 +11,9 @@ from nerdush.telegram.handlers import (
     _claim_telegram_update,
     _conversation_id,
     _format_nmap_networks,
-    _telegram_table_pages,
     _reply_chunks,
     _reply_text_chunks,
+    _telegram_table_pages,
     action_approve_command,
     action_status_command,
     end_command,
@@ -30,6 +27,8 @@ from nerdush.telegram.handlers import (
     tools_command,
 )
 from nerdush.telegram.runtime import TelegramRuntime
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, RetryAfter, TimedOut
 
 
 # Set up the test scenario for context.
@@ -794,3 +793,40 @@ def test_telegram_update_claim_deduplicates_by_chat_and_message_id() -> None:
     key = "nerdush:telegram:update:v1:123:1819"
     assert redis.set.await_args_list[0].args == (key, "1")
     assert redis.set.await_args_list[0].kwargs == {"ex": 3600, "nx": True}
+
+
+def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery():
+    from pathlib import Path
+
+    import yaml
+    from nerdush.agent.progress import ProgressEvent
+    events = []
+    catalog = yaml.safe_load((Path(__file__).parents[1] / "presentation/progress.yml").read_text())
+    async def draft(**kwargs):
+        events.append(("draft", kwargs["text"]))
+        return True
+    async def reply(*args, **kwargs):
+        events.append(("answer", args[0]))
+        return SimpleNamespace(message_id=901)
+    async def respond(*args, **kwargs):
+        callback = kwargs["progress_callback"]
+        callback(ProgressEvent.create(request_id=kwargs["request_id"], phase="model_call", operation_id="m"))
+        callback(ProgressEvent.create(request_id=kwargs["request_id"], phase="model_call", operation_id="m", status="completed"))
+        callback(ProgressEvent.create(request_id=kwargs["request_id"], phase="completed", status="completed"))
+        return "answer"
+    container = SimpleNamespace(
+        sessions=SimpleNamespace(active_thread=AsyncMock(return_value="telegram:123:0:456:session-123")),
+        agent=SimpleNamespace(respond=AsyncMock(side_effect=respond)),
+        turn_receipts=SimpleNamespace(bind_delivery=AsyncMock()),
+        settings=SimpleNamespace(telegram=SimpleNamespace(reply_chunk_size=4000,
+            activity=TelegramActivitySettings(progress_catalog=catalog))))
+    message = SimpleNamespace(text="hello", caption=None, reply_to_message=None, forward_origin=None,
+        message_thread_id=None, message_id=789, from_user=SimpleNamespace(language_code="ru"),
+        reply_text=AsyncMock(side_effect=reply))
+    update = _update(message)
+    update.effective_chat.type = "private"
+    update.effective_chat.send_message_draft = AsyncMock(side_effect=draft)
+    asyncio.run(handle_message(update, _context(container)))
+    assert events[0][0] == "draft" and "📥" in events[0][1]
+    assert events[-1][0] == "answer"
+    assert any(kind == "draft" and "✅ 🧠" in text and "📨" in text for kind, text in events)

@@ -22,6 +22,7 @@ from typing import Any, Literal
 import duckdb
 from pydantic import BaseModel, ConfigDict, Field
 
+from nerdush.agent.progress import progress_operation
 from nerdush.observability import current_request_id
 
 from .components import bind_components, observe_component
@@ -612,7 +613,9 @@ class SqlExecution:
         """Time native execution, fetching and exact output conversion together."""
         started = time.perf_counter()
         try:
-            rows = self._select(statement)
+            with progress_operation("sql_execute", statements=1) as measured:
+                rows = self._select(statement)
+                measured["rows"] = len(rows)
         except BaseException:
             self.stage("select", started, completed=False)
             raise
@@ -662,8 +665,13 @@ class SqlExecution:
             # keep reading it while JobQueue stages the next transaction.
             if self.projection.live_updated is None:
                 await self.projection.ensure_live(self.limits)
-            self.cached_live = True
-            self.selected_refs = refs
+            with progress_operation("live_cache", owners=len(refs),
+                                    age_seconds=round(time.monotonic() - self.projection.live_updated, 2),
+                                    ttl_seconds=self.limits.live_ttl_seconds,
+                                    stale=time.monotonic() - self.projection.live_updated >= self.limits.live_ttl_seconds,
+                                    cached=True):
+                self.cached_live = True
+                self.selected_refs = refs
             return
         components = (
             self.projection.components if self.projection else
@@ -732,8 +740,10 @@ class SqlExecution:
             self.reads += 1
             spec = next(spec for spec in self.reader.catalogue.live.values() if spec["query"] == query)
             try:
-                rows = await (self.reader.run_scope(query, arguments) if scoped
-                              else self.reader.run_batch(query, arguments))
+                with progress_operation("source_read", operation=query, owners=len(arguments)) as measured:
+                    rows = await (self.reader.run_scope(query, arguments) if scoped
+                                  else self.reader.run_batch(query, arguments))
+                    measured["rows"] = len(rows)
                 observed_at = datetime.now(UTC).isoformat()
                 indexed = defaultdict(list)
                 requested = {tuple(sorted(item.items())) for item in arguments}
@@ -747,128 +757,131 @@ class SqlExecution:
                 return query, arguments, indexed, None, None, observed_at
             except (LivestatusError, OSError, ValueError) as exc:
                 return query, arguments, {}, "failed", f"{type(exc).__name__}: {exc}", None
-        outcomes = await asyncio.gather(*(read_batch(*batch) for batch in batches))
-        for query, arguments, indexed, failure, failure_reason, observed_at in outcomes:
-            spec = next(spec for spec in self.reader.catalogue.live.values() if spec["query"] == query)
-            for item in arguments:
-                identity = tuple(sorted(item.items()))
-                matching = indexed.get(identity, [])
-                state = failure or ("present" if len(matching) == spec["rows"] else
-                                    "absent" if not matching else "failed")
-                reason = failure_reason or (None if state == "present" else
-                                           "no matching monitoring object" if state == "absent" else
-                                           "ambiguous monitoring identity")
-                raw[query, identity] = (matching[0] if state == "present" else None, state, reason)
-                source_times[query, identity] = observed_at
-        decoded = {}
-        decoded_sources = {}
-        for owner_id, binding in bindings.items():
-            if isinstance(binding, str):
-                decoded[owner_id] = (None, "not_collected", binding)
-                continue
-            name, spec, arguments = binding
-            row, state, reason = raw[spec["query"], tuple(sorted(arguments.items()))]
-            try:
-                source_key = (name, tuple(sorted(arguments.items())))
-                if source_key not in decoded_sources:
-                    decoded_sources[source_key] = (
-                        self.reader.catalogue.decode(
-                            name,
-                            row,
-                            observed_at=source_times[
-                                spec["query"], tuple(sorted(arguments.items()))
-                            ],
-                        )
-                        if row is not None
-                        else None
-                    )
-                value = decoded_sources[source_key]
-            except ValueError as exc:
-                value, state, reason = None, "failed", str(exc)
-            decoded[owner_id] = value, state, reason
-        for ref in refs:
-            owner = self.owners[ref]
-            binding = components.get(id(owner))
-            if binding:
-                failures = [
-                    decoded[id(service)]
-                    for service in binding.services
-                    if decoded[id(service)][1] != "present"
-                ]
-                if failures:
-                    value, state, reason = None, failures[0][1], failures[0][2]
-                elif not binding.services:
-                    value, state, reason = (
-                        None,
-                        "not_collected",
-                        "; ".join(binding.issues) or "no declared source service",
-                    )
-                else:
-                    value = observe_component(
-                        self.reader.catalogue,
-                        binding.name,
-                        tuple(
-                            LiveSource(
-                                host_name=service.checkmk_host_name,
-                                description=service.checkmk_description,
-                                check_command=service.check_command or "",
-                                observation=decoded[id(service)][0],
+        with progress_operation("collecting_evidence", node="live_read_fleet", owners=len(refs),
+                                batches=len(batches)):
+            outcomes = await asyncio.gather(*(read_batch(*batch) for batch in batches))
+        with progress_operation("collecting_evidence", node="live_decode", owners=len(refs)):
+            for query, arguments, indexed, failure, failure_reason, observed_at in outcomes:
+                spec = next(spec for spec in self.reader.catalogue.live.values() if spec["query"] == query)
+                for item in arguments:
+                    identity = tuple(sorted(item.items()))
+                    matching = indexed.get(identity, [])
+                    state = failure or ("present" if len(matching) == spec["rows"] else
+                                        "absent" if not matching else "failed")
+                    reason = failure_reason or (None if state == "present" else
+                                               "no matching monitoring object" if state == "absent" else
+                                               "ambiguous monitoring identity")
+                    raw[query, identity] = (matching[0] if state == "present" else None, state, reason)
+                    source_times[query, identity] = observed_at
+            decoded = {}
+            decoded_sources = {}
+            for owner_id, binding in bindings.items():
+                if isinstance(binding, str):
+                    decoded[owner_id] = (None, "not_collected", binding)
+                    continue
+                name, spec, arguments = binding
+                row, state, reason = raw[spec["query"], tuple(sorted(arguments.items()))]
+                try:
+                    source_key = (name, tuple(sorted(arguments.items())))
+                    if source_key not in decoded_sources:
+                        decoded_sources[source_key] = (
+                            self.reader.catalogue.decode(
+                                name,
+                                row,
+                                observed_at=source_times[
+                                    spec["query"], tuple(sorted(arguments.items()))
+                                ],
                             )
-                            for service in binding.services
-                        ),
-                        binding.issues,
-                    )
-                    state, reason = "present", None
-            else:
-                value, state, reason = decoded[id(owner)]
-            record = specs[type(owner).__name__]
-            self.observations[ref] = record, value, state, reason
-            if state != "present":
-                self.issues.append({"ref": ref, "data_state": state, "reason": reason})
-            if value is not None:
-                live_sources = value.sources if binding else [None]
-                for source in live_sources:
-                    observation = source.observation if source else value
-                    source_ref = (
-                        json.dumps(
-                            [source.host_name, source.description], ensure_ascii=False
+                            if row is not None
+                            else None
                         )
-                        if source
-                        else ref
-                    )
-                    self.provenance.append(
-                        {
-                            "ref": ref,
-                            "source_ref": source_ref,
-                            "source": "checkmk_livestatus",
-                            "observed_at": observation.observed_at,
-                            "last_check": observation.last_check,
-                            "issues": list(getattr(value, "issues", ())),
-                        }
-                    )
-                for name in self.schema.kinds[record]["fields"]:
-                    field_value = getattr(value, name)
-                    field_state = (
-                        "present" if field_value is not None else "not_collected"
-                    )
-                    self.states.append(
-                        {
-                            "ref": ref,
-                            "field": "live." + name,
-                            "data_state": field_state,
-                            "reason": "observation has no value"
-                            if field_value is None
-                            else None,
-                        }
-                    )
-                    # Field-level absence belongs to value_states and to the
-                    # query's explicit known/unknown aggregates. Treating every
-                    # nullable field as a global query issue produced hundreds
-                    # of irrelevant records even when the field was not selected.
-        self.find_decimals([item[1] for item in self.observations.values()])
-        self.find_decimals(
-            [getattr(item[1], "metrics", None) for item in self.observations.values()]
-        )
+                    value = decoded_sources[source_key]
+                except ValueError as exc:
+                    value, state, reason = None, "failed", str(exc)
+                decoded[owner_id] = value, state, reason
+            for ref in refs:
+                owner = self.owners[ref]
+                binding = components.get(id(owner))
+                if binding:
+                    failures = [
+                        decoded[id(service)]
+                        for service in binding.services
+                        if decoded[id(service)][1] != "present"
+                    ]
+                    if failures:
+                        value, state, reason = None, failures[0][1], failures[0][2]
+                    elif not binding.services:
+                        value, state, reason = (
+                            None,
+                            "not_collected",
+                            "; ".join(binding.issues) or "no declared source service",
+                        )
+                    else:
+                        value = observe_component(
+                            self.reader.catalogue,
+                            binding.name,
+                            tuple(
+                                LiveSource(
+                                    host_name=service.checkmk_host_name,
+                                    description=service.checkmk_description,
+                                    check_command=service.check_command or "",
+                                    observation=decoded[id(service)][0],
+                                )
+                                for service in binding.services
+                            ),
+                            binding.issues,
+                        )
+                        state, reason = "present", None
+                else:
+                    value, state, reason = decoded[id(owner)]
+                record = specs[type(owner).__name__]
+                self.observations[ref] = record, value, state, reason
+                if state != "present":
+                    self.issues.append({"ref": ref, "data_state": state, "reason": reason})
+                if value is not None:
+                    live_sources = value.sources if binding else [None]
+                    for source in live_sources:
+                        observation = source.observation if source else value
+                        source_ref = (
+                            json.dumps(
+                                [source.host_name, source.description], ensure_ascii=False
+                            )
+                            if source
+                            else ref
+                        )
+                        self.provenance.append(
+                            {
+                                "ref": ref,
+                                "source_ref": source_ref,
+                                "source": "checkmk_livestatus",
+                                "observed_at": observation.observed_at,
+                                "last_check": observation.last_check,
+                                "issues": list(getattr(value, "issues", ())),
+                            }
+                        )
+                    for name in self.schema.kinds[record]["fields"]:
+                        field_value = getattr(value, name)
+                        field_state = (
+                            "present" if field_value is not None else "not_collected"
+                        )
+                        self.states.append(
+                            {
+                                "ref": ref,
+                                "field": "live." + name,
+                                "data_state": field_state,
+                                "reason": "observation has no value"
+                                if field_value is None
+                                else None,
+                            }
+                        )
+                        # Field-level absence belongs to value_states and to the
+                        # query's explicit known/unknown aggregates. Treating every
+                        # nullable field as a global query issue produced hundreds
+                        # of irrelevant records even when the field was not selected.
+            self.find_decimals([item[1] for item in self.observations.values()])
+            self.find_decimals(
+                [getattr(item[1], "metrics", None) for item in self.observations.values()]
+            )
 
     def find_decimals(self, value):
         if isinstance(value, Decimal):
@@ -975,7 +988,9 @@ async def execute_sql(snapshot, reader, limits, request, *, live_enabled, projec
     started = time.perf_counter()
     try:
         phase_started = time.perf_counter()
-        refs = await run_worker(execution, execution.prepare, plan)
+        with progress_operation("sql_prepare", statements=1 + len(plan.summaries) + bool(plan.live)) as measured:
+            refs = await run_worker(execution, execution.prepare, plan)
+            measured["owners"] = len(refs)
         execution.stage("prepare", phase_started, live_owners=len(refs))
         remaining = max(
             0, limits.timeout_seconds - (time.monotonic() - execution.started)
@@ -987,7 +1002,9 @@ async def execute_sql(snapshot, reader, limits, request, *, live_enabled, projec
         except asyncio.TimeoutError as exc:
             raise QueryError("query_timeout_or_cancelled") from exc
         phase_started = time.perf_counter()
-        result = await run_worker(execution, execution.finish, plan)
+        with progress_operation("sql_result") as measured:
+            result = await run_worker(execution, execution.finish, plan)
+            measured["rows"] = len(result["rows"])
         execution.stage("finish", phase_started, row_count=len(result["rows"]))
         return result
     except duckdb.Error as exc:
@@ -1078,48 +1095,55 @@ class SqlGeneration:
                 return 0
             if len(self.live_refs) > limits.max_live_owners:
                 raise QueryError("live_owner_limit: proactive fleet exceeds configured bound")
-            refresh_timeout = limits.live_refresh_timeout_seconds
-            writer = SqlExecution(
-                self.snapshot,
-                self.reader,
-                limits.model_copy(
-                    update={
-                        "live_ttl_seconds": 0,
-                        "timeout_seconds": refresh_timeout,
-                    }
-                ),
-                live_enabled=True,
-                projection=self,
-            )
-            observed_at = datetime.now(UTC).isoformat()
-            self.live_attempted_at = observed_at
-            try:
-                await asyncio.wait_for(
-                    writer.collect(self.live_refs), timeout=refresh_timeout
+            with progress_operation("live_refresh", owners=len(self.live_refs),
+                                    ttl_seconds=limits.live_ttl_seconds) as measured:
+                refresh_timeout = limits.live_refresh_timeout_seconds
+                writer = SqlExecution(
+                    self.snapshot,
+                    self.reader,
+                    limits.model_copy(
+                        update={
+                            "live_ttl_seconds": 0,
+                            "timeout_seconds": refresh_timeout,
+                        }
+                    ),
+                    live_enabled=True,
+                    projection=self,
                 )
-                failed = [issue for issue in writer.issues if issue.get("data_state") == "failed"]
-                if failed and self.live_updated is not None:
-                    self.live_last_error = f"{len(failed)} Live owners failed during refresh"
+                observed_at = datetime.now(UTC).isoformat()
+                self.live_attempted_at = observed_at
+                try:
+                    await asyncio.wait_for(
+                        writer.collect(self.live_refs), timeout=refresh_timeout
+                    )
+                    failed = [issue for issue in writer.issues if issue.get("data_state") == "failed"]
+                    if failed:
+                        measured["error"] = "live_source_failure"
+                    if failed and self.live_updated is not None:
+                        self.live_last_error = f"{len(failed)} Live owners failed during refresh"
+                        measured["reason"] = "previous_live_retained"
+                        measured["error"] = "live_source_failure"
+                        writer.stage("live_refresh", writer.started, live_owners=len(self.live_refs),
+                                     source_reads=writer.reads, retained_previous=True,
+                                     failed_owners=len(failed))
+                        return writer.reads
+                    with progress_operation("live_publish", owners=len(self.live_refs)):
+                        await run_worker(writer, self._publish_live, writer, observed_at, limits.live_ttl_seconds)
+                    self.live_updated = time.monotonic()
+                    self.live_observed_at = observed_at
+                    self.live_last_error = (
+                        f"{len(failed)} Live owners failed during initial refresh" if failed else None
+                    )
+                    self.live_reads = writer.reads
                     writer.stage("live_refresh", writer.started, live_owners=len(self.live_refs),
-                                 source_reads=writer.reads, retained_previous=True,
-                                 failed_owners=len(failed))
+                                 source_reads=writer.reads, ttl_seconds=limits.live_ttl_seconds)
                     return writer.reads
-                await run_worker(writer, self._publish_live, writer, observed_at, limits.live_ttl_seconds)
-                self.live_updated = time.monotonic()
-                self.live_observed_at = observed_at
-                self.live_last_error = (
-                    f"{len(failed)} Live owners failed during initial refresh" if failed else None
-                )
-                self.live_reads = writer.reads
-                writer.stage("live_refresh", writer.started, live_owners=len(self.live_refs),
-                             source_reads=writer.reads, ttl_seconds=limits.live_ttl_seconds)
-                return writer.reads
-            except BaseException as exc:
-                self.live_last_error = f"{type(exc).__name__}: Live refresh failed"
-                raise
-            finally:
-                self.live_last_duration_seconds = time.monotonic() - writer.started
-                writer.close()
+                except BaseException as exc:
+                    self.live_last_error = f"{type(exc).__name__}: Live refresh failed"
+                    raise
+                finally:
+                    self.live_last_duration_seconds = time.monotonic() - writer.started
+                    writer.close()
 
     def _publish_live(self, writer, stamp, ttl):
         # Typed values/parsed decimals are built once per TTL, never per question.

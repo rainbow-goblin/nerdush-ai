@@ -28,6 +28,7 @@ from .context import ConversationContext
 from .intent import RequestUnderstanding
 from .model_pipeline import selected_model_candidate
 from .presentation import AnswerContent, AnswerDraft, parse_draft, render_answer
+from .progress import progress_operation
 from .runtime_context import AgentRuntimeContext
 from .topology2_actions import Topology2Actions
 from .topology2_tool import graph_scope
@@ -156,7 +157,11 @@ class E0Nodes:
             if limit
             else context.understanding_history
         )
-        bindings = await self.topology2.find_host_references(state["user_text"])
+        with progress_operation("resolving_target", node="resolve_references") as measured:
+            bindings = await self.topology2.find_host_references(state["user_text"])
+            measured["entities"] = len({name for reference in bindings["references"]
+                                         if reference["status"] == "unique"
+                                         for name in reference["canonical_names"]})
         unique = [ref for ref in bindings["references"] if ref["status"] == "unique"]
         entities = list(
             dict.fromkeys(name for ref in unique for name in ref["canonical_names"])
@@ -166,17 +171,19 @@ class E0Nodes:
         probe, understanding = None, None
         if self.understanding_cache and broker.semantic_cache.enabled:
             try:
-                probe = await self.understanding_cache.lookup(
-                    state["user_text"],
-                    language=state.get("detected_language", "xx"),
-                    route_hint={"destination": "e0"},
-                    entities=entities,
-                    entity_mentions=mentions,
-                    conversation_context=history,
-                    context_entities=context_entities,
-                )
-                if probe and probe.hit:
-                    understanding = probe.hit.understanding
+                with progress_operation("routing", node="semantic_cache") as measured:
+                    probe = await self.understanding_cache.lookup(
+                        state["user_text"],
+                        language=state.get("detected_language", "xx"),
+                        route_hint={"destination": "e0"},
+                        entities=entities,
+                        entity_mentions=mentions,
+                        conversation_context=history,
+                        context_entities=context_entities,
+                    )
+                    if probe and probe.hit:
+                        understanding = probe.hit.understanding
+                    measured["cached"] = understanding is not None
             except Exception:
                 logger.exception("E0 semantic routing cache lookup failed")
         source = "semantic_cache" if understanding else "disabled"
@@ -309,6 +316,9 @@ class E0Nodes:
             cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
             cache_similarity=probe.hit.similarity if probe and probe.hit else None,
         )
+        with progress_operation("routing", node="intent_result", level=understanding.conversation_level,
+                                reason=source, entities=len(entities)):
+            pass
         return {"request_understanding": record, "context": context.as_dict()}
 
     def _candidate_context(self, candidate) -> int:
@@ -387,19 +397,21 @@ class E0Nodes:
         ]
         catalog, retrieval, rolled = "", "", False
         if self.segment_manager:
-            prepared = await self.segment_manager.prepare(
-                state["thread_id"],
-                state["user_text"],
-                current_messages=state.get("messages", []),
-                dynamic_context=dynamic,
-                budget=budget,
-            )
-            messages, catalog, retrieval, rolled = (
-                prepared.messages,
-                prepared.catalog_context,
-                prepared.retrieval_context,
-                prepared.rolled_over,
-            )
+            with progress_operation("loading_context", node="segment_context") as measured:
+                prepared = await self.segment_manager.prepare(
+                    state["thread_id"],
+                    state["user_text"],
+                    current_messages=state.get("messages", []),
+                    dynamic_context=dynamic,
+                    budget=budget,
+                )
+                messages, catalog, retrieval, rolled = (
+                    prepared.messages,
+                    prepared.catalog_context,
+                    prepared.retrieval_context,
+                    prepared.rolled_over,
+                )
+                measured["messages"] = len(messages)
         prepared_messages = [
             *([SystemMessage(content=catalog)] if catalog else []),
             *messages,
@@ -442,17 +454,18 @@ class E0Nodes:
             selected = selected_model_candidate(result["messages"])
             text = sanitize_model_output(content_text(result["messages"][-1].content))
             try:
-                draft = parse_draft(text)
-                if (
-                    not draft.content.paragraphs
-                    and not draft.content.caveats
-                    and not draft.presentation.result_refs
-                ):
-                    raise ValueError("empty_answer_draft")
-                # Validate every reference and projected column before accepting a declaration.
-                render_answer(draft, self.query_service, scope=graph_scope(),
-                              settings=self.settings.e0.presentation,
-                              language=state.get("detected_language", "en"))
+                with progress_operation("answer_check", attempt=repair + 1):
+                    draft = parse_draft(text)
+                    if (
+                        not draft.content.paragraphs
+                        and not draft.content.caveats
+                        and not draft.presentation.result_refs
+                    ):
+                        raise ValueError("empty_answer_draft")
+                    # Validate every reference and projected column before accepting a declaration.
+                    render_answer(draft, self.query_service, scope=graph_scope(),
+                                  settings=self.settings.e0.presentation,
+                                  language=state.get("detected_language", "en"))
                 break
             except (ValueError, TypeError) as exc:
                 logger.warning(
@@ -479,6 +492,9 @@ class E0Nodes:
                         )
                     )
                 else:
+                    with progress_operation("retry_wait", reason="answer_structure", attempt=repair + 2,
+                                            delay_seconds=0):
+                        pass
                     messages = [
                         *result["messages"],
                         HumanMessage(

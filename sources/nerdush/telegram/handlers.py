@@ -24,6 +24,7 @@ from telegram.error import BadRequest, RetryAfter, TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
 from nerdush import __version__
+from nerdush.agent.progress import progress_callback_scope, progress_operation
 from nerdush.bootstrap import Container
 from nerdush.config import TelegramSettings
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
@@ -1559,7 +1560,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         conversation_id,
         operation="agent_response",
     ) as request:
-        async with runtime.conversation_lock(conversation_id):
+        async with (
+            TelegramActivity(update.effective_message, update.effective_chat,
+                             container.settings.telegram.activity) as activity,
+            runtime.conversation_lock(conversation_id),
+        ):
             runtime.clear_reply(conversation_id)
             pending_forwards = runtime.take_pending_forwards(conversation_id)
             explicit_reply_to_forward = bool(
@@ -1603,34 +1608,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                         )
                         if manager is not None:
                             async with manager.session_operation(request.thread_id):
-                                async with TelegramActivity(
-                                    update.effective_message,
-                                    update.effective_chat,
-                                    container.settings.telegram.activity,
-                                ) as activity:
-                                    answer = await container.agent.respond(
-                                        request.thread_id,
-                                        text,
-                                        routing_text=routing_text,
-                                        request_id=request.request_id,
-                                        progress_callback=activity.publish,
-                                        request_origin={
-                                            "channel": "telegram",
-                                            "chat_id": update.effective_chat.id,
-                                            "user_id": update.effective_user.id,
-                                            "message_id": getattr(
-                                                update.effective_message,
-                                                "message_id",
-                                                None,
-                                            ),
-                                        },
-                                    )
-                        else:
-                            async with TelegramActivity(
-                                update.effective_message,
-                                update.effective_chat,
-                                container.settings.telegram.activity,
-                            ) as activity:
                                 answer = await container.agent.respond(
                                     request.thread_id,
                                     text,
@@ -1648,11 +1625,33 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                         ),
                                     },
                                 )
+                        else:
+                            answer = await container.agent.respond(
+                                request.thread_id,
+                                text,
+                                routing_text=routing_text,
+                                request_id=request.request_id,
+                                progress_callback=activity.publish,
+                                request_origin={
+                                    "channel": "telegram",
+                                    "chat_id": update.effective_chat.id,
+                                    "user_id": update.effective_user.id,
+                                    "message_id": getattr(
+                                        update.effective_message,
+                                        "message_id",
+                                        None,
+                                    ),
+                                },
+                            )
                         break
                     except SessionLifecycleRace:
                         if attempt == 2:
                             raise
-                        await asyncio.sleep(0.1 * (attempt + 1))
+                        with progress_callback_scope(activity.publish), progress_operation(
+                            "retry_wait", request_id=request.request_id, operation="session_lifecycle",
+                            attempt=attempt + 2, reason="session_lifecycle_race", delay_seconds=0.1 * (attempt + 1),
+                        ):
+                            await asyncio.sleep(0.1 * (attempt + 1))
             except Exception:
                 logger.exception(
                     "Agent request failed request_id=%s", request.request_id
@@ -1665,9 +1664,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             request.state = "replying"
             delivered_message_ids: list[int] = []
             try:
-                delivery_complete = await _deliver_reply(update, context=context, container=container, text=answer,
-                                     request_id=request.request_id,
-                                     delivered_message_ids=delivered_message_ids)
+                with progress_callback_scope(activity.publish), progress_operation(
+                    "delivering", request_id=request.request_id,
+                ) as measured:
+                    await activity.flush()
+                    delivery_complete = await _deliver_reply(update, context=context, container=container, text=answer,
+                                         request_id=request.request_id,
+                                         delivered_message_ids=delivered_message_ids)
+                    measured["messages"] = len(delivered_message_ids)
+                # The permanent answer replaces the private draft; never send a
+                # new draft after that answer has already appeared in the chat.
+                await activity.stop(flush_final=False)
             except Exception:
                 await _bind_turn_delivery(
                     container,
@@ -1739,7 +1746,9 @@ async def _reply_text_with_flood_retry(message, *args, max_retries: int = 3, **k
                 attempt,
                 max_retries,
             )
-            await asyncio.sleep(delay)
+            with progress_operation("retry_wait", operation="telegram.reply_text", attempt=attempt + 1,
+                                    reason="telegram_rate_limited", delay_seconds=round(delay, 3)):
+                await asyncio.sleep(delay)
         except TimedOut:
             if attempt >= max_retries:
                 raise
@@ -1752,7 +1761,9 @@ async def _reply_text_with_flood_retry(message, *args, max_retries: int = 3, **k
                 attempt,
                 max_retries,
             )
-            await asyncio.sleep(delay)
+            with progress_operation("retry_wait", operation="telegram.reply_text", attempt=attempt + 1,
+                                    reason="telegram_timeout", delay_seconds=round(delay, 3)):
+                await asyncio.sleep(delay)
 
 
 # Send a response in Telegram-sized pieces while preserving the chosen rendering format.

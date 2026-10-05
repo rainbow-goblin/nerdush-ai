@@ -5,8 +5,9 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
+from uuid import uuid4
 
 from langgraph.config import get_stream_writer
 
@@ -21,6 +22,18 @@ ProgressPhase: TypeAlias = Literal[
     "validating",
     "persisting",
     "completed",
+    "model_call",
+    "model_fallback",
+    "retry_wait",
+    "sql_prepare",
+    "sql_execute",
+    "sql_result",
+    "live_cache",
+    "live_refresh",
+    "live_publish",
+    "source_read",
+    "answer_check",
+    "delivering",
 ]
 ProgressStatus: TypeAlias = Literal["started", "completed", "failed"]
 
@@ -38,6 +51,9 @@ _PHASES = {
     "completed",
 }
 _STATUSES = {"started", "completed", "failed"}
+_PHASES.update({"model_call", "model_fallback", "retry_wait", "sql_prepare",
+                "sql_execute", "sql_result", "live_cache", "live_refresh", "live_publish",
+                "source_read", "answer_check", "delivering"})
 
 _NODE_PHASES: dict[str, ProgressPhase] = {
     "load_context": "loading_context",
@@ -73,6 +89,9 @@ class ProgressEvent:
     detail: str = ""
     current: int = 0
     total: int = 0
+    operation_id: str = ""
+    elapsed_seconds: float = 0.0
+    metadata: dict[str, str | int | float | bool] = field(default_factory=dict)
 
     # Create the requested value.
     @classmethod
@@ -86,6 +105,10 @@ class ProgressEvent:
         detail: str = "",
         current: int = 0,
         total: int = 0,
+        operation_id: str = "",
+        elapsed_seconds: float = 0.0,
+        metadata: Mapping | None = None,
+        emitted_at: float | None = None,
     ) -> ProgressEvent:
         bounded_current = max(0, min(int(current), 10_000))
         bounded_total = max(0, min(int(total), 10_000))
@@ -95,15 +118,20 @@ class ProgressEvent:
             request_id=str(request_id)[:128],
             phase=phase,
             status=status,
-            emitted_at=time.time(),
+            emitted_at=time.time() if emitted_at is None else emitted_at,
             node=str(node)[:64],
             detail=str(detail)[:128],
             current=bounded_current,
             total=bounded_total,
+            operation_id=str(operation_id)[:64],
+            elapsed_seconds=max(0.0, float(elapsed_seconds)),
+            metadata={str(k)[:64]: (v[:128] if isinstance(v, str) else v)
+                      for k, v in (metadata or {}).items()
+                      if isinstance(v, (str, int, float, bool))},
         )
 
     # Produce as dict for the agent's evidence workflow.
-    def as_dict(self) -> dict[str, str | float | int]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "schema": PROGRESS_SCHEMA,
             "request_id": self.request_id,
@@ -114,6 +142,9 @@ class ProgressEvent:
             "detail": self.detail,
             "current": self.current,
             "total": self.total,
+            "operation_id": self.operation_id,
+            "elapsed_seconds": self.elapsed_seconds,
+            "metadata": self.metadata,
         }
 
     # Produce from payload for the agent's evidence workflow.
@@ -131,6 +162,7 @@ class ProgressEvent:
             emitted_at = float(payload.get("emitted_at", 0.0))
             current = int(payload.get("current", 0))
             total = int(payload.get("total", 0))
+            elapsed = float(payload.get("elapsed_seconds", 0))
         except (TypeError, ValueError):
             return None
         if (
@@ -141,9 +173,14 @@ class ProgressEvent:
             or current > 10_000
             or total > 10_000
             or (total and current > total)
+            or not math.isfinite(elapsed)
+            or elapsed < 0
         ):
             return None
-        return cls(
+        metadata = payload.get("metadata", {})
+        if not isinstance(metadata, Mapping):
+            return None
+        return cls.create(
             request_id=str(payload.get("request_id", ""))[:128],
             phase=phase,  # type: ignore[arg-type]
             status=status,  # type: ignore[arg-type]
@@ -152,6 +189,9 @@ class ProgressEvent:
             detail=str(payload.get("detail", ""))[:128],
             current=current,
             total=total,
+            operation_id=str(payload.get("operation_id", "")),
+            elapsed_seconds=elapsed,
+            metadata=metadata,
         )
 
 
@@ -160,10 +200,45 @@ _CURRENT_PROGRESS_CALLBACK: ContextVar[ProgressCallback | None] = ContextVar(
     "nerdush_progress_callback",
     default=None,
 )
+_PROGRESS_REQUEST_ID: ContextVar[str] = ContextVar("nerdush_progress_request_id", default="")
 
 
 @contextmanager
-def progress_callback_scope(callback: ProgressCallback) -> Iterator[None]:
+def progress_operation(phase: ProgressPhase, *, node: str = "",
+                       request_id: str = "", **metadata) -> Iterator[dict]:
+    """Observe one real operation; callers may add measured completion metadata.
+
+    The same id joins start/end across parallel tools and worker threads. Only
+    structured runtime metadata belongs here, never prompts, SQL or credentials.
+    """
+    from nerdush.observability import current_request_id
+
+    request_id = request_id or current_request_id() or _PROGRESS_REQUEST_ID.get()
+    token = _PROGRESS_REQUEST_ID.set(request_id)
+    operation_id = uuid4().hex
+    started = time.perf_counter()
+    if request_id:
+        emit_graph_progress(ProgressEvent.create(request_id=request_id, phase=phase,
+                            node=node, operation_id=operation_id, metadata=metadata))
+    status = "completed"
+    try:
+        yield metadata
+    except BaseException as exc:
+        status = "failed"
+        metadata["error"] = type(exc).__name__
+        raise
+    finally:
+        _PROGRESS_REQUEST_ID.reset(token)
+        if request_id:
+            emit_graph_progress(ProgressEvent.create(
+                request_id=request_id, phase=phase, node=node,
+                status="failed" if metadata.get("error") else status,
+                operation_id=operation_id, elapsed_seconds=time.perf_counter() - started,
+                metadata=metadata))
+
+
+@contextmanager
+def progress_callback_scope(callback: ProgressCallback | None) -> Iterator[None]:
     """Bridge progress across nested graphs invoked without subgraph streaming."""
 
     token = _CURRENT_PROGRESS_CALLBACK.set(callback)

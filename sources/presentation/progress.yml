@@ -1,0 +1,563 @@
+# User-facing progress policy; stages appear only when real events are observed.
+languages:
+- en
+- ru
+- he
+- es
+- pt
+statuses:
+  started: ⏳
+  completed: ✅
+  failed: ⚠️
+retry_icon: 🔁
+stages:
+  queued:
+    icon: 📥
+    label:
+      en: Waiting for execution
+      ru: Ожидание обработки
+      he: המתנה לביצוע
+      es: Esperando ejecución
+      pt: Aguardando execução
+  load_context:
+    icon: 📚
+    label:
+      en: Loading conversation history
+      ru: Загрузка истории беседы
+      he: טעינת היסטוריית השיחה
+      es: Cargando historial
+      pt: Carregando histórico
+  loading_context:
+    icon: 📚
+    label:
+      en: Loading context
+      ru: Загрузка контекста
+      he: טעינת הקשר
+      es: Cargando contexto
+      pt: Carregando contexto
+  detect_language:
+    icon: 🌐
+    label:
+      en: Detecting response language
+      ru: Определение языка ответа
+      he: זיהוי שפת התשובה
+      es: Identificando idioma
+      pt: Identificando idioma
+  route_request:
+    icon: 🧭
+    label:
+      en: Checking deterministic route
+      ru: Проверка детерминированного маршрута
+      he: בדיקת מסלול דטרמיניסטי
+      es: Comprobando ruta determinista
+      pt: Verificando rota determinística
+  route_llm:
+    icon: 🎯
+    label:
+      en: Resolving objects and request intent
+      ru: Определение объектов и сути запроса
+      he: זיהוי אובייקטים וכוונת הבקשה
+      es: Identificando objetos e intención
+      pt: Identificando objetos e intenção
+  routing:
+    icon: 🧭
+    label:
+      en: Routing request
+      ru: Маршрутизация запроса
+      he: ניתוב הבקשה
+      es: Enrutando solicitud
+      pt: Roteando solicitação
+  resolving_target:
+    icon: 🎯
+    label:
+      en: Resolving targets
+      ru: Поиск объектов
+      he: איתור יעדים
+      es: Identificando objetivos
+      pt: Identificando alvos
+  prepare_prompt:
+    icon: 🧩
+    label:
+      en: Selecting executor and preparing context
+      ru: Выбор исполнителя и подготовка контекста
+      he: בחירת מודל והכנת הקשר
+      es: Seleccionando modelo y contexto
+      pt: Selecionando modelo e contexto
+  respond:
+    icon: 🤖
+    label:
+      en: Model and tool workflow
+      ru: Работа модели и инструментов
+      he: תהליך המודל והכלים
+      es: Proceso de modelo y herramientas
+      pt: Processo de modelo e ferramentas
+  model_call:
+    icon: 🧠
+    label:
+      en: Calling model
+      ru: Вызов модели
+      he: קריאה למודל
+      es: Llamando al modelo
+      pt: Chamando modelo
+  model_fallback:
+    icon: 🔀
+    label:
+      en: Switching to reserve model
+      ru: Переход на резервную модель
+      he: מעבר למודל חלופי
+      es: Cambiando a modelo de reserva
+      pt: Mudando para modelo de reserva
+  retry_wait:
+    icon: 🔁
+    label:
+      en: Waiting before retry
+      ru: Ожидание перед повторной попыткой
+      he: המתנה לפני ניסיון חוזר
+      es: Esperando para reintentar
+      pt: Aguardando nova tentativa
+  collecting_evidence:
+    icon: 🛠
+    label:
+      en: Executing tool
+      ru: Выполнение инструмента
+      he: הפעלת כלי
+      es: Ejecutando herramienta
+      pt: Executando ferramenta
+  sql_prepare:
+    icon: 🗄
+    label:
+      en: Preparing DuckDB query
+      ru: Подготовка запроса DuckDB
+      he: הכנת שאילתת DuckDB
+      es: Preparando consulta DuckDB
+      pt: Preparando consulta DuckDB
+  sql_execute:
+    icon: 🧮
+    label:
+      en: Executing SQL and aggregations
+      ru: Выполнение SQL и агрегаций
+      he: ביצוע SQL וצבירות
+      es: Ejecutando SQL y agregaciones
+      pt: Executando SQL e agregações
+  live_cache:
+    icon: ⚡
+    label:
+      en: Reading resident Live data
+      ru: Чтение резидентных Live-данных
+      he: קריאת נתוני Live בזיכרון
+      es: Leyendo datos Live residentes
+      pt: Lendo dados Live residentes
+  live_refresh:
+    icon: 🔄
+    label:
+      en: Refreshing Live data
+      ru: Обновление Live-данных
+      he: רענון נתוני Live
+      es: Actualizando datos Live
+      pt: Atualizando dados Live
+  live_publish:
+    icon: 📦
+    label:
+      en: Publishing Live tables to DuckDB
+      ru: Публикация Live-таблиц в DuckDB
+      he: פרסום טבלאות Live ב-DuckDB
+      es: Publicando tablas Live en DuckDB
+      pt: Publicando tabelas Live no DuckDB
+  source_read:
+    icon: 🔌
+    label:
+      en: Reading Checkmk through socat
+      ru: Чтение Checkmk через socat
+      he: קריאת Checkmk דרך socat
+      es: Leyendo Checkmk mediante socat
+      pt: Lendo Checkmk via socat
+  answer_check:
+    icon: 🧾
+    label:
+      en: Checking answer structure and references
+      ru: Проверка структуры ответа и ссылок на данные
+      he: בדיקת מבנה התשובה והפניות
+      es: Comprobando estructura y referencias
+      pt: Verificando estrutura e referências
+  execute_action:
+    icon: ⚙️
+    label:
+      en: Executing selected action
+      ru: Выполнение выбранного действия
+      he: ביצוע הפעולה שנבחרה
+      es: Ejecutando acción seleccionada
+      pt: Executando ação selecionada
+  present_answer:
+    icon: 📊
+    label:
+      en: Formatting answer and tables
+      ru: Форматирование ответа и таблиц
+      he: עיצוב התשובה והטבלאות
+      es: Formateando respuesta y tablas
+      pt: Formatando resposta e tabelas
+  generating_response:
+    icon: ✍️
+    label:
+      en: Preparing response
+      ru: Подготовка ответа
+      he: הכנת תשובה
+      es: Preparando respuesta
+      pt: Preparando resposta
+  validating:
+    icon: 🧾
+    label:
+      en: Checking output structure
+      ru: Проверка структуры результата
+      he: בדיקת מבנה הפלט
+      es: Comprobando estructura del resultado
+      pt: Verificando estrutura do resultado
+  persist:
+    icon: 💾
+    label:
+      en: Saving conversation and usage
+      ru: Сохранение беседы и статистики
+      he: שמירת השיחה והסטטיסטיקה
+      es: Guardando conversación y estadísticas
+      pt: Salvando conversa e estatísticas
+  persisting:
+    icon: 💾
+    label:
+      en: Saving conversation
+      ru: Сохранение беседы
+      he: שמירת השיחה
+      es: Guardando conversación
+      pt: Salvando conversa
+  completed:
+    icon: 🏁
+    label:
+      en: Request finished
+      ru: Обработка завершена
+      he: הבקשה הסתיימה
+      es: Solicitud finalizada
+      pt: Solicitação concluída
+  sql_result:
+    icon: 📋
+    label:
+      en: Preparing SQL results and provenance
+      ru: Подготовка результатов SQL и происхождения данных
+      he: הכנת תוצאות SQL ומקור הנתונים
+      es: Preparando resultados SQL y procedencia
+      pt: Preparando resultados SQL e proveniência
+  resolve_references:
+    icon: 🎯
+    label:
+      en: Finding mentioned infrastructure objects
+      ru: Поиск упомянутых объектов инфраструктуры
+      he: איתור אובייקטי תשתית שהוזכרו
+      es: Buscando objetos de infraestructura mencionados
+      pt: Buscando objetos de infraestrutura mencionados
+  semantic_cache:
+    icon: 🗂
+    label:
+      en: Checking intent cache
+      ru: Проверка кэша интерпретаций
+      he: בדיקת מטמון הכוונות
+      es: Comprobando caché de intención
+      pt: Verificando cache de intenção
+  intent_result:
+    icon: 🧭
+    label:
+      en: Request routing decision
+      ru: Результат маршрутизации запроса
+      he: החלטת ניתוב הבקשה
+      es: Decisión de enrutamiento
+      pt: Decisão de roteamento
+  segment_context:
+    icon: 🧵
+    label:
+      en: Preparing conversation segments and retrieval
+      ru: Подготовка сегментов беседы и поиска в памяти
+      he: הכנת מקטעי השיחה ואחזור זיכרון
+      es: Preparando segmentos y recuperación
+      pt: Preparando segmentos e recuperação
+  live_read_fleet:
+    icon: 📡
+    label:
+      en: Collecting Live batches
+      ru: Сбор Live-данных пакетами
+      he: איסוף נתוני Live באצוות
+      es: Recopilando lotes Live
+      pt: Coletando lotes Live
+  live_decode:
+    icon: 🔬
+    label:
+      en: Decoding Live values and source coverage
+      ru: Разбор Live-значений и покрытия источников
+      he: פענוח ערכי Live וכיסוי המקורות
+      es: Interpretando valores Live y cobertura
+      pt: Interpretando valores Live e cobertura
+  queue_wait:
+    icon: 🚦
+    label:
+      en: Waiting for execution slot
+      ru: Ожидание очереди выполнения
+      he: המתנה לתור ביצוע
+      es: Esperando turno de ejecución
+      pt: Aguardando turno de execução
+  delivering:
+    icon: 📨
+    label:
+      en: Sending answer to Telegram
+      ru: Отправка ответа в Telegram
+      he: שליחת התשובה לטלגרם
+      es: Enviando respuesta a Telegram
+      pt: Enviando resposta ao Telegram
+fields:
+  level:
+    en: '{value}'
+    ru: '{value}'
+    he: '{value}'
+    es: '{value}'
+    pt: '{value}'
+  model:
+    en: '{value}'
+    ru: '{value}'
+    he: '{value}'
+    es: '{value}'
+    pt: '{value}'
+  connection:
+    en: 'provider: {value}'
+    ru: 'провайдер: {value}'
+    he: 'ספק: {value}'
+    es: 'proveedor: {value}'
+    pt: 'provedor: {value}'
+  tool:
+    en: '{value}'
+    ru: '{value}'
+    he: '{value}'
+    es: '{value}'
+    pt: '{value}'
+  operation:
+    en: 'operation: {value}'
+    ru: 'операция: {value}'
+    he: 'פעולה: {value}'
+    es: 'operación: {value}'
+    pt: 'operação: {value}'
+  language:
+    en: 'language: {value}'
+    ru: 'язык: {value}'
+    he: 'שפה: {value}'
+    es: 'idioma: {value}'
+    pt: 'idioma: {value}'
+  route:
+    en: 'route: {value}'
+    ru: 'маршрут: {value}'
+    he: 'מסלול: {value}'
+    es: 'ruta: {value}'
+    pt: 'rota: {value}'
+  call:
+    en: 'call #{value}'
+    ru: вызов №{value}
+    he: קריאה מס׳ {value}
+    es: 'llamada #{value}'
+    pt: 'chamada #{value}'
+  attempt:
+    en: attempt {value}
+    ru: попытка {value}
+    he: ניסיון {value}
+    es: intento {value}
+    pt: tentativa {value}
+  delay_seconds:
+    en: 'wait: {value} s'
+    ru: 'ожидание: {value} с'
+    he: 'המתנה: {value} שנ׳'
+    es: 'espera: {value} s'
+    pt: 'espera: {value} s'
+  reason:
+    en: '{value}'
+    ru: '{value}'
+    he: '{value}'
+    es: '{value}'
+    pt: '{value}'
+  messages:
+    en: 'messages: {value}'
+    ru: 'сообщений: {value}'
+    he: 'הודעות: {value}'
+    es: 'mensajes: {value}'
+    pt: 'mensagens: {value}'
+  entities:
+    en: 'objects: {value}'
+    ru: 'объектов: {value}'
+    he: 'אובייקטים: {value}'
+    es: 'objetos: {value}'
+    pt: 'objetos: {value}'
+  statements:
+    en: 'SQL statements: {value}'
+    ru: 'SQL-запросов: {value}'
+    he: 'שאילתות SQL: {value}'
+    es: 'consultas SQL: {value}'
+    pt: 'consultas SQL: {value}'
+  rows:
+    en: 'rows: {value}'
+    ru: 'строк: {value}'
+    he: 'שורות: {value}'
+    es: 'filas: {value}'
+    pt: 'linhas: {value}'
+  owners:
+    en: 'Live objects: {value}'
+    ru: 'Live-объектов: {value}'
+    he: 'אובייקטי Live: {value}'
+    es: 'objetos Live: {value}'
+    pt: 'objetos Live: {value}'
+  batches:
+    en: 'batches: {value}'
+    ru: 'пакетов: {value}'
+    he: 'אצוות: {value}'
+    es: 'lotes: {value}'
+    pt: 'lotes: {value}'
+  cached:
+    en: 'cache: {value}'
+    ru: 'кэш: {value}'
+    he: 'מטמון: {value}'
+    es: 'caché: {value}'
+    pt: 'cache: {value}'
+  age_seconds:
+    en: 'data age: {value} s'
+    ru: 'возраст данных: {value} с'
+    he: 'גיל הנתונים: {value} שנ׳'
+    es: 'edad de datos: {value} s'
+    pt: 'idade dos dados: {value} s'
+  ttl_seconds:
+    en: 'TTL: {value} s'
+    ru: 'TTL: {value} с'
+    he: 'TTL: {value} שנ׳'
+    es: 'TTL: {value} s'
+    pt: 'TTL: {value} s'
+  stale:
+    en: 'expired: {value}'
+    ru: 'TTL истёк: {value}'
+    he: 'פג תוקף: {value}'
+    es: 'caducado: {value}'
+    pt: 'expirado: {value}'
+  error:
+    en: 'error: {value}'
+    ru: 'ошибка: {value}'
+    he: 'שגיאה: {value}'
+    es: 'error: {value}'
+    pt: 'erro: {value}'
+  tools:
+    en: 'tools requested: {value}'
+    ru: 'запрошено инструментов: {value}'
+    he: 'כלים שהתבקשו: {value}'
+    es: 'herramientas solicitadas: {value}'
+    pt: 'ferramentas solicitadas: {value}'
+  remaining_seconds:
+    en: 'remaining: {value} s'
+    ru: 'осталось: {value} с'
+    he: 'נותרו: {value} שנ׳'
+    es: 'restante: {value} s'
+    pt: 'restante: {value} s'
+reasons:
+  rate_limited:
+    en: Provider rate limit
+    ru: Лимит запросов провайдера
+    he: הגבלת קצב אצל הספק
+    es: Límite de solicitudes del proveedor
+    pt: Limite de solicitações do provedor
+  transient_timeout_or_connection:
+    en: Timeout or connection failure
+    ru: Таймаут или сбой соединения
+    he: זמן קצוב או כשל בחיבור
+    es: Tiempo agotado o fallo de conexión
+    pt: Tempo limite ou falha de conexão
+  transient_provider_or_transport:
+    en: Temporary provider or transport failure
+    ru: Временный сбой провайдера или соединения
+    he: כשל זמני בספק או בתקשורת
+    es: Fallo temporal del proveedor o transporte
+    pt: Falha temporária do provedor ou transporte
+  transient_transport:
+    en: Temporary connection failure
+    ru: Временный сбой соединения
+    he: כשל זמני בחיבור
+    es: Fallo temporal de conexión
+    pt: Falha temporária de conexão
+  answer_structure:
+    en: Correcting answer structure
+    ru: Исправление структуры ответа
+    he: תיקון מבנה התשובה
+    es: Corrigiendo estructura de respuesta
+    pt: Corrigindo estrutura da resposta
+  previous_live_retained:
+    en: Previous Live version retained
+    ru: Сохранена предыдущая версия Live
+    he: נשמרה גרסת Live קודמת
+    es: Se conserva la versión Live anterior
+    pt: Versão Live anterior mantida
+  disabled:
+    en: LLM classifier disabled
+    ru: LLM-классификатор выключен
+    he: מסווג LLM כבוי
+    es: Clasificador LLM desactivado
+    pt: Classificador LLM desativado
+  llm:
+    en: Intent classified by LLM
+    ru: Суть запроса определена LLM
+    he: הכוונה סווגה על ידי LLM
+    es: Intención clasificada por LLM
+    pt: Intenção classificada por LLM
+  semantic_cache:
+    en: Intent reused from cache
+    ru: Интерпретация взята из кэша
+    he: הכוונה נלקחה מהמטמון
+    es: Intención recuperada de caché
+    pt: Intenção recuperada do cache
+  fallback:
+    en: Routing fallback used
+    ru: Использован резервный маршрут
+    he: נעשה שימוש בניתוב חלופי
+    es: Se usó ruta alternativa
+    pt: Rota alternativa utilizada
+  session_lifecycle_race:
+    en: Conversation changed concurrently
+    ru: Беседа одновременно изменена
+    he: השיחה השתנתה במקביל
+    es: La conversación cambió simultáneamente
+    pt: A conversa mudou simultaneamente
+  telegram_rate_limited:
+    en: Telegram rate limit
+    ru: Ограничение частоты отправки Telegram
+    he: הגבלת קצב בטלגרם
+    es: Límite de envío de Telegram
+    pt: Limite de envio do Telegram
+  telegram_timeout:
+    en: Telegram timeout; previous delivery is unknown
+    ru: Таймаут Telegram; результат предыдущей отправки неизвестен
+    he: זמן קצוב בטלגרם; מצב המשלוח הקודם אינו ידוע
+    es: Tiempo agotado en Telegram; entrega anterior desconocida
+    pt: Tempo limite no Telegram; entrega anterior desconhecida
+'yes':
+  en: 'yes'
+  ru: да
+  he: כן
+  es: sí
+  pt: sim
+'no':
+  en: 'no'
+  ru: нет
+  he: לא
+  es: 'no'
+  pt: não
+duration:
+  en: '{seconds} s'
+  ru: '{seconds} с'
+  he: '{seconds} שנ׳'
+  es: '{seconds} s'
+  pt: '{seconds} s'
+total:
+  en: '⏱ Total: {seconds} s'
+  ru: '⏱ Всего: {seconds} с'
+  he: '⏱ סה״כ: {seconds} שנ׳'
+  es: '⏱ Total: {seconds} s'
+  pt: '⏱ Total: {seconds} s'
+earlier:
+  en: '📜 Earlier operations: {count}'
+  ru: '📜 Предыдущих операций: {count}'
+  he: '📜 פעולות קודמות: {count}'
+  es: '📜 Operaciones anteriores: {count}'
+  pt: '📜 Operações anteriores: {count}'

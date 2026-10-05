@@ -38,6 +38,11 @@ telegram:
     spinner_enabled: true
     progress_enabled: true
     progress_min_interval_seconds: 1.5
+    # Detailed request timeline: refresh elapsed time while work is running.
+    progress_refresh_seconds: 5
+    progress_history_rows: 40
+    progress_max_chars: 3800
+    progress_catalog_file: presentation/progress.yml
     typing_enabled: true
 redis:
   url: redis://redis-stack:6379

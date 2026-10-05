@@ -17,6 +17,7 @@ move, not a rewrite.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -25,6 +26,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from nerdush.agent.paging import estimate_tokens, split_evidence_payload
 from nerdush.config import ToolLoggingSettings, ToolResultEncoding
@@ -59,7 +61,6 @@ from .resilience import classify_failure
 logger = logging.getLogger(__name__)
 
 _EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
-_DELEGATION_LEVEL_RE = re.compile(r"^E[234]$")
 
 
 # Check origin exposes evidence for the agent's evidence workflow.
@@ -148,72 +149,41 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     return delivered
 
 
-def _tool_progress_started(name: str, arguments: dict[str, Any]) -> None:
-    """Expose the real inner tool phase without arguments or result content."""
-
+def _tool_progress_started(name: str, arguments: dict[str, Any]) -> ProgressEvent | None:
+    """Start a uniquely identified tool operation, excluding raw arguments."""
     state = current_tool_state()
     request_id = state.request_id if state is not None else current_request_id()
     if not request_id:
-        return
+        return None
     current = 0
     if state is not None:
         state.progress_active_tools += 1
         current = state.progress_completed_tools + state.progress_active_tools
-    if name == "consult_model":
-        level = str(arguments.get("level", "")).strip().upper()
-        emit_graph_progress(
-            ProgressEvent.create(
-                request_id=request_id,
-                phase="delegating",
-                node="tool",
-                detail=level if _DELEGATION_LEVEL_RE.fullmatch(level) else "",
-            )
-        )
+    request = arguments.get("request", {})
+    operation = request.get("operation", "query") if isinstance(request, dict) else ""
+    if operation not in {"query", "schema", "continue", "read_result"}:
+        operation = "invalid"
+    event = ProgressEvent.create(request_id=request_id, phase="collecting_evidence",
+                                 node="tool", operation_id=uuid4().hex, current=current,
+                                 metadata={"tool": name, "operation": operation})
+    emit_graph_progress(event)
+    return event
+
+
+def _tool_progress_completed(started: ProgressEvent | None, *, failed: bool = False,
+                             cached: bool = False, error: str = "") -> None:
+    """Finish the same parallel-safe tool row with its actual outcome."""
+    if started is None:
         return
-    emit_graph_progress(
-        ProgressEvent.create(
-            request_id=request_id,
-            phase="collecting_evidence",
-            node="tool",
-            current=current,
-        )
-    )
-
-
-def _tool_progress_completed(name: str, arguments: dict[str, Any]) -> None:
-    """Close one inner phase and return the surface to response generation."""
-
     state = current_tool_state()
-    request_id = state.request_id if state is not None else current_request_id()
-    if not request_id:
-        return
     if state is not None:
         state.progress_active_tools = max(0, state.progress_active_tools - 1)
         state.progress_completed_tools += 1
-    phase = "delegating" if name == "consult_model" else "collecting_evidence"
-    level = str(arguments.get("level", "")).strip().upper()
-    emit_graph_progress(
-        ProgressEvent.create(
-            request_id=request_id,
-            phase=phase,
-            status="completed",
-            node="tool",
-            detail=(
-                level
-                if phase == "delegating" and _DELEGATION_LEVEL_RE.fullmatch(level)
-                else ""
-            ),
-            current=(state.progress_completed_tools if state is not None else 0),
-        )
-    )
-    if state is None or state.progress_active_tools == 0:
-        emit_graph_progress(
-            ProgressEvent.create(
-                request_id=request_id,
-                phase="generating_response",
-                node="tool_agent",
-            )
-        )
+    emit_graph_progress(ProgressEvent.create(
+        request_id=started.request_id, phase=started.phase, node=started.node,
+        status="failed" if failed else "completed", operation_id=started.operation_id,
+        current=started.current, elapsed_seconds=max(0.0, time.time() - started.emitted_at),
+        metadata={**started.metadata, "cached": cached, **({"error": error} if error else {})}))
 
 
 # Produce requested evidence ids for the agent's evidence workflow.
@@ -311,7 +281,7 @@ async def execute_tool(
         max_calls=None,
         max_identical_calls=None,
     )
-    _tool_progress_started(name, arguments)
+    progress_started = _tool_progress_started(name, arguments)
 
     if settings.enabled:
         logger.info(
@@ -412,7 +382,7 @@ async def execute_tool(
                     }
                 ),
             )
-        _tool_progress_completed(name, arguments)
+        _tool_progress_completed(progress_started, cached=True)
         return payload
 
     try:
@@ -439,6 +409,9 @@ async def execute_tool(
         else:
             pending = operation()
             result = await pending if inspect.isawaitable(pending) else pending
+    except asyncio.CancelledError:
+        _tool_progress_completed(progress_started, failed=True, error="CancelledError")
+        raise
     except Exception as exc:
         if settings.enabled:
             logger.exception(
@@ -537,7 +510,8 @@ async def execute_tool(
                 settings.max_content_chars,
             )
         logger.info("TOOL_END %s", _json(event))
-    _tool_progress_completed(name, arguments)
+    error = str(result.get("error", "")).split(":", 1)[0].split(" ", 1)[0] if isinstance(result, dict) else ""
+    _tool_progress_completed(progress_started, failed=bool(error), error=error)
     return payload
 
 

@@ -81,7 +81,7 @@ class Models:
     def resolve_chat_candidates(self, *args, **kwargs):
         return [ResolvedChatCandidate("main", "openai")]
     def model(self, name):
-        return SimpleNamespace(context_length=196608, max_output_tokens=2400, options={})
+        return SimpleNamespace(model="scripted-model", context_length=196608, max_output_tokens=2400, options={})
     def connection(self, name):
         return SimpleNamespace(driver="openai")
     def chat(self, *args, **kwargs):

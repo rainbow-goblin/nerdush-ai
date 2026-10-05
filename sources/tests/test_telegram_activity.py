@@ -1,12 +1,28 @@
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
+import pytest
+import yaml
 from nerdush.agent.progress import ProgressEvent
 from nerdush.config import TelegramActivitySettings
 from nerdush.telegram.activity import TelegramActivity
+from nerdush.telegram.progress import ProgressTimeline
 from telegram.constants import ChatAction, ChatType
 from telegram.error import TelegramError
+
+
+@pytest.fixture(autouse=True)
+def progress_catalog(monkeypatch):
+    """Exercise the same YAML presentation policy as the runtime."""
+    catalog = yaml.safe_load((Path(__file__).parents[1] / "presentation/progress.yml").read_text())
+    original = TelegramActivitySettings.__init__
+    def initialize(self, **kwargs):
+        kwargs.setdefault("progress_catalog", catalog)
+        original(self, **kwargs)
+    monkeypatch.setattr(TelegramActivitySettings, "__init__", initialize)
+
 
 
 # Regression case: private activity uses one native thinking draft without heartbeat.
@@ -27,7 +43,7 @@ def test_private_activity_uses_one_native_thinking_draft_without_heartbeat() -> 
         chat.send_message_draft.assert_awaited_once()
         kwargs = chat.send_message_draft.await_args.kwargs
         assert kwargs["draft_id"] != 0
-        assert kwargs["text"] == ""
+        assert "📥 Waiting for execution" in kwargs["text"]
         assert kwargs["message_thread_id"] == 77
         chat.send_action.assert_not_awaited()
 
@@ -68,7 +84,7 @@ def test_group_activity_uses_one_user_scoped_ephemeral_message_and_deletes_it() 
                 {
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
-                    "text": "Processing request…",
+                    "text": bot._post.await_args_list[0].args[1]["text"],
                     "disable_notification": True,
                     "message_thread_id": 77,
                 },
@@ -112,7 +128,7 @@ def test_group_activity_without_ephemeral_id_does_not_send_periodic_calls() -> N
             {
                 "chat_id": -1002297313639,
                 "receiver_user_id": 392865341,
-                "text": "Processing request…",
+                "text": bot._post.await_args_list[0].args[1]["text"],
                 "disable_notification": True,
             },
         )
@@ -204,8 +220,9 @@ def test_private_activity_coalesces_graph_progress_into_one_draft() -> None:
 
         assert chat.send_message_draft.await_count == 2
         first, progress_call = chat.send_message_draft.await_args_list
-        assert first.kwargs["text"] == ""
-        assert progress_call.kwargs["text"] == "📚 Loading context"
+        assert "📥 Waiting for execution" in first.kwargs["text"]
+        assert "📥 Waiting for execution" in progress_call.kwargs["text"]
+        assert "📚 Loading context" in progress_call.kwargs["text"]
         assert progress_call.kwargs["draft_id"] == first.kwargs["draft_id"]
 
     asyncio.run(exercise())
@@ -251,7 +268,7 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
                 {
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
-                    "text": "Processing request…",
+                    "text": bot._post.await_args_list[0].args[1]["text"],
                     "disable_notification": True,
                 },
             ),
@@ -261,7 +278,7 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
                     "ephemeral_message_id": 12345,
-                    "text": "🧭 Selecting route",
+                    "text": bot._post.await_args_list[1].args[1]["text"],
                 },
             ),
             call(
@@ -273,41 +290,119 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
                 },
             ),
         ]
+        assert "🧭 Routing request" in bot._post.await_args_list[1].args[1]["text"]
 
     asyncio.run(exercise())
 
 
-# Regression case: activity renders safe inner tool progress details.
-def test_activity_renders_safe_inner_tool_progress_details() -> None:
-    evidence = ProgressEvent.create(
-        request_id="request-1",
-        phase="collecting_evidence",
-        current=3,
-    )
-    delegation = ProgressEvent.create(
-        request_id="request-1",
-        phase="delegating",
-        detail="E3",
-    )
-    unsafe_detail = ProgressEvent.create(
-        request_id="request-1",
-        phase="delegating",
-        detail="host=node2",
-    )
-
-    assert TelegramActivity._render_progress(evidence) == (
-        "🔎 Collecting evidence · source 3"
-    )
-    assert TelegramActivity._render_progress(delegation) == (
-        "🧠 Consulting specialist model · E3"
-    )
-    assert TelegramActivity._render_progress(unsafe_detail) == (
-        "🧠 Consulting specialist model"
-    )
+def test_timeline_localizes_and_preserves_completed_parallel_operations():
+    timeline = ProgressTimeline(TelegramActivitySettings(), "ru")
+    for identity in ("first", "second"):
+        timeline.publish(ProgressEvent.create(request_id="r", phase="collecting_evidence",
+                         operation_id=identity, metadata={"tool": identity, "prompt": "secret"}))
+    timeline.publish(ProgressEvent.create(request_id="r", phase="collecting_evidence",
+                     status="completed", operation_id="second", elapsed_seconds=0.25,
+                     metadata={"tool": "second", "rows": 78}))
+    text = timeline.render()
+    assert "⏳ 🛠 Выполнение инструмента · first" in text
+    assert "✅ 🛠 Выполнение инструмента · second" in text
+    assert "строк: 78" in text
+    assert "secret" not in text
+    assert list(timeline.rows) == ["first", "second"]
 
 
-# Regression case: progress labels do not use hourglass.
-def test_progress_labels_do_not_use_hourglass() -> None:
-    assert TelegramActivity._render_progress(
-        ProgressEvent.create(request_id="request-1", phase="queued")
-    ) == "Processing request"
+def test_timeline_repeated_model_calls_and_retry_are_distinct():
+    timeline = ProgressTimeline(TelegramActivitySettings(), "en")
+    for identity, attempt in (("a", 1), ("b", 2)):
+        timeline.publish(ProgressEvent.create(request_id="r", phase="model_call",
+                         operation_id=identity, status="completed",
+                         metadata={"model": "gpt-6-luna", "attempt": attempt}))
+    timeline.publish(ProgressEvent.create(request_id="r", phase="retry_wait", operation_id="wait",
+                     metadata={"reason": "rate_limited", "delay_seconds": 3.5, "attempt": 3}))
+    text = timeline.render()
+    assert "🧠 Calling model" in text and "🔁 Calling model" in text
+    assert "🔁 Waiting before retry" in text
+    assert "Provider rate limit" in text and "wait: 3.50 s" in text
+    assert len(timeline.rows) == 3
+
+
+def test_timeline_detected_language_updates_all_retained_rows():
+    timeline = ProgressTimeline(TelegramActivitySettings(), "en")
+    timeline.publish(ProgressEvent.create(request_id="r", phase="loading_context"))
+    timeline.publish(ProgressEvent.create(request_id="r", phase="loading_context", node="detect_language",
+                     status="completed", metadata={"language": "he"}))
+    assert "טעינת הקשר" in timeline.render()
+    assert "Loading context" not in timeline.render()
+
+
+def test_timeline_bounds_history_without_hiding_active_operations():
+    settings = TelegramActivitySettings(progress_history_rows=5, progress_max_chars=500)
+    timeline = ProgressTimeline(settings, "en")
+    timeline.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="active"))
+    for i in range(12):
+        timeline.publish(ProgressEvent.create(request_id="r", phase="sql_execute", operation_id=str(i),
+                         status="completed", metadata={"rows": i}))
+    assert "active" in timeline.rows
+    assert len(timeline.rows) == 5
+    assert len(timeline.render()) <= 500
+    assert "Earlier operations:" in timeline.render()
+
+
+def test_timeline_request_failure_closes_active_operations():
+    timeline = ProgressTimeline(TelegramActivitySettings(), "ru")
+    timeline.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="active"))
+    timeline.publish(ProgressEvent.create(request_id="r", phase="completed", status="failed"))
+    assert timeline.finished
+    assert timeline.rows["active"].event.status == "failed"
+    assert "⚠️ 🧠" in timeline.render()
+
+
+def test_activity_final_flush_keeps_fast_completed_stages():
+    async def exercise():
+        chat = SimpleNamespace(type=ChatType.PRIVATE, send_message_draft=AsyncMock(return_value=True))
+        source = SimpleNamespace(message_thread_id=None)
+        async with TelegramActivity(source, chat, TelegramActivitySettings()) as activity:
+            activity.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="m"))
+            activity.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="m", status="completed"))
+            activity.publish(ProgressEvent.create(request_id="r", phase="completed", status="completed"))
+        text = chat.send_message_draft.await_args.kwargs["text"]
+        assert "✅ 🧠 Calling model" in text and "✅ 🏁 Request finished" in text
+    asyncio.run(exercise())
+
+
+def test_activity_worker_thread_events_reenter_owning_loop():
+    async def exercise():
+        chat = SimpleNamespace(type=ChatType.PRIVATE, send_message_draft=AsyncMock(return_value=True))
+        source = SimpleNamespace(message_thread_id=None)
+        async with TelegramActivity(source, chat, TelegramActivitySettings()) as activity:
+            event = ProgressEvent.create(request_id="r", phase="sql_execute", operation_id="sql",
+                                         status="completed", metadata={"rows": 78})
+            await asyncio.to_thread(activity.publish, event)
+            await asyncio.sleep(0)
+            assert "sql" in activity._timeline.rows
+        assert "rows: 78" in chat.send_message_draft.await_args.kwargs["text"]
+    asyncio.run(exercise())
+
+
+def test_timeline_clock_refresh_does_not_invent_stages(monkeypatch):
+    import nerdush.telegram.progress as module
+    clock = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    timeline = ProgressTimeline(TelegramActivitySettings(), "ru")
+    timeline.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="m"))
+    first = timeline.render()
+    clock[0] += 5
+    assert timeline.render() != first
+    assert "5.0 с" in timeline.render() and len(timeline.rows) == 1
+
+
+@pytest.mark.parametrize("language", ["en", "ru", "he", "es", "pt"])
+def test_progress_policy_covers_each_runtime_stage(language):
+    settings = TelegramActivitySettings()
+    from nerdush.agent.progress import _NODE_PHASES
+    for name in ("load_context", "detect_language", "route_request", "route_llm", "prepare_prompt",
+                 "respond", "execute_action", "present_answer", "persist"):
+        assert name in settings.progress_catalog["stages"]
+        timeline = ProgressTimeline(settings, language)
+        timeline.publish(ProgressEvent.create(request_id="r", phase=_NODE_PHASES[name], node=name))
+        assert settings.progress_catalog["stages"][name]["label"][language] in timeline.render()

@@ -17,12 +17,10 @@ from nerdush.agent.budget_middleware import (
 from nerdush.agent.model_pipeline import (
     ModelCallCandidate,
     ModelCallPipelineMiddleware,
-    selected_model_candidate,
     _fit_tool_messages,
+    selected_model_candidate,
 )
-from nerdush.tool_runtime import remember_entry, tool_request_scope
-
-
+from nerdush.agent.progress import progress_callback_scope
 from nerdush.config import (
     ConversationSegmentSettings,
     RetrySettings,
@@ -30,8 +28,10 @@ from nerdush.config import (
 )
 from nerdush.observability import (
     build_orchestration_baseline,
+    llm_request_context,
     orchestration_trace_context,
 )
+from nerdush.tool_runtime import remember_entry, tool_request_scope
 from pydantic import PrivateAttr
 
 
@@ -109,7 +109,8 @@ def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
         assert candidate_request.messages[0].content == "SYSTEM:fallback@fireworks"
         return ModelResponse(result=[AIMessage(content="node3 is UP")])
 
-    with orchestration_trace_context("pipeline-fallback") as trace:
+    events = []
+    with orchestration_trace_context("pipeline-fallback") as trace, llm_request_context("pipeline-fallback"), progress_callback_scope(events.append):
         response = asyncio.run(middleware.awrap_model_call(request, handler))
         baseline = build_orchestration_baseline(
             trace=trace,
@@ -118,6 +119,8 @@ def test_provider_fallback_reuses_accumulated_tool_exchange() -> None:
             success=True,
         )
 
+    assert [e.metadata["model"] for e in events if e.phase == "model_call" and e.status == "started"] == ["primary", "fallback"]
+    assert any(e.phase == "model_fallback" and e.status == "completed" for e in events)
     assert len(seen_messages) == 2
     assert selected_model_candidate(response.result) == (
         "fallback@fireworks",
@@ -162,7 +165,8 @@ def test_transient_provider_retry_stays_inside_one_model_call() -> None:
             raise ConnectionError("temporary")
         return ModelResponse(result=[AIMessage(content="ok")])
 
-    with orchestration_trace_context("provider-retry") as trace:
+    events = []
+    with orchestration_trace_context("provider-retry") as trace, llm_request_context("provider-retry"), progress_callback_scope(events.append):
         response = asyncio.run(middleware.awrap_model_call(request, handler))
         baseline = build_orchestration_baseline(
             trace=trace,
@@ -171,6 +175,12 @@ def test_transient_provider_retry_stays_inside_one_model_call() -> None:
             success=True,
         )
 
+    attempts = [e for e in events if e.phase == "model_call" and e.status == "started"]
+    assert [e.metadata["attempt"] for e in attempts] == [1, 2]
+    assert len({e.operation_id for e in attempts}) == 2
+    waiting = [e for e in events if e.phase == "retry_wait" and e.status == "started"]
+    assert len(waiting) == 1 and waiting[0].metadata["attempt"] == 2
+    assert waiting[0].metadata["reason"] == "transient_timeout_or_connection"
     assert calls == 2
     assert response.result[-1].text == "ok"
     assert baseline["models"]["model_call_count"] == 1
