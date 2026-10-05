@@ -178,11 +178,6 @@ class ModelRegistry:
                 allowed.append(model_name)
         return allowed
 
-    def consultation_profiles(self) -> list[str]:
-        """Backward-compatible view of the legacy global consultation list."""
-
-        return self.available_chat_profiles(self.defaults.consultation_models)
-
     # Produce chat for model selection and invocation.
     def chat(
         self,
@@ -211,6 +206,8 @@ class ModelRegistry:
             )
 
         merged_options = {**model.options, **(options or {})}
+        for option in model.excluded_options:
+            merged_options.pop(option, None)
         options_key = json.dumps(
             merged_options,
             sort_keys=True,

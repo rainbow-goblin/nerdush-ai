@@ -40,5 +40,7 @@ def test_graph_tool_uses_the_shared_request_result_service():
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service.repository is container.topology2
     description = container.agent.tools[0].description
-    assert "read_result" in description and "result_ref" in description
+    assert "DuckDB" in description and "result_ref" in description
+    # Paging uses retained presentation; it is not another LLM tool operation.
+    assert "operation" not in container.agent.tools[0].args_schema.model_json_schema().get("properties", {})
     assert "Live" in description

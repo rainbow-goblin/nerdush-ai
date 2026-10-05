@@ -76,6 +76,7 @@ class Models:
             system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/e0.yml"], relative_to=root),
             routing_prompt=compose_prompt_files(["prompts/base.yml", "prompts/understand.yml"], relative_to=root),
             options={}, temperature=None,
+            level_routing_enabled=False, execution_levels={},
         )
     def resolve_chat_candidates(self, *args, **kwargs):
         return [ResolvedChatCandidate("main", "openai")]

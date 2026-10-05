@@ -5,8 +5,8 @@
 | `base.yml` | Identity, evidence discipline, languages, tone and task adaptation | Configured execution/routing prefixes |
 | `understand.yml` | Intent, context, tone and recommended conversation level | Existing classifier when enabled |
 | `e0.yml` | E0 usual: direct facts, routine interpretation and conversation | Active executor |
-| `e1.yml` | E1 advanced: comparisons, correlation and tradeoffs | Prepared; no automatic model/tool selection yet |
-| `e2.yml` | E2 expert: causal investigation and expert decisions | Prepared; no automatic model/tool selection yet |
+| `e1.yml` | E1 advanced: comparisons, correlation and tradeoffs | Bound to E1 policy; level routing disabled |
+| `e2.yml` | E2 expert: causal investigation and expert decisions | Bound to E2 policy; level routing disabled |
 | `duckdb.yml` | SQL interface, uncertainty, provenance and result lifecycle | Generated query tool description |
 | `answer.yml` | Shared deterministic presentation/output contract | Included by each execution profile |
 
@@ -28,12 +28,13 @@ supplies tool instructions and its `tool` mapping supplies catalogue headings,
 delivery-limit text and generated field descriptions. Python composes this
 policy with the declared data fields; it contains no SQL-policy essay.
 
-E0 is the only execution profile currently connected. `classifier_enabled: false`
-remains unchanged. The new routing prefix is used if the existing classifier is
-enabled; recommended `conversation_level` and `communication` are preserved in
-understanding/history. A level recommendation does not activate a model,
-reasoning option or extra tool. That requires a subsequent runtime policy change;
-legacy delegation labels E2/E3/E4 are not the new usual/advanced/expert policy.
+`llm.defaults.execution_levels` assigns the main executor candidates and prompt
+files for E0/E1/E2. The E0 list/prompt also supply the ordinary defaults through
+YAML anchors. `level_routing_enabled: false` keeps E0 selected even when an old
+interpretation recommends a higher level. `classifier_enabled: false` remains
+unchanged. Once explicitly enabled, the classifier supplies the level and the
+executor selects its corresponding policy; a level does not grant additional
+tools. The old E2/E3/E4 delegation mechanism has been removed.
 
 ## Languages and stable prefixes
 

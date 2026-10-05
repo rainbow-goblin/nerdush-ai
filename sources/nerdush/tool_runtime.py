@@ -101,9 +101,6 @@ _current_state: ContextVar[ToolRequestState | None] = ContextVar(
 _current_origin: ContextVar[str] = ContextVar(
     "nerdush_tool_call_origin", default="agent"
 )
-_mandatory_delegation: ContextVar[bool] = ContextVar(
-    "nerdush_mandatory_delegation", default=False
-)
 _internal_tool_call: ContextVar[bool] = ContextVar(
     "nerdush_internal_tool_call", default=False
 )
@@ -255,22 +252,6 @@ def internal_tool_scope() -> Iterator[None]:
 # Check whether internal tool call.
 def is_internal_tool_call() -> bool:
     return _internal_tool_call.get()
-
-
-@contextmanager
-def mandatory_delegation_call() -> Iterator[None]:
-    """Mark a runtime-enforced consultation without exposing a tool argument."""
-
-    token = _mandatory_delegation.set(True)
-    try:
-        yield
-    finally:
-        _mandatory_delegation.reset(token)
-
-
-# Check delegation is mandatory for tool caching and evidence tracking.
-def delegation_is_mandatory() -> bool:
-    return _mandatory_delegation.get()
 
 
 # Produce current origin for tool caching and evidence tracking.

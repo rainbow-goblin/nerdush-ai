@@ -45,11 +45,3 @@ tools:
       exclude_downtime: {required: false}
       limit: {required: false}
       force_refresh: {required: false}
-  consult_model:
-    arguments:
-      level:
-        required: true
-        enum: [E2, E3, E4]
-      task: {required: true}
-      evidence: {required: false}
-      evidence_ids: {required: false}

@@ -5,8 +5,6 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from pydantic import SecretStr
-
 from nerdush.config import (
     ConnectionSettings,
     LLMDefaults,
@@ -15,6 +13,7 @@ from nerdush.config import (
 )
 from nerdush.models import ModelRegistry
 from nerdush.models.registry import GeminiInteractionStatusError
+from pydantic import SecretStr
 
 
 # Set up the test scenario for config path.
@@ -90,9 +89,9 @@ def test_explicit_default_candidates_preserve_configured_order(monkeypatch) -> N
     registry = _registry(monkeypatch)
     candidates = registry.resolve_chat_candidates([], append_defaults=True)
     assert [candidate.label for candidate in candidates] == [
-        "openai_gpt56_luna@openai_primary",
+        "openai_gpt6_luna@openai_primary",
+        "gemini_38_flash@gemini_primary",
         "fireworks_deepseek-v4p1-flash@fireworks_primary",
-        "gemini_38_flash_thinking@gemini_primary",
     ]
 
 
@@ -143,9 +142,10 @@ def test_deepseek_chat_passes_fireworks_reasoning_options(monkeypatch) -> None:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    import langchain_openai
-
-    monkeypatch.setattr(langchain_openai, "ChatOpenAI", FakeChatOpenAI)
+    # Inspect constructor arguments without importing the external SDK.
+    adapter = ModuleType("langchain_openai")
+    adapter.ChatOpenAI = FakeChatOpenAI
+    monkeypatch.setitem(sys.modules, "langchain_openai", adapter)
     registry.chat(
         "fireworks_deepseek-v4p1-flash",
         "fireworks_primary",
@@ -156,22 +156,6 @@ def test_deepseek_chat_passes_fireworks_reasoning_options(monkeypatch) -> None:
         "reasoning_effort": "none",
         "chat_template_kwargs": {"enable_thinking": False},
     }
-
-
-# Regression case: legacy consultation profiles require an explicit policy.
-def test_legacy_consultation_profiles_require_an_explicit_policy(monkeypatch) -> None:
-    registry = _registry(monkeypatch)
-    assert registry.consultation_profiles() == []
-    registry.defaults.consultation_models = [
-        "openai_gpt56_sol",
-        "gemini_31_pro",
-        "fireworks_deepseek-v4p1-flash_thinking",
-    ]
-    assert registry.consultation_profiles() == [
-        "openai_gpt56_sol",
-        "gemini_31_pro",
-        "fireworks_deepseek-v4p1-flash_thinking",
-    ]
 
 
 # Regression case: local ollama connection requires no api key.

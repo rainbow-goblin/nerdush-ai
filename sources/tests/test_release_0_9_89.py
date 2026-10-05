@@ -16,8 +16,6 @@ from nerdush.agent.service import AgentService
 from nerdush.agent.understanding_cache import extract_time_window
 from nerdush.config import (
     AgentSettings,
-    DelegationLevelSettings,
-    DelegationSettings,
     ToolCacheSettings,
     ToolLoggingSettings,
     TopologySettings,
@@ -104,42 +102,6 @@ def test_topology_identity_does_not_require_checkmk_context() -> None:
     checkmk_tool.ainvoke.assert_not_awaited()
 
 
-# Regression case: delegation preflight stops before evidence collection.
-def test_delegation_preflight_stops_before_evidence_collection() -> None:
-    settings = AgentSettings(
-        delegation=DelegationSettings(
-            enabled=True,
-            max_level=3,
-            levels={
-                "E3": DelegationLevelSettings(models=["configured-but-unavailable"])
-            },
-        )
-    )
-    evidence_tool = SimpleNamespace(name="get_host_context", ainvoke=AsyncMock())
-    service = AgentService(
-        settings=settings,
-        models=_Models(available=False),
-        sessions=SimpleNamespace(),
-        tools=[evidence_tool],
-    )
-    state = {
-        "user_text": "Why is node3 unhealthy? E3",
-        "resolved_target": {"status": "verified", "target": "node3"},
-        "route_decision": {
-            "destination": "delegation",
-            "policy": {"delegation_level": "E3"},
-        },
-        "requested_delegation_level": "E3",
-    }
-
-    result = asyncio.run(service._collect_evidence_node(state))
-
-    assert result["evidence_bundle"] == {
-        "ok": False,
-        "error": "no_available_delegation_model",
-        "level": "E3",
-    }
-    evidence_tool.ainvoke.assert_not_awaited()
 
 
 # Regression case: linux target falls back to verified managed inventory host.

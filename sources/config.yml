@@ -272,7 +272,38 @@ llm:
 
   # Per-profile mode is compatibility metadata only; the executor binds tools.
   # priority has a consumer when chat_models is empty; explicit lists take precedence.
-  models:        
+  models:
+    openai_gpt6_luna:
+      capability: chat
+      model: gpt-6-luna
+      connections: [openai_primary]
+      priority: 20
+      context_length: 1000000
+      max_output_tokens: 16384
+      # GPT-6 reasoning does not accept sampling overrides from summary/classifier callers.
+      excluded_options: [temperature, top_p, top_logprobs]
+      options:
+        timeout: 180
+        max_retries: 0
+        use_responses_api: true
+        reasoning: {effort: low, summary: auto}
+        verbosity: low
+
+    openai_gpt61_sol:
+      capability: chat
+      model: gpt-6.1-sol
+      connections: [openai_primary]
+      priority: 70
+      context_length: 1000000
+      max_output_tokens: 16384
+      excluded_options: [temperature, top_p, top_logprobs]
+      options:
+        timeout: 600
+        max_retries: 0
+        use_responses_api: true
+        reasoning: {effort: high, summary: auto}
+        verbosity: low
+
     fireworks_deepseek-v4p1-flash:
       capability: chat
       model: accounts/fireworks/models/deepseek-v4p1-flash
@@ -465,14 +496,30 @@ llm:
         index_version: 2
 
   defaults:
-    chat_models:
-    - openai_gpt56_luna
+    chat_models: &e0_models
+    - openai_gpt6_luna
+    - gemini_38_flash
     - fireworks_deepseek-v4p1-flash
-    - gemini_38_flash_thinking
+    # Main executor assignments, not consultation/delegation. Keep level routing off.
+    level_routing_enabled: false
+    execution_levels:
+      E0:
+        models: *e0_models
+        system_prompt_files: &e0_prompts [prompts/base.yml, prompts/e0.yml]
+      E1:
+        models:
+        - openai_gpt56_terra
+        - gemini_38_flash_thinking
+        - fireworks_deepseek-v4p1-flash_thinking
+        system_prompt_files: [prompts/base.yml, prompts/e1.yml]
+      E2:
+        models:
+        - openai_gpt61_sol
+        - gemini_31_pro
+        - fireworks_deepseek_v4_pro_0813
+        system_prompt_files: [prompts/base.yml, prompts/e2.yml]
     # Order is stable. The selected execution profile includes its shared answer contract.
-    system_prompt_files:
-    - prompts/base.yml
-    - prompts/e0.yml
+    system_prompt_files: *e0_prompts
     # Routing receives identity + understand only; no execution rules or DuckDB schema.
     routing_prompt_files:
     - prompts/base.yml
@@ -576,7 +623,7 @@ agent:
     classifier_enabled: false
     classifier_models:
     - gemini_38_flash
-    - openai_gpt56_luna
+    - openai_gpt6_luna
     - fireworks_deepseek-v4p1-flash
     # Zero keeps the compact, evidence-free understand history append-only.
     classifier_history_messages: 0
@@ -734,45 +781,6 @@ agent:
     reclaim_idle_seconds: 30
     max_attempts: 5
     done_ttl_seconds: 2592000
-  # UNUSED_RUNTIME: consult_model is not registered; this flag grants no model/tool.
-  enable_model_consultation: true
-  # UNUSED_RUNTIME: old E2/E3/E4 delegation is not the new E0/E1/E2 execution policy.
-  delegation:
-    enabled: true
-    max_level: 4
-    max_calls_per_request: 1
-    primary_max_output_tokens: 16384
-    levels:
-      E2:
-        models:
-        - openai_gpt56_luna_high
-        - gemini_38_flash_thinking
-        - fireworks_deepseek-v4p1-flash_thinking
-        max_output_tokens: 3000
-        max_task_chars: 6000
-        max_evidence_chars: 24000
-        timeout_seconds: 240
-        min_evidence_calls: 0
-      E3:
-        models:
-        - openai_gpt56_terra
-        - gemini_31_pro
-        - fireworks_deepseek_v4_pro_0813
-        max_output_tokens: 6000
-        max_task_chars: 8000
-        max_evidence_chars: 48000
-        timeout_seconds: 420
-        min_evidence_calls: 1
-      E4:
-        models:
-        - openai_gpt56_sol
-        - gemini_31_pro
-        - fireworks_deepseek_v4_pro_0813
-        max_output_tokens: 8000
-        max_task_chars: 12000
-        max_evidence_chars: 48000
-        timeout_seconds: 600
-        min_evidence_calls: 2
   max_concurrent_requests: 2
   tool_result_encoding: compact
   conversation_segments:
@@ -816,7 +824,7 @@ agent:
       transcript_header: RAW TRANSCRIPT
       log_profile: conversation-segment-summary
       temperature: 0.0
-      models: []
+      models: *e0_models
       summary_max_tokens: 8192
       summary_retry_max_tokens: 16384
       fallback_title: Conversation segment
@@ -834,6 +842,7 @@ agent:
       models:
       - openai_gpt56_luna_high
       - gemini_38_flash_thinking
+      - fireworks_deepseek-v4p1-flash_thinking
       max_input_tokens: 28000
       temperature: 0.0
       summary_max_tokens: 16384

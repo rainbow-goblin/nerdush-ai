@@ -79,13 +79,11 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert fireworks.api_key_env == "FIREWORKS_API_KEY"
     assert fireworks.base_url == "https://api.fireworks.ai/inference/v1"
     assert [item.model for item in settings.llm.defaults.chat_models] == [
-        "openai_gpt56_luna",
+        "openai_gpt6_luna",
+        "gemini_38_flash",
         "fireworks_deepseek-v4p1-flash",
-        "gemini_38_flash_thinking",
     ]
-    # Delegation levels are the single source of model policy. The legacy
-    # global consultation whitelist is deliberately empty.
-    assert settings.llm.defaults.consultation_models == []
+    assert not hasattr(settings.llm.defaults, "consultation_models")
     luna_fallback = settings.llm.models["openai_gpt56_luna"]
     assert luna_fallback.model == "gpt-5.6-luna"
     assert luna_fallback.mode == "tool_agent"
@@ -121,21 +119,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.llm.embedding_warmup.first_run_seconds == 15
     assert settings.llm.chat_warmup.enabled is False
     assert "routing" not in settings.llm.embeddings
-    assert settings.agent.enable_model_consultation is True
-    assert settings.agent.delegation.enabled is True
-    assert settings.agent.delegation.max_level == 4
-    assert settings.agent.delegation.max_calls_per_request == 1
-    assert settings.agent.delegation.primary_max_output_tokens == 16_384
-    assert settings.agent.delegation.levels["E2"].models == [
-        "openai_gpt56_luna_high",
-        "gemini_38_flash_thinking",
-        "fireworks_deepseek-v4p1-flash_thinking",
-    ]
-    assert settings.agent.delegation.levels["E3"].models == [
-        "openai_gpt56_terra",
-        "gemini_31_pro",
-        "fireworks_deepseek_v4_pro_0813",
-    ]
+    assert not hasattr(settings.agent, "enable_model_consultation")
+    assert not hasattr(settings.agent, "delegation")
     assert not hasattr(settings.agent, "conversation_memory")
     assert settings.agent.conversation_segments.context_length == 1_000_000
     assert settings.agent.conversation_segments.max_output_tokens == 16_384

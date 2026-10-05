@@ -2,6 +2,10 @@
 
 Audit date: 2026-10-05. Runtime baseline: 1.0.53.
 
+This is the historical 1.0.53 audit. [1.0.54](releases/1.0.54.md) applies the
+operator's model assignments and removes the retired delegation configuration/code;
+its changes supersede the corresponding recommendations and usage findings below.
+
 This audit follows `bot.py -> bootstrap.build_container -> Telegram application`
 and the registered agent graph, tools, background jobs and memory workers. A
 reference in a Pydantic declaration, validation, test or an unregistered adapter

@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Literal
 
 from nerdush.checkmk import TopologyService
 from nerdush.config import (
-    DelegationSettings,
     ToolCacheSettings,
     ToolLoggingSettings,
     ToolResultEncoding,
@@ -32,7 +31,6 @@ from .infrastructure_inspection_tool import register_infrastructure_inspection_t
 from .infrastructure_query_tool import register_infrastructure_query_tools
 from .junos_tools import register_junos_tools
 from .linux_tools import register_linux_tools
-from .model_consultation_tool import register_model_consultation_tools
 from .network_diagnostics_tool import register_network_diagnostics_tools
 from .network_discovery_tools import register_network_discovery_tools
 from .network_probe_tool import register_network_probe_tools
@@ -100,7 +98,6 @@ def build_agent_tools(
     incidents: IncidentMemory,
     models: ModelRegistry,
     *,
-    enable_model_consultation: bool,
     topology2: Topology2Repository | None = None,
     topology2_query: Topology2QuerySettings | None = None,
     network_discovery: NetworkDiscoveryService | None = None,
@@ -115,7 +112,6 @@ def build_agent_tools(
     tool_logging: ToolLoggingSettings | None = None,
     tool_result_encoding: ToolResultEncoding = "compact",
     tool_cache: ToolCacheSettings | None = None,
-    delegation: DelegationSettings | None = None,
     evidence_source_priority: Sequence[str] = ("redis", "checkmk", "snmp_netconf", "ssh"),
 ) -> list:
     topology_repository = topology2 or topology_repository
@@ -218,15 +214,6 @@ def build_agent_tools(
     result.extend(linux_tools)
     result.extend(pfsense_tools)
     result.extend(network_probe_tools)
-
-    model_consultation_tools = register_model_consultation_tools(
-        models,
-        enable_model_consultation=enable_model_consultation,
-        delegation=delegation,
-        tool_logging=tool_logging,
-        tool_result_encoding=tool_result_encoding,
-    )
-    result.extend(model_consultation_tools)
 
     internal_tools = {item.name: item for item in result}
 

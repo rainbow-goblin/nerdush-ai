@@ -319,8 +319,33 @@ class E0Nodes:
             or self.conversation_segments.context_length
         )
 
+    def _execution_policy(self, state: dict) -> tuple:
+        """Select the main executor; disabled level routing always stays at E0.
+
+        This is one primary-to-reserve pipeline, not a consultation or delegation
+        call. The stable level prompt is shared by every candidate in that pipeline.
+        """
+        defaults = self.models.defaults
+        level = "E0"
+        if defaults.level_routing_enabled:
+            requested = state.get("request_understanding", {}).get("conversation_level")
+            if requested in defaults.execution_levels:
+                level = requested
+        policy = defaults.execution_levels.get(level)
+        candidates = self.models.resolve_chat_candidates(
+            policy.models if policy else [], append_defaults=policy is None,
+        )
+        prompt = policy.system_prompt if policy else self.system_prompt
+        return level, candidates, prompt
+
     async def _prepare_prompt_node(self, state: dict) -> dict:
-        candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        level, candidates, system_prompt = self._execution_policy(state)
+        decision = dict(state.get("route_decision", {}))
+        decision["profile"] = level
+        decision["policy"] = {**decision.get("policy", {}), "profile": level}
+        record_route_decision(decision)
+        logger.info("MAIN_EXECUTION_POLICY level=%s candidates=%s", level,
+                    [candidate.label for candidate in candidates])
         options = dict(self.models.defaults.options)
         if self.models.defaults.temperature is not None:
             options["temperature"] = self.models.defaults.temperature
@@ -331,7 +356,7 @@ class E0Nodes:
                 None,
                 [
                     self._response_language_block(state),
-                    "E0 REQUEST INTENT (not evidence)\n"
+                    f"{level} REQUEST INTENT (not evidence)\n"
                     + json.dumps(
                         state.get("request_understanding", {}), ensure_ascii=False
                     ),
@@ -351,7 +376,7 @@ class E0Nodes:
         )
         budget = calculate_input_budget(
             self.conversation_segments,
-            system_prompt=self.system_prompt,
+            system_prompt=system_prompt,
             tools=self.tools,
             model_context_length=min(self._candidate_context(c) for c in candidates),
             max_output_tokens=options.get("max_tokens"),
@@ -383,23 +408,25 @@ class E0Nodes:
         ]
         return {
             "prepared_messages": prepared_messages,
+            "route_decision": decision,
             "segment_rolled_over": rolled,
-            "response_plan": {"base_options": options},
+            "response_plan": {"base_options": options, "execution_level": level},
         }
 
     async def _respond_node(self, state: dict) -> dict:
-        candidates = self.models.resolve_chat_candidates([], append_defaults=True)
+        level, candidates, system_prompt = self._execution_policy(state)
         agent = self._agent(
             candidates,
             base_options=state["response_plan"]["base_options"],
             thread_id=state["thread_id"],
+            system_prompt=system_prompt,
         )
         messages = state["prepared_messages"]
         from nerdush.observability import record_prefix
 
         record_prefix(
             prefix_hash=hashlib.sha256(
-                (self.system_prompt + self.schema_hash).encode()
+                (system_prompt + self.schema_hash).encode()
             ).hexdigest(),
             message_count=len(messages) + 1,
         )
@@ -460,7 +487,10 @@ class E0Nodes:
                     ]
         return {
             "draft": draft.model_dump(),
-            "response_plan": {"selected_model": list(selected) if selected else []},
+            "response_plan": {
+                "selected_model": list(selected) if selected else [],
+                "execution_level": level,
+            },
         }
 
     async def _execute_action_node(self, state: dict) -> dict:

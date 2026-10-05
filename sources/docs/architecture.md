@@ -1,4 +1,4 @@
-# E0 architecture and context model — 1.0.53
+# Executor architecture and context model — 1.0.54
 
 ## Authority and startup
 
@@ -10,7 +10,10 @@ The declarative record schema, collection catalogue and their documentation live
 references `prompts/duckdb.yml` for SQL tool guidance/examples. Execution composes
 `prompts/base.yml`, `e0.yml` and the shared included `answer.yml`. The optional
 classifier composes `base.yml` and `understand.yml` with its typed routing contract.
-Prepared E1 advanced/E2 expert prompts do not yet activate tier-based model routing.
+`llm.defaults.execution_levels` binds E0/E1/E2 to ordered executor candidates and
+stable prompts. `level_routing_enabled: false` keeps the active executor at E0;
+the classifier also remains disabled. Enabling level routing later selects the
+understood level's main executor, rather than making a consultation call.
 Python contains generic execution, validation and rendering mechanisms.
 This Snapshot is the existing topology2 graph. There is no first-generation topology/card repository
 in the active container. `load_settings` namespaces semantic routing with the
@@ -51,7 +54,10 @@ meaning. Logs and unavailable fields receive an explicit gap response. Existing
 Action DSL source files/compiled catalogue remain as matching compatibility;
 their old collector/resolver steps are not executed by E0.
 
-E0 is the only implemented profile. E1/E2 are future declarations. There is no
+E0 is the only enabled execution level. E1/E2 reuse the bounded executor with
+their own configured candidates/prompts when level routing is enabled. No extra
+tools or budgets are granted by their names. The retired E2/E3/E4 delegation
+engine and settings are removed. There is no
 legacy broker collection plan, infrastructure delegation, old snapshot prefix,
 workspace collection pass or extra model-visible tool in the active graph.
 
@@ -183,7 +189,7 @@ deadlines, retry policy, progress streams and request timings remain.
 
 Available infrastructure sources are unchanged. Today's raw logs remain unavailable.
 No old structure supplies missing values. No new Redis inventory, SQLite store,
-source or E1/E2 runtime is introduced.
+source is introduced. E1/E2 share the same evidence and presentation mechanisms.
 
 ## DuckDB query execution
 

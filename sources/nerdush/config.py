@@ -530,6 +530,8 @@ class ModelDefinition(BaseModel):
     mode: ChatMode | None = None
     context_length: int | None = Field(default=None, ge=2048, le=1_000_000)
     max_output_tokens: int | None = Field(default=None, ge=256, le=65_536)
+    # Provider-incompatible generic overrides are declared per profile in YAML.
+    excluded_options: list[str] = Field(default_factory=list)
     options: dict[str, Any] = Field(default_factory=dict)
 
     # Produce definition is valid for operator settings validation.
@@ -578,9 +580,18 @@ class ModelCandidate(BaseModel):
         return value
 
 
+class ExecutionLevelSettings(BaseModel):
+    """Ordered primary/failover executors and the stable prompt for one level."""
+
+    models: list[ModelCandidate] = Field(min_length=1)
+    system_prompt_files: list[str] = Field(min_length=1)
+    system_prompt: str = ""
+
+
 class LLMDefaults(BaseModel):
     chat_models: list[ModelCandidate] = Field(default_factory=list)
-    consultation_models: list[str] = Field(default_factory=list)
+    level_routing_enabled: bool = False
+    execution_levels: dict[Literal["E0", "E1", "E2"], ExecutionLevelSettings] = Field(default_factory=dict)
     system_prompt: str = ""
     system_prompt_file: str | None = None
     system_prompt_files: list[str] = Field(default_factory=list)
@@ -589,41 +600,6 @@ class LLMDefaults(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     mode: ChatMode = "tool_agent"
     options: dict[str, Any] = Field(default_factory=dict)
-
-
-class DelegationLevelSettings(BaseModel):
-    """Models and output budget for one delegated-final escalation level."""
-
-    models: list[str] = Field(default_factory=list)
-    max_output_tokens: int = Field(default=2048, ge=256, le=16_384)
-    max_task_chars: int = Field(default=4_000, ge=256, le=32_768)
-    max_evidence_chars: int = Field(default=16_000, ge=512, le=100_000)
-    timeout_seconds: float = Field(default=300.0, ge=1.0, le=900.0)
-    min_evidence_calls: int = Field(default=0, ge=0, le=50)
-
-
-class DelegationSettings(BaseModel):
-    """Request-local delegation policy; it does not alter primary chat routing."""
-
-    enabled: bool = False
-    max_level: int = Field(default=0, ge=0, le=4)
-    max_calls_per_request: int = Field(default=1, ge=1, le=4)
-    primary_max_output_tokens: int = Field(default=16_384, ge=256, le=65_536)
-    levels: dict[str, DelegationLevelSettings] = Field(default_factory=dict)
-
-    # Produce delegation is valid for operator settings validation.
-    @model_validator(mode="after")
-    def delegation_is_valid(self) -> DelegationSettings:
-        for level in self.levels:
-            if not level.startswith("E") or not level[1:].isdigit():
-                raise ValueError(
-                    "agent.delegation.levels keys must use E0..E4 notation"
-                )
-            if not 0 <= int(level[1:]) <= 4:
-                raise ValueError(
-                    "agent.delegation.levels keys must use E0..E4 notation"
-                )
-        return self
 
 
 class EmbeddingRouteSettings(BaseModel):
@@ -1416,7 +1392,7 @@ class PresentationSettings(BaseModel):
 
 
 class E0Settings(BaseModel):
-    """Only E0 executes today; E1/E2 remain architecture declarations."""
+    """Shared answer repair/presentation settings for the bounded executor."""
     model_config = {"extra": "forbid"}
     max_draft_repairs: int = Field(default=1, ge=0, le=3)
     presentation: PresentationSettings = Field(default_factory=PresentationSettings)
@@ -1429,8 +1405,6 @@ class AgentSettings(BaseModel):
     max_model_tool_calls: int = Field(default=6, ge=1, le=50)
     max_identical_model_tool_calls: int = Field(default=1, ge=1, le=10)
     max_model_output_tokens: int | None = Field(default=2400, ge=256, le=16_384)
-    enable_model_consultation: bool = True
-    delegation: DelegationSettings = Field(default_factory=DelegationSettings)
     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
     tool_result_encoding: ToolResultEncoding = "compact"
     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
@@ -1557,6 +1531,13 @@ class Settings(BaseModel):
             model_names,
             require_chat=True,
         )
+        for level, policy in self.llm.defaults.execution_levels.items():
+            self._validate_candidates(
+                policy.models,
+                f"llm.defaults.execution_levels.{level}.models",
+                model_names,
+                require_chat=True,
+            )
         if not self.llm.defaults.chat_models:
             implicit_chat_models = [
                 name
@@ -1565,52 +1546,6 @@ class Settings(BaseModel):
             ]
             if not implicit_chat_models:
                 raise ValueError("At least one chat model is required")
-
-        missing_consultation = sorted(
-            set(self.llm.defaults.consultation_models) - model_names
-        )
-        if missing_consultation:
-            raise ValueError(
-                "Unknown consultation models: " + ", ".join(missing_consultation)
-            )
-        invalid_consultation = [
-            name
-            for name in self.llm.defaults.consultation_models
-            if self.llm.models[name].capability != "chat"
-        ]
-        if invalid_consultation:
-            raise ValueError(
-                "Consultation models are not chat models: "
-                + ", ".join(invalid_consultation)
-            )
-
-        delegation_models = {
-            model_name
-            for level in self.agent.delegation.levels.values()
-            for model_name in level.models
-        }
-        missing_delegation = sorted(delegation_models - model_names)
-        if missing_delegation:
-            raise ValueError(
-                "Unknown delegated models: " + ", ".join(missing_delegation)
-            )
-        invalid_delegation = [
-            name
-            for name in sorted(delegation_models)
-            if self.llm.models[name].capability != "chat"
-        ]
-        if invalid_delegation:
-            raise ValueError(
-                "Delegated models are not chat models: " + ", ".join(invalid_delegation)
-            )
-        if (
-            self.agent.delegation.enabled
-            and self.agent.delegation.max_level > 0
-            and not self.agent.delegation.levels
-        ):
-            raise ValueError(
-                "agent.delegation.levels must be configured when max_level > 0"
-            )
 
         for embedding_route, route in self.llm.embeddings.items():
             routed_models = [route.primary, *route.query_fallbacks]
@@ -1897,6 +1832,10 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if routing_files:
         defaults["routing_prompt"] = compose_prompt_files(
             routing_files, relative_to=config_path.parent
+        )
+    for policy in defaults.get("execution_levels", {}).values():
+        policy["system_prompt"] = compose_prompt_files(
+            policy["system_prompt_files"], relative_to=config_path.parent
         )
 
     agent = data.setdefault("agent", {})

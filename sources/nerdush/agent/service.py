@@ -46,7 +46,6 @@ from nerdush.tool_runtime import (
 )
 
 from .context import ConversationContext
-from .delegation import operational_failure_answer
 from .e0_core import (
     E0Nodes,
 )
@@ -56,6 +55,7 @@ from .e0_core import (
 from .e0_core import (
     content_text as _content_text,
 )
+from .failure_messages import operational_failure_answer
 from .intent import RequestUnderstanding
 from .model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
 from .progress import (
