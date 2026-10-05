@@ -992,7 +992,7 @@ logging:
     # Include redacted input and typed interpretation; no tool evidence or full prompt.
     content: true
     # Optional compact interpretation history; requires content=true.
-    history: false
+    history: true
     max_content_chars: 8000
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
