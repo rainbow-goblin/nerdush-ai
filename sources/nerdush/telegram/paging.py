@@ -1,6 +1,7 @@
 """Retain presentation rows and deliver requested ranges without querying evidence again."""
 from __future__ import annotations
 
+import asyncio
 import re
 import textwrap
 from dataclasses import dataclass, field
@@ -330,6 +331,8 @@ class PendingReply:
     expires: float = 0
     request_id: str | None = None
     message_ids: list[int] = field(default_factory=list)
+    fragments: list[Page] = field(default_factory=list)
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
@@ -381,8 +384,8 @@ class PendingReply:
                     if formats.column_role(header) is not None:
                         continue
                     values = {row[i] for row in rows}
-                    if len(values) == 1 and rows[0][i] not in {"", formats.unknown_value}:
-                        shared_fields.append((i, rows[0][i]))
+                    if len(values) == 1:
+                        shared_fields.append((i, rows[0][i] or formats.unknown_value))
             units.extend(Unit(headers=headers, row=row, row_index=i + 1,
                               table_total=len(rows), table_id=table_id, shared_host=shared_host,
                               shared_fields=shared_fields)
@@ -438,7 +441,10 @@ class PendingReply:
     def large_selection(self) -> bool:
         """Request delivery choice for large retained row sets using external policy."""
         threshold = self.formats.table_rendering.large_result_rows
-        return self.tabular and threshold > 0 and self.total >= threshold
+        block_threshold = self.formats.table_rendering.large_result_blocks
+        blocks = sum(unit.row is None for unit in self.units)
+        return (self.tabular and threshold > 0 and self.total >= threshold) or (
+            block_threshold > 0 and blocks >= block_threshold)
 
     def pages(self, count: int | None) -> list[Page]:
         """Render the next exact N rows (or all); advance only after successful sends."""

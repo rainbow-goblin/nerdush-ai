@@ -308,6 +308,8 @@ table_rendering:
   multirow_grid: true
   contextual_constants: true
   large_result_rows: 1000
+  large_result_blocks: 50
+  max_messages_per_batch: 8
   column_roles:
     state:
     - state

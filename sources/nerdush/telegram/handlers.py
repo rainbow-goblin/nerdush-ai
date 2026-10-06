@@ -508,6 +508,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     conversation_id = _conversation_id(update)
+    _runtime(context).reset_conversation(conversation_id)
     async with _runtime(context).conversation_lock(conversation_id):
         _runtime(context).clear_reply(conversation_id)
         manager = getattr(container, "segment_manager", None)
@@ -525,6 +526,8 @@ async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
     conversation_id = _conversation_id(update)
+    # Interrupt active sends and flood-control waits before waiting for the lock.
+    _runtime(context).reset_conversation(conversation_id)
     async with _runtime(context).conversation_lock(conversation_id):
         _runtime(context).clear_reply(conversation_id)
         manager = getattr(container, "segment_manager", None)
@@ -1459,9 +1462,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     conversation_id = _conversation_id(update)
     runtime = _runtime(context)
+    session_revision = runtime.session_revision(conversation_id)
 
     if _is_forward(update):
         async with runtime.conversation_lock(conversation_id):
+            if session_revision != runtime.session_revision(conversation_id):
+                return
             if not _message_text(update.effective_message):
                 logger.info(
                     "TELEGRAM_FORWARD_BUFFER_SKIPPED reason=no_text conversation_id=%s",
@@ -1485,7 +1491,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
         return
 
+    if continuation_count(_message_text(update.effective_message), 10) is False:
+        runtime.clear_reply(conversation_id)
     async with runtime.conversation_lock(conversation_id):
+        if session_revision != runtime.session_revision(conversation_id):
+            return
         if await _continue_reply(update, context, _message_text(update.effective_message)):
             return
 
@@ -1524,6 +1534,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                              container.settings.telegram.activity) as activity,
             runtime.conversation_lock(conversation_id),
         ):
+            if session_revision != runtime.session_revision(conversation_id):
+                return
             runtime.clear_reply(conversation_id)
             pending_forwards = runtime.take_pending_forwards(conversation_id)
             explicit_reply_to_forward = bool(
@@ -1621,6 +1633,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 )
                 return
             request.state = "replying"
+            if session_revision != runtime.session_revision(conversation_id):
+                logger.info("TELEGRAM_REQUEST_CANCELLED request_id=%s reason=session_change", request.request_id)
+                return
             delivered_message_ids: list[int] = []
             try:
                 with progress_callback_scope(activity.publish), progress_operation(
@@ -1743,28 +1758,70 @@ async def _send_reply_page(update: Update, text: str, timeout: float) -> object:
 
 async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
-    """Commit cursor positions after sends, so undisplayed rows remain available."""
-    for page in reply.pages(count) if count != 0 else []:
-        sent = await _send_reply_page(update, page.text, timeout)
-        reply.position = page.end
-        message_id = getattr(sent, "message_id", None)
-        if isinstance(message_id, int):
-            reply.message_ids.append(message_id)
-    if not reply.complete:
+    """Bound every send batch, retaining atomic-row fragments and interrupting waits."""
+    limit = reply.formats.table_rendering.max_messages_per_batch
+    shown_before, sent_count = reply.shown, 0
+    while count != 0 and sent_count < limit and not reply.complete:
+        remaining = None if count is None else max(0, count - (reply.shown - shown_before))
+        candidates = reply.fragments or reply.pages(remaining)
+        if not candidates:
+            break
+        for index, page in enumerate(candidates):
+            if sent_count >= limit:
+                break
+            sent = await _cancellable_delivery(reply, _send_reply_page(update, page.text, timeout))
+            if reply.cancel_event.is_set():
+                return
+            previous_position = reply.position
+            reply.position = page.end
+            # Preserve only the unfinished atomic row batch. Other pages can
+            # be regenerated at the committed cursor for a different next-N.
+            reply.fragments = []
+            if page.end == previous_position:
+                for fragment in candidates[index + 1:]:
+                    reply.fragments.append(fragment)
+                    if fragment.end > reply.position:
+                        break
+            message_id = getattr(sent, "message_id", None)
+            if isinstance(message_id, int):
+                reply.message_ids.append(message_id)
+            sent_count += 1
+    if not reply.complete and not reply.cancel_event.is_set():
         _, _, _, _, _, next_label, all_label, _ = labels(reply.language, reply.formats)
         if reply.large_selection and reply.shown == 0:
             next_label = reply.formats.label("paging.first", reply.language)
             all_label = reply.formats.label("paging.large_all", reply.language)
         keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining)),
+            InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining) if reply.remaining else reply.page_rows),
                 callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
             InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all"),
         ]])
-        sent = await _reply_text_with_flood_retry(update.effective_message, reply.notice(),
-                                                reply_markup=keyboard, read_timeout=timeout)
+        sent = await _cancellable_delivery(reply, _reply_text_with_flood_retry(update.effective_message, reply.notice(),
+                                                reply_markup=keyboard, read_timeout=timeout))
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
             reply.message_ids.append(message_id)
+
+
+async def _cancellable_delivery(reply: PendingReply, operation):
+    """Interrupt an in-flight Telegram request or rate-limit sleep on session change."""
+    if reply.cancel_event.is_set():
+        operation.close()
+        return None
+    sending = asyncio.create_task(operation)
+    stopped = asyncio.create_task(reply.cancel_event.wait())
+    try:
+        await asyncio.wait((sending, stopped), return_when=asyncio.FIRST_COMPLETED)
+        if reply.cancel_event.is_set():
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+            return None
+        return await sending
+    finally:
+        stopped.cancel()
+        if not sending.done():
+            sending.cancel()
+        await asyncio.gather(sending, stopped, return_exceptions=True)
 
 
 async def _deliver_reply(update: Update, *, context, container, text: str,

@@ -579,19 +579,10 @@ class E0Nodes:
                         if not text.strip() or text.lstrip().startswith("{"):
                             raise
                         draft = AnswerDraft(content=AnswerContent(paragraphs=[text]))
-                    if not draft.presentation.result_refs:
-                        references = []
-                        from langchain_core.messages import ToolMessage
-                        for message in result["messages"]:
-                            if not isinstance(message, ToolMessage) or message.name not in {"query_topology", "query_livestatus", "query_monitoring_problems"}:
-                                continue
-                            try:
-                                payload = json.loads(message.content)
-                            except (ValueError, TypeError):
-                                continue
-                            if isinstance(payload, dict) and payload.get("result_ref"):
-                                references.append(payload["result_ref"])
-                        draft.presentation.result_refs = list(dict.fromkeys(references))
+                    # Only explicitly selected results belong in the answer.
+                    # Tool calls can include broad intermediate evidence; adding
+                    # every result here duplicated complete model answers and
+                    # produced unrelated, unbounded Telegram output.
                     if (
                         not any(p.strip() for p in draft.content.paragraphs)
                         and not draft.content.caveats

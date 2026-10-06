@@ -59,6 +59,7 @@ class TelegramRuntime:
         self._pending_forwards: defaultdict[str, list[PendingForward]] = defaultdict(list)
         self._pending_forward_ttl_seconds = 86_400
         self._pending_replies: dict[str, PendingReply] = {}
+        self._session_revisions: defaultdict[str, int] = defaultdict(int)
 
     # Produce conversation lock for Telegram presentation and delivery.
     def conversation_lock(self, conversation_id: str) -> asyncio.Lock:
@@ -126,7 +127,19 @@ class TelegramRuntime:
 
     def clear_reply(self, conversation_id: str) -> None:
         """Discard delivery state on a new question or session change."""
-        self._pending_replies.pop(conversation_id, None)
+        reply = self._pending_replies.pop(conversation_id, None)
+        if reply is not None:
+            reply.cancel_event.set()
+
+    def session_revision(self, conversation_id: str) -> int:
+        """Identify the session generation captured when an update arrives."""
+        return self._session_revisions[conversation_id]
+
+    def reset_conversation(self, conversation_id: str) -> None:
+        """Interrupt delivery and invalidate queued updates from the previous session."""
+        self._session_revisions[conversation_id] += 1
+        self.clear_reply(conversation_id)
+        self._pending_forwards.pop(conversation_id, None)
 
     # Produce track request for Telegram presentation and delivery.
     @asynccontextmanager

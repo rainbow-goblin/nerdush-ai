@@ -8,6 +8,7 @@ from nerdush.config import TelegramSettings
 from nerdush.telegram.handlers import (
     _continue_reply,
     _deliver_reply,
+    end_command,
     handle_message,
     live_crit_command,
     reply_page_callback,
@@ -86,6 +87,10 @@ def test_large_result_asks_before_sending_rows_and_reuses_retained_selection():
         assert pending.shown == 10 and pending.remaining == 990
         message.reply_text.reset_mock()
         assert await _continue_reply(update, context, "вывести всё")
+        assert pending.shown == 90
+        assert message.reply_text.await_count <= pending.formats.table_rendering.max_messages_per_batch + 1
+        while runtime.pending_reply("telegram:123:0:456") is not None:
+            assert await _continue_reply(update, context, "вывести всё")
         assert runtime.pending_reply("telegram:123:0:456") is None
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "host-999" in output
@@ -101,6 +106,98 @@ def test_large_result_threshold_is_configurable_and_can_be_disabled():
     assert pending.large_selection
     policy.table_rendering.large_result_rows = 0
     assert not pending.large_selection
+
+
+def test_auxiliary_text_blocks_cannot_bypass_the_message_cap():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        text = "\n\n".join(f"Auxiliary block {i}." for i in range(40)) + "\n\n" + table(227)
+        assert not await _deliver_reply(update, context=context, container=container, text=text)
+        reply = runtime.pending_reply("telegram:123:0:456")
+        assert message.reply_text.await_count == 9
+        assert reply.position == 8 and reply.shown == 0
+        assert "Auxiliary block 8." not in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    asyncio.run(exercise())
+
+
+def test_large_unstructured_answer_requires_a_choice_before_output():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        text = "\n\n".join(f"Long block {i}. " + "Details " * 20 for i in range(100))
+        assert not await _deliver_reply(update, context=context, container=container, text=text)
+        reply = runtime.pending_reply("telegram:123:0:456")
+        assert reply.large_selection and reply.shown == 0
+        assert message.reply_text.await_count == 1
+        assert "Long block" not in message.reply_text.await_args.args[0]
+    asyncio.run(exercise())
+
+
+def test_bounded_long_row_continuations_preserve_every_fragment_without_repeating():
+    async def exercise():
+        import re
+        message, update, context, container, runtime = environment()
+        container.settings.telegram.reply_chunk_size = 500
+        container.settings.telegram.message_formats.table_rendering.max_messages_per_batch = 2
+        details = " ".join(f"field-{i:03}" for i in range(600))
+        text = f"| State | Host | Details |\n|---|---|---|\n| CRIT | node2 | {details} |"
+        assert not await _deliver_reply(update, context=context, container=container, text=text)
+        reply = runtime.pending_reply("telegram:123:0:456")
+        assert reply.shown == 0 and reply.fragments
+        for _ in range(30):
+            if runtime.pending_reply("telegram:123:0:456") is None:
+                break
+            assert await _continue_reply(update, context, "вывести всё")
+        assert runtime.pending_reply("telegram:123:0:456") is None
+        delivered = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert re.findall(r"field-\d{3}", delivered) == [f"field-{i:03}" for i in range(600)]
+    asyncio.run(exercise())
+
+
+def test_chat_end_interrupts_a_rate_limit_wait_before_acquiring_the_lock():
+    async def exercise():
+        from telegram.error import RetryAfter
+        message, update, context, container, runtime = environment()
+        container.sessions = SimpleNamespace(end_thread=AsyncMock(return_value="telegram:123:0:456:session"))
+        waiting = asyncio.Event()
+        attempts = []
+        async def send(text, **kwargs):
+            attempts.append(text)
+            if len(attempts) == 1:
+                waiting.set()
+                raise RetryAfter(243)
+            return SimpleNamespace(message_id=2)
+        message.reply_text.side_effect = send
+        async def worker():
+            async with runtime.conversation_lock("telegram:123:0:456"):
+                await _deliver_reply(update, context=context, container=container, text=table(30))
+        sending = asyncio.create_task(worker())
+        await waiting.wait()
+        await asyncio.wait_for(end_command(update, context), timeout=1)
+        await asyncio.wait_for(sending, timeout=1)
+        assert runtime.pending_reply("telegram:123:0:456") is None
+        assert len(attempts) == 2 and "Conversation ended" in attempts[-1]
+        assert all("host-000" not in attempt for attempt in attempts)
+        container.sessions.end_thread.assert_awaited_once()
+    asyncio.run(exercise())
+
+
+def test_session_reset_discards_requests_already_queued_for_the_old_session():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        container.sessions = SimpleNamespace(end_thread=AsyncMock(return_value="telegram:123:0:456:old"))
+        message.text = "A new infrastructure question"
+        lock = runtime.conversation_lock("telegram:123:0:456")
+        async with lock:
+            queued = asyncio.create_task(handle_message(update, context))
+            await asyncio.sleep(0)
+            ending = asyncio.create_task(end_command(update, context))
+            await asyncio.sleep(0)
+            assert runtime.session_revision("telegram:123:0:456") == 1
+        await asyncio.wait_for(asyncio.gather(queued, ending), timeout=1)
+        container.agent.respond.assert_not_awaited()
+        assert message.reply_text.await_count == 1
+        assert "Conversation ended" in message.reply_text.await_args.args[0]
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("text, expected", [("ещё 25", 25), ("25", 25), ("следующие 3 строки", 3),

@@ -54,6 +54,8 @@ class TableRendering(BaseModel):
     multirow_grid: bool
     contextual_constants: bool
     large_result_rows: int = Field(ge=0)
+    large_result_blocks: int = Field(ge=0)
+    max_messages_per_batch: int = Field(ge=1)
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
 

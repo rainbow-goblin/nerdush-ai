@@ -197,6 +197,16 @@ def test_context_constants_are_not_inferred_from_one_page():
     assert "Speed" in pending.pages(1)[0].text
 
 
+def test_constant_missing_neighbor_is_one_note_above_the_table():
+    pending = reply(
+        "| Host | Interface | Recorded LLDP neighbor |\n|---|---|---|\n| node2 | eno1 | not reported |\n| node3 | eno2 | not reported |"
+    )
+    output = pending.pages(None)[0].text
+    assert output.count("not reported") == 1
+    assert "**Recorded LLDP neighbor**: not reported" in output
+    assert "Host" in output and "Interface" in output and pending.total == 2
+
+
 def test_nested_interface_selection_is_a_deduplicated_neutral_table():
     from nerdush.config import PresentationSettings
 
