@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 RequestType = Literal[
     "conversation",
+    "web_search",
     "infrastructure_query",
     "network_diagnostics",
     "incident_investigation",
@@ -111,6 +112,7 @@ class RequestUnderstanding(BaseModel):
     """Structured interpretation produced by the broker's LLM call."""
 
     request_type: RequestType = "unknown"
+    tool_domains: list[Literal["infrastructure", "web"]] = Field(default_factory=list, max_length=2)
     objective: str = Field(default="", max_length=4_000)
     seed_entities: list[str] = Field(default_factory=list, max_length=32)
     primary_entity_kind: Literal[

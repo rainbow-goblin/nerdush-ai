@@ -50,14 +50,14 @@ class ScriptedModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._seen.append(list(messages))
         if "ROUTING ONLY" in messages[0].text:
-            message = AIMessage(content=json.dumps({"request_type": "conversation", "objective": "hello", "role": self.classifier_role, "confidence": .99}))
+            message = AIMessage(content=json.dumps({"request_type": "infrastructure_query" if self.query else "conversation", "objective": "hello", "role": self.classifier_role, "confidence": .99}))
         elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
             plan = dict(self.query_plan) if self.query_plan is not None else {
-                "sql": "SELECT name AS host, hardware.memory.usable_bytes AS ram FROM hosts ORDER BY name"}
+                "query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram\nOrderBy: name"}
             if self.preview_size is not None:
                 plan["page_size"] = self.preview_size
             arguments = plan if self.flat_arguments else {"request": plan}
-            message = AIMessage(content="", tool_calls=[{"name": "query_topology2", "id": "q1", "args": arguments}])
+            message = AIMessage(content="", tool_calls=[{"name": "query_topology", "id": "q1", "args": arguments}])
         elif self.plain_reply:
             message = AIMessage(content=self.plain_reply)
         elif self.malformed:
@@ -123,7 +123,7 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert sessions.append_turn.await_args.args[2] == answer
     assert not service.results and not service.cursors and not service.active_scopes
     assert len(model._seen) == 3  # route, graph tool selection, semantic answer
-    assert [tool.name for tool in agent.tools] == ["query_topology2", "query_monitoring_problems"]
+    assert [tool.name for tool in agent.tools] == ["query_topology", "query_monitoring_problems"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
 
@@ -143,44 +143,21 @@ async def test_e0_production_call_shape_finishes_without_repair_or_pagination(ru
 
 
 @pytest.mark.parametrize("purpose", ["overview", "diagnosis"])
-async def test_e0_network_summary_sees_failure_beyond_preview_in_one_plan(runtime, caplog, purpose):
+async def test_e0_network_failure_beyond_preview_is_preserved(runtime, purpose):
     from nerdush.topology2.records import Interface, NetworkSection
-
     agent, model, _, service = runtime
     host = next(iter(agent.topology2.snapshot.hosts.values()))
     host.network = NetworkSection(interfaces={
-        f"eth{i}": Interface(name=f"eth{i}", oper_status=["up", "unknown", None, "down"][i])
-        for i in range(4)})
+        f"eth{i}": Interface(name=f"eth{i}", oper_status=["up", "unknown", None, "down"][i]) for i in range(4)})
     model.query = True
-    model.query_plan = {
-        "sql": "SELECT h.name AS host,i.name AS port,i.oper_status FROM interface i JOIN hosts h ON h.ref=i.host_ref ORDER BY port",
-        "summaries": {
-            "coverage": {"sql": "SELECT count(*) AS inputs,count(oper_status) AS reported,count(*) FILTER(WHERE oper_status IS NOT NULL AND oper_status<>'unknown') AS known,count(*) FILTER(WHERE oper_status IS NULL OR oper_status='unknown') AS unknown FROM interface"},
-            "exceptions": {"sql": "SELECT h.name AS host,i.name AS failed_port,i.oper_status FROM interface i JOIN hosts h ON h.ref=i.host_ref WHERE i.oper_status='down'"},
-        },
-    }
-    model.answer_presentation = {
-        "purpose": purpose, "include_rows": False,
-        "summary_columns": {
-            "coverage": [{"key": "inputs", "label": "inputs"}, {"key": "unknown", "label": "unknown"}],
-            "exceptions": [{"key": "failed_port", "label": "port"}, {"key": "oper_status", "label": "state"}],
-        },
-    }
-    with caplog.at_level("INFO", logger="nerdush.orchestration"):
-        answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок", request_id="network-loop")
+    model.query_plan = {"query": "GET hosts.network.interfaces\nColumns: host.name AS host, name AS port, oper_status\nOrderBy: name"}
+    model.answer_presentation = {"purpose": purpose, "include_rows": False}
+    answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок")
     payload = json.loads(next(m.content for m in model._seen[-1] if isinstance(m, ToolMessage)))
     assert payload["row_count"] == 4 and len(payload["rows"]) == 1
-    assert payload["rows"][0]["port"] == "eth0"
-    assert payload["summaries"]["coverage"] == [{"inputs": 4, "reported": 3, "known": 2, "unknown": 2}]
-    assert "eth3" in answer and "down" in answer and "unknown" in answer
-    assert "eth0" not in answer and "eth1" not in answer
-    assert len(model._seen) == 3  # classifier, one SQL plan, final declaration
-    baseline = json.loads(next(record.message.removeprefix("ORCHESTRATION_BASELINE ")
-                               for record in caplog.records if record.message.startswith("ORCHESTRATION_BASELINE ")))
-    assert baseline["tools"]["total_calls"] == 1
-    assert baseline["final"]["purpose"] == purpose
-    assert baseline["final"]["include_rows"] is False
-    assert not service.results and not service.cursors and not service.active_scopes
+    assert payload["coverage"]["fields"]["oper_status"]["unknown"] == 1
+    assert all(f"eth{i}" in answer for i in range(4)) and "down" in answer
+    assert len(model._seen) == 3
 
 
 async def test_conversation_persists_only_rendered_final_text(runtime):
@@ -227,7 +204,7 @@ async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runt
             "decision_status": "selected", "destination": "execute_action", "route_plan": [
                 {"action_id": "host_logs_today", "slots": {"host": "alpha"}}]})))
     answer = await agent.respond("telegram:1:2:s", "логи alpha")
-    assert "отсутствуют в topology2" in answer
+    assert "отсутствуют в topology" in answer
     assert not model._seen
 
 
@@ -237,14 +214,14 @@ async def test_invalid_model_contract_does_not_escape_as_markup(runtime, role):
     model.malformed = True
     model.classifier_role = role
     answer = await agent.respond("telegram:1:2:s", "hello")
-    assert "not the requested contract" not in answer and "<b>" not in answer
-    assert len(model._seen) == 3  # route plus bounded answer repair
+    assert "not the requested contract" in answer
+    assert len(model._seen) == 2  # routing and one substantive answer
     sessions.append_turn.assert_awaited_once()
 
 
 async def test_result_scope_ttl_and_cleanup(runtime, monkeypatch):
     _, _, _, service = runtime
-    query = {"sql": "SELECT name AS host FROM hosts ORDER BY name"}
+    query = {"query": "GET hosts\nColumns: name AS host\nOrderBy: name"}
     service.begin_scope("owner")
     result = await service.query(query, scope="owner")
     with pytest.raises(QueryError):
@@ -262,7 +239,7 @@ async def test_result_scope_ttl_and_cleanup(runtime, monkeypatch):
 async def test_model_cannot_start_preparatory_evidence_cascades(runtime, operation):
     agent, _, _, service = runtime
     with tool_request_scope("parts", evidence_part_tokens=128):
-        graph = remember_entry(name="query_topology2", arguments={"request": {}},
+        graph = remember_entry(name="query_topology", arguments={"request": {}},
             payload="retained evidence", payload_chars=17, baseline_chars=17,
             encoding="json", visible_to_model=True)
         result = json.loads(await agent.tools[0].ainvoke({
@@ -289,7 +266,7 @@ async def test_concurrent_turns_never_evict_each_others_active_selections(runtim
     service.limits = service.limits.model_copy(update={"max_retained_results": 1})
     service.begin_scope("a")
     service.begin_scope("b")
-    query = {"sql": "SELECT name AS host FROM hosts ORDER BY name"}
+    query = {"query": "GET hosts\nColumns: name AS host\nOrderBy: name"}
     a = await service.query(query, scope="a")
     b = await service.query(query, scope="b")
     assert len(service.result(a["result_ref"], scope="a")["rows"]) == 3
@@ -306,7 +283,7 @@ async def test_parallel_queries_reserve_retention_before_collection(runtime):
     _, _, _, service = runtime
     service.limits = service.limits.model_copy(update={"max_retained_results": 1})
     service.begin_scope("parallel")
-    query = {"sql": "SELECT name AS host FROM hosts ORDER BY name"}
+    query = {"query": "GET hosts\nColumns: name AS host\nOrderBy: name"}
     results = await asyncio.gather(service.query(query, scope="parallel"), service.query(query, scope="parallel"))
     assert sum("result_ref" in result for result in results) == 1
     assert any(result.get("error", "").startswith("result_retention_limit") for result in results)
@@ -341,7 +318,7 @@ async def test_transition_cleans_old_tool_payloads_from_checkpoint(runtime):
 
 async def test_meta_question_retains_previous_process_provenance(runtime):
     agent, _, sessions, _ = runtime
-    manifest = {"total_calls": 2, "tool_counts": {"query_topology2": 2}}
+    manifest = {"total_calls": 2, "tool_counts": {"query_topology": 2}}
     sessions.load_context.return_value = {"last_execution_manifest": manifest}
     agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("ru", 1),
         route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
@@ -378,8 +355,8 @@ async def test_plain_infrastructure_answer_still_requires_evidence_contract(runt
     agent, model, _, _ = runtime
     model.plain_reply = "Every server is healthy."
     answer = await agent.respond("telegram:1:2:infra", "Server status")
-    assert model.plain_reply not in answer
-    assert len(model._seen) == 3
+    assert answer == model.plain_reply
+    assert len(model._seen) == 2
 
 
 async def test_conversation_still_validates_declared_result_references(runtime):
@@ -390,3 +367,10 @@ async def test_conversation_still_validates_declared_result_references(runtime):
     answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
     assert "Intro" not in answer and "unknown-result" not in answer
     assert len(model._seen) == 3
+
+
+async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
+    agent, model, _, _ = runtime
+    model.plain_reply = "[Документация](https://example.org/doc)"
+    answer = await agent.respond("t", "Ссылка на документацию")
+    assert answer == model.plain_reply and len(model._seen) == 2

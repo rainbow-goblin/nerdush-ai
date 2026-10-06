@@ -147,13 +147,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.max_model_output_tokens == 4096
     assert settings.agent.max_model_calls == 24
     assert settings.agent.topology2_query.static_ttl_seconds == 900
-    assert settings.agent.topology2_query.live_ttl_seconds == 45
     assert settings.agent.topology2_query.refresh_ahead_ratio == 0.8
     assert settings.agent.topology2_query.refresh_min_delay_seconds == 1
-    assert settings.agent.topology2_query.live_refresh_timeout_seconds == 180
-    assert settings.agent.topology2_query.sql_memory_mb == 16_384
-    assert settings.agent.topology2_query.sql_ingest_batch_rows == 16_384
-    assert settings.agent.topology2_query.sql_ingest_batch_bytes == 33_554_432
     assert not hasattr(settings.agent, "tool_prefetch")
     semantic_cache = settings.agent.context_broker.semantic_cache
     assert settings.agent.context_broker.classifier_enabled is True
@@ -166,7 +161,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert semantic_cache.hnsw_ef_runtime == 50
     assert semantic_cache.context_entries == 4
     assert len(semantic_cache.prompt_version) == 64
-    assert semantic_cache.catalog_version == "topology2-duckdb-v8"
+    assert semantic_cache.catalog_version == "topology2-lql-v1"
     assert semantic_cache.background_validation_enabled is False
     assert semantic_cache.validation_interval_seconds == 60
     assert semantic_cache.validation_first_run_seconds == 5
@@ -182,7 +177,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.tool_cache.enabled is True
     assert settings.agent.tool_cache.live_freshness_seconds == 120.0
     assert "Scope and truth" in settings.llm.defaults.system_prompt
-    assert "Output contract" in settings.agent.persona.answer_prompt
+    assert "Answer format follows the task" in settings.agent.persona.answer_prompt
     assert settings.telegram.activity.typing_enabled is True
     assert settings.telegram.activity.progress_enabled is True
     assert settings.telegram.activity.progress_min_interval_seconds == 1.5

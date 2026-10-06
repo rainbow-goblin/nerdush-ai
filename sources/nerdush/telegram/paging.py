@@ -137,6 +137,15 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                  width_chars: int, chunk_size: int, language: str,
                  cell_max_chars: int = 600) -> list[str]:
     """Render complete rows in adaptive column panels without splitting a row."""
+    if headers and headers[0].strip() == "●" and len(headers) == 4:
+        pieces = []
+        for offset, (state, host, age, details) in enumerate(rows):
+            title = f"> {state} **{host}** · {age}"
+            # Preserve every character; only transport-sized fragments are split.
+            parts = split_message(details.replace("<br>", "\n"), max(1, chunk_size - len(title) - 64))
+            for part in parts:
+                pieces.append(title + "\n" + "\n".join("> " + line for line in part.splitlines()))
+        return pieces
     headers = [value.strip() for value in headers]
     original_rows = [[value.strip() for value in row] for row in rows]
     transport_cell_limit = min(

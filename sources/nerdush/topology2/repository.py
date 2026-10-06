@@ -1,4 +1,4 @@
-"""Publish generation-consistent topology2 graphs and native SQL projections."""
+"""Publish generation-consistent topology2 resident object graphs."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from .model import Snapshot
 if TYPE_CHECKING:
     from nerdush.config import CheckmkSettings, Topology2QuerySettings
 
-    from .sql import SqlGeneration
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -38,7 +37,6 @@ class ResidentGraph:
     snapshot: Snapshot
     generation: str
     collected_at: str
-    sql: SqlGeneration | None = None
 
 
 class Topology2Repository:
@@ -46,8 +44,7 @@ class Topology2Repository:
 
     No request or dump recollects static data. Refresh stages a replacement away
     from callers and swaps one reference only after validation. Consumers pin
-    their generation before starting. Live observations are refreshed in bulk and
-    transactionally replaced inside the current native generation.
+    their generation before starting. Live observations are read from the monitoring socket on demand.
     """
 
     def __init__(self, reader: LivestatusReader, query_limits: Topology2QuerySettings | None = None,
@@ -86,24 +83,6 @@ class Topology2Repository:
         """Explicitly replace static data; a failed attempt leaves the resident graph intact."""
         async with self._lock:
             return await self._publish()
-
-    async def refresh_live(self) -> int:
-        """Refresh the current generation's native Live tables as one transaction."""
-        scheduled = self.capture()
-        scheduled_live_updated = scheduled.sql.live_updated if scheduled.sql else None
-        async with self._lock:
-            resident = self.capture()
-            if resident.sql is None or not self.live_enabled or not self.query_limits:
-                return 0
-            # Perform the proactive refresh unless another operation published
-            # newer Live data while this job waited. This preserves refresh-ahead
-            # behavior without rebuilding the generation that static refresh just
-            # prewarmed.
-            force = (
-                resident is scheduled
-                and resident.sql.live_updated == scheduled_live_updated
-            )
-            return await resident.sql._ensure_live(self.query_limits, force=force)
 
     def resolve_reference(self, selector: str) -> list[str]:
         """Resolve only published topology2 identities and its own indexes."""
@@ -201,22 +180,7 @@ class Topology2Repository:
                 raise Topology2Unavailable("topology2 collection returned no monitoring objects")
             generation = f"topology2-{uuid4().hex}"
             collected_at = datetime.now(UTC).isoformat()
-            projection = None
-            if self.query_limits is not None:
-                from .sql import SqlGeneration
-
-                projection = await asyncio.to_thread(
-                    SqlGeneration,
-                    snapshot,
-                    self.reader,
-                    self.query_limits,
-                    refresh_coordinator=self._lock,
-                )
-                if self.live_enabled and self.query_limits.live_ttl_seconds > 0:
-                    # initialize()/refresh() already owns the repository-wide
-                    # coordinator, so use the lock-free internal entry point.
-                    await projection._ensure_live(self.query_limits, force=True)
-            resident = ResidentGraph(snapshot, generation, collected_at, projection)
+            resident = ResidentGraph(snapshot, generation, collected_at)
             self._resident = resident
             logger.info(
                 "TOPOLOGY2 resident ready generation=%s collected_at=%s hosts=%s monitoring_targets=%s "
@@ -244,9 +208,7 @@ class Topology2Repository:
         return await snapshot.request(self.reader, consumer, *args, **kwargs)
 
     def close(self) -> None:
-        """Release the current native generation after request processing stops."""
-        if self._resident is not None and self._resident.sql is not None:
-            self._resident.sql.close()
+        """The resident Python graph owns no native database resources."""
 
 
 def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySettings | None = None,

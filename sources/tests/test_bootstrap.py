@@ -6,6 +6,8 @@ from nerdush.config import load_settings
 
 @pytest.fixture
 def container(monkeypatch):
+    for name in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "https_proxy", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     return build_container(load_settings(Path(__file__).parents[1] / "config.yml"))
 
@@ -13,8 +15,8 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service is container.query_service
     assert container.agent.nlp_router is container.nlp_router
-    assert [t.name for t in container.agent.tools] == ["query_topology2", "query_monitoring_problems", "query_livestatus"]
-    assert set(container.agent.enabled_collector_sources) <= {"cache", "checkmk"}
+    assert [t.name for t in container.agent.tools] == ["query_topology", "query_monitoring_problems", "query_livestatus", "search_web"]
+    assert set(container.agent.enabled_collector_sources) <= {"cache", "checkmk", "web_search"}
     assert not hasattr(container, "topology_repository")
     assert not hasattr(container, "network_discovery")
     assert not hasattr(container, "semantic_catalog")

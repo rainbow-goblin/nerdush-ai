@@ -61,7 +61,7 @@ def build_telegram_application(container: Container) -> Application:
         await set_commands(application)
         refresh = getattr(container.settings.agent, "topology2_query", None)
         if refresh is not None and (
-            refresh.static_ttl_seconds > 0 or refresh.live_ttl_seconds > 0
+            refresh.static_ttl_seconds > 0
         ) and application.job_queue is None:
             raise RuntimeError(
                 "Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]"
@@ -79,33 +79,6 @@ def build_telegram_application(container: Container) -> Application:
             logger.info(
                 "Topology2 static refresh scheduled ttl_seconds=%s interval_seconds=%s",
                 refresh.static_ttl_seconds,
-                interval,
-            )
-        if (
-            refresh is not None
-            and refresh.live_ttl_seconds > 0
-            and container.settings.agent.context_broker.collector_sources.checkmk
-        ):
-            resident = container.topology2.capture()
-            previous_duration = (
-                resident.sql.live_last_duration_seconds
-                if resident.sql is not None
-                and resident.sql.live_last_duration_seconds is not None
-                else 0.0
-            )
-            interval = max(
-                refresh.refresh_min_delay_seconds,
-                refresh.live_ttl_seconds * refresh.refresh_ahead_ratio
-                - previous_duration,
-            )
-            application.job_queue.run_once(
-                topology2_live_refresh_job,
-                when=interval,
-                name="topology2-live-refresh",
-            )
-            logger.info(
-                "Topology2 Live refresh scheduled ttl_seconds=%s interval_seconds=%s",
-                refresh.live_ttl_seconds,
                 interval,
             )
         if persistence.enabled:
@@ -208,6 +181,8 @@ def build_telegram_application(container: Container) -> Application:
     # Produce post shutdown for Telegram presentation and delivery.
     async def post_shutdown(application: Application) -> None:
         container.topology2.close()
+        if getattr(container, "web_search", None) is not None:
+            await container.web_search.aclose()
         await container.redis.close()
 
     # Produce error handler for Telegram presentation and delivery.
@@ -237,34 +212,6 @@ def build_telegram_application(container: Container) -> Application:
                 )
                 logger.info(
                     "Topology2 static refresh rescheduled delay_seconds=%.3f "
-                    "elapsed_seconds=%.3f",
-                    delay,
-                    elapsed,
-                )
-
-    async def topology2_live_refresh_job(context) -> None:
-        started = time.perf_counter()
-        try:
-            reads = await container.topology2.refresh_live()
-            logger.info("Topology2 Live refresh completed source_reads=%s", reads)
-        except Exception:
-            logger.exception("Topology2 Live refresh failed; previous observations retained")
-        finally:
-            refresh = container.settings.agent.topology2_query
-            elapsed = time.perf_counter() - started
-            delay = max(
-                refresh.refresh_min_delay_seconds,
-                refresh.live_ttl_seconds * refresh.refresh_ahead_ratio - elapsed,
-            )
-            job_queue = context.application.job_queue
-            if context.application.running and job_queue is not None:
-                job_queue.run_once(
-                    topology2_live_refresh_job,
-                    when=delay,
-                    name="topology2-live-refresh",
-                )
-                logger.info(
-                    "Topology2 Live refresh rescheduled delay_seconds=%.3f "
                     "elapsed_seconds=%.3f",
                     delay,
                     elapsed,

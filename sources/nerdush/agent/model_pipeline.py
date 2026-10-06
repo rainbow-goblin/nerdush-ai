@@ -132,12 +132,13 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
             {
                 "format": "evidence-window-reference-v1",
                 "evidence_refs": list(dict.fromkeys(refs)),
+                **({key: decoded[key] for key in ("result_ref", "row_count", "total_rows", "query_complete", "source") if key in decoded}
+                   if isinstance(decoded, dict) else {}),
                 "message": (
                     "Earlier tool content moved out of the active input window. "
-                    "The complete result remains in the request evidence registry; "
-                    + ("use query_topology2 with operation=read_result, evidence_refs and start_part "
-                       "for any details needed again." if tool_name == "query_topology2" else
-                       "use read_evidence_parts for any details needed again.")
+                    "The complete result remains retained for presentation. "
+                    "Use result_ref for full delivery; a partial preview does not establish full-scope findings. "
+                    "Do not request pages merely to display them."
                 ),
             },
             ensure_ascii=False,
@@ -232,16 +233,6 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         self.candidates = list(candidates)
         self.budget_settings = budget_settings
         self.retry_settings = retry_settings or RetrySettings(provider_max_attempts=1)
-        self._budgets = {
-            candidate.label: ModelInputBudgetMiddleware(
-                budget_settings,
-                tools,
-                context_length=candidate.context_length,
-                max_output_tokens=candidate.max_output_tokens,
-            )
-            for candidate in candidates
-        }
-
     # Produce awrap model call for the agent's evidence workflow.
     async def awrap_model_call(
         self,
@@ -257,21 +248,24 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                                         call=model_call_index,
                                         reason=classify_failure(last_exception, component="provider").code):
                     pass
+            budget = ModelInputBudgetMiddleware(
+                self.budget_settings, request.tools, context_length=candidate.context_length,
+                max_output_tokens=candidate.max_output_tokens)
             messages = _candidate_messages(
                 request.messages,
                 candidate.static_system_message,
             )
             messages = _fit_tool_messages(
-                messages, self._budgets[candidate.label]
+                messages, budget
             )
             # Budget failures are policy failures. They do not trigger a blind
             # switch to a model with an unrelated context window.
-            self._budgets[candidate.label].check_messages(messages)
+            budget.check_messages(messages)
             tool_state = current_tool_state()
             if tool_state is not None:
                 tool_state.model_input_available_tokens = min(
                     self.budget_settings.max_model_tool_result_tokens,
-                    max(0, self._budgets[candidate.label].remaining_tokens(messages) - 256),
+                    max(0, budget.remaining_tokens(messages) - 256),
                 )
             candidate_request = request.override(
                 model=candidate.model,
@@ -286,7 +280,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                         "connection": candidate.connection_name,
                         "candidate_index": index,
                         "context_length": candidate.context_length,
-                        "effective_context_length": self._budgets[candidate.label].context_length,
+                        "effective_context_length": budget.context_length,
                         "max_model_tool_result_tokens": self.budget_settings.max_model_tool_result_tokens,
                         "max_output_tokens": candidate.max_output_tokens,
                     },
@@ -297,11 +291,12 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             # Invoke candidate.
             async def invoke_candidate(
                 bound_request: ModelRequest = candidate_request,
+                call_candidate: ModelCallCandidate = candidate,
             ) -> ModelResponse:
                 nonlocal provider_attempt
                 provider_attempt += 1
-                with progress_operation("model_call", model=candidate.api_model_name or candidate.model_name,
-                                        connection=candidate.connection_name, call=model_call_index,
+                with progress_operation("model_call", model=call_candidate.api_model_name or call_candidate.model_name,
+                                        connection=call_candidate.connection_name, call=model_call_index,
                                         attempt=provider_attempt) as measured:
                     response = sanitize_model_response(await handler(bound_request))
                     _ensure_response_present(response)

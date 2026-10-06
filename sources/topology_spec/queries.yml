@@ -1,5 +1,4 @@
 version: 2
-llm_prompt_file: ../prompts/duckdb.yml
 protocol:
   headers:
     OutputFormat: json

@@ -18,7 +18,6 @@ from typing import Any
 
 import yaml
 
-from nerdush.prompts import load_prompt_file
 
 from .metrics import PerformanceProperties
 from .schema import Declaration, load_declaration
@@ -255,15 +254,6 @@ def load_catalogue(path: Path, declaration: Declaration | None = None) -> Catalo
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise ValueError("queries.yml is not valid YAML") from exc
-    if isinstance(document, dict) and "llm_prompt_file" in document:
-        reference = document["llm_prompt_file"]
-        if not isinstance(reference, str) or not reference.strip():
-            raise ValueError("llm_prompt_file must be a file path")
-        prompt_path = path.parent / reference
-        with prompt_path.open(encoding="utf-8") as stream:
-            policy = _mapping(yaml.safe_load(stream), "DuckDB prompt")
-        metadata = _mapping(policy.get("tool"), "DuckDB prompt tool metadata")
-        document["llm"] = {**metadata, "guide": load_prompt_file(prompt_path)}
     return compile_catalogue(document, declaration)
 
 

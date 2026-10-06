@@ -11,6 +11,7 @@ from nerdush.agent import AgentService
 from nerdush.agent.livestatus_tool import register_livestatus_tools
 from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.agent.understanding_cache import UnderstandingSemanticCache
+from nerdush.agent.web_search_tool import register_web_search_tools
 from nerdush.config import Settings
 from nerdush.lql import LivestatusQueryService
 from nerdush.memory import (
@@ -31,6 +32,7 @@ from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
 from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository, build_repository
+from nerdush.websearch import TavilySearchService
 
 
 @dataclass(slots=True)
@@ -53,6 +55,7 @@ class Container:
     session_passports: SessionPassportStore
     segment_manager: ConversationSegmentManager
     query_service: GraphQueryService
+    web_search: TavilySearchService | None
     agent: AgentService
 
 
@@ -81,7 +84,7 @@ def build_container(settings: Settings) -> Container:
         settings.agent.context_broker.semantic_cache,
         semantic_catalog_hash=hashlib.sha256(
             (query_service.schema.description() + settings.agent.livestatus_query.language_description
-             + str(settings.agent.livestatus_query.enabled)).encode()
+             + str(settings.agent.livestatus_query.enabled) + str(settings.web_search.enabled)).encode()
         ).hexdigest(),
     )
     nlp_router = NlpRouter(
@@ -152,6 +155,10 @@ def build_container(settings: Settings) -> Container:
             LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query),
             query_service, settings=settings.agent.livestatus_query,
             tool_logging=settings.logging.tools, tool_result_encoding=settings.agent.tool_result_encoding))
+    web_search = TavilySearchService(settings.web_search) if settings.web_search.enabled else None
+    if web_search is not None:
+        tools.extend(register_web_search_tools(web_search, tool_logging=settings.logging.tools,
+                     tool_result_encoding=settings.agent.tool_result_encoding, tool_cache=settings.agent.tool_cache))
     profiler = ProfilerService(
         enabled=settings.profiling.enabled,
         output_dir=settings.profiling.output_dir,
@@ -198,5 +205,6 @@ def build_container(settings: Settings) -> Container:
         session_passports=session_passports,
         segment_manager=segment_manager,
         query_service=query_service,
+        web_search=web_search,
         agent=agent,
     )

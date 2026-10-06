@@ -1101,7 +1101,7 @@ def _service_tally_line(tally: dict[int, int], labels: dict[str, str]) -> str:
 def _host_summary_node(topology_result: object, host: str) -> dict[str, Any]:
     """Find this host's own compact node in the topology subgraph.
 
-    query_topology2 returns the neighborhood, so the requested host is
+    query_topology returns the neighborhood, so the requested host is
     one node among several; match it by name rather than assuming position.
     """
 

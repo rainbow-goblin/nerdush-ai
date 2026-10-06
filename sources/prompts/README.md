@@ -7,7 +7,7 @@
 | `e0.yml` | E0 usual: direct facts, routine interpretation and conversation | Active executor |
 | `e1.yml` | E1 advanced: comparisons, correlation and tradeoffs | Bound to E1 policy; level routing disabled |
 | `e2.yml` | E2 expert: causal investigation and expert decisions | Bound to E2 policy; level routing disabled |
-| `duckdb.yml` | SQL interface, uncertainty, provenance and result lifecycle | Generated query tool description |
+| `topology.yml` | Direct topology LQL, uncertainty and retained results | Generated query tool description |
 | `answer.yml` | Shared deterministic presentation/output contract | Included by each execution profile |
 
 `default.yml` has been replaced by `base.yml`. Its identity, critical judgment,
@@ -23,10 +23,13 @@ appended to its rendered body; all three profiles include `answer.yml` once.
 The classifier also receives its typed `RequestUnderstanding` contract, not an
 infrastructure field catalogue or the final-answer contract.
 
-`topology_spec/queries.yml: llm_prompt_file` references `duckdb.yml`. Its `prompt`
-supplies tool instructions and its `tool` mapping supplies catalogue headings,
-delivery-limit text and generated field descriptions. Python composes this
-policy with the declared data fields; it contains no SQL-policy essay.
+`topology.yml` supplies the direct-object query grammar. Python composes its guide
+with static types from `topology_spec/schema.yml`. Detailed semantic field
+information remains available through GET schema. `livestatus.yml` describes the
+independent native LQL socket interface. `answer.yml` allows natural text for
+ordinary/web answers and optional structured declarations for infrastructure
+presentation. The runtime can enable a task domain through `request_tools` without
+re-running the classifier or asking the user.
 
 `llm.defaults.execution_levels` assigns the main executor candidates and prompt
 files for E0/E1/E2. The E0 list/prompt also supply the ordinary defaults through
@@ -57,8 +60,8 @@ used to evaluate response quality in this release.
 ## Comparison with public guidance and examples
 
 - [OpenAI GPT-5 prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/gpt-5_prompting_guide): scoped instructions and removal of contradictory rules. Routing and answering have different contracts instead of classification overriding an answer contract. Higher reasoning does not imply a longer reply.
-- [Anthropic context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents): distinct sections, sufficient concise context, clear tools and representative examples. Nerdush separates identity, intent, profile, SQL and output; examples show semantic distinctions rather than host-specific cases.
-- [LangChain SQL-agent example](https://docs.langchain.com/oss/python/langchain/sql-agent): dialect-aware SQL and correction of database errors are useful. Its preparatory tables/schema/checker sequence is unsuitable for Nerdush's embedded catalogue and latency goal, so it is not copied. Complete requested lists are not silently limited.
+- [Anthropic context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents): distinct sections, sufficient concise context, clear tools and representative examples. Nerdush separates identity, intent, profile, topology queries and output; examples show semantic distinctions rather than host-specific cases.
+- [LangChain SQL-agent example](https://docs.langchain.com/oss/python/langchain/sql-agent): historical comparison only; the active runtime now queries topology objects directly and has no SQL agent.
 - [LangChain router](https://docs.langchain.com/oss/python/langchain/multi-agent/router): structured interpretation selects a specialist. Nerdush describes intent/level; configured runtime policy must select available models and tools.
 - [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) and [Fireworks prompt caching](https://docs.fireworks.ai/guides/prompt-caching): stable instructions/tool definitions precede changing request content. YAML file boundaries alone do not determine provider caching.
 

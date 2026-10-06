@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Literal
 
@@ -123,18 +124,6 @@ class AnswerDraft(BaseModel):
     content: AnswerContent
     presentation: Presentation = Field(default_factory=Presentation)
 
-    @model_validator(mode="after")
-    def plain_content(self):
-        """Layout belongs to this renderer; raw code is a separate declaration."""
-        for text in [*self.content.paragraphs, *self.content.caveats]:
-            if "```" in text:
-                raise ValueError("content_must_not_contain_fences")
-            if self.presentation.kind != "code" and re.search(
-                r"(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s)|\|\s*:?-{3,}|</?[A-Za-z][^>]*>|\*\*[^*]+\*\*",
-                text,
-            ):
-                raise ValueError("content_must_be_plain_text")
-        return self
 
 
 def parse_draft(text: str) -> AnswerDraft:
@@ -144,7 +133,7 @@ def parse_draft(text: str) -> AnswerDraft:
 
 
 def _structured(value: object) -> object:
-    # Recursive SQL edges may arrive as JSON strings rather than typed STRUCTs.
+    # Recursive serialized edges may arrive as JSON strings rather than records.
     if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
         try:
             return json.loads(value)
@@ -202,7 +191,7 @@ def _complex(value: object) -> bool:
 
 
 class _Values:
-    """Format all projected values; never selects a sample or modifies SQL evidence."""
+    """Format all projected values; never selects a sample or modifies retained evidence."""
 
     def __init__(self, settings: PresentationSettings, language: str):
         self.settings = settings
@@ -287,7 +276,7 @@ class _Values:
 
 def _default_columns(keys: list[str], settings: PresentationSettings | None = None,
                      language: str = "en") -> list[Column]:
-    # The schema and built-in SQL projections encode byte units in this suffix.
+    # The schema and built-in query projections encode byte units in this suffix.
     # Other numeric fields are never assigned a unit by looking at their values.
     return [
         Column(
@@ -320,7 +309,7 @@ def _display_columns(
 
 
 def _requires_blocks(value: object) -> bool:
-    """Use labeled blocks for deeper structures; shallow SQL groups can stay inline."""
+    """Use labeled blocks for deeper structures; shallow projected groups can stay inline."""
     if isinstance(value, dict) and _complex(value):
         return any(
             _complex(item)
@@ -344,6 +333,27 @@ def _render_rows(
         return "topology2: 0 rows"
     if not columns:
         return f"topology2: {len(rows)} rows (internal references hidden)"
+    monitoring = all("state" in row and any(key in row for key in ("host", "host_name", "name"))
+                     and any(key in row for key in ("output", "plugin_output")) for row in rows)
+    if monitoring:
+        detail_label = {"ru": "Подробности", "he": "פרטים", "es": "Detalles", "pt": "Detalhes"}.get(values.language, "Details")
+        host_label = {"ru": "Хост", "he": "מארח", "es": "Host", "pt": "Host"}.get(values.language, "Host")
+        age_label = {"ru": "Возраст", "he": "משך", "es": "Edad", "pt": "Idade"}.get(values.language, "Age")
+        lines = [f"| ● | {host_label} | {age_label} | {detail_label} |", "| --- | --- | --- | --- |"]
+        for row in rows:
+            state = str(row["state"]).upper()
+            host_only = row.get("kind") == "hosts" or ("name" in row and "host_name" not in row and "service" not in row)
+            circle = ("🟢" if state in {"0", "OK", "UP"} else "🔴" if state in {"2", "CRIT", "DOWN", "UNREACHABLE"} or host_only and state == "1" else "🟡" if state in {"1", "WARN"} else "⚪")
+            host = row.get("host", row.get("host_name", row.get("name")))
+            age = row.get("age")
+            if age is None and isinstance(row.get("last_state_change"), (int, float)) and row["last_state_change"] > 0:
+                seconds = max(0, int(datetime.now(UTC).timestamp() - row["last_state_change"]))
+                age = f"{seconds // 86400}d {(seconds % 86400) // 3600}h" if seconds >= 86400 else f"{seconds // 3600}h {(seconds % 3600) // 60}m" if seconds >= 3600 else f"{seconds // 60}m"
+            service = row.get("service", row.get("description", ""))
+            output = row.get("output", row.get("plugin_output", ""))
+            details = (str(service) + ": " if service else "") + str(output or "")
+            lines.append("| " + " | ".join(_scalar(str(value)) if value is not None else "—" for value in (circle, host, age, details)) + " |")
+        return "\n".join(lines)
     kind = presentation.kind
     if kind == "auto":
         kind = "card" if presentation.purpose == "diagnosis" and len(rows) <= values.settings.card_max_rows else "table"
@@ -403,7 +413,7 @@ def render_answer(
     settings: PresentationSettings | None = None,
     language: str = "en",
 ) -> str:
-    """Deliver the declared SQL projection and summaries without sampling their contents."""
+    """Deliver the retained projection and summaries without sampling their contents."""
     values = _Values(settings or PresentationSettings(), language)
     blocks = list(draft.content.paragraphs)
     if draft.presentation.kind == "code":
@@ -425,7 +435,7 @@ def render_answer(
         if result.get("source") == "livestatus" and result.get("query_language") != "lql":
             from nerdush.topology2.problems import problem_report_text
             blocks.extend(line for line in problem_report_text(result, language) if line not in blocks)
-        # Overview/analysis may deliberately display SQL summaries only. Missing
+        # Overview/analysis may deliberately display query summaries only. Missing
         # summaries fall back to selected rows, preserving evidence without repair.
         if draft.presentation.include_rows or not any(
             result.get("summaries", {}).values()

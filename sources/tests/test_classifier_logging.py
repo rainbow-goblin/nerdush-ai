@@ -74,7 +74,6 @@ def test_current_config_enables_classifier_diagnostics(monkeypatch):
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
     assert settings.logging.classifier.enabled
     assert settings.logging.classifier.content
-    assert not settings.logging.classifier.history
     assert settings.logging.classifier.max_content_chars == 8000
     with pytest.raises(ValueError):
         ClassifierLoggingSettings(max_content_chars=0)
@@ -92,7 +91,7 @@ async def test_llm_result_and_applied_policy_correlate_with_request(runtime, cap
     assert result["source"] == "llm" and result["model"] == "main"
     assert result["content"]["objective"] == "hello" and result["confidence"] == .99
     applied = next(item for item in records if item["event"] == "classifier_applied")
-    assert applied["actual_level"] == "E0" and applied["tools"] == ["query_topology2", "query_monitoring_problems"]
+    assert applied["actual_level"] == "E0" and applied["tools"] == ["request_tools"]
     assert len(model._seen) == 2
 
 

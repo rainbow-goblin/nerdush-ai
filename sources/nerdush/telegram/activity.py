@@ -111,7 +111,7 @@ class TelegramActivity:
             or not self._settings.progress_enabled
         ):
             return
-        # Worker-thread SQL events re-enter the owning event loop before queue access.
+        # Worker-thread query events re-enter the owning event loop before queue access.
         if self._loop is not None:
             try:
                 owner_loop = asyncio.get_running_loop() is self._loop

@@ -25,12 +25,7 @@ ProgressPhase: TypeAlias = Literal[
     "model_call",
     "model_fallback",
     "retry_wait",
-    "sql_prepare",
-    "sql_execute",
-    "sql_result",
-    "live_cache",
-    "live_refresh",
-    "live_publish",
+    "topology_query",
     "source_read",
     "answer_check",
     "delivering",
@@ -51,8 +46,7 @@ _PHASES = {
     "completed",
 }
 _STATUSES = {"started", "completed", "failed"}
-_PHASES.update({"model_call", "model_fallback", "retry_wait", "sql_prepare",
-                "sql_execute", "sql_result", "live_cache", "live_refresh", "live_publish",
+_PHASES.update({"model_call", "model_fallback", "retry_wait", "topology_query",
                 "source_read", "answer_check", "delivering"})
 
 _NODE_PHASES: dict[str, ProgressPhase] = {
@@ -209,7 +203,7 @@ def progress_operation(phase: ProgressPhase, *, node: str = "",
     """Observe one real operation; callers may add measured completion metadata.
 
     The same id joins start/end across parallel tools and worker threads. Only
-    structured runtime metadata belongs here, never prompts, SQL or credentials.
+    structured runtime metadata belongs here, never prompts, query text or credentials.
     """
     from nerdush.observability import current_request_id
 

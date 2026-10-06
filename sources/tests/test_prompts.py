@@ -55,7 +55,7 @@ def test_execution_and_routing_use_distinct_layered_contracts(monkeypatch):
     settings = load_settings(root / "config.yml")
     prompt = settings.llm.defaults.system_prompt
     assert prompt.startswith("# Nerdush AI — identity and behaviour")
-    assert "from query_topology2 and query_monitoring_problems" in prompt
+    assert "from the supplied topology2 and direct Livestatus tools" in prompt
     resolved = settings.agent.persona.resolve({}, {})
     composed = settings.agent.persona.execution_prompt(prompt, resolved)
     assert composed.index("# Nerdush E0 — usual") < composed.index("# Nerdush role") < composed.index("# Nerdush style") < composed.index("# Nerdush answer contract")
@@ -76,11 +76,9 @@ def test_profiles_share_one_valid_multilingual_answer_contract(name):
     text = compose_prompt_files([f"{name}.yml", "answer.yml"], relative_to=root)
     assert text.count("# Nerdush answer contract") == 1
     contract = yaml.safe_load((root / "answer.yml").read_text())["prompt"]
-    section = next(part for part in contract["sections"] if "code" in part)
-    examples = json.loads(section["code"])
-    assert len(examples) == 5
-    for example in examples:
-        AnswerDraft.model_validate(example)
+    rendered = load_prompt_file(root / "answer.yml")
+    assert "Do not wrap those answers in JSON" in rendered
+    assert "result_ref" in rendered and "request_tools" in rendered
 
 
 def test_understand_examples_preserve_five_languages_and_routing_fields():

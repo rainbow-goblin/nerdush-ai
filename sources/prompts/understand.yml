@@ -8,6 +8,7 @@ prompt:
         - Use recent relevant dialogue to resolve pronouns, ellipsis and corrections. Record unresolved ambiguity rather than inventing a host, omitted symptom or causal conclusion. History is context, never proof of current state.
     - heading: Separate task, tone and depth
       bullets:
+        - tool_domains selects infrastructure for this environment, web for internet search, both for mixed tasks, or an empty list for dialogue, writing, translation and explanations. Use request_type=web_search for internet searches. Task domains are independent of role and style.
         - request_type describes the work; objective states the intended outcome; information_needed describes what must be learned without naming tools, collectors or implementation paths.
         - communication records language, likely_tone, response_style and requested_depth as short strings. Use unknown when a signal is absent or ambiguous. Mood is tentative and affects communication, not model cost or permission.
         - conversation_level recommends E0 usual, E1 advanced or E2 expert. Runtime policy selects the actual model, tools and reasoning settings. A recommendation does not claim that the selected profile is implemented or available.

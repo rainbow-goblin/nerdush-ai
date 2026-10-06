@@ -31,9 +31,9 @@ async def test_flat_call_and_oversized_preview_do_not_repeat_sql(environment, ca
             {
                 "type": "tool_call",
                 "id": "flat-call",
-                "name": "query_topology2",
+                "name": "query_topology",
                 "args": {
-                    "sql": "SELECT name FROM hosts ORDER BY name",
+                    "query": "GET hosts\nColumns: name\nOrderBy: name",
                     "page_size": 100,
                 },
             }
@@ -59,10 +59,10 @@ async def test_pre_execution_validation_failure_is_profiled_and_redacted(
             {
                 "type": "tool_call",
                 "id": "invalid-call",
-                "name": "query_topology2",
+                "name": "query_topology",
                 "args": {
                     "request": {
-                        "sql": "SELECT 'private-value'",
+                        "query": "GET private-value",
                         "unexpected": "private-value",
                     }
                 },
@@ -88,7 +88,7 @@ async def test_oversized_query_delivery_keeps_renderable_result_reference(enviro
         message = await query_tool.ainvoke(
             {
                 "request": {
-                    "sql": "SELECT name, platform FROM hosts ORDER BY name",
+                    "query": "GET hosts\nColumns: name, platform\nOrderBy: name",
                 }
             }
         )
@@ -105,12 +105,10 @@ def test_tool_schema_and_description_share_configured_bound(environment):
     assert schema["required"] == ["request"]
     size = schema["$defs"]["DeliveryPlan"]["properties"]["page_size"]["anyOf"][0]
     assert size["maximum"] == environment[0].limits.page_size
-    assert '"request":{"operation":"query"' in query_tool.description
-    assert "request at most 2" in query_tool.description
-    assert "Do not call the tool to inspect schema" in query_tool.description
-    assert "SchemaRequest" not in schema["$defs"]
-    assert "cardinality(value) accepts MAP, not LIST" in query_tool.description
-    assert "first SELECT DISTINCT the child columns in a CTE" in query_tool.description
+    assert "topology object directly" in query_tool.description
+    assert "at most 2 rows" in query_tool.description
+    assert "StatsGroupBy" in query_tool.description
+    assert "DuckDB" not in query_tool.description
 
 
 def test_classifier_preserves_physical_qualifier_without_inventing_scope():

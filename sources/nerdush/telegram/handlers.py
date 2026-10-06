@@ -710,7 +710,7 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 # Handle the Telegram /live_crit command.
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Read filtered services/hosts directly; fixed commands need no graph SQL scan."""
+    """Read filtered services/hosts directly; fixed commands need no graph scan."""
     from time import perf_counter
     container = _container(context)
     selector = " ".join(context.args).strip()

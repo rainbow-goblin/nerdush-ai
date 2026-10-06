@@ -66,14 +66,11 @@ class TavilySearchService:
     ) -> None:
         self.settings = settings
         self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(
-            base_url=settings.base_url,
-            timeout=settings.timeout_seconds,
-        )
+        self._client = client
 
     # Produce aclose for this module's workflow.
     async def aclose(self) -> None:
-        if self._owns_client:
+        if self._owns_client and self._client is not None:
             await self._client.aclose()
 
     # Search for the requested value.
@@ -110,6 +107,8 @@ class TavilySearchService:
         if exclude_domains:
             payload["exclude_domains"] = list(exclude_domains)
 
+        if self._client is None:
+            self._client = httpx.AsyncClient(base_url=self.settings.base_url, timeout=self.settings.timeout_seconds)
         started = time.monotonic()
         try:
             response = await self._client.post("/search", json=payload)

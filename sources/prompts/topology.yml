@@ -1,0 +1,29 @@
+prompt:
+  title: Nerdush topology — direct object queries
+  sections:
+    - heading: Source and query language
+      bullets:
+        - query_topology reads the published resident topology object directly. It executes no topology queries, performs no socket requests, and does not refresh inventory. Use query_livestatus for current monitoring, history and metrics; query_monitoring_problems for current incidents.
+        - Start with GET followed by a declared Snapshot path, for example hosts, hosts.hardware.gpus, hosts.hardware.disks, hosts.network.interfaces, hosts.storage.zfs or subnets. Each map/list expands into records; nested records retain host as an owner alias. Use host.name when querying host children. key is the original map key or zero-based list index; value is the current element. Select key to preserve identifiers such as interface IP addresses stored as map keys.
+        - Columns uses comma-separated field paths or expressions with optional AS aliases. Space-separated simple fields also work. Arithmetic supports + - * / %, parentheses, numeric constants and len(collection). Missing inputs and division by zero produce null. Bytes stay bytes unless explicitly converted.
+        - Filter uses field-or-expression operator literal. Operators are = != > >= < <=, ~ for case-sensitive substring, ~~ for case-insensitive substring, exists and !exists. Numeric and boolean literals follow JSON; string literals may be bare or JSON-quoted. Multiple filters default to AND. And/Or followed by a count combines the preceding filters; Negate inverts the last filter. Unknown comparisons remain unknown and are excluded, with counts reported in coverage.
+        - OrderBy uses comma-separated expressions with optional asc/desc. Limit is optional and explicitly bounds the selection; no implicit selection limit is added. All requested rows are retained, while the model receives only a configured preview. Never requery for pages.
+        - Repeat Stats for count, count field, sum field, min field, max field or avg field, optionally AS alias. StatsGroupBy uses field expressions and aliases. Statistics cover all matching records before Limit. count field counts known values; bare count counts records. No values means null for sum/min/max/avg, not zero.
+        - GET schema returns the declaration; GET schema Host Hardware Memory Gpu returns only those kinds. Use the supplied catalogue first. Select needed fields and query complete scopes in a small number of calls.
+        - Return result_ref in an infrastructure answer declaration. Coverage reports input records, matching records, unknown comparisons and known/unknown projected fields over the input scope. Source failures, collection time and static staleness remain visible. An empty child collection or missing model does not prove that equipment is absent from reality.
+    - heading: Examples
+      code_language: text
+      code: |
+        GET hosts
+        Columns: name AS host, hardware.memory.usable_bytes AS ram_bytes
+        Filter: hardware.memory.usable_bytes > 322122547200
+        OrderBy: name
+
+        GET hosts.hardware.gpus
+        Columns: host.name AS host, model, vendor
+        OrderBy: host.name
+
+        GET hosts.hardware.disks
+        Filter: type ~~ nvme
+        StatsGroupBy: host.name AS host
+        Stats: count AS nvme_devices

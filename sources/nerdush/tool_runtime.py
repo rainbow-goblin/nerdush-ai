@@ -333,7 +333,7 @@ def reserve_model_tool_call(
     if state is None or current_origin() != "agent" or is_internal_tool_call():
         return True, ""
     graph_delivery = (
-        name == "query_topology2"
+        name == "query_topology"
         and arguments.get("request", {}).get("operation") in {"continue", "read_result"}
     )
     delivery = name == "read_evidence_parts" or graph_delivery
@@ -472,7 +472,7 @@ def _normalized_evidence_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 def _evidence_source(name: str) -> str:
     if name == "query_livestatus":
         return "checkmk"
-    if name == "query_topology2":
+    if name == "query_topology":
         return "topology2"
     lowered = name.lower()
     if name in {

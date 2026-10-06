@@ -310,7 +310,7 @@ def test_live_crit_filters_two_queries_at_source_without_graph_query():
         assert "Filter: state = 2" in requests[0] and "Filter: state != 0" in requests[1]
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "monitoring-only" in output and "down-host" in output
-        assert "Problem services: 1" in output and "Problem hosts: 1" in output and "<pre>" in output
+        assert "Problem services: 1" in output and "Problem hosts: 1" in output and "<blockquote>" in output
         assert "data_state" not in output and "availability" not in output
         container.query_service.query.assert_not_awaited()
     asyncio.run(exercise())
@@ -351,3 +351,38 @@ def test_delivery_controls_use_persisted_request_language():
         assert "Restantes" in message.reply_text.await_args.args[0]
     asyncio.run(exercise())
 
+
+
+def test_monitoring_quotes_preserve_details_and_wait_for_next_rows():
+    from nerdush.agent.presentation import render_problem_report
+    from nerdush.config import PresentationSettings
+    from nerdush.telegram.formatting import markdown_to_telegram_html
+    from nerdush.telegram.paging import PendingReply
+    details = "HTTP 502 <upstream> " + "полный текст " * 300
+    result = {"rows": [{"host": f"host-{i}", "service": "HTTPS airflow", "state": state,
+                       "age": "2d 3h", "output": details if i == 0 else "current"}
+                      for i, state in enumerate(["CRIT", "WARN", "OK", "UNKNOWN"])],
+              "counts": {"services": 4, "hosts": 0}, "source": "livestatus", "query_complete": True}
+    text = render_problem_report(result, settings=PresentationSettings(), language="ru")
+    reply = PendingReply.parse(text, chunk_size=900, page_rows=2, width_chars=80, language="ru")
+    first = reply.pages(2)
+    output = "\n".join(page.text for page in first)
+    assert "host-0" in output and "host-1" in output and "host-2" not in output
+    assert "🟡" in output and "🔴" in output and "CRIT" not in output and "WARN" not in output
+    assert "```" not in output and all(len(page.text) <= 900 for page in first)
+    assert output.count("полный") == details.count("полный")
+    assert output.count("текст") == details.count("текст")
+    html = markdown_to_telegram_html(first[-1].text)
+    assert "<blockquote>" in html and "<pre>" not in html
+    reply.position = first[-1].end
+    assert reply.shown == 2 and reply.remaining == 2
+    later = "\n".join(page.text for page in reply.pages(None))
+    assert "host-2" in later and "🟢" in later and "⚪" in later
+
+
+def test_multiline_quote_has_one_safe_telegram_entity():
+    from nerdush.telegram.formatting import markdown_to_telegram_html
+    text = "> 🔴 **node1** · 1h\n> Memory: <broken> & data"
+    result = markdown_to_telegram_html(text)
+    assert result.count("<blockquote>") == 1
+    assert "<b>node1</b>" in result and "&lt;broken&gt; &amp;" in result

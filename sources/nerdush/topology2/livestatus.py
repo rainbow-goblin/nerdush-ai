@@ -264,7 +264,7 @@ class LivestatusReader:
     async def run_scope(self, query_name: str, arguments: list[dict[str, str]]) -> list[dict[str, Any]]:
         """Fetch all declared Live columns for selected hosts in one source read.
 
-        SQL execution has verified this is a pure identity template. The widened
+        The caller must verify this is a pure identity template. The widened
         host scope is intentional; callers still select exact service identities.
         """
         query = self.queries[query_name]

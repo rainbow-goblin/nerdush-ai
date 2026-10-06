@@ -3,9 +3,9 @@ prompt:
   intro: |
     Execute one read-only multiline LQL GET directly against the monitoring core through socat.
     Use this for current monitoring selections, counts, grouping, metric filters, logs and supported
-    historical tables. It does not hydrate topology2 or load every service into DuckDB. Host identity
+    historical tables. It does not hydrate topology2. Host identity
     is hosts.name; service identity is (services.host_name, services.description), exactly as in Checkmk.
-    Choose query_topology2 for normalized inventory/topology, joins, arithmetic and SQL analysis.
+    Choose query_topology for resident inventory/topology, typed field paths, arithmetic and aggregation.
     Success returns named rows, source, observed_at, query metadata, coverage and a shared result_ref.
     Use that reference in final presentation to render the COMPLETE retained selection. Preview length
     is not the selection size; row_count/total_rows count output rows, not a Stats measure or fleet size.
@@ -41,7 +41,7 @@ prompt:
         Columns selects output fields separated by spaces; omit it only deliberately to request all.
         Multiple Filter lines default to AND. Or: N and And: N combine the last N filter expressions;
         Negate: negates the last expression and has NO numeric argument. Nest using this postfix stack.
-        Values in ordinary scalar filters are the literal remainder of the line; do not add SQL quotes
+        Values in ordinary scalar filters are the literal remainder of the line; do not add topology queries quotes
         around a host or service name containing spaces. Regex is a substring match unless anchored.
       bullets:
         - "Strings use = exact, != unequal, =~ case-insensitive equality, ~ regex and ~~ case-insensitive regex. For numeric columns use = != < <= > >=; numeric ~ operators have bitset semantics, not string matching."
@@ -70,9 +70,9 @@ prompt:
         Stats expressions in query metadata. Deprecated StatsGroupBy is unavailable in newer Checkmk.
         Never append Limit to a totals query: without ordering it can bound INPUT rows even for Stats.
         The tool adds no Limit. Explicit Limit makes aggregate coverage limited; do not claim fleet totals.
-        LQL is not SQL: no arbitrary joins, SELECT expressions, generic nested dictionary projection,
+        LQL is not topology queries: no arbitrary joins or SELECT expressions, generic nested dictionary projection,
         HAVING or window functions. Do not invent Stats: avg performance_data.load1; dict aggregation
-        may silently fall back to counts. Keep arithmetic and complex joins in the SQL tool.
+        may silently fall back to counts. Use query_topology for resident inventory calculations; joins are not part of either query language.
       code: |
         GET services
         Columns: host_name

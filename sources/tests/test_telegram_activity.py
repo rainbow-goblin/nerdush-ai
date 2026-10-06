@@ -345,7 +345,7 @@ def test_timeline_bounds_history_without_hiding_active_operations():
     timeline = ProgressTimeline(settings, "en")
     timeline.publish(ProgressEvent.create(request_id="r", phase="model_call", operation_id="active"))
     for i in range(12):
-        timeline.publish(ProgressEvent.create(request_id="r", phase="sql_execute", operation_id=str(i),
+        timeline.publish(ProgressEvent.create(request_id="r", phase="topology_query", operation_id=str(i),
                          status="completed", metadata={"rows": i}))
     assert "active" in timeline.rows
     assert len(timeline.rows) == 5
@@ -383,7 +383,7 @@ def test_activity_worker_thread_events_reenter_owning_loop():
         chat = SimpleNamespace(type=ChatType.PRIVATE, send_message_draft=AsyncMock(return_value=True))
         source = SimpleNamespace(message_thread_id=None)
         async with TelegramActivity(source, chat, TelegramActivitySettings()) as activity:
-            event = ProgressEvent.create(request_id="r", phase="sql_execute", operation_id="sql",
+            event = ProgressEvent.create(request_id="r", phase="topology_query", operation_id="sql",
                                          status="completed", metadata={"rows": 78})
             await asyncio.to_thread(activity.publish, event)
             await asyncio.sleep(0)

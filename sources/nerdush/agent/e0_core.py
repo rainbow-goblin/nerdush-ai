@@ -28,9 +28,15 @@ from nerdush.tool_runtime import tool_call_origin
 from .context import ConversationContext
 from .intent import RequestUnderstanding
 from .model_pipeline import selected_model_candidate
-from .presentation import AnswerContent, AnswerDraft, parse_draft, render_answer
+from .presentation import (
+    AnswerContent,
+    AnswerDraft,
+    parse_draft,
+    render_answer,
+)
 from .progress import progress_operation
 from .runtime_context import AgentRuntimeContext
+from .tool_selection import initial_domains
 from .topology2_actions import Topology2Actions
 from .topology2_tool import graph_scope
 
@@ -435,14 +441,10 @@ class E0Nodes:
         return level, candidates, prompt
 
     def _response_tools(self, state: dict) -> list:
-        """Keep confidently conversational turns free of the large infrastructure schema."""
-        intent = state.get("request_understanding", {})
-        if (intent.get("request_type") == "conversation"
-                and intent.get("role") == "conversation"
-                and intent.get("confidence", 0) >= self.context_broker.semantic_cache.min_confidence_to_store
-                and not intent.get("seed_entities") and not intent.get("information_needed")):
-            return []
-        return self.tools
+        """Budget and trace the initial schemas; the primary model can correct routing."""
+        from .tool_selection import domain, initial_domains, request_tools
+        selected = initial_domains(state.get("request_understanding", {}))
+        return [request_tools, *[tool for tool in self.tools if domain(tool.name) in selected]]
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
         level, candidates, system_prompt = self._execution_policy(state)
@@ -548,7 +550,6 @@ class E0Nodes:
             base_options=state["response_plan"]["base_options"],
             thread_id=state["thread_id"],
             system_prompt=system_prompt,
-            tools=self._response_tools(state),
         )
         messages = state["prepared_messages"]
         from nerdush.observability import record_prefix
@@ -564,7 +565,7 @@ class E0Nodes:
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
             result = await agent.ainvoke(
-                {"messages": messages},
+                {"messages": messages, "tool_domains": initial_domains(state.get("request_understanding", {}))},
                 config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
                 context=await self._runtime_context(state["thread_id"]),
             )
@@ -575,15 +576,24 @@ class E0Nodes:
                     try:
                         draft = parse_draft(text)
                     except ValueError:
-                        # A tool-free conversational answer needs no model round-trip
-                        # merely to add the transport envelope. Structured declarations
-                        # and evidence-bearing answers retain their reference checks.
-                        if (self._response_tools(state) or not text.strip()
-                                or text.lstrip().startswith(("{", "[", "```"))):
+                        if not text.strip() or text.lstrip().startswith("{"):
                             raise
                         draft = AnswerDraft(content=AnswerContent(paragraphs=[text]))
+                    if not draft.presentation.result_refs:
+                        references = []
+                        from langchain_core.messages import ToolMessage
+                        for message in result["messages"]:
+                            if not isinstance(message, ToolMessage) or message.name not in {"query_topology", "query_livestatus", "query_monitoring_problems"}:
+                                continue
+                            try:
+                                payload = json.loads(message.content)
+                            except (ValueError, TypeError):
+                                continue
+                            if isinstance(payload, dict) and payload.get("result_ref"):
+                                references.append(payload["result_ref"])
+                        draft.presentation.result_refs = list(dict.fromkeys(references))
                     if (
-                        not draft.content.paragraphs
+                        not any(p.strip() for p in draft.content.paragraphs)
                         and not draft.content.caveats
                         and not draft.content.blocks
                         and not draft.presentation.result_refs
@@ -649,8 +659,15 @@ class E0Nodes:
                 payload = await self._tools_by_name["query_monitoring_problems"].ainvoke(arguments)
             return json.loads(payload)
 
+        async def live(query: str):
+            """Execute deterministic live actions through the same bounded source tool."""
+            with tool_call_origin("action"):
+                payload = await self._tools_by_name["query_livestatus"].ainvoke({"query": query})
+            return json.loads(payload)
+
         draft = await Topology2Actions(self.topology2, query,
-            problems=problems if "query_monitoring_problems" in self._tools_by_name else None).execute(
+            problems=problems if "query_monitoring_problems" in self._tools_by_name else None,
+            live=live if "query_livestatus" in self._tools_by_name else None).execute(
             state["route_plan"], language=state.get("detected_language", "en")
         )
         return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}

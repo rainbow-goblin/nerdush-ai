@@ -103,7 +103,7 @@ def register_infrastructure_query_tools(
         Use evidence or compare with registered Checkmk paths, fleet_evidence
         for symmetric live evidence, monitoring_overview for fleet counts,
         and group for one allowed monitoring selector. Graph queries and
-        inventory selection belong to query_topology2.
+        inventory selection belong to query_topology.
         """
         target_text = (
             ",".join(str(item).strip() for item in targets if str(item).strip())
@@ -131,7 +131,7 @@ def register_infrastructure_query_tools(
                     item.strip() for item in str(fields).split(",") if item.strip()
                 ] or ["checkmk.host.state", "checkmk.resources.summary"]
                 if selector:
-                    return {"error": "use_query_topology2_for_asset_selection"}
+                    return {"error": "use_query_topology_for_asset_selection"}
                 if not collector_source_enabled("checkmk"):
                     return {"error": "collector_source_disabled", "source_class": "checkmk"}
                 snapshot = await topology.inventory_snapshot()

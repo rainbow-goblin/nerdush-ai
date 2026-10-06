@@ -216,7 +216,7 @@ def test_configuration_loads_the_language_and_direct_tool_can_be_disabled(monkey
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
     container = build_container(settings)
-    description = container.agent.tools[-1].description
+    description = container.agent._tools_by_name["query_livestatus"].description
     assert "GET columns" in description and "StatsOr" in description and "performance_data > load1 5" in description
     assert "response 8388608 bytes" in description
     assert container.agent.schema_hash == container.understanding_cache.semantic_catalog_hash

@@ -8,6 +8,7 @@ from typing import Literal
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 from pydantic import (
+    BaseModel,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -25,9 +26,18 @@ from nerdush.observability import current_request_id
 from nerdush.tool_runtime import collector_source_enabled, current_tool_state
 from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository
-from nerdush.topology2.sql import SqlPlan
 
 from .tool_execution import execute_tool
+
+
+class TopologyPlan(BaseModel):
+    """One direct object query or a retained-result continuation."""
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["query", "schema", "continue"] = "query"
+    query: str | None = None
+    kinds: list[str] | None = None
+    cursor: str | None = None
+    page_size: int | None = None
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +55,8 @@ class ObservedTopology2Tool(StructuredTool):
         if isinstance(arguments, dict) and "request" not in arguments:
             # Recover the exact documented plan if a model omits only its wrapper.
             # Unknown top-level keys still go through ordinary typed validation.
-            fields = set(SqlPlan.model_fields)
-            if set(arguments) <= fields and "sql" in arguments:
+            fields = set(TopologyPlan.model_fields)
+            if set(arguments) <= fields and "query" in arguments:
                 arguments = {"request": arguments}
                 input = {**input, "args": arguments} if is_call else arguments
                 if self._logging.enabled:
@@ -104,14 +114,14 @@ def register_topology2_tools(
     """Create one LLM-visible tool, with cursors isolated to the active turn."""
     service = service or GraphQueryService(repository, limits)
 
-    class DeliveryPlan(SqlPlan):
+    class DeliveryPlan(TopologyPlan):
         """Publish the configured preview bound while normalizing larger preferences."""
 
         page_size: int | None = Field(
             default=None,
             ge=1,
             le=limits.page_size,
-            description="Model preview rows; omit for configured default. Full SQL results are retained.",
+            description="Model preview rows; omit for configured default. Full query results are retained.",
         )
 
         @field_validator("page_size", mode="before")
@@ -135,10 +145,8 @@ def register_topology2_tools(
         ),
     )
 
-    async def query_topology2(
-        request: SqlPlan,
-    ) -> str:
-        """Execute one complete SQL plan against the published graph generation."""
+    async def query_topology(request: TopologyPlan) -> str:
+        """Execute one direct object query against the published graph generation."""
         request = request.model_dump(exclude_none=True, exclude_unset=True)
         scope = graph_scope()
 
@@ -152,7 +160,7 @@ def register_topology2_tools(
             )
 
         return await execute_tool(
-            "query_topology2",
+            "query_topology",
             {"request": request},
             operation,
             tool_logging,
@@ -161,8 +169,8 @@ def register_topology2_tools(
         )
 
     query_tool = ObservedTopology2Tool.from_function(
-        coroutine=query_topology2,
-        name="query_topology2",
+        coroutine=query_topology,
+        name="query_topology",
         description=service.schema.description(page_size=limits.page_size),
         args_schema=arguments_schema,
     )
@@ -185,7 +193,7 @@ def register_topology2_tools(
 
     problems_tool = StructuredTool.from_function(coroutine=query_monitoring_problems,
         name="query_monitoring_problems", description=(
-            "Check current monitoring problems without scanning hosts or services in DuckDB. "
+            "Check current monitoring problems without loading the whole fleet. "
             "Defaults return all services and hosts with state != OK/UP, including WARN and UNKNOWN, "
             "acknowledged, SOFT and downtime problems. severity=critical selects CRIT services and host outages; "
             "actionable=true selects HARD, unacknowledged, outside downtime. Optional host is resolved by runtime. "

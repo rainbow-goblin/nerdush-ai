@@ -1,15 +1,4 @@
-"""The search_web tool -- one of the eight tools the model can actually
-choose (see INTERNAL_RUNTIME_TOOL_NAMES in agent/tools.py and
-tests/test_agent_tool_visibility.py, the safety net this split must keep
-passing).
-
-Second of the eight model-visible tools moved out of build_agent_tools.
-Registered unconditionally (unlike the internal clusters' `if X is not
-None:` guards): it degrades internally to an error payload when web_search
-itself was not configured, rather than being omitted from the tool list.
-
-Verbatim move, diffed line for line against the original.
-"""
+"""Public Tavily search registered for web tasks."""
 
 from __future__ import annotations
 
@@ -41,8 +30,8 @@ def register_web_search_tools(
     async def search_web(
         query: str,
         *,
-        max_results: int = 5,
-        search_depth: Literal["basic", "advanced"] = "basic",
+        max_results: int | None = None,
+        search_depth: Literal["basic", "advanced"] | None = None,
         topic: Literal["general", "news", "finance"] = "general",
         include_answer: bool = False,
     ) -> str:
@@ -52,13 +41,14 @@ def register_web_search_tools(
         advisories, CVEs, release notes, documentation, or general knowledge.
         Do not use it as a substitute for live Check_MK/topology evidence
         about this environment's own hosts and services -- those questions
-        go through inspect_infrastructure/query_infrastructure instead.
+        go through query_topology/query_livestatus instead.
         search_depth="advanced" costs more and is slower; reserve it for
         queries basic search clearly failed to answer well.
         """
         if web_search is None:
             return _json({"error": "web_search_unavailable"})
-        bounded_results = max(1, min(int(max_results), 10))
+        bounded_results = max(1, min(int(max_results if max_results is not None else web_search.settings.default_max_results), web_search.settings.max_results_limit))
+        search_depth = search_depth or web_search.settings.default_search_depth
 
         # Produce operation impl for the agent's evidence workflow.
         async def operation_impl() -> object:
@@ -81,6 +71,8 @@ def register_web_search_tools(
                 "query": query,
                 "max_results": bounded_results,
                 "search_depth": search_depth,
+                "topic": topic,
+                "include_answer": include_answer,
             },
             operation_impl,
             tool_logging,

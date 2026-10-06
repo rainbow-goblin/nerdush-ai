@@ -338,7 +338,7 @@ def register_infrastructure_inspection_tools(
         source access. Sections is a comma-separated allow-list: status, problems,
         changes, downtime, hardware, interfaces, storage, zfs, os, virtualization,
         diagnostics, logs, topology, configuration; summary is the default
-        monitoring baseline. Request graph structure with query_topology2.
+        monitoring baseline. Request graph structure with query_topology.
         The tool selects the suitable read-only
         source internally (Check_MK, Linux, SNMP, Junos or
         pfSense), returns source provenance per section, and never changes state.
@@ -424,7 +424,7 @@ def register_infrastructure_inspection_tools(
                 sections_payload: dict[str, Any] = {}
                 if fleet_sections.intersection(requested_sections):
                     sections_payload["inventory"] = {"error":
-                        "use_query_topology2_for_fleet_inventory"}
+                        "use_query_topology_for_fleet_inventory"}
                 if original_summary or "status" in requested_sections:
                     sections_payload["monitoring_overview"] = await invoke_internal_tool(
                         internal_tools, "get_monitoring_summary", {}
@@ -557,7 +557,7 @@ def register_infrastructure_inspection_tools(
 
                 if "topology" in requested_sections:
                     gaps["topology"] = {"status": "not_available",
-                        "reason": "use_query_topology2_for_graph_queries"}
+                        "reason": "use_query_topology_for_graph_queries"}
                     neighbor_paths = contract_inspection_data_paths(passport, "topology")
                     if neighbor_paths:
                         add_request("topology_neighbors", InformationRequest(

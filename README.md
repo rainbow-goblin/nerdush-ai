@@ -1,104 +1,44 @@
 # Nerdush AI
 
-Version **1.0.43** runs the active bot on **E0 with topology2 as its sole
-infrastructure source**. The current graph coverage is unchanged. Static and
-slow-changing data is collected once at container startup; existing Live
-properties are evaluated when requested. No periodic graph refresh or Discovery
-job is scheduled by the bot.
+Version **1.0.61** reads infrastructure inventory directly from the resident
+**topology2** object. Current monitoring uses **Livestatus through socat**; public
+web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
-The pre-transition implementation is preserved in
-[`pre-topology2-e0-20261004`](https://github.com/rainbow-goblin/nerdush-ai/tree/pre-topology2-e0-20261004).
+The existing NLP action IDs execute through these same data sources. Unmatched
+requests use the semantic intent cache and optional classifier, then one primary
+model/tool loop with ordered provider fallback. Role and style do not select data
+tools. The primary model can correct routing with `request_tools` inside the same
+turn; ordinary conversation makes no data call and needs no JSON envelope.
 
-## Request flow
+## Queries and results
 
-```mermaid
-flowchart TD
-  A[Load context] --> B[Detect language]
-  B --> C[NLP route]
-  C -->|Matched action| D[Topology2 action]
-  C -->|Unmatched| E[Cached intent or LLM route]
-  E --> F[E0 LLM and tools]
-  F <--> G[query_topology2]
-  D --> H[Present answer]
-  F --> H
-  H --> I[Persist turn]
-```
+`query_topology` supports a small LQL-style language over declared Snapshot paths:
+GET, Columns, Filter, And/Or/Negate, OrderBy, explicit Limit, Stats and StatsGroupBy.
+It traverses nested objects directly and reports nulls, coverage, source failures,
+generation and collection time. It does not execute SQL or implement arbitrary
+joins. `query_livestatus` accepts native Checkmk LQL for live observations and
+metrics. `query_monitoring_problems` performs focused source-filtered problem reads.
 
-E0 has exactly one model-visible tool: `query_topology2(request)`. Its stable,
-generated description includes the complete field catalogue, meanings, units,
-Static/Live boundaries, bindings, query grammar, examples and result lifecycle.
-Projections, predicates, joins, grouping, aggregates and sorting execute in code.
-Missing information stays missing; no legacy infrastructure source is consulted.
-
-NLP matching and the six existing action IDs remain. Deterministic execution now
-uses `Topology2Actions`, followed by the same presentation node as the model path.
-On an unmatched request, the existing semantic intent cache can avoid the LLM route
-call; the answer then uses one bounded model/tool loop with provider fallback.
-E1 and E2 remain future architecture declarations with no runtime tools or models.
-
-## Content, presentation and paging
-
-The model returns an `AnswerDraft`: plain semantic content plus a presentation
-declaration. It does not author the final table or response markup. The renderer
-reads full graph selections by request-scoped `result_ref` and emits exact values.
-It can display all rows when only some pages were sent to the model. A conclusion
-about every row still requires reviewing the needed pages or a graph-computed
-aggregate; displaying data is not evidence that the model reviewed it.
-
-The full bounded selection stays in process memory outside the model window.
-`operation=continue` delivers the next graph page without repeating Live reads.
-`operation=read_result` on the **same tool** reloads evidence parts that did not fit
-or were moved out of the window. Every model call retains context-budget checking,
-output reserves, provider caching and ordered fallback. Canonical dialogue,
-segment rollover/retrieval, Redis checkpoints, turn receipts and persistence
-outbox remain. Raw tool output and references are not durable conversation facts.
-Results are cleared after the turn; later Live questions require new queries.
-
-## Current limits
-
-- `/live_crit` reports HARD CRIT services that are unacknowledged and outside
-  scheduled downtime, using topology2 only. The current graph lacks host HARD
-  state and has no services branch on monitoring-only targets, so those limits
-  are stated in the response.
-- `host_logs_today` states that logs are absent from the current graph. It does not
-  call the old log collectors. Missing branches and execution limits remain
-  explicit, including UNKNOWN and aggregate coverage.
-- Large selections must stay within `agent.topology2_query` work, Live-read,
-  byte and retention bounds. No data is silently truncated.
-- Legacy infrastructure modules and Action DSL source declarations remain for
-  compatibility/reference; their collection/planning/delegation paths are not
-  used by E0. The compiled NLP catalogue supplies matching and action IDs.
+Complete selections are retained by request-scoped `result_ref`; model preview
+limits do not reduce the displayed selection. Telegram monitoring output uses
+compact blockquotes: state circle, host, age and service/details. Paging waits for
+an explicit continuation and uses retained rows without another model/source call.
+Other inventory tables keep their existing formatting.
 
 ## Configuration and deployment
 
-`sources/config.yml` remains the sole runtime configuration. `agent.e0` controls
-the bounded output-contract repair. `agent.topology2_query` controls graph and page
-limits. E0 uses `collector_sources.cache` for resident graph access and
-`collector_sources.checkmk` for Live; other legacy source switches do not enable
-additional E0 collectors. Existing model order, secrets, paths, mounts and
-requirements are retained.
+The single configuration is `sources/config.yml`. Tavily requires
+`TAVILY_API_KEY`, `web_search.enabled` and the web source switch. Its HTTP client
+is created only for a search. The shipped configuration removes database ingestion
+and Live-table refresh settings; static topology refresh remains configurable.
 
-| Item | Path or name |
-|---|---|
-| Entry point | `sources/bot.py` |
-| Compose directory | `/opt/nerdush` |
-| Host/container checkout | `/opt/nerdush/bot/code` |
-| Container sources | `/opt/nerdush/bot/code/sources` |
-| Application container | `nerdush-ai` |
-
-Use the existing manual pull-and-restart deployment procedure. This change adds
-no dependency, environment variable, database or automatic deployment. Keep API
-keys and tokens in the existing secret mechanisms.
-
-Public/operator commands: `/hello`, `/live_crit`, `/chat_status`, `/chat_new`,
-`/chat_end`, `/profiling`. `/graph2_dump` exports the current resident graph for an
-authorized private-chat operator. The old resident-snapshot dump is removed.
+Use the existing restart-only deployment script. Code remains bind-mounted;
+there is no image build, entrypoint change or automatic deployment. Existing Redis
+sessions, semantic cache, checkpoints and persistence remain.
 
 ## Documentation
 
-- [E0 architecture and context](sources/docs/architecture.md)
-- [Topology2 graph and complete query contract](sources/topology2/README.md)
-- [Declared tools and the active E0 tool](sources/docs/tool-inventory.md)
-- [1.0.43 retired graph cleanup](sources/docs/releases/1.0.43.md)
-- [1.0.42 release notes](sources/docs/releases/1.0.42.md)
-- [Operator documentation](sources/docs/README.md)
+- [Runtime architecture](sources/docs/architecture.md)
+- [Release 1.0.61](sources/docs/releases/1.0.61.md)
+- [Topology declaration](sources/topology_spec/README.md)
+- [Prompt layers](sources/prompts/README.md)

@@ -106,13 +106,13 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
             "The complete selection is retained for deterministic rendering. "
             "Use the top-level result_ref in the final presentation and do not call "
             "the tool again to read rows or pagination."
-            if entry.name in {"query_topology2", "query_monitoring_problems", "query_livestatus"}
+            if entry.name in {"query_topology", "query_monitoring_problems", "query_livestatus"}
             else "The complete result is retained. Call read_evidence_parts with "
             "evidence_refs=evidence_ref and start_part matching next_ref; "
             "continue using the returned next_part until every part is read."
         ),
     }
-    if entry.name in {"query_topology2", "query_monitoring_problems", "query_livestatus"}:
+    if entry.name in {"query_topology", "query_monitoring_problems", "query_livestatus"}:
         try:
             decoded = json.loads(payload)
         except (TypeError, ValueError):
@@ -463,8 +463,8 @@ async def execute_tool(
             baseline_chars=serialized.baseline_chars,
             encoding=serialized.encoding,
             visible_to_model=_origin_exposes_evidence(origin),
-            replace_existing=(cached is not None or name == "query_topology2"),
-            preserve_previous=(name == "query_topology2"),
+            replace_existing=(cached is not None or name == "query_topology"),
+            preserve_previous=(name == "query_topology"),
         )
     payload = _model_delivery(stored_payload, entry, origin=origin)
     evidence_id = entry.evidence_id if entry is not None else ""
@@ -506,7 +506,7 @@ async def execute_tool(
         }
         if isinstance(result, dict) and result.get("error"):
             # Keep failure identity visible even when content/arguments are redacted.
-            # Native SQL error details can contain data; only emit its leading code.
+            # Source error details can contain data; only emit its leading code.
             event["error_code"] = str(result["error"]).split(":", 1)[0].split(" ", 1)[0]
         if serialized.baseline_chars:
             event["size_ratio"] = round(

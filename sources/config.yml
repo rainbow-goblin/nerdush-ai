@@ -79,12 +79,13 @@ checkmk:
   max_concurrent_queries: 64
   # UNUSED_RUNTIME: only the manual semantic_catalog census CLI consumes this.
   semantic_census_limit: 100000
-# UNUSED_RUNTIME: no Tavily service/tool is constructed or registered.
+# Public web search; credentials are supplied through TAVILY_API_KEY.
 web_search:
   enabled: true
   base_url: https://api.tavily.com
   timeout_seconds: 10.0
   default_max_results: 5
+  max_results_limit: 20
   default_search_depth: basic
   cache_freshness_seconds: 300.0
 # UNUSED_RUNTIME: no NetworkDiscoveryService or Discovery job is constructed.
@@ -541,7 +542,7 @@ llm:
         system_prompt_files: [prompts/base.yml, prompts/e2.yml]
     # Execution layers precede the runtime-selected role/style and shared answer contract.
     system_prompt_files: *e0_prompts
-    # Routing receives identity + understand only; no execution rules or DuckDB schema.
+    # Routing receives identity + understand only; no execution tool schema.
     routing_prompt_files:
     - prompts/base.yml
     - prompts/understand.yml
@@ -585,27 +586,14 @@ agent:
       quantity_decimal_places: 2
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
+    max_query_bytes: 65536
     max_graph_objects: 200000
     max_rows: 10000
     max_depth: 32
-    max_live_owners: 10000
-    live_batch_size: 200
-    max_live_batches: 100
     # Refresh ahead of expiry; 0 disables the corresponding background refresh.
     static_ttl_seconds: 900
-    live_ttl_seconds: 45
     refresh_ahead_ratio: 0.8
     refresh_min_delay_seconds: 1
-    # End-to-end budget for collection, normalization, ingestion and atomic publish.
-    # Foreground SQL continues to use timeout_seconds below.
-    live_refresh_timeout_seconds: 180
-    # Maximum for resident Static plus atomic Live staging/replacement; not preallocated.
-    sql_memory_mb: 16384
-    sql_threads: 1
-    # Stop a DuckDB ingestion batch at the first limit reached. A single row is
-    # always preserved even when its serialized representation exceeds the byte limit.
-    sql_ingest_batch_rows: 16384
-    sql_ingest_batch_bytes: 33554432
     timeout_seconds: 45
     max_result_bytes: 8388608
     page_size: 50
@@ -641,7 +629,7 @@ agent:
     max_concurrent_collectors: 16
     # UNUSED_RUNTIME: only the manual semantic_catalog CLI consumes this order.
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
-    # Active policy reads cache for Static SQL and checkmk for retained Live SQL.
+    # Active policy reads cache for resident queries and checkmk for retained socket queries.
     # Redis sessions/checkpoints are independent; the other flags are legacy.
     collector_sources:
       cache: true
@@ -659,7 +647,7 @@ agent:
       # UNUSED_RUNTIME: file/raw key are retained for the manual semantic_catalog CLI.
       file: semantic-fields.yml
       raw_catalog_key: nerdush:semantic-fields:raw:v1
-      # UNUSED_CODE: no scan uses this limit; topology2 SQL supplies the current schema.
+      # UNUSED_CODE: no scan uses this limit; topology2 declaration supplies the current schema.
       redis_scan_count: 500
     # Existing understand call selects intent, task role and independent tone.
     classifier_enabled: true
@@ -683,7 +671,7 @@ agent:
       max_query_chars: 4000
       context_entries: 4
       prompt_version: layered-understand-persona-v2
-      catalog_version: topology2-duckdb-v8
+      catalog_version: topology2-lql-v1
       background_validation_enabled: false
       validation_interval_seconds: 60
       validation_first_run_seconds: 5
@@ -913,7 +901,7 @@ agent:
         exact_literals_max_items: 30
         open_questions_max_items: 12
   tool_cache:
-    # UNUSED_RUNTIME: query_topology2 explicitly passes cache_enabled=false.
+    # UNUSED_RUNTIME: query_topology explicitly passes cache_enabled=false.
     enabled: true
     live_freshness_seconds: 120.0
   resilience:

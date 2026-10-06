@@ -123,46 +123,14 @@ stages:
       he: הפעלת כלי
       es: Ejecutando herramienta
       pt: Executando ferramenta
-  sql_prepare:
+  topology_query:
     icon: 🗄
     label:
-      en: Preparing DuckDB query
-      ru: Подготовка запроса DuckDB
-      he: הכנת שאילתת DuckDB
-      es: Preparando consulta DuckDB
-      pt: Preparando consulta DuckDB
-  sql_execute:
-    icon: 🧮
-    label:
-      en: Executing SQL and aggregations
-      ru: Выполнение SQL и агрегаций
-      he: ביצוע SQL וצבירות
-      es: Ejecutando SQL y agregaciones
-      pt: Executando SQL e agregações
-  live_cache:
-    icon: ⚡
-    label:
-      en: Reading resident Live data
-      ru: Чтение резидентных Live-данных
-      he: קריאת נתוני Live בזיכרון
-      es: Leyendo datos Live residentes
-      pt: Lendo dados Live residentes
-  live_refresh:
-    icon: 🔄
-    label:
-      en: Refreshing Live data
-      ru: Обновление Live-данных
-      he: רענון נתוני Live
-      es: Actualizando datos Live
-      pt: Atualizando dados Live
-  live_publish:
-    icon: 📦
-    label:
-      en: Publishing Live tables to DuckDB
-      ru: Публикация Live-таблиц в DuckDB
-      he: פרסום טבלאות Live ב-DuckDB
-      es: Publicando tablas Live en DuckDB
-      pt: Publicando tabelas Live no DuckDB
+      en: Reading resident topology
+      ru: Чтение резидентного topology
+      he: קריאת topology מהזיכרון
+      es: Leyendo topology residente
+      pt: Lendo topology residente
   source_read:
     icon: 🔌
     label:
@@ -235,14 +203,6 @@ stages:
       he: הבקשה הסתיימה
       es: Solicitud finalizada
       pt: Solicitação concluída
-  sql_result:
-    icon: 📋
-    label:
-      en: Preparing SQL results and provenance
-      ru: Подготовка результатов SQL и происхождения данных
-      he: הכנת תוצאות SQL ומקור הנתונים
-      es: Preparando resultados SQL y procedencia
-      pt: Preparando resultados SQL e proveniência
   resolve_references:
     icon: 🎯
     label:

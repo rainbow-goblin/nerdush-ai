@@ -238,6 +238,7 @@ class TavilySettings(BaseModel):
     base_url: str = "https://api.tavily.com"
     timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     default_max_results: int = Field(default=5, ge=1, le=20)
+    max_results_limit: int = Field(default=20, ge=1, le=20)
     default_search_depth: Literal["basic", "advanced"] = "basic"
     # Search results are not infrastructure evidence with the same
     # staleness guarantees as a live Check_MK poll; a short cache just
@@ -1396,23 +1397,13 @@ class Topology2QuerySettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    max_query_bytes: int = Field(default=65_536, ge=256, le=1_048_576)
     max_graph_objects: int = Field(default=200_000, ge=100, le=10_000_000)
     max_rows: int = Field(default=10_000, ge=1, le=1_000_000)
     max_depth: int = Field(default=32, ge=4, le=128)
-    max_live_owners: int = Field(default=10_000, ge=1, le=100_000)
-    live_batch_size: int = Field(default=200, ge=1, le=1000)
-    max_live_batches: int = Field(default=100, ge=1, le=1000)
     static_ttl_seconds: float = Field(default=900, ge=0, le=86400)
-    live_ttl_seconds: float = Field(default=45, ge=0, le=3600)
     refresh_ahead_ratio: float = Field(default=0.8, gt=0, le=1)
     refresh_min_delay_seconds: float = Field(default=1, gt=0, le=60)
-    live_refresh_timeout_seconds: float = Field(default=180, gt=0, le=3600)
-    sql_memory_mb: int = Field(default=16_384, ge=32, le=16_384)
-    sql_threads: int = Field(default=1, ge=1, le=16)
-    sql_ingest_batch_rows: int = Field(default=16_384, ge=1, le=100_000)
-    sql_ingest_batch_bytes: int = Field(
-        default=33_554_432, ge=1_024, le=1_073_741_824
-    )
     timeout_seconds: float = Field(default=45, gt=0, le=600)
     max_result_bytes: int = Field(default=8_388_608, ge=1024, le=67_108_864)
     page_size: int = Field(default=50, ge=1, le=1000)

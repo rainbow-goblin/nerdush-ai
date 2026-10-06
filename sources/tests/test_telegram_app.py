@@ -29,12 +29,14 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.yml"
 def application() -> Application:
     token_env = "NERDUSH_TELEGRAM_BOT_TOKEN"
     previous_token = os.environ.get(token_env)
+    proxies = {name: os.environ.pop(name) for name in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "https_proxy", "http_proxy") if name in os.environ}
     os.environ[token_env] = "123456:test-token"
     try:
         settings = load_settings(str(CONFIG_PATH))
         container = build_container(settings)
         yield build_telegram_application(container)
     finally:
+        os.environ.update(proxies)
         if previous_token is None:
             os.environ.pop(token_env, None)
         else:

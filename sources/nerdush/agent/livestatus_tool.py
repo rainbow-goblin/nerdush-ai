@@ -14,7 +14,7 @@ from nerdush.config import (
 )
 from nerdush.lql import LivestatusQueryService
 from nerdush.prompts import load_prompt_file
-from nerdush.topology2.sql import QueryError
+from nerdush.topology2.query_language import QueryError
 
 from .tool_execution import execute_tool
 from .topology2_tool import graph_scope

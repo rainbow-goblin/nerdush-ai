@@ -43,8 +43,20 @@ def markdown_to_telegram_html(text: str) -> str:
     rendered: list[str] = []
     code_lines: list[str] = []
     fence: str | None = None
+    quote_lines: list[str] = []
+
+    def flush_quote():
+        """Render contiguous quoted lines as one Telegram entity."""
+        if quote_lines:
+            rendered.append("<blockquote>" + "\n".join(quote_lines) + "</blockquote>")
+            quote_lines.clear()
 
     for line in text.splitlines():
+        quote = re.match(r"^\s{0,3}>\s?(.*)$", line) if fence is None else None
+        if quote:
+            quote_lines.append(_render_inline(quote.group(1)))
+            continue
+        flush_quote()
         fence_match = _FENCE_RE.match(line)
         if fence is not None:
             if (fence_match and fence_match.group(1)[0] == fence[0]
@@ -93,6 +105,7 @@ def markdown_to_telegram_html(text: str) -> str:
 
         rendered.append(_render_inline(line))
 
+    flush_quote()
     if fence is not None:
         rendered.append(_render_code_block(code_lines))
 

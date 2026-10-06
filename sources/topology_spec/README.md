@@ -3,30 +3,23 @@
 Topology2 owns its runtime code in `nerdush/topology2/` and its declarative contract
 in `topology_spec/`. The latter is a specification directory, not another resident
 graph: `schema.yml` defines types and meanings, while `queries.yml` defines collection
-bindings and references `prompts/duckdb.yml` for SQL tool instructions and examples.
+bindings. `prompts/topology.yml` defines the direct-object query language.
 Cross-domain response rules belong in YAML prompts/configuration; Python
 contains generic execution and rendering algorithms, not hardware- or device-specific
 answer templates.
 It does not import the old topology or read Redis. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.53
+## Current runtime: 1.0.61
 
-See the [active architecture](../docs/architecture.md) and
-[release contract](../docs/releases/1.0.53.md). Static data is collected into the
-topology2 graph and projected once into native DuckDB tables per generation. Live
-observations are bulk-refreshed into native tables on their configurable TTL; SQL
-reads never invoke per-row source functions. `/live_crit` remains an independent
-direct Livestatus query through socat.
-
-The model-visible tool accepts only `request.operation: query` with DuckDB SQL,
-optional Live scope and full-scope SQL summaries. The complete schema is embedded
-in its description, composed from `schema.yml` and `prompts/duckdb.yml`. Telegram
-paging uses retained presentation rows without another SQL or LLM call.
-
-The implementation notes below record earlier releases. Their handwritten query
-DSL, model-visible `schema`/`continue`/`read_result` operations and request-time Live
-read behavior are historical, not the current LLM contract.
+The resident topology object is the inventory query source. `query_topology` reads
+its declared paths directly using GET, Columns, Filter, OrderBy, Stats and
+StatsGroupBy; it performs no SQL or implicit Live reads. See
+[the current architecture](../docs/architecture.md) and
+[release 1.0.61](../docs/releases/1.0.61.md) for the full runtime contract.
+`query_livestatus` and `query_monitoring_problems` read current monitoring directly
+through socat. There is no database projection or background Live-table refresh.
+Schema and collection definitions below continue to describe the same Python graph.
 
 ## Schema applicability and incomplete observations
 
@@ -654,197 +647,19 @@ topology2, configuration, bootstrap and test modules; existing Telegram lint
 diagnostics were unchanged. The production startup is verified after updating
 and restarting the bot, using `TOPOLOGY2 resident ready` and the dump manifest.
 
-## Unified graph query tool (1.0.41)
+## Direct topology queries (1.0.61)
 
-`query_topology2(request)` is one model-visible, read-only interface to this
-graph. It accepts `operation: schema`, `query` or `continue`. It captures only
-the resident `Topology2Repository` generation and uses its Live properties.
-It does not refresh static data or consult another topology. Its results also
-bypass the shared tool runtime's legacy static-view projection.
+The former query tool and SQL projection are removed. `query_topology(request)`
+accepts `query` containing the direct LQL-style language, or an internal
+schema/continuation operation. Results are pinned to a graph generation and a
+request scope, with full rows retained independently of the model preview.
 
-The tool description is generated from `schema.yml` and `queries.yml` by
-`topology2/query_schema.py`. Schema version 8 adds semantic descriptions for all
-504 existing record fields and 35 fields describing existing graph side tables
-and parsed metric containers. Query-only shapes describe `Snapshot`, `Run`,
-`ComponentReport`, `SelectorCoverage`, `SelectorGap`, `MetricSet` and candidate
-asset sets. They do not create another graph or another storage source. Static
-record shapes, collection rules, Live projections and query catalogue version 2
-are preserved.
-
-Every type field is described once with its meaning, declared unit, validity
-rules and applicability. Live owner bindings, exposed direct aliases, source
-commands, metric names, accepted source units and conversions are composed from
-the existing query catalogue. Type references define all available paths,
-including recursive `Dataset.filesystems`; there is no separately maintained
-expanded path list. Adding a queryable field requires its semantic description
-in the existing schema. The tool fails early if a description is missing.
-
-### Request syntax
-
-Schema discovery does not read any graph/source data and is optional because
-the full field catalogue is already present in the tool description:
-
-```json
-{"operation":"schema","kinds":["Host","Memory","MemoryLive","Snapshot"]}
+```text
+GET hosts.hardware.gpus
+Columns: host.name AS host, pci_address, model, vendor
+OrderBy: host.name
 ```
 
-A query binds a root to an explicit alias. Roots are all twelve Snapshot fields:
-`hosts`, `monitoring_targets`, `subnets`, `source_failures`, `skipped_hosts`,
-`runs`, `component_report`, `by_name`, `by_ip`, `by_mac`, `by_serial`, `by_branch`.
-The additional root `graph` binds Snapshot itself. Maps enumerate values and
-retain their original keys as `alias.$key`; lists/sets enumerate elements.
-`alias.$value` selects the bound object. Run tuple keys serialize as arrays.
-All candidates in identity indexes are retained; the executor never chooses
-the first match. `by_branch` is an index of limited depth, so use actual branch
-traversal when complete deep coverage matters.
-
-Use dotted paths for ordinary identifiers. Use arrays of segments for exact
-map keys containing dots/slashes or for zero-based list indexes. `*` projects
-all items into a list; quantifiers and joins retain same-item correlation.
-
-```json
-{
-  "operation":"query",
-  "from":{"root":"hosts","as":"h"},
-  "pre_where":{"op":"gt","args":[
-    {"path":"h.hardware.memory.usable_bytes"},
-    {"literal":322122547200}
-  ]},
-  "select":[
-    {"name":"host","value":{"path":"h.name"}},
-    {"name":"ram_bytes","value":{"path":"h.hardware.memory.usable_bytes"}},
-    {"name":"used_percent","value":{"path":"h.hardware.memory.live.mem_used_percent"}}
-  ],
-  "order_by":[{"column":"ram_bytes","direction":"desc"}]
-}
-```
-
-This static prefilter narrows owners before requesting fresh memory readings.
-The explicit pipeline is `from -> pre_where -> joins -> where -> select OR
-group_by/aggregates -> having -> distinct -> order_by -> page`. Joins execute
-in the requested order; there is no inferred relationship or hidden filter
-reordering. `pre_where` may refer only to the base alias. `having` uses alias
-`r` for projected columns.
-
-Expressions contain exactly one of `path`, `literal` or `op` with `args`.
-
-| Family | Operators |
-| --- | --- |
-| Comparison | `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `in`, `contains` |
-| Text | `starts_with`, `ends_with`, `lower` |
-| Logic/presence | `and`, `or`, `not`, `exists`, `is_null`, `coalesce` |
-| Collections | `len`, correlated `any`, `all`, `none` |
-| Arithmetic | `add`, `sub`, `mul`, `div` |
-| Aggregates | `count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `collect` |
-
-Quantifiers use `collection`, `as` and `where` rather than `args`:
-
-```json
-{
-  "operation":"query",
-  "from":{"root":"hosts","as":"h"},
-  "where":{
-    "op":"any","collection":{"path":"h.services"},"as":"s",
-    "where":{"op":"and","args":[
-      {"op":"eq","args":[{"path":"s.checkmk_description"},{"literal":"Memory"}]},
-      {"op":"ge","args":[{"path":"s.live.state"},{"literal":1}]}
-    ]}
-  },
-  "select":[{"name":"host","value":{"path":"h.name"}}]
-}
-```
-
-Both predicates refer to the same service. `any(empty)=false`,
-`all(empty)=true` and `none(empty)=true`. UNKNOWN propagates unless another
-item/operand determines the result. Comparisons against unavailable values,
-including `ne`, are UNKNOWN; filters keep only TRUE and count UNKNOWN inputs.
-Unpopulated graph fields and failed Live reads serialize as null with issues;
-zero, false and empty collections remain real values. Explicit JSON literal
-null is distinct from an unavailable path in presence predicates.
-
-Joins accept `from: {path: ...}` or `from: {root: ...}`, an alias, `type: inner`
-or `left`, and an optional `on` expression. Cross-root joins require `on`.
-For example, bind `h.network.interfaces` as `i`, join root `subnets` as `n`
-with `eq(i.network_id,n.$key)`, and select `i.$key`, `n.cidr` and any requested
-interface Live fields. Left joins preserve unmatched bindings as unavailable.
-LLDP names, shared addresses and monitoring parents remain evidence rather
-than automatically inferred identity, reachability or causal edges.
-
-Grouped requests replace `select` with named `group_by` expressions and named
-`aggregates` (`op`, optional `value` for row count). Joins multiply rows: use
-`count_distinct` on asset keys to count unique hosts. Aggregate coverage reports
-input, known and omitted counts per group/column. Empty ungrouped count is zero;
-empty sum/avg/min/max is null. Unknown values never become zero in a sum.
-
-### Live, precision and exact continuation
-
-Selecting a static object/branch serializes only its actual declared fields;
-it does not expand virtual Live properties. Explicit `.live`, `.metrics` or
-declared direct aliases request Live. Fields of one owner share one fresh
-observation during a query; a new query reads again. Actual source queries,
-including a component's contributing services, count against `max_live_reads`.
-There is no claim of a simultaneous atomic observation across different owners.
-Component sources retain service identities, observation timestamps and issues.
-`observed_at` is retrieval time; `last_check` is the Checkmk execution timestamp.
-Resident `collected_at` does not establish freshness of each retained branch:
-inspect owner-function `runs` and `source_failures` for that evidence.
-
-Raw metric decimals serialize as `{"decimal":"exact digits"}`. The same form
-is accepted as an arithmetic literal. Finite addition/subtraction/multiplication
-preserve digits; repeating division/averages use at least 28 significant decimal
-digits. `MetricSet.observations` preserves duplicate labels and original tokens;
-direct ambiguous label lookup reports an issue. Component metric namespaces
-remain separated by service description. `checkmk_native` retains plugin scale;
-do not infer a conversion or combine different units. The descriptions identify
-huge-page mappings whose declared byte unit must be checked against source data.
-
-Results contain generation, collected_at, coverage, issues, Live provenance,
-aggregate coverage, `query_complete`, `delivery_complete` and `next_cursor`.
-Execution/known-value completeness is separate from delivery completeness and
-does not assert complete source inventory. Continue through the same tool:
-
-```json
-{"operation":"continue","cursor":"<next_cursor>"}
-```
-
-Each page has a different cursor, so the existing identical-call budget permits
-continuation. A cursor is idempotent and tied to the active request scope. All
-pages retain the original materialized result, graph generation and Live
-observations even after refresh. No later page reads a source again. Expired or
-evicted cursors require a new query. Cells exceeding `page_chars` are delivered
-as `row_fragment` entries: concatenate `json_text` in `offset` order for each
-`row`, then parse once. Values are never summarized or silently truncated.
-The existing evidence delivery layer can also split a tool envelope when the
-remaining model input window is smaller; read its evidence parts as instructed.
-
-All work/row/depth/read/time/result/cursor limits live in
-`config.yml: agent.topology2_query` and the existing Pydantic config model.
-Exhausted execution/size budgets return explicit errors with no partial totals.
-Partial source failures preserve usable rows and report gaps/omitted inputs.
-The existing `collector_sources.cache` switch gates resident graph evidence;
-`collector_sources.checkmk` gates Live. Schema remains available when either
-source is disabled. The tool result cache is disabled to preserve fresh reads.
-
-There are no new dependencies, arbitrary commands, Python/SQL evaluation,
-source queries supplied by the LLM, or changes to graph persistence/refresh.
-
-
-
-## E0 runtime and result references (1.0.42)
-
-Topology2 is now the sole infrastructure source for E0. Startup Static collection
-and existing request-time Live remain; no periodic refresh is scheduled. See the
-[active E0 architecture](../docs/architecture.md).
-
-Every successful graph query returns `result_ref`, identifying its full immutable
-selection for the current turn. `present_answer` can render all rows and exact
-numbers using that reference. Full display does not imply full model review.
-`continue` advances graph pages without repeating Live reads. If serialized
-results were split or removed from the model window, call the same tool with
-`{operation:read_result,evidence_refs:REFERENCE,start_part:1,max_parts:4}` and
-advance its `next_part`. This operation only reads current graph-tool evidence.
-
-References/cursors are isolated between requests and discarded after the turn.
-Active selections remain available across slow model calls and are not evicted by
-other turns. Per-turn retention exhaustion returns an explicit error before a new
-collection. Other existing graph execution/page limits remain unchanged.
+Paths and types are generated from this declaration; missing attributes remain
+null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
+Native Livestatus queries are separate and use the socket, not virtual SQL tables.

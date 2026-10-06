@@ -77,6 +77,7 @@ from .resilience import (
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
+from .tool_selection import ToolSelectionMiddleware, request_tools
 from .topology2_tool import graph_scope
 
 logger = logging.getLogger(__name__)
@@ -105,9 +106,9 @@ class AgentService(E0Nodes):
         classifier_logging: ClassifierLoggingSettings | None = None,
     ):
         tool_names = [tool.name for tool in tools]
-        if ("query_topology2" not in tool_names or len(tool_names) != len(set(tool_names))
-                or set(tool_names) - {"query_topology2", "query_monitoring_problems", "query_livestatus"}):
-            raise ValueError("Executor requires query_topology2; optional tools are query_monitoring_problems and query_livestatus")
+        if ("query_topology" not in tool_names or len(tool_names) != len(set(tool_names))
+                or set(tool_names) - {"query_topology", "query_monitoring_problems", "query_livestatus", "search_web"}):
+            raise ValueError("Executor requires query_topology; optional tools are query_monitoring_problems, query_livestatus and search_web")
         self.settings, self.models, self.sessions, self.tools = (
             settings,
             models,
@@ -121,7 +122,7 @@ class AgentService(E0Nodes):
         self.topology2, self.query_service = topology2, query_service
         self.schema_hash = hashlib.sha256(
             (query_service.schema.description() + settings.livestatus_query.language_description
-             + str(settings.livestatus_query.enabled)).encode()
+             + str(settings.livestatus_query.enabled) + str("search_web" in tool_names)).encode()
         ).hexdigest()
         self.understanding_cache, self.nlp_router = understanding_cache, nlp_router
         self.request_timings = request_timings or RequestTimingRegistry()
@@ -135,7 +136,7 @@ class AgentService(E0Nodes):
         self.conversation_segments = settings.conversation_segments
         self.enabled_collector_sources = frozenset(
             name
-            for name in ("cache", "checkmk")
+            for name in ("cache", "checkmk", "web_search")
             if getattr(self.context_broker.collector_sources, name)
         )
         self.evidence_part_tokens = min(
@@ -427,7 +428,7 @@ class AgentService(E0Nodes):
         tools: list | None = None,
         system_prompt: str | None = None,
     ):
-        active_tools = self.tools if tools is None else tools
+        active_tools = [*self.tools, request_tools] if tools is None else tools
         pipeline: list[ModelCallCandidate] = []
         options_by_candidate: dict[str, dict] = {}
         for candidate in candidates:
@@ -485,7 +486,7 @@ class AgentService(E0Nodes):
             (stable_prompt + "\n\n" + static_prefix).encode("utf-8")
         ).hexdigest()
         cache_key = (
-            f"pipeline:{labels_key}:{options_key}:{static_hash}:{len(active_tools)}"
+            f"pipeline:{labels_key}:{options_key}:{static_hash}:{",".join(t.name for t in active_tools)}"
         )
         if cache_key not in self._agents:
             self._agents[cache_key] = create_agent(
@@ -494,6 +495,7 @@ class AgentService(E0Nodes):
                 name=f"nerdush-{candidates[0].model_name}-pipeline",
                 context_schema=AgentRuntimeContext,
                 middleware=[
+                    *([ToolSelectionMiddleware()] if request_tools in active_tools else []),
                     ModelCallLimitMiddleware(
                         run_limit=self.settings.max_model_calls,
                         exit_behavior="error",

@@ -1,17 +1,21 @@
-"""Bounded, scope-isolated result lifecycle for topology2 DuckDB queries."""
+"""Bounded, scope-isolated result lifecycle for direct topology queries."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
 from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+from nerdush.agent.progress import progress_operation
+
+from .query_language import QueryError, execute
 from .query_schema import QuerySchema
 from .repository import Topology2Repository, Topology2Unavailable
-from .sql import QueryError, execute_sql
 
 
 def shape(value, allowed, required):
@@ -101,6 +105,15 @@ class GraphQueryService:
                         },
                     }
                 return document
+            text = request.get("query", "")
+            if isinstance(text, str) and len(text.encode()) > self.limits.max_query_bytes:
+                raise QueryError("query_bytes_limit")
+            if isinstance(text, str) and re.fullmatch(r"GET schema(?: [A-Za-z_][A-Za-z0-9_]*(?: [A-Za-z_][A-Za-z0-9_]*)*)?", text.strip().split("\n")[0]):
+                lines = text.strip().splitlines()
+                if len(lines) != 1:
+                    raise QueryError("schema_has_no_headers")
+                kinds = lines[0].split()[2:]
+                return self.schema.document(kinds or None)
             if not static_enabled:
                 return {
                     "error": "source_disabled",
@@ -156,20 +169,19 @@ class GraphQueryService:
             if type(page_size) is not int or page_size < 1:
                 raise QueryError("page_size must be a positive integer")
             # Page size is a delivery preference, not a query correctness constraint.
-            # Cap an oversized preview without forcing the model to repeat SQL.
+            # Cap an oversized preview without forcing the model to repeat a query.
             page_size = min(page_size, self.limits.page_size)
             resident = self.repository.capture()
             active_turn = scope in self.active_scopes
             self.pending_results[scope] = self.pending_results.get(scope, 0) + 1
             try:
-                result = await execute_sql(
-                    resident.snapshot,
-                    self.repository.reader,
-                    self.limits,
-                    request,
-                    live_enabled=live_enabled,
-                    projection=resident.sql,
-                )
+                shape(request, {"operation", "query", "page_size"}, {"query"})
+                if not isinstance(request["query"], str):
+                    raise QueryError("query must be an LQL string")
+                with progress_operation("topology_query", source="topology", generation=resident.generation):
+                    result = await asyncio.to_thread(execute, resident.snapshot, request["query"], self.schema, self.limits)
+                if "rows" not in result:
+                    return result
             finally:
                 remaining = self.pending_results[scope] - 1
                 if remaining:
