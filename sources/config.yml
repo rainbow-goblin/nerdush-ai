@@ -866,44 +866,6 @@ agent:
         entities_max_items: 20
         exact_literals_max_items: 20
         open_questions_max_items: 12
-    session_passport:
-      enabled: false
-      models:
-      - openai_gpt56_luna_high
-      - gemini_38_flash_thinking
-      - fireworks_deepseek-v4p1-flash_thinking
-      max_input_tokens: 28000
-      temperature: 0.0
-      summary_max_tokens: 16384
-      summary_retry_max_tokens: 32768
-      prompt: "Create a factual session passport from the complete raw transcript of one closed conversation. This is the single full-session pass: if an earlier hypothesis in the transcript was later corrected, superseded, or confirmed, reflect the final, corrected understanding rather than the earliest guess. Do not invent a resolution, root cause, or confirmed fact that the transcript does not support. Preserve important exact literals (host names, service names, error strings, file paths, identifiers). Return JSON with title, summary, topics, entities, exact_literals, open_questions."
-      transcript_header: RAW TRANSCRIPT
-      log_profile: session-passport-summary
-      index_namespace: session-passports
-      key_namespace: session-passport
-      schema_version: v1
-      # UNUSED_RUNTIME: SessionPassportStore.search has no active caller.
-      # Creation is implemented (disabled above); enabling it does not enable retrieval.
-      search_limit: 5
-      score_weights:
-        vector: 0.70
-        text: 0.20
-        recency: 0.10
-      fallback_title: Conversation session
-      fallback_title_max_chars: 120
-      fallback_summary: "Summary backend unavailable. Use the referenced raw transcript for authoritative session context."
-      truncated_summary: "Session too large for a single full-transcript pass; this is a minimal deterministic placeholder. Use the referenced raw transcript for authoritative session context."
-      summary_schema:
-        title_max_chars: 160
-        summary_max_chars: 2400
-        topics_max_items: 16
-        entities_max_items: 30
-        exact_literals_max_items: 30
-        open_questions_max_items: 12
-  tool_cache:
-    # UNUSED_RUNTIME: query_topology explicitly passes cache_enabled=false.
-    enabled: true
-    live_freshness_seconds: 120.0
   resilience:
     deadlines:
       enabled: true
