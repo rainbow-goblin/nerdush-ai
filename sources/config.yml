@@ -662,7 +662,7 @@ agent:
       # UNUSED_CODE: no scan uses this limit; topology2 SQL supplies the current schema.
       redis_scan_count: 500
     # Existing understand call selects intent, task role and independent tone.
-    classifier_enabled: true
+    classifier_enabled: false
     classifier_models:
     - gemini_38_flash
     - openai_gpt6_luna
