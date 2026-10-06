@@ -949,46 +949,12 @@ agent:
       retryable_nodes:
       - load_context
       - route_request
-      - resolve_target  # UNUSED_RUNTIME: this graph node does not exist.
-      - collect_evidence  # UNUSED_RUNTIME: this graph node does not exist.
-      # UNUSED_CODE: no production path consumes this retry allowlist.
-      retryable_tools:
-      - find_monitored_objects
-      - get_critical_services
-      - get_downtime_problems
-      - get_group_problems
-      - get_host_context
-      - get_monitoring_summary
-      - get_problem_hosts
-      - get_problem_services
-      - get_recent_state_changes
-      - get_service_context
-      - get_junos_system
-      - get_junos_chassis
-      - get_junos_interfaces
-      - get_junos_diagnostics
-      - get_junos_committed_config
-      - get_linux_system
-      - get_linux_hardware
-      - get_linux_interfaces
-      - get_linux_storage
-      - get_linux_diagnostics
-      - search_linux_log_anomalies
-      - get_pfsense_config
-      - query_topology2
-  # UNUSED_RUNTIME: no HITL service or approval handlers are registered.
-  hitl:
-    enabled: true
-    allowed_user_ids: []
-    approval_ttl_seconds: 900
-    audit_ttl_seconds: 31536000
-    max_description_chars: 2000
 logging:
   level: INFO
   classifier:
     # Independent JSON events in nerdush.classifier, correlated by request_id.
     enabled: true
-    level: INFO
+    level: DEBUG
     # Include redacted input and typed interpretation; no tool evidence or full prompt.
     content: true
     # Optional compact interpretation history; requires content=true.
@@ -996,10 +962,10 @@ logging:
     max_content_chars: 8000
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
-    level: INFO
+    level: DEBUG
     components:
-      inventory: INFO
-      collectors: INFO
+      inventory: DEBUG
+      collectors: DEBUG
     # Explain individual incomplete/rejected observations.
     row_details: true
     # Also trace accepted/expected-skipped rows when investigating collection.
