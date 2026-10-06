@@ -289,7 +289,7 @@ llm:
       priority: 20
       context_length: 1000000
       max_output_tokens: 16384
-      # GPT-6 reasoning does not accept sampling overrides from summary/classifier callers.
+      # GPT-6 reasoning does not accept sampling overrides from summary callers.
       excluded_options: [temperature, top_p, top_logprobs]
       options:
         timeout: 180
@@ -524,30 +524,25 @@ llm:
     - openai_gpt6_luna
     - gemini_38_flash
     - fireworks_deepseek-v4p1-flash
-    # Main executor assignments, not consultation/delegation. Keep level routing off.
-    level_routing_enabled: false
+    # Main executor assignments. E0 is active; E1/E2 policies remain configured.
     execution_levels:
       E0:
         models: *e0_models
-        system_prompt_files: &e0_prompts [prompts/base.yml, prompts/e0.yml]
+        system_prompt_files: &e0_prompts [prompts/base.yml, prompts/interpret.yml, prompts/e0.yml]
       E1:
         models:
         - openai_gpt61_sol
         - gemini_38_flash_thinking
         - fireworks_deepseek-v4p1-flash_thinking
-        system_prompt_files: [prompts/base.yml, prompts/e1.yml]
+        system_prompt_files: [prompts/base.yml, prompts/interpret.yml, prompts/e1.yml]
       E2:
         models:
         - openai_gpt6_astra
         - gemini_31_pro
         - fireworks_deepseek_v4_pro_0813
-        system_prompt_files: [prompts/base.yml, prompts/e2.yml]
+        system_prompt_files: [prompts/base.yml, prompts/interpret.yml, prompts/e2.yml]
     # Execution layers precede the runtime-selected role/style and shared answer contract.
     system_prompt_files: *e0_prompts
-    # Routing receives identity + understand only; no execution tool schema.
-    routing_prompt_files:
-    - prompts/base.yml
-    - prompts/understand.yml
     temperature: null
     mode: tool_agent  # UNUSED_RUNTIME: executor always uses the registered tool agent.
     options: {}
@@ -651,41 +646,6 @@ agent:
       raw_catalog_key: nerdush:semantic-fields:raw:v1
       # UNUSED_CODE: no scan uses this limit; topology2 declaration supplies the current schema.
       redis_scan_count: 500
-    # Existing understand call selects intent, task role and independent tone.
-    classifier_enabled: true
-    classifier_models:
-    - gemini_38_flash
-    - openai_gpt6_luna
-    - fireworks_deepseek-v4p1-flash
-    # Keep three compact interpretation turns; no monitoring payloads go to the classifier.
-    classifier_history_messages: 3
-    classifier_max_output_tokens: 1024
-    classifier_temperature: 0.0
-    semantic_cache:
-      # Reuse validated task interpretations; manual persona choices are applied afterwards.
-      enabled: true
-      embedding_route: knowledge
-      similarity_threshold: 0.94
-      ambiguity_margin: 0.02
-      top_k: 5
-      min_confidence_to_store: 0.80
-      retention_seconds: 15552000
-      max_query_chars: 4000
-      context_entries: 4
-      prompt_version: layered-understand-persona-v2
-      catalog_version: topology2-lql-v1
-      background_validation_enabled: false
-      validation_interval_seconds: 60
-      validation_first_run_seconds: 5
-      validation_batch_size: 64
-      validation_scan_count: 100
-      validation_ttl_seconds: 86400
-      hnsw_m: 16
-      hnsw_ef_construction: 200
-      hnsw_ef_runtime: 50
-      index_namespace: request-understanding-cache
-      key_namespace: request-understanding
-      schema_version: v2
     evidence_part_tokens: 4096
     # UNUSED_RUNTIME: executor uses agent.max_model_tool_calls for every E0 request.
     investigation_model_tool_calls: 24
@@ -878,7 +838,6 @@ agent:
       node_timeout_seconds:
         load_context: 60.0
         route_request: 30.0
-        understand_request: 180.0  # UNUSED_RUNTIME: this graph node does not exist.
         resolve_target: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
         collect_evidence: 120.0  # UNUSED_RUNTIME: this graph node does not exist.
         plan_context: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
@@ -903,15 +862,6 @@ agent:
       - route_request
 logging:
   level: INFO
-  classifier:
-    # Independent JSON events in nerdush.classifier, correlated by request_id.
-    enabled: true
-    level: DEBUG
-    # Include redacted input and typed interpretation; no tool evidence or full prompt.
-    content: true
-    # Optional compact interpretation history; requires content=true.
-    history: true
-    max_content_chars: 8000
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
     level: DEBUG

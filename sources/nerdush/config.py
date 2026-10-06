@@ -633,13 +633,10 @@ class ExecutionLevelSettings(BaseModel):
 
 class LLMDefaults(BaseModel):
     chat_models: list[ModelCandidate] = Field(default_factory=list)
-    level_routing_enabled: bool = False
     execution_levels: dict[Literal["E0", "E1", "E2"], ExecutionLevelSettings] = Field(default_factory=dict)
     system_prompt: str = ""
     system_prompt_file: str | None = None
     system_prompt_files: list[str] = Field(default_factory=list)
-    routing_prompt: str = ""
-    routing_prompt_files: list[str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     mode: ChatMode = "tool_agent"
     options: dict[str, Any] = Field(default_factory=dict)
@@ -1131,7 +1128,6 @@ class DeadlineSettings(BaseModel):
         default_factory=lambda: {
             "load_context": 60.0,
             "route_request": 30.0,
-            "understand_request": 180.0,
             "resolve_target": 30.0,
             "collect_evidence": 120.0,
             "plan_context": 30.0,
@@ -1260,39 +1256,6 @@ class ResponseLanguageSettings(BaseModel):
         return self
 
 
-class UnderstandingSemanticCacheSettings(BaseModel):
-    """RedisVL/HNSW cache of LLM-produced request-understanding templates."""
-
-    enabled: bool = True
-    embedding_route: str = Field(default="knowledge", min_length=1)
-    similarity_threshold: float = Field(default=0.94, ge=0.0, le=1.0)
-    ambiguity_margin: float = Field(default=0.02, ge=0.0, le=1.0)
-    top_k: int = Field(default=5, ge=1, le=20)
-    min_confidence_to_store: float = Field(default=0.80, ge=0.0, le=1.0)
-    retention_seconds: int = Field(default=15_552_000, ge=0, le=31_536_000)
-    max_query_chars: int = Field(default=4_000, ge=128, le=32_768)
-    # Compact understand results only: no evidence, tool output, or raw transcript.
-    context_entries: int = Field(default=4, ge=0, le=100)
-    prompt_version: str = Field(default="understand-v1", min_length=1, max_length=64)
-    catalog_version: str = Field(default="tool-catalog-v1", min_length=1, max_length=64)
-    background_validation_enabled: bool = True
-    validation_interval_seconds: int = Field(default=60, ge=5, le=86_400)
-    validation_first_run_seconds: int = Field(default=5, ge=0, le=86_400)
-    validation_batch_size: int = Field(default=64, ge=1, le=10_000)
-    validation_scan_count: int = Field(default=100, ge=1, le=10_000)
-    validation_ttl_seconds: int = Field(default=86_400, ge=60, le=31_536_000)
-    hnsw_m: int = Field(default=16, ge=8, le=64)
-    hnsw_ef_construction: int = Field(default=200, ge=100, le=800)
-    hnsw_ef_runtime: int = Field(default=50, ge=1, le=2_000)
-    index_namespace: str = Field(
-        default="request-understanding-cache", min_length=1, max_length=128
-    )
-    key_namespace: str = Field(
-        default="request-understanding", min_length=1, max_length=128
-    )
-    schema_version: str = Field(default="v1", min_length=1, max_length=32)
-
-
 class SemanticCatalogSettings(BaseModel):
     """Location and runtime identity of the semantic field contract."""
 
@@ -1314,7 +1277,7 @@ class CollectorSourcesSettings(BaseModel):
 
     Redis remains available for sessions and checkpoints when its evidence
     collector is disabled. The cache switch controls resident evidence and
-    request-local tool result reuse, not the understanding classifier cache.
+    request-local tool result reuse.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1330,7 +1293,7 @@ class CollectorSourcesSettings(BaseModel):
 
 
 class ContextBrokerSettings(BaseModel):
-    """LLM-led request understanding and capacity-aware evidence delivery."""
+    """Source policy and capacity-aware evidence delivery."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1346,22 +1309,6 @@ class ContextBrokerSettings(BaseModel):
     )
     enabled: bool = True
     min_expensive_host_interval_seconds: int = Field(default=60, ge=1, le=3600)
-    classifier_enabled: bool = True
-    # Own model list for the request-understanding call, isolated from the
-    # chat defaults. This call sits on the critical path ahead of the first
-    # token and only has to emit a small JSON object, so it wants a fast model
-    # rather than the strongest one. An empty list keeps the previous
-    # behaviour: resolve_chat_candidates() appends the chat defaults whenever
-    # the explicit request list is empty.
-    classifier_models: list[str] = Field(default_factory=list)
-    # Number of compact understand-history entries. Zero keeps all entries so
-    # the provider sees a growing append-only prefix and can maximize caching.
-    classifier_history_messages: int = Field(default=4, ge=0, le=100)
-    classifier_max_output_tokens: int = Field(default=2_048, ge=256, le=16_384)
-    classifier_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    semantic_cache: UnderstandingSemanticCacheSettings = Field(
-        default_factory=UnderstandingSemanticCacheSettings
-    )
     evidence_part_tokens: int = Field(default=4_096, ge=128, le=65_536)
     investigation_model_tool_calls: int = Field(default=24, ge=1, le=100)
     deep_model_tool_calls: int = Field(default=40, ge=1, le=200)
@@ -1395,8 +1342,6 @@ class ContextBrokerSettings(BaseModel):
                 "investigation_model_tool_calls"
             )
         return self
-
-
 
 
 class Topology2QuerySettings(BaseModel):
@@ -1495,17 +1440,6 @@ class ToolLoggingSettings(BaseModel):
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
-class ClassifierLoggingSettings(BaseModel):
-    """Independent routing diagnostics; content is opt-in and bounded per event."""
-
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool = False
-    level: LogLevel = "INFO"
-    content: bool = False
-    history: bool = False
-    max_content_chars: int = Field(default=8000, ge=100, le=100_000)
-
-
 Topology2LogComponent = Literal[
     "build", "catalogue", "collectors", "components", "dump", "identity", "inventory", "livestatus", "live",
     "merge", "normalization", "repository", "schema", "sources",
@@ -1528,7 +1462,6 @@ class Topology2LoggingSettings(BaseModel):
 
 class LoggingSettings(BaseModel):
     level: str = "INFO"
-    classifier: ClassifierLoggingSettings = Field(default_factory=ClassifierLoggingSettings)
     llm: LLMLoggingSettings = Field(default_factory=LLMLoggingSettings)
     tools: ToolLoggingSettings = Field(default_factory=ToolLoggingSettings)
     topology2: Topology2LoggingSettings = Field(default_factory=Topology2LoggingSettings)
@@ -1689,15 +1622,6 @@ class Settings(BaseModel):
                     "llm.embedding_warmup currently supports Ollama embedding routes only"
                 )
 
-        semantic_cache = self.agent.context_broker.semantic_cache
-        if (
-            semantic_cache.enabled
-            and semantic_cache.embedding_route not in self.llm.embeddings
-        ):
-            raise ValueError(
-                "agent.context_broker.semantic_cache.embedding_route references "
-                f"unknown embedding route: {semantic_cache.embedding_route}"
-            )
         return self
 
     # Validate candidates.
@@ -1914,11 +1838,6 @@ def load_settings(path: str | Path | None = None) -> Settings:
         raise RuntimeError(
             "llm.defaults.system_prompt or configured prompt files are required"
         )
-    routing_files = defaults.get("routing_prompt_files", [])
-    if routing_files:
-        defaults["routing_prompt"] = compose_prompt_files(
-            routing_files, relative_to=config_path.parent
-        )
     for policy in defaults.get("execution_levels", {}).values():
         policy["system_prompt"] = compose_prompt_files(
             policy["system_prompt_files"], relative_to=config_path.parent
@@ -1938,11 +1857,6 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if telegram.get("message_formats") is not None:
         presentation["message_formats"] = telegram["message_formats"]
     context_broker = agent.setdefault("context_broker", {})
-    if agent["persona"].get("catalog_hash"):
-        cache = context_broker.setdefault("semantic_cache", {})
-        import hashlib
-        cache["prompt_version"] = hashlib.sha256((str(cache.get("prompt_version", ""))
-            + agent["persona"]["catalog_hash"] + defaults.get("routing_prompt", "")).encode()).hexdigest()
     semantic_config = context_broker.setdefault("semantic_catalog", {})
     # The namespace follows topology2 declarations, never the old field catalogue.
     import hashlib

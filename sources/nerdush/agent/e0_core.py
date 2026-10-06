@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 
 from langchain_core.messages import (
     AIMessage,
@@ -15,7 +14,6 @@ from langchain_core.messages import (
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from nerdush.config import ModelCandidate
 from nerdush.context_budget import calculate_input_budget
 from nerdush.memory.segment_manager import session_identity
 from nerdush.observability import (
@@ -26,7 +24,6 @@ from nerdush.observability import (
 from nerdush.tool_runtime import tool_call_origin
 
 from .context import ConversationContext
-from .intent import RequestUnderstanding
 from .model_pipeline import selected_model_candidate
 from .presentation import (
     AnswerContent,
@@ -36,12 +33,10 @@ from .presentation import (
 )
 from .progress import progress_operation
 from .runtime_context import AgentRuntimeContext
-from .tool_selection import initial_domains
 from .topology2_actions import Topology2Actions
 from .topology2_tool import graph_scope
 
 logger = logging.getLogger(__name__)
-
 
 
 def content_text(value: object) -> str:
@@ -99,7 +94,6 @@ class E0Nodes:
             "context": context.as_dict(),
             "route_plan": [],
             "route_decision": {},
-            "request_understanding": {},
             "draft": {},
             "answer": "",
             "segment_rolled_over": False,
@@ -147,11 +141,6 @@ class E0Nodes:
         # Old delegation policy has no effect in the new runtime.
         observation.pop("delegation_policy", None)
         observation["policy"] = {"profile": "E0"}
-        if deterministic:
-            self.classifier_diagnostics.emit(
-                "classifier_bypass", reason="deterministic_action",
-                actions=[plan.get("action_id") for plan in plans],
-            )
         record_route_decision(observation)
         return {
             "route_decision": observation,
@@ -168,244 +157,6 @@ class E0Nodes:
             thread_id=thread_id,
         )
 
-    async def _route_llm_node(self, state: dict) -> dict:
-        started = time.perf_counter()
-        diagnostics = self.classifier_diagnostics
-        broker = self.context_broker
-        context = ConversationContext.from_dict(state["context"])
-        limit = broker.classifier_history_messages
-        history = (
-            context.understanding_history[-limit:]
-            if limit
-            else context.understanding_history
-        )
-        input_content = {"user_request": state["user_text"]}
-        if diagnostics.settings.history:
-            input_content["interpretation_history"] = history
-        diagnostics.emit(
-            "classifier_start", classifier_enabled=broker.classifier_enabled,
-            cache_enabled=broker.semantic_cache.enabled,
-            language=state.get("detected_language", "xx"),
-            history_entries=len(history), content=input_content,
-        )
-        with progress_operation("resolving_target", node="resolve_references") as measured:
-            bindings = await self.topology2.find_host_references(state["user_text"])
-            measured["entities"] = len({name for reference in bindings["references"]
-                                         if reference["status"] == "unique"
-                                         for name in reference["canonical_names"]})
-        unique = [ref for ref in bindings["references"] if ref["status"] == "unique"]
-        entities = list(
-            dict.fromkeys(name for ref in unique for name in ref["canonical_names"])
-        )
-        mentions = [ref["text"] for ref in unique]
-        context_entities = history[-1].get("seed_entities", []) if history else []
-        probe, understanding = None, None
-        cache_started = time.perf_counter()
-        if self.understanding_cache and broker.semantic_cache.enabled:
-            try:
-                with progress_operation("routing", node="semantic_cache") as measured:
-                    probe = await self.understanding_cache.lookup(
-                        state["user_text"],
-                        language=state.get("detected_language", "xx"),
-                        route_hint={"destination": "e0"},
-                        entities=entities,
-                        entity_mentions=mentions,
-                        conversation_context=history,
-                        context_entities=context_entities,
-                    )
-                    if probe and probe.hit:
-                        understanding = probe.hit.understanding
-                    measured["cached"] = understanding is not None
-                diagnostics.emit(
-                    "classifier_cache", status="hit" if understanding else "miss" if probe else "skipped",
-                    cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
-                    similarity=probe.hit.similarity if probe and probe.hit else None,
-                    similarity_threshold=broker.semantic_cache.similarity_threshold,
-                    contextual=getattr(probe, "contextual", False),
-                    context_digest=getattr(probe, "context_digest", ""),
-                    elapsed_ms=round((time.perf_counter() - cache_started) * 1000, 3),
-                )
-            except Exception as exc:
-                diagnostics.emit("classifier_cache", status="error", error=True,
-                                 error_type=type(exc).__name__,
-                                 elapsed_ms=round((time.perf_counter() - cache_started) * 1000, 3))
-                logger.exception("E0 semantic routing cache lookup failed")
-        else:
-            diagnostics.emit("classifier_cache", status="disabled" if not broker.semantic_cache.enabled else "unavailable")
-        source = "semantic_cache" if understanding else "disabled"
-        selected = None
-        if understanding is None and broker.classifier_enabled:
-            source = "llm"
-            candidates = self.models.resolve_chat_candidates(
-                [ModelCandidate(model=name) for name in broker.classifier_models],
-                append_defaults=not broker.classifier_models,
-            )
-            options = {
-                "temperature": broker.classifier_temperature,
-                "max_tokens": broker.classifier_max_output_tokens,
-            }
-            agent = self._agent(
-                candidates,
-                base_options=options,
-                thread_id=state["thread_id"],
-                system_prompt=self.routing_system_prompt,
-                tools=[],
-            )
-            # Prepare the compact append-only interpretation history with the same budget/rollover mechanism.
-            routing_messages = []
-            for item in history:
-                routing_messages.extend(
-                    [
-                        HumanMessage(
-                            content=str(
-                                item.get("user_request", item.get("user_text", ""))
-                            )
-                        ),
-                        AIMessage(
-                            content=json.dumps(
-                                item.get("understanding")
-                                or {
-                                    key: item[key]
-                                    for key in (
-                                        "request_type",
-                                        "objective",
-                                        "seed_entities",
-                                    )
-                                    if key in item
-                                },
-                                ensure_ascii=False,
-                            )
-                        ),
-                    ]
-                )
-            budget = calculate_input_budget(
-                self.conversation_segments,
-                system_prompt=self.routing_system_prompt,
-                tools=[],
-                model_context_length=min(
-                    self._candidate_context(c) for c in candidates
-                ),
-                max_output_tokens=broker.classifier_max_output_tokens,
-            )
-            # Older interpretation entries can be omitted from this bounded classifier view;
-            # the exact canonical dialogue remains persisted and is paged by the segment manager.
-            from nerdush.context_budget import messages_tokens
-
-            while (
-                routing_messages
-                and messages_tokens(
-                    routing_messages,
-                    chars_per_token=self.conversation_segments.chars_per_token,
-                    per_message_overhead_tokens=self.conversation_segments.per_message_overhead_tokens,
-                )
-                > budget.effective_input_budget // 2
-            ):
-                del routing_messages[:2]
-            call_started = time.perf_counter()
-            diagnostics.emit("classifier_call", candidates=[candidate.label for candidate in candidates],
-                             history_entries=len(routing_messages) // 2,
-                             max_output_tokens=broker.classifier_max_output_tokens)
-            response_text = ""
-            try:
-                result = await agent.ainvoke(
-                    {
-                        "messages": [
-                            *routing_messages,
-                            HumanMessage(content=state["user_text"]),
-                        ]
-                    },
-                    context=await self._runtime_context(state["thread_id"]),
-                )
-                selected = selected_model_candidate(result["messages"])
-                response_text = content_text(result["messages"][-1].content)
-                understanding = RequestUnderstanding.model_validate_json(
-                    response_text
-                    .strip()
-                    .removeprefix("```json")
-                    .removesuffix("```")
-                    .strip()
-                )
-                diagnostics.emit("classifier_response", status="success",
-                                 model=selected[1] if selected else "",
-                                 connection=selected[2] if selected else "",
-                                 elapsed_ms=round((time.perf_counter() - call_started) * 1000, 3))
-            except Exception as exc:
-                diagnostics.emit("classifier_response", status="error", error=True,
-                                 error_type=type(exc).__name__,
-                                 model=selected[1] if selected else "",
-                                 connection=selected[2] if selected else "",
-                                 content={"response": response_text} if response_text else None,
-                                 elapsed_ms=round((time.perf_counter() - call_started) * 1000, 3))
-                # Route failure does not block the bounded E0 model/tool loop.
-                logger.exception("E0 LLM routing unavailable")
-                source = "fallback"
-        if understanding is None:
-            understanding = RequestUnderstanding(
-                objective=state["user_text"],
-                seed_entities=entities,
-                explanation=(
-                    "E0 classifier disabled"
-                    if not broker.classifier_enabled
-                    else "E0 classifier fallback"
-                ),
-            )
-        if source == "llm" and self.understanding_cache:
-            try:
-                stored = await self.understanding_cache.store(probe, understanding)
-                diagnostics.emit("classifier_cache_store", stored=bool(stored))
-            except Exception as exc:
-                diagnostics.emit("classifier_cache_store", stored=False, error=True,
-                                 error_type=type(exc).__name__)
-                logger.exception("E0 semantic routing cache store failed")
-        record = understanding.model_dump()
-        if self.settings.persona.enabled:
-            # Unknown classifier IDs are harmless guidance failures, not rejected replies.
-            if record["role"] not in self.settings.persona.roles:
-                record["role"] = "auto"
-                record["role_explicit"] = False
-            if record["style"] not in self.settings.persona.styles:
-                record["style"] = "auto"
-                record["style_explicit"] = False
-        diagnostics.emit(
-            "classifier_result", source=source, request_type=record["request_type"],
-            role=record["role"], style=record["style"], confidence=record["confidence"],
-            role_explicit=record["role_explicit"], style_explicit=record["style_explicit"],
-            recommended_level=record["conversation_level"],
-            entity_count=len(record["seed_entities"]), information_count=len(record["information_needed"]),
-            cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
-            cache_similarity=probe.hit.similarity if probe and probe.hit else None,
-            model=selected[1] if selected else "", connection=selected[2] if selected else "",
-            elapsed_ms=round((time.perf_counter() - started) * 1000, 3), content=record,
-        )
-        context.understanding_history.append(
-            {
-                "user_request": state["user_text"],
-                "language": state.get("detected_language", "xx"),
-                "request_type": understanding.request_type,
-                "objective": understanding.objective,
-                "seed_entities": list(understanding.seed_entities),
-                "information_needed": [
-                    {"kind": item.information_kind, "target": item.target}
-                    for item in understanding.information_needed
-                ],
-                "understanding": record,
-            }
-        )
-        from nerdush.observability import (
-            record_understanding_provenance,
-            record_understanding_usage,
-        )
-
-        record_understanding_usage(source)
-        record_understanding_provenance(
-            source=source,
-            cache_entry_id=probe.hit.cache_id if probe and probe.hit else "",
-            cache_similarity=probe.hit.similarity if probe and probe.hit else None,
-        )
-        with progress_operation("routing", node="intent_result", level=understanding.conversation_level,
-                                reason=source, entities=len(entities)):
-            pass
-        return {"request_understanding": record, "context": context.as_dict()}
 
     def _candidate_context(self, candidate) -> int:
         profile = self.models.model(candidate.model_name)
@@ -416,35 +167,28 @@ class E0Nodes:
         )
 
     def _execution_policy(self, state: dict) -> tuple:
-        """Select the main executor; disabled level routing always stays at E0.
+        """Select the E0 primary-to-reserve executor without a routing model.
 
         This is one primary-to-reserve pipeline, not a consultation or delegation
         call. The stable level prompt is shared by every candidate in that pipeline.
         """
         defaults = self.models.defaults
         level = "E0"
-        if defaults.level_routing_enabled:
-            requested = state.get("request_understanding", {}).get("conversation_level")
-            if requested in defaults.execution_levels:
-                level = requested
         policy = defaults.execution_levels.get(level)
         candidates = self.models.resolve_chat_candidates(
             policy.models if policy else [], append_defaults=policy is None,
         )
         prompt = policy.system_prompt if policy else self.system_prompt
         if self.settings.persona.enabled:
-            persona = self.settings.persona.resolve(state.get("request_understanding", {}),
-                                                    state.get("persona_preferences", {}))
+            persona = self.settings.persona.resolve(state.get("persona_preferences", {}))
             prompt = self.settings.persona.execution_prompt(prompt, persona)
         elif self.settings.persona.answer_prompt:
             prompt += "\n\n" + self.settings.persona.answer_prompt
         return level, candidates, prompt
 
     def _response_tools(self, state: dict) -> list:
-        """Budget and trace the initial schemas; the primary model can correct routing."""
-        from .tool_selection import domain, initial_domains, request_tools
-        selected = initial_domains(state.get("request_understanding", {}))
-        return [request_tools, *[tool for tool in self.tools if domain(tool.name) in selected]]
+        """Budget the same available schemas the primary model receives."""
+        return list(self.tools)
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
         level, candidates, system_prompt = self._execution_policy(state)
@@ -455,21 +199,11 @@ class E0Nodes:
         logger.info("MAIN_EXECUTION_POLICY level=%s candidates=%s", level,
                     [candidate.label for candidate in candidates])
         if self.settings.persona.enabled:
-            persona = self.settings.persona.resolve(state.get("request_understanding", {}),
-                                                    state.get("persona_preferences", {}))
+            persona = self.settings.persona.resolve(state.get("persona_preferences", {}))
             logger.info("PERSONA_SELECTED role=%s role_source=%s style=%s style_source=%s", persona["role"],
                         persona["role_source"], persona["style"], persona["style_source"])
             with progress_operation("routing", node="persona", **persona):
                 pass
-        self.classifier_diagnostics.emit(
-            "classifier_applied", actual_level=level,
-            recommended_level=state.get("request_understanding", {}).get("conversation_level", "E0"),
-            level_routing_enabled=self.models.defaults.level_routing_enabled,
-            persona=(self.settings.persona.resolve(state.get("request_understanding", {}),
-                                                  state.get("persona_preferences", {}))
-                     if self.settings.persona.enabled else {}),
-            tools=[tool.name for tool in self._response_tools(state)],
-        )
         options = dict(self.models.defaults.options)
         if self.models.defaults.temperature is not None:
             options["temperature"] = self.models.defaults.temperature
@@ -482,12 +216,8 @@ class E0Nodes:
                     self._response_language_block(state),
                     "CURRENT EXECUTION LEVEL: " + level,
                     ("CURRENT PERSONA SETTINGS\n" + json.dumps(self.settings.persona.resolve(
-                        state.get("request_understanding", {}), state.get("persona_preferences", {})))
+                        state.get("persona_preferences", {})))
                      if self.settings.persona.enabled else ""),
-                    f"{level} REQUEST INTENT (not evidence)\n"
-                    + json.dumps(
-                        state.get("request_understanding", {}), ensure_ascii=False
-                    ),
                     ConversationContext.from_dict(state["context"]).prompt_context(),
                     (
                         "PREVIOUS EXECUTION PROVENANCE (runtime metadata; never current infrastructure evidence)\n"
@@ -565,7 +295,7 @@ class E0Nodes:
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
             result = await agent.ainvoke(
-                {"messages": messages, "tool_domains": initial_domains(state.get("request_understanding", {}))},
+                {"messages": messages},
                 config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
                 context=await self._runtime_context(state["thread_id"]),
             )

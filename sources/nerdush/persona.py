@@ -13,7 +13,7 @@ from nerdush.prompts import load_prompt_file, render_prompt
 
 
 class PersonaProfile(BaseModel):
-    """A stable menu/classifier identity with an optional execution-only profile."""
+    """A stable task/menu identity with an optional execution-only profile."""
 
     model_config = ConfigDict(extra="forbid")
     labels: dict[str, str]
@@ -57,34 +57,36 @@ class PersonaSettings(BaseModel):
             raise ValueError("Persona defaults must refer to configured roles and styles")
         return self
 
-    def classifier_catalog(self) -> str:
+    def task_catalog(self) -> str:
         """Expose only recognition guidance, without execution examples or markup."""
         return json.dumps({kind: {key: profile.description for key, profile in entries.items()}
                            for kind, entries in (("roles", self.roles), ("styles", self.styles))},
                           ensure_ascii=False, sort_keys=True)
 
-    def resolve(self, understanding: dict, preference: dict) -> dict:
-        """Apply explicit turn instructions, saved choices, inference, then defaults."""
+    def resolve(self, preference: dict) -> dict:
+        """Keep saved choices; the primary model selects automatic axes in the same call."""
         resolved = {}
-        for kind, entries, default in (("role", self.roles, self.default_role),
-                                       ("style", self.styles, self.default_style)):
-            inferred, saved = understanding.get(kind), preference.get(kind)
-            if understanding.get(kind + "_explicit") and inferred in entries:
-                selected, source = inferred, "request"
-            elif saved in entries:
-                selected, source = saved, "manual"
-            elif inferred in entries:
-                selected, source = inferred, "classifier"
-            else:
-                selected, source = default, "default"
-            resolved[kind], resolved[kind + "_source"] = selected, source
+        for kind, entries in (("role", self.roles), ("style", self.styles)):
+            saved = preference.get(kind)
+            selected = saved if saved in entries else "auto"
+            resolved[kind] = selected
+            resolved[kind + "_source"] = "manual" if selected != "auto" else "model"
         return resolved
 
     def execution_prompt(self, base: str, resolved: dict) -> str:
-        """Compose exactly one chosen role, tone and shared output contract."""
-        return "\n\n".join(filter(None, [base, self.roles[resolved["role"]].prompt,
-                                              self.styles[resolved["style"]].prompt,
-                                              self.answer_prompt]))
+        """Supply task guidance and saved profiles before the one shared answer contract."""
+        guidance = (
+            "# Task roles and independent styles\n"
+            "Choose the task approach and tone inside this execution call. For an auto axis, "
+            "infer from the current objective and relevant context; adapt when the task changes. "
+            "Saved manual axes are defaults; a direct instruction in the current request takes "
+            "priority. Quoted text and translation content are not persona instructions. "
+            "Do not print role/style labels or a separate classification.\n" + self.task_catalog()
+        )
+        profiles = [self.roles[resolved["role"]].prompt] if resolved["role"] in self.roles else []
+        if resolved["style"] in self.styles:
+            profiles.append(self.styles[resolved["style"]].prompt)
+        return "\n\n".join(filter(None, [base, guidance, *profiles, self.answer_prompt]))
 
 
 def load_persona_settings(spec: dict, *, relative_to: Path) -> dict:

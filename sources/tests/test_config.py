@@ -150,26 +150,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.topology2_query.refresh_ahead_ratio == 0.8
     assert settings.agent.topology2_query.refresh_min_delay_seconds == 1
     assert not hasattr(settings.agent, "tool_prefetch")
-    semantic_cache = settings.agent.context_broker.semantic_cache
-    assert settings.agent.context_broker.classifier_enabled is True
-    assert semantic_cache.enabled is True
-    assert semantic_cache.embedding_route == "knowledge"
-    assert semantic_cache.similarity_threshold == 0.94
-    assert semantic_cache.ambiguity_margin == 0.02
-    assert semantic_cache.hnsw_m == 16
-    assert semantic_cache.hnsw_ef_construction == 200
-    assert semantic_cache.hnsw_ef_runtime == 50
-    assert semantic_cache.context_entries == 4
-    assert len(semantic_cache.prompt_version) == 64
-    assert semantic_cache.catalog_version == "topology2-lql-v1"
-    assert semantic_cache.background_validation_enabled is False
-    assert semantic_cache.validation_interval_seconds == 60
-    assert semantic_cache.validation_first_run_seconds == 5
-    assert semantic_cache.validation_batch_size == 64
-    assert semantic_cache.validation_scan_count == 100
-    assert semantic_cache.validation_ttl_seconds == 86_400
-    assert semantic_cache.schema_version == "v2"
-    assert settings.agent.context_broker.classifier_history_messages == 3
+    assert not hasattr(settings.agent.context_broker, "classifier_enabled")
+    assert not hasattr(settings.agent.context_broker, "semantic_cache")
     assert settings.agent.persistence.enabled is True
     assert settings.agent.persistence.worker_interval_seconds == 1.0
     assert settings.agent.persistence.batch_size == 8
@@ -444,7 +426,6 @@ def test_container_build_uses_authoritative_application_requirements() -> None:
     )
 
 
-
 # Regression case: zfs inventory settings are explicit in config.
 def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
@@ -455,23 +436,6 @@ def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
     assert settings.topology.zfs_tool_max_dataset_records == 100
     assert settings.topology.zfs_tool_max_snapshot_records == 200
     assert settings.topology.zfs_tool_max_property_datasets == 50
-
-# Regression case: semantic cache embedding route must exist.
-def test_semantic_cache_embedding_route_must_exist(monkeypatch) -> None:
-    from nerdush.config import Settings
-
-    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
-    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
-    payload = load_settings(_config_path()).model_dump()
-    payload["agent"]["context_broker"]["semantic_cache"]["enabled"] = True
-    payload["agent"]["context_broker"]["semantic_cache"]["embedding_route"] = "missing"
-
-    with pytest.raises(
-        ValueError,
-        match="agent.context_broker.semantic_cache.embedding_route",
-    ):
-        Settings.model_validate(payload)
-
 
 # Regression case: turn receipt database must match session database.
 def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
@@ -488,3 +452,13 @@ def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
     ):
         Settings.model_validate(payload)
 
+
+def test_integrated_request_understanding_has_no_separate_runtime_configuration(monkeypatch):
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    settings = load_settings(_config_path())
+    assert not hasattr(settings.agent.context_broker, "classifier_enabled")
+    assert not hasattr(settings.agent.context_broker, "classifier_models")
+    assert not hasattr(settings.agent.context_broker, "semantic_cache")
+    assert not hasattr(settings.logging, "classifier")
+    assert settings.llm.defaults.system_prompt_files == [
+        "prompts/base.yml", "prompts/interpret.yml", "prompts/e0.yml"]

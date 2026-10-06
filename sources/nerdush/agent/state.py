@@ -43,7 +43,6 @@ class RequestLocalState(TypedDict):
     language_confidence: Annotated[float | None, UntrackedValue(lambda: None)]
     route_decision: Annotated[dict, UntrackedValue(dict)]
     route_plan: Annotated[list[dict], UntrackedValue(list)]
-    request_understanding: Annotated[dict, UntrackedValue(dict)]
     persona_preferences: Annotated[dict, UntrackedValue(dict)]
     rendered_answer: Annotated[str, UntrackedValue(str)]
     response_plan: Annotated[dict, UntrackedValue(dict)]

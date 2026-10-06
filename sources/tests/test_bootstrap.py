@@ -25,8 +25,8 @@ def test_persistence_and_checkpointing_are_shared(container):
     assert container.agent.sessions is container.sessions
     assert container.agent.segment_manager is container.segment_manager
     assert container.agent.checkpointer is not None
-    assert container.agent.schema_hash == container.understanding_cache.semantic_catalog_hash
+    assert not hasattr(container, "understanding_cache")
 
 def test_graph_nodes_are_the_e0_flow(container):
     assert set(container.agent.graph.nodes) == {"__start__", "load_context", "detect_language", "route_request",
-        "route_llm", "execute_action", "prepare_prompt", "respond", "present_answer", "persist"}
+        "execute_action", "prepare_prompt", "respond", "present_answer", "persist"}

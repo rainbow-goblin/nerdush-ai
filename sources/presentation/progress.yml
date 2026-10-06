@@ -51,14 +51,6 @@ stages:
       he: בדיקת מסלול דטרמיניסטי
       es: Comprobando ruta determinista
       pt: Verificando rota determinística
-  route_llm:
-    icon: 🎯
-    label:
-      en: Resolving objects and request intent
-      ru: Определение объектов и сути запроса
-      he: זיהוי אובייקטים וכוונת הבקשה
-      es: Identificando objetos e intención
-      pt: Identificando objetos e intenção
   routing:
     icon: 🧭
     label:
@@ -203,30 +195,6 @@ stages:
       he: הבקשה הסתיימה
       es: Solicitud finalizada
       pt: Solicitação concluída
-  resolve_references:
-    icon: 🎯
-    label:
-      en: Finding mentioned infrastructure objects
-      ru: Поиск упомянутых объектов инфраструктуры
-      he: איתור אובייקטי תשתית שהוזכרו
-      es: Buscando objetos de infraestructura mencionados
-      pt: Buscando objetos de infraestrutura mencionados
-  semantic_cache:
-    icon: 🗂
-    label:
-      en: Checking intent cache
-      ru: Проверка кэша интерпретаций
-      he: בדיקת מטמון הכוונות
-      es: Comprobando caché de intención
-      pt: Verificando cache de intenção
-  intent_result:
-    icon: 🧭
-    label:
-      en: Request routing decision
-      ru: Результат маршрутизации запроса
-      he: החלטת ניתוב הבקשה
-      es: Decisión de enrutamiento
-      pt: Decisão de roteamento
   segment_context:
     icon: 🧵
     label:
@@ -449,24 +417,6 @@ reasons:
     he: נשמרה גרסת Live קודמת
     es: Se conserva la versión Live anterior
     pt: Versão Live anterior mantida
-  disabled:
-    en: LLM classifier disabled
-    ru: LLM-классификатор выключен
-    he: מסווג LLM כבוי
-    es: Clasificador LLM desactivado
-    pt: Classificador LLM desativado
-  llm:
-    en: Intent classified by LLM
-    ru: Суть запроса определена LLM
-    he: הכוונה סווגה על ידי LLM
-    es: Intención clasificada por LLM
-    pt: Intenção classificada por LLM
-  semantic_cache:
-    en: Intent reused from cache
-    ru: Интерпретация взята из кэша
-    he: הכוונה נלקחה מהמטמון
-    es: Intención recuperada de caché
-    pt: Intenção recuperada do cache
   fallback:
     en: Routing fallback used
     ru: Использован резервный маршрут

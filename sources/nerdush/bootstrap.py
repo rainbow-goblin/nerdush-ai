@@ -4,13 +4,11 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
 from nerdush.agent.livestatus_tool import register_livestatus_tools
 from nerdush.agent.topology2_tool import register_topology2_tools
-from nerdush.agent.understanding_cache import UnderstandingSemanticCache
 from nerdush.agent.web_search_tool import register_web_search_tools
 from nerdush.config import Settings
 from nerdush.lql import LivestatusQueryService
@@ -41,7 +39,6 @@ class Container:
     redis: RedisClients
     sessions: SessionRepository
     turn_receipts: TurnReceiptRepository | None
-    understanding_cache: UnderstandingSemanticCache
     persistence_outbox: PersistenceOutbox
     persistence_worker: PersistenceWorker
     l2_profiles: L2ProfileStore
@@ -77,15 +74,6 @@ def build_container(settings: Settings) -> Container:
         settings.llm.connections,
         settings.llm.models,
         settings.llm.embeddings,
-    )
-    understanding_cache = UnderstandingSemanticCache(
-        redis.vectors,
-        embeddings,
-        settings.agent.context_broker.semantic_cache,
-        semantic_catalog_hash=hashlib.sha256(
-            (query_service.schema.description() + settings.agent.livestatus_query.language_description
-             + str(settings.agent.livestatus_query.enabled) + str(settings.web_search.enabled)).encode()
-        ).hexdigest(),
     )
     nlp_router = NlpRouter(
         settings.agent.nlp_routing,
@@ -171,13 +159,11 @@ def build_container(settings: Settings) -> Container:
     )
     agent = AgentService(
         settings=settings.agent,
-        classifier_logging=settings.logging.classifier,
         models=models,
         sessions=sessions,
         tools=tools,
         topology2=topology2,
         query_service=query_service,
-        understanding_cache=understanding_cache,
         request_timings=request_timings,
         segment_manager=segment_manager,
         persistence_outbox=(
@@ -191,7 +177,6 @@ def build_container(settings: Settings) -> Container:
         redis=redis,
         sessions=sessions,
         turn_receipts=turn_receipts,
-        understanding_cache=understanding_cache,
         persistence_outbox=persistence_outbox,
         persistence_worker=persistence_worker,
         l2_profiles=l2_profiles,

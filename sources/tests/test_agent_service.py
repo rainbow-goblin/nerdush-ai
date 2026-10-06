@@ -8,7 +8,6 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from nerdush.agent.intent import RequestUnderstanding
 from nerdush.agent.presentation import (
     AnswerContent,
     AnswerDraft,
@@ -30,7 +29,6 @@ from pydantic import PrivateAttr
 
 
 class ScriptedModel(BaseChatModel):
-    classifier_role: str = "auto"
     query: bool = False
     malformed: bool = False
     plain_reply: str | list[dict] = ""
@@ -49,9 +47,7 @@ class ScriptedModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._seen.append(list(messages))
-        if "ROUTING ONLY" in messages[0].text:
-            message = AIMessage(content=json.dumps({"request_type": "infrastructure_query" if self.query else "conversation", "objective": "hello", "role": self.classifier_role, "confidence": .99}))
-        elif self.query and not any(isinstance(m, ToolMessage) for m in messages):
+        if self.query and not any(isinstance(m, ToolMessage) for m in messages):
             plan = dict(self.query_plan) if self.query_plan is not None else {
                 "query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram\nOrderBy: name"}
             if self.preview_size is not None:
@@ -77,10 +73,9 @@ class Models:
         self.instance = model
         root = Path(__file__).parents[1]
         self.defaults = SimpleNamespace(
-            system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/e0.yml", "prompts/answer.yml"], relative_to=root),
-            routing_prompt=compose_prompt_files(["prompts/base.yml", "prompts/understand.yml"], relative_to=root),
+            system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/interpret.yml", "prompts/e0.yml", "prompts/answer.yml"], relative_to=root),
             options={}, temperature=None,
-            level_routing_enabled=False, execution_levels={},
+            execution_levels={},
         )
     def resolve_chat_candidates(self, *args, **kwargs):
         return [ResolvedChatCandidate("main", "openai")]
@@ -106,7 +101,7 @@ def runtime():
     sessions = SimpleNamespace(load=AsyncMock(return_value=[]), load_context=AsyncMock(return_value={}),
         metadata=AsyncMock(return_value={}), append_turn=AsyncMock(), save_context=AsyncMock(), clear=AsyncMock())
     settings = AgentSettings(conversation_segments={"context_length": 196608, "model_call_context_cap": 196608},
-        context_broker={"classifier_models": []}, resilience={"retries": {"enabled": False}})
+        resilience={"retries": {"enabled": False}})
     model = ScriptedModel()
     agent = AgentService(settings=settings, models=Models(model), sessions=sessions, tools=tools,
         topology2=repository, query_service=service)
@@ -122,7 +117,7 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     sessions.append_turn.assert_awaited_once()
     assert sessions.append_turn.await_args.args[2] == answer
     assert not service.results and not service.cursors and not service.active_scopes
-    assert len(model._seen) == 3  # route, graph tool selection, semantic answer
+    assert len(model._seen) == 2  # one tool plan and final answer
     assert [tool.name for tool in agent.tools] == ["query_topology", "query_monitoring_problems"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
@@ -135,7 +130,7 @@ async def test_e0_production_call_shape_finishes_without_repair_or_pagination(ru
     with caplog.at_level("INFO", logger="nerdush.orchestration"):
         answer = await agent.respond("telegram:1:2:normalized", "RAM inventory", request_id="normalized-loop")
     assert all(host in answer for host in ("alpha", "beta", "gamma"))
-    assert len(model._seen) == 3  # classifier, one plan, final declaration
+    assert len(model._seen) == 2  # one tool plan and final declaration
     baseline = json.loads(next(record.message.removeprefix("ORCHESTRATION_BASELINE ")
                                for record in caplog.records if record.message.startswith("ORCHESTRATION_BASELINE ")))
     assert baseline["tools"]["total_calls"] == 1
@@ -157,44 +152,16 @@ async def test_e0_network_failure_beyond_preview_is_preserved(runtime, purpose):
     assert payload["row_count"] == 4 and len(payload["rows"]) == 1
     assert payload["coverage"]["fields"]["oper_status"]["unknown"] == 1
     assert all(f"eth{i}" in answer for i in range(4)) and "down" in answer
-    assert len(model._seen) == 3
+    assert len(model._seen) == 2
 
 
 async def test_conversation_persists_only_rendered_final_text(runtime):
     agent, model, sessions, service = runtime
     answer = await agent.respond("telegram:1:2:session", "привет")
     assert answer == "Привет."
-    assert len(model._seen) == 2
+    assert len(model._seen) == 1
     assert all(not isinstance(m, ToolMessage) for call in model._seen for m in call)
     assert not service.results
-
-
-async def test_semantic_cache_hit_skips_llm_router(runtime):
-    agent, model, _, _ = runtime
-    hit = SimpleNamespace(understanding=RequestUnderstanding(request_type="conversation", confidence=.99),
-        cache_id="id", similarity=.99)
-    agent.understanding_cache = SimpleNamespace(lookup=AsyncMock(return_value=SimpleNamespace(hit=hit)), store=AsyncMock())
-    assert await agent.respond("telegram:1:2:s", "hello") == "Привет."
-    assert len(model._seen) == 1
-    agent.understanding_cache.store.assert_not_awaited()
-
-
-async def test_disabled_classifier_goes_directly_to_main_model(runtime):
-    agent, model, _, _ = runtime
-    cache = AsyncMock()
-    agent.understanding_cache = cache
-    agent.context_broker = agent.context_broker.model_copy(
-        update={
-            "classifier_enabled": False,
-            "semantic_cache": agent.context_broker.semantic_cache.model_copy(
-                update={"enabled": False}
-            ),
-        }
-    )
-    assert await agent.respond("telegram:1:2:s", "hello") == "Привет."
-    assert len(model._seen) == 1
-    cache.lookup.assert_not_awaited()
-    cache.store.assert_not_awaited()
 
 
 async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runtime):
@@ -208,14 +175,12 @@ async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runt
     assert not model._seen
 
 
-@pytest.mark.parametrize("role", ["auto", "conversation"])
-async def test_invalid_model_contract_does_not_escape_as_markup(runtime, role):
+async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
     agent, model, sessions, _ = runtime
     model.malformed = True
-    model.classifier_role = role
     answer = await agent.respond("telegram:1:2:s", "hello")
     assert "not the requested contract" in answer
-    assert len(model._seen) == 2  # routing and one substantive answer
+    assert len(model._seen) == 1  # one substantive answer
     sessions.append_turn.assert_awaited_once()
 
 
@@ -290,22 +255,6 @@ async def test_parallel_queries_reserve_retention_before_collection(runtime):
     assert len(service.results) == 1 and not service.pending_results
 
 
-async def test_routing_prefix_is_stable_and_excludes_execution_contract(runtime):
-    agent, model, _, _ = runtime
-    await agent.respond("telegram:1:2:prefix", "Привет")
-    await agent.respond("telegram:1:2:prefix", "Hello again")
-    routing = [call[0].text for call in model._seen if "ROUTING ONLY" in call[0].text]
-    execution = [call[0].text for call in model._seen if "ROUTING ONLY" not in call[0].text]
-    assert len(routing) == 2 and routing[0] == routing[1]
-    assert len(execution) == 2 and execution[0] == execution[1]
-    assert routing[0] != execution[0]
-    assert "# Nerdush answer contract" not in routing[0]
-    assert "# Nerdush E0" not in routing[0]
-    assert "# RequestUnderstanding contract" in routing[0]
-    assert "# Nerdush answer contract" in execution[0]
-    assert all(text.startswith("# Nerdush AI — identity and behaviour") for text in [*routing, *execution])
-
-
 async def test_transition_cleans_old_tool_payloads_from_checkpoint(runtime):
     agent, _, _, _ = runtime
     original = [SystemMessage(content="old inventory"), HumanMessage(content="old question"),
@@ -330,13 +279,12 @@ async def test_meta_question_retains_previous_process_provenance(runtime):
 async def test_plain_conversation_normalizes_without_model_repair(runtime, caplog):
     """Replay the production introduction using OpenAI text content blocks."""
     agent, model, sessions, service = runtime
-    model.classifier_role = "conversation"
     expected = "I’m Nerdush AI, version 1.0.58, running on scripted-model."
     model.plain_reply = [{"type": "text", "text": expected}]
     with caplog.at_level("WARNING", logger="nerdush.agent.e0_core"):
         answer = await agent.respond("telegram:1:2:intro", "Who are you?")
     assert answer == expected
-    assert len(model._seen) == 2  # classifier and one answer
+    assert len(model._seen) == 1  # one answer
     assert "E0_OUTPUT_REPAIR" not in caplog.text
     assert sessions.append_turn.await_args.args[2] == expected
     assert not service.results
@@ -344,11 +292,10 @@ async def test_plain_conversation_normalizes_without_model_repair(runtime, caplo
 
 async def test_conversation_does_not_accept_broken_json_as_plain_text(runtime):
     agent, model, _, _ = runtime
-    model.classifier_role = "conversation"
     model.plain_reply = '{"content":'
     answer = await agent.respond("telegram:1:2:broken", "Who are you?")
     assert model.plain_reply not in answer
-    assert len(model._seen) == 3
+    assert len(model._seen) == 2
 
 
 async def test_plain_infrastructure_answer_still_requires_evidence_contract(runtime):
@@ -356,24 +303,23 @@ async def test_plain_infrastructure_answer_still_requires_evidence_contract(runt
     model.plain_reply = "Every server is healthy."
     answer = await agent.respond("telegram:1:2:infra", "Server status")
     assert answer == model.plain_reply
-    assert len(model._seen) == 2
+    assert len(model._seen) == 1
 
 
 async def test_conversation_still_validates_declared_result_references(runtime):
     agent, model, _, _ = runtime
-    model.classifier_role = "conversation"
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Intro"]),
         presentation=Presentation(result_refs=["unknown-result"])).model_dump_json()
     answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
     assert "Intro" not in answer and "unknown-result" not in answer
-    assert len(model._seen) == 3
+    assert len(model._seen) == 2
 
 
 async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
     agent, model, _, _ = runtime
     model.plain_reply = "[Документация](https://example.org/doc)"
     answer = await agent.respond("t", "Ссылка на документацию")
-    assert answer == model.plain_reply and len(model._seen) == 2
+    assert answer == model.plain_reply and len(model._seen) == 1
 
 
 async def test_complete_model_table_does_not_attach_intermediate_tool_rows(runtime):
@@ -384,7 +330,7 @@ async def test_complete_model_table_does_not_attach_intermediate_tool_rows(runti
     assert answer == model.plain_reply
     assert "beta" not in answer and "gamma" not in answer
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
-    assert len(model._seen) == 3
+    assert len(model._seen) == 2
 
 
 async def test_structured_explanation_without_selected_refs_is_not_expanded(runtime):

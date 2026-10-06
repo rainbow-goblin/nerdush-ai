@@ -13,7 +13,6 @@ from nerdush.agent.context_broker import (
     RequestUnderstanding,
 )
 from nerdush.agent.service import AgentService
-from nerdush.agent.understanding_cache import extract_time_window
 from nerdush.config import (
     AgentSettings,
     ToolCacheSettings,
@@ -100,8 +99,6 @@ def test_topology_identity_does_not_require_checkmk_context() -> None:
     assert result["resolved_target"]["target"] == "node2"
     assert result["resolved_target"]["source"] == "topology"
     checkmk_tool.ainvoke.assert_not_awaited()
-
-
 
 
 # Regression case: linux target falls back to verified managed inventory host.
@@ -213,12 +210,6 @@ def test_problem_service_tool_publishes_deterministic_counts() -> None:
     assert payload["host_count"] == 2
     assert payload["by_state"] == {"CRIT": 2, "WARN": 1}
     assert len(payload["services"]) == 3
-
-
-# Regression case: today time window is canonical and not duplicated.
-def test_today_time_window_is_canonical_and_not_duplicated() -> None:
-    assert extract_time_window("Show syslog from today") == "today"
-    assert extract_time_window("Покажи syslog за сегодня") == "today"
 
 
 # Regression case: topology diff is counted and paginated.

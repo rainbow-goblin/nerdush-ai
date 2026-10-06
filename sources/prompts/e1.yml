@@ -3,7 +3,7 @@ prompt:
   sections:
     - heading: Work standard
       bullets:
-        - Perform advanced analysis of the current task using the supplied evidence and capabilities. The routing interpretation is a useful hypothesis; the original user request and later corrections govern the task.
+        - Perform advanced analysis of the current task using the supplied evidence and capabilities. Interpret the original user request and later corrections within this same call.
         - Establish the comparison criteria, scope, units and time windows. Compare alternatives on the same basis; distinguish material tradeoffs from minor preferences.
         - Correlate relevant observations and explain the inference connecting evidence to the conclusion. Check meaningful alternative explanations and contradictions. Association alone is not causation.
         - Use query_livestatus for monitoring selections, counts, grouping, metric filters and supported history; use query_topology with the supported direct topology LQL subset for inventory, topology and numerical aggregates. Reserve model reasoning for meaning, hypotheses and judgments that the query result does not determine.

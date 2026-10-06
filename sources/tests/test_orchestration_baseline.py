@@ -8,7 +8,7 @@ import pytest
 from nerdush.models import ResolvedChatCandidate
 from nerdush.observability import (
     ORCHESTRATION_PROFILE, RequestTimingRegistry, build_orchestration_baseline,
-    orchestration_trace_context, record_evidence_manifest, record_understanding_provenance,
+    orchestration_trace_context, record_evidence_manifest,
 )
 from nerdush.tool_runtime import (
     evidence_manifest, mark_visible, record_call, remember_entry,
@@ -34,10 +34,10 @@ async def test_normal_e0_conversation_emits_comparable_baseline(e0_runtime, capl
     assert payload["schema_version"] == 8
     assert payload["orchestration_profile"] == ORCHESTRATION_PROFILE
     assert payload["success"] is True and payload["failure_type"] == ""
-    assert payload["models"]["attempt_count"] == 2
+    assert payload["models"]["attempt_count"] == 1
     assert payload["models"]["fallback_count"] == 0
     assert payload["tools"]["total_calls"] == 0
-    assert {"route_llm", "respond", "present_answer"} <= {
+    assert {"prepare_prompt", "respond", "present_answer"} <= {
         item["name"] for item in payload["nodes"]["outcomes"]}
     assert payload["nodes"]["failed_count"] == 0
     assert payload["routing"]["destination"] == "e0"
@@ -53,7 +53,6 @@ async def test_e0_provider_fallback_is_visible_without_changing_result(e0_runtim
         def _generate(self, *args, **kwargs):
             raise RuntimeError("provider unavailable")
     failed = FailedModel()
-    service.context_broker = service.context_broker.model_copy(update={"classifier_enabled": False})
     service.models.resolve_chat_candidates = lambda *args, **kwargs: [
         ResolvedChatCandidate("primary", "openai"), ResolvedChatCandidate("fallback", "openai")]
     service.models.chat = lambda name, *args, **kwargs: failed if name == "primary" else model
@@ -69,7 +68,6 @@ async def test_e0_provider_fallback_is_visible_without_changing_result(e0_runtim
 
 async def test_hard_failure_emits_failure_baseline_without_persistence(e0_runtime, caplog):
     service, _, sessions, graph = e0_runtime
-    service.context_broker = service.context_broker.model_copy(update={"classifier_enabled": False})
     def unavailable(*args, **kwargs):
         raise RuntimeError("No configured chat model")
     service.models.resolve_chat_candidates = unavailable
@@ -81,30 +79,6 @@ async def test_hard_failure_emits_failure_baseline_without_persistence(e0_runtim
     assert payload["persistence"]["completed"] is False
     sessions.append_turn.assert_not_awaited()
     assert not graph.active_scopes and not graph.results
-
-def test_understanding_provenance_is_request_local_and_content_free() -> None:
-    with orchestration_trace_context("receipt-request") as trace:
-        record_understanding_provenance(
-            source="semantic_cache",
-            cache_entry_id="cache-123",
-            cache_similarity=0.987,
-            request_type="infrastructure_query",
-            language="en",
-            prompt_version="understand-v2",
-            catalog_version="tool-catalog-v1",
-            schema_version="v2",
-        )
-
-    assert trace.understanding == {
-        "source": "semantic_cache",
-        "cache_entry_id": "cache-123",
-        "cache_similarity": 0.987,
-        "request_type": "infrastructure_query",
-        "language": "en",
-        "prompt_version": "understand-v2",
-        "catalog_version": "tool-catalog-v1",
-        "schema_version": "v2",
-    }
 
 
 def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
@@ -163,4 +137,3 @@ def test_tool_and_evidence_metrics_are_bounded_and_content_free() -> None:
     assert "secret-password" not in serialized
     assert "secret evidence payload" not in serialized
     assert "secret user text" not in serialized
-

@@ -15,7 +15,9 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.57 uses the [topology2 executor architecture](architecture.md). The
+Version 1.0.65 uses the [topology2 executor architecture](architecture.md). The
+[1.0.65 integrated understanding](releases/1.0.65.md) moves interpretation into the main call and removes the separate classifier/cache;
+[1.0.64 bounded delivery](releases/1.0.64.md) preserves interruptible output and explicit result selection;
 [DuckDB migration notes](releases/1.0.44.md) describe the SQL contract and required image rebuild;
 [1.0.45 corrections](releases/1.0.45.md) align the tool contract and query guidance;
 [1.0.46 presentation](releases/1.0.46.md) adds brief hardware answers and readable nested details;

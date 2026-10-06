@@ -556,20 +556,6 @@ def _session_timestamp(raw: object, *, now: datetime, formats: MessageFormats | 
     return (formats or default_message_formats()).render("commands.timestamp", timestamp=timestamp, age=_format_elapsed(age, formats))
 
 
-# Produce understanding cache status for Telegram presentation and delivery.
-def _understanding_cache_status(metadata: dict[str, str], formats: MessageFormats | None = None) -> str:
-    formats = formats or default_message_formats()
-    requests = max(0, int(metadata.get("understanding_requests", "0") or 0))
-    hits = min(
-        requests,
-        max(0, int(metadata.get("understanding_cache_hits", "0") or 0)),
-    )
-    if not requests:
-        return formats.render("commands.cache_unmeasured")
-    ratio = hits / requests
-    return formats.render("commands.cache", ratio=ratio, hits=hits, requests=requests)
-
-
 # Handle the Telegram /status command.
 # Read the command arguments, use the application container for data access, and send a
 # Telegram-sized result.
@@ -657,7 +643,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         llm_calls=llm_calls, total_tokens=total_tokens, prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens, cached_tokens=cached_tokens, cache_ratio=cache_ratio,
         cache_class=cache_class, uncached_tokens=uncached_tokens, prompt_volume=prompt_volume,
-        understanding_cache=_understanding_cache_status(metadata, formats), last_model=last_model,
+        last_model=last_model,
         last_total=last_total, last_prompt=last_prompt, last_cached=last_cached,
         last_ratio=last_ratio, last_completion=last_completion, active_requests="\n".join(request_lines)))
 
@@ -1964,7 +1950,6 @@ async def _reply_chunks(
         if isinstance(message_id, int):
             ids.append(message_id)
     return tuple(ids)
-
 
 
 # Set commands.

@@ -64,9 +64,6 @@ class LLMTokenUsage:
     last_stable_prompt_bytes: int = 0
     last_dynamic_prompt_bytes: int = 0
     prompt_size_measured_calls: int = 0
-    understanding_requests: int = 0
-    understanding_cache_hits: int = 0
-    last_understanding_source: str = ""
     delegation_usage: dict[str, dict[str, int | str]] = field(default_factory=dict)
 
     # Add the requested value.
@@ -147,24 +144,10 @@ class LLMTokenUsage:
             "last_stable_prompt_bytes": self.last_stable_prompt_bytes,
             "last_dynamic_prompt_bytes": self.last_dynamic_prompt_bytes,
             "prompt_size_measured_calls": self.prompt_size_measured_calls,
-            "understanding_requests": self.understanding_requests,
-            "understanding_cache_hits": self.understanding_cache_hits,
-            "last_understanding_source": self.last_understanding_source,
             "delegation_usage": {
                 key: dict(value) for key, value in self.delegation_usage.items()
             },
         }
-
-    def record_understanding(self, source: str) -> None:
-        """Record one cache-or-LLM request-understanding decision."""
-
-        normalized = str(source).strip()
-        if normalized not in {"semantic_cache", "llm"}:
-            return
-        self.understanding_requests += 1
-        if normalized == "semantic_cache":
-            self.understanding_cache_hits += 1
-        self.last_understanding_source = normalized
 
 
 # Produce number for request diagnostics.
@@ -214,14 +197,6 @@ def record_llm_usage(
     current = _usage.get()
     if current is not None:
         current.add(usage, model=model, profile=profile, prompt_sizes=prompt_sizes)
-
-
-def record_understanding_usage(source: str) -> None:
-    """Attach one understand-stage source decision to the active request."""
-
-    current = _usage.get()
-    if current is not None:
-        current.record_understanding(source)
 
 
 # Produce current llm usage for request diagnostics.
@@ -288,7 +263,6 @@ def _prompt_sizes(messages: list[list[object]], profile: str) -> tuple[int, int]
         for index, message in enumerate(batch):
             is_static = (index == 0 and type(message).__name__ == "SystemMessage") or (
                 in_prefix
-                and not profile.startswith("request-understanding:")
                 and type(message).__name__ == "SystemMessage"
             )
             size = _prompt_content_bytes(message)

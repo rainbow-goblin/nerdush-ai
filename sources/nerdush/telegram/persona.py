@@ -18,7 +18,7 @@ _TEXT = {
 
 
 def _language(update) -> str:
-    """Use Telegram's interface language without a classifier or NLP invocation."""
+    """Use Telegram's interface language without a model or NLP invocation."""
     code = (getattr(update.effective_user, "language_code", None) or "en").split("-")[0]
     return code if code in _TEXT else "en"
 
@@ -29,7 +29,7 @@ def _menu_scope(update) -> str:
 
 
 def _menu(update, settings, preferences: dict, axis: str = "home"):
-    """Build localized buttons from the same catalogue that informs the classifier."""
+    """Build localized buttons from the same task catalogue used by the primary model."""
     language = _language(update)
     title, role, style, auto, reset, back, *_ = _TEXT[language]
     prefix = f"nerdush:persona:{_menu_scope(update)}:"

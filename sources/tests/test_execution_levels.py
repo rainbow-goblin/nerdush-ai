@@ -23,16 +23,10 @@ def registry(monkeypatch):
 def test_stage_assignments_and_disabled_switches(registry):
     """Assignments change while every previously disabled feature stays off."""
     settings, models = registry
-    broker = settings.agent.context_broker
-    assert broker.classifier_models == ["gemini_38_flash", "openai_gpt6_luna",
-                                        "fireworks_deepseek-v4p1-flash"]
-    assert not broker.classifier_enabled
-    assert not broker.semantic_cache.enabled
-    assert not broker.semantic_cache.background_validation_enabled
+    assert not hasattr(settings.agent.context_broker, "classifier_models")
     assert not settings.llm.chat_warmup.enabled
     assert not settings.llm.embedding_warmup.enabled
     assert not settings.agent.conversation_segments.session_passport.enabled
-    assert not models.defaults.level_routing_enabled
     assert settings.agent.conversation_segments.segment_summary.models == [
         "openai_gpt6_luna", "gemini_38_flash", "fireworks_deepseek-v4p1-flash"]
     assert not hasattr(settings.agent, "delegation")
@@ -46,18 +40,17 @@ def test_stage_assignments_and_disabled_switches(registry):
 def test_execution_policy_binds_level_models_to_matching_prompt(registry, level, primary, reserve, third):
     """A level selects one full failover pipeline with its own stable instructions."""
     _, models = registry
-    nodes = SimpleNamespace(models=models, system_prompt=models.defaults.system_prompt)
-    state = {"request_understanding": {"conversation_level": level}}
-    # Disabled routing cannot escalate even if an old cached interpretation says E2.
-    selected, _, prompt = E0Nodes._execution_policy(nodes, state)
+    nodes = SimpleNamespace(models=models, settings=registry[0].agent,
+                            system_prompt=models.defaults.system_prompt)
+    selected, candidates, prompt = E0Nodes._execution_policy(nodes, {})
     assert selected == "E0"
+    assert candidates[0].model_name == "openai_gpt6_luna"
+    assert "Understand before acting or answering" in prompt
     assert "# Nerdush E0" in prompt
-    models.defaults.level_routing_enabled = True
-    selected, candidates, prompt = E0Nodes._execution_policy(nodes, state)
-    assert selected == level
-    assert [candidate.model_name for candidate in candidates] == [primary, reserve, third]
-    assert f"# Nerdush {level}" in prompt
-    assert prompt.count("# Nerdush answer contract") == 1
+    policy = models.defaults.execution_levels[level]
+    assert [c.model for c in policy.models] == [primary, reserve, third]
+    assert f"# Nerdush {level}" in policy.system_prompt
+    assert "Understand before acting or answering" in policy.system_prompt
 
 
 @pytest.mark.parametrize("profile", ["openai_gpt6_luna", "openai_gpt61_sol", "openai_gpt6_astra"])

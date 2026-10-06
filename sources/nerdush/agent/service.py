@@ -24,7 +24,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from nerdush.config import ClassifierLoggingSettings, CollectorSourcesSettings
+from nerdush.config import CollectorSourcesSettings
 from nerdush.data_integrity import DataIntegrityError
 from nerdush.memory import EvidenceReceiptRef, OutboxJob, TurnReceiptDraft
 from nerdush.models import ResolvedChatCandidate
@@ -39,7 +39,6 @@ from nerdush.observability import (
     record_node_outcome,
     record_resilience_event,
 )
-from nerdush.observability.classifier_logging import ClassifierDiagnostics
 from nerdush.tool_runtime import (
     request_snapshot,
     set_tool_request_language,
@@ -57,7 +56,6 @@ from .e0_core import (
     content_text as _content_text,
 )
 from .failure_messages import operational_failure_answer
-from .intent import RequestUnderstanding
 from .model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
 from .progress import (
     ProgressCallback,
@@ -77,7 +75,6 @@ from .resilience import (
 )
 from .runtime_context import AgentRuntimeContext
 from .state import AgentState
-from .tool_selection import ToolSelectionMiddleware, request_tools
 from .topology2_tool import graph_scope
 
 logger = logging.getLogger(__name__)
@@ -97,13 +94,11 @@ class AgentService(E0Nodes):
         tools,
         topology2,
         query_service,
-        understanding_cache=None,
         request_timings=None,
         segment_manager=None,
         persistence_outbox=None,
         nlp_router=None,
         checkpointer=None,
-        classifier_logging: ClassifierLoggingSettings | None = None,
     ):
         tool_names = [tool.name for tool in tools]
         if ("query_topology" not in tool_names or len(tool_names) != len(set(tool_names))
@@ -115,16 +110,13 @@ class AgentService(E0Nodes):
             sessions,
             tools,
         )
-        self.classifier_diagnostics = ClassifierDiagnostics(
-            classifier_logging or ClassifierLoggingSettings()
-        )
         self._tools_by_name = {tool.name: tool for tool in tools}
         self.topology2, self.query_service = topology2, query_service
         self.schema_hash = hashlib.sha256(
             (query_service.schema.description() + settings.livestatus_query.language_description
              + str(settings.livestatus_query.enabled) + str("search_web" in tool_names)).encode()
         ).hexdigest()
-        self.understanding_cache, self.nlp_router = understanding_cache, nlp_router
+        self.nlp_router = nlp_router
         self.request_timings = request_timings or RequestTimingRegistry()
         self.segment_manager, self.persistence_outbox = (
             segment_manager,
@@ -144,16 +136,6 @@ class AgentService(E0Nodes):
             max(128, self.conversation_segments.tool_result_reserve_tokens // 2),
         )
         self.system_prompt = models.defaults.system_prompt
-        # The routing stage has its own stable instruction prefix. The generated
-        # transport contract adds allowed types without importing execution rules.
-        self.routing_system_prompt = (
-            getattr(models.defaults, "routing_prompt", "")
-            + ("\n\n# Available roles and styles\n" + settings.persona.classifier_catalog()
-               if settings.persona.enabled else "")
-            + "\n\n# RequestUnderstanding contract\n"
-            + json.dumps(RequestUnderstanding.model_json_schema(), ensure_ascii=False,
-                         sort_keys=True, separators=(",", ":"))
-        )
         self._agents, self._locks, self._lock_users = {}, {}, {}
         self._locks_guard = asyncio.Lock()
         self._request_semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
@@ -162,7 +144,6 @@ class AgentService(E0Nodes):
             ("load_context", self._load_context),
             ("detect_language", self._detect_language_node),
             ("route_request", self._route_request_node),
-            ("route_llm", self._route_llm_node),
             ("execute_action", self._execute_action_node),
             ("prepare_prompt", self._prepare_prompt_node),
             ("respond", self._respond_node),
@@ -176,9 +157,8 @@ class AgentService(E0Nodes):
         builder.add_conditional_edges(
             "route_request",
             lambda state: state["route_decision"]["destination"],
-            {"execute_action": "execute_action", "e0": "route_llm"},
+            {"execute_action": "execute_action", "e0": "prepare_prompt"},
         )
-        builder.add_edge("route_llm", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
         builder.add_edge("execute_action", "present_answer")
         builder.add_edge("respond", "present_answer")
@@ -302,8 +282,6 @@ class AgentService(E0Nodes):
             return {"language": result.get("detected_language", "xx")}
         if name == "route_request":
             return {"route": result.get("route_decision", {}).get("destination", "")}
-        if name == "route_llm":
-            return {"entities": len(result.get("request_understanding", {}).get("seed_entities", []))}
         if name == "prepare_prompt":
             return {"level": result.get("response_plan", {}).get("execution_level", "E0"),
                     "messages": len(result.get("prepared_messages", []))}
@@ -428,7 +406,7 @@ class AgentService(E0Nodes):
         tools: list | None = None,
         system_prompt: str | None = None,
     ):
-        active_tools = [*self.tools, request_tools] if tools is None else tools
+        active_tools = list(self.tools) if tools is None else tools
         pipeline: list[ModelCallCandidate] = []
         options_by_candidate: dict[str, dict] = {}
         for candidate in candidates:
@@ -495,7 +473,6 @@ class AgentService(E0Nodes):
                 name=f"nerdush-{candidates[0].model_name}-pipeline",
                 context_schema=AgentRuntimeContext,
                 middleware=[
-                    *([ToolSelectionMiddleware()] if request_tools in active_tools else []),
                     ModelCallLimitMiddleware(
                         run_limit=self.settings.max_model_calls,
                         exit_behavior="error",
@@ -579,7 +556,6 @@ class AgentService(E0Nodes):
                     request_id=state["request_id"],
                     semantic_catalog_hash=self.schema_hash,
                     route=route,
-                    understanding=dict(trace.understanding),
                     model_attempts=[dict(item) for item in trace.model_attempts],
                     final_response=dict(trace.final_response),
                     evidence=[
@@ -624,7 +600,6 @@ class AgentService(E0Nodes):
             "context": persisted_context,
             "route_decision": {},
             "route_plan": [],
-            "request_understanding": {},
             "response_plan": {},
             "prepared_messages": [],
             "segment_rolled_over": False,

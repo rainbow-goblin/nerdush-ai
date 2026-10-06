@@ -219,7 +219,7 @@ def test_configuration_loads_the_language_and_direct_tool_can_be_disabled(monkey
     description = container.agent._tools_by_name["query_livestatus"].description
     assert "GET columns" in description and "StatsOr" in description and "performance_data > load1 5" in description
     assert "response 8388608 bytes" in description
-    assert container.agent.schema_hash == container.understanding_cache.semantic_catalog_hash
+    assert not hasattr(container, "understanding_cache")
     settings.agent.livestatus_query.enabled = False
     assert "query_livestatus" not in {tool.name for tool in build_container(settings).agent.tools}
 
@@ -244,7 +244,7 @@ async def test_actual_executor_accepts_direct_lql_and_renders_every_retained_row
     agent._tools_by_name[tool.name] = tool
     answer = await agent.respond("telegram:1:2:lql", "List monitoring hosts", request_id="lql-loop")
     assert all("monitoring-only-" + str(i) in answer for i in range(5))
-    assert data.calls == 1 and len(model._seen) == 3
+    assert data.calls == 1 and len(model._seen) == 2
     sessions.append_turn.assert_awaited_once()
     assert not results.results and not results.active_scopes
 

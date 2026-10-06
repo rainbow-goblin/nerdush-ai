@@ -3,7 +3,6 @@
 import json
 import logging
 
-from nerdush.agent.intent import InformationRequest, RequestUnderstanding
 from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.config import ToolLoggingSettings
 from nerdush.tool_runtime import tool_request_scope
@@ -109,25 +108,3 @@ def test_tool_schema_and_description_share_configured_bound(environment):
     assert "at most 2 rows" in query_tool.description
     assert "StatsGroupBy" in query_tool.description
     assert "DuckDB" not in query_tool.description
-
-
-def test_classifier_preserves_physical_qualifier_without_inventing_scope():
-    understanding = RequestUnderstanding.model_validate(
-        {
-            "information_needed": [
-                {
-                    "information_kind": "hardware",
-                    "scope": "physical",
-                    "subject": "servers",
-                    "parameters": {"existing": True},
-                }
-            ]
-        }
-    )
-    item = understanding.information_needed[0]
-    assert item.scope == "auto"
-    assert item.subject == "servers"
-    assert item.parameters == {"existing": True, "scope_qualifier": "physical"}
-    assert (
-        InformationRequest(information_kind="hardware", scope="fleet").scope == "fleet"
-    )

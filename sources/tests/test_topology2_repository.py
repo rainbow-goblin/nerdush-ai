@@ -10,14 +10,11 @@ from zipfile import ZipFile
 
 import pytest
 
-from nerdush.config import Topology2QuerySettings
 from nerdush.topology2 import repository as resident_module
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.dump import as_tree, write_graph2_dump
 from nerdush.topology2.livestatus import build_reader
-from nerdush.topology2.model import Snapshot
 from nerdush.topology2.repository import (
-    ResidentGraph,
     Topology2Repository,
     Topology2Unavailable,
     build_repository,
@@ -288,7 +285,6 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
                                                          refresh_min_delay_seconds=1,
                                                      ),
                                                      context_broker=SimpleNamespace(
-                                                         semantic_cache=disabled,
                                                          collector_sources=SimpleNamespace(checkmk=True))),
                                session_lifecycle=SimpleNamespace(retention_cleanup_enabled=True, janitor_enabled=False),
                                llm=SimpleNamespace(chat_warmup=disabled, embedding_warmup=disabled))

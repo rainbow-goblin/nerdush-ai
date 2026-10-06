@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 import pytest
@@ -49,50 +48,15 @@ def test_fireworks_reasoning_is_explicit_not_inferred(monkeypatch) -> None:
     assert deepseek_pro["extra_body"] == {"reasoning_effort": "high"}
     assert deepseek_pro["timeout"] == 360
 
-def test_execution_and_routing_use_distinct_layered_contracts(monkeypatch):
-    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
-    root = Path(__file__).parents[1]
-    settings = load_settings(root / "config.yml")
-    prompt = settings.llm.defaults.system_prompt
-    assert prompt.startswith("# Nerdush AI — identity and behaviour")
-    assert "from the supplied topology2 and direct Livestatus tools" in prompt
-    resolved = settings.agent.persona.resolve({}, {})
-    composed = settings.agent.persona.execution_prompt(prompt, resolved)
-    assert composed.index("# Nerdush E0 — usual") < composed.index("# Nerdush role") < composed.index("# Nerdush style") < composed.index("# Nerdush answer contract")
-    assert "ROUTING ONLY" not in prompt
-    routing = settings.llm.defaults.routing_prompt
-    assert routing.startswith("# Nerdush AI — identity and behaviour")
-    assert "ROUTING ONLY" in routing
-    assert "# Nerdush E0" not in routing
-    assert "# Nerdush answer contract" not in routing
-    assert "COMPLETE TOPOLOGY2 FIELD CATALOGUE" not in routing
-
 
 @pytest.mark.parametrize("name", ["e0", "e1", "e2"])
 def test_profiles_share_one_valid_multilingual_answer_contract(name):
-    from nerdush.agent.presentation import AnswerDraft
-
     root = Path(__file__).parents[1] / "prompts"
     text = compose_prompt_files([f"{name}.yml", "answer.yml"], relative_to=root)
     assert text.count("# Nerdush answer contract") == 1
-    contract = yaml.safe_load((root / "answer.yml").read_text())["prompt"]
     rendered = load_prompt_file(root / "answer.yml")
     assert "Do not wrap those answers in JSON" in rendered
-    assert "result_ref" in rendered and "request_tools" in rendered
-
-
-def test_understand_examples_preserve_five_languages_and_routing_fields():
-    from nerdush.agent.intent import RequestUnderstanding
-
-    root = Path(__file__).parents[1] / "prompts"
-    spec = yaml.safe_load((root / "understand.yml").read_text())["prompt"]
-    examples = json.loads(next(part["code"] for part in spec["sections"] if "code" in part))
-    assert {example["language"] for example in examples} == {"en", "ru", "he", "es", "pt"}
-    interpretations = [RequestUnderstanding.model_validate(item["interpretation"]) for item in examples]
-    assert {item.conversation_level for item in interpretations} == {"E0", "E1", "E2"}
-    assert interpretations[1].conversation_level == "E0"
-    assert interpretations[1].communication["likely_tone"] == "frustrated"
-    assert interpretations[2].communication["language"] == "en"
+    assert "result_ref" in rendered and "supplied infrastructure and web tools" in rendered
 
 
 def test_prompt_includes_report_cycles(tmp_path):
@@ -109,3 +73,18 @@ def test_layer_composition_is_stable_and_rejects_scalar_path_lists():
     with pytest.raises(ValueError, match="list of nonempty file paths"):
         compose_prompt_files("prompts/base.yml", relative_to=root)
 
+
+def test_loaded_executor_has_integrated_understanding_before_execution(monkeypatch):
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    root = Path(__file__).parents[1]
+    settings = load_settings(root / "config.yml")
+    for level in ("E0", "E1", "E2"):
+        prompt = settings.llm.defaults.execution_levels[level].system_prompt
+        assert prompt.index("Understand before acting or answering") < prompt.index(f"# Nerdush {level}")
+        assert "ROUTING ONLY" not in prompt
+        assert "recommended_conversation_level" not in prompt
+        assert "Do not emit a separate classification" in prompt
+        assert "continuation that depends on prior dialogue" in prompt
+        for language in ("EN", "RU", "HE", "ES", "PT"):
+            assert f"{language}:" in prompt
+    assert not hasattr(settings.llm.defaults, "routing_prompt")

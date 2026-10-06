@@ -1,4 +1,4 @@
-# Nerdush AI runtime — 1.0.61
+# Nerdush AI runtime — 1.0.65
 
 The infrastructure inventory is the published Python `topology2.model.Snapshot`.
 `Topology2Repository` pins its generation and collection time. Startup collects and
@@ -18,11 +18,8 @@ consumers and read the monitoring socket on demand.
 flowchart TD
   A[Context and language] --> B[NLP route]
   B -->|Matched| C[Deterministic action]
-  B -->|Unmatched| D[Cached intent or optional classifier]
-  D --> E[Primary model loop]
-  E -->|Needs another domain| F[request_tools]
-  F --> E
-  E --> G[Task tools]
+  B -->|Unmatched| E["Primary model: understand and execute"]
+  E --> G[Configured tools]
   G --> E
   C --> H[Presentation and persistence]
   E --> H
@@ -34,20 +31,18 @@ queries. Host/group state uses socket queries. Problem summaries use the focused
 monitoring report. Missing log support is stated explicitly. Deterministic calls
 cross the same tool logging, source-switch and retained-result boundary.
 
-Classifier output and semantic-cache hits are recommendations, not evidence.
-`request_type` and optional `tool_domains` select initial infrastructure/web
-capabilities independently of role and style. Older cache records without domains
-are interpreted using their request type. Changes to the query/tool contract
-invalidate incompatible cached recommendations through the catalogue fingerprint.
+`base.yml`, `interpret.yml` and the execution profile form the stable prompt.
+The primary model interprets the current objective and relevant dialogue, selects
+an approach and tone, and answers or chooses an evidence tool in the same call.
+There is no separate classifier, routing JSON, interpretation history, semantic
+interpretation cache, cache validation worker or capability-selector call.
 
-`ToolSelectionMiddleware` supplies only enabled data schemas to each provider
-invocation and verifies the same boundary during execution. `request_tools` is a
-small capability selector available to the primary model: it opens infrastructure,
-web or both inside the current turn when routing was wrong, uncertain or disabled.
-Ordinary conversation calls no data tool. Domains live in invocation state, are
-reset on the next user request and cannot leak between concurrent requests. Ordered
-provider fallback retains that state. Context budgeting uses the actual visible
-schemas, not the complete registered tool collection.
+All registered, configured tools are visible on the first model invocation.
+Registration, source switches and read-only query limits remain authoritative.
+Context budgeting includes those same tool schemas. The active E0 candidate list
+and ordered provider failover are preserved; configured E1/E2 policies do not
+receive an automatic classification-based selection. `/persona` still supplies
+independent saved role/style defaults; auto axes are chosen within the main call.
 
 ## Data tools
 
@@ -94,8 +89,8 @@ No live internet call is needed for ordinary conversation.
 
 Natural text is accepted for dialogue, writing, translation, explanations and web
 answers. Infrastructure answers may use `AnswerDraft` to select retained result
-references and columns; a plain infrastructure answer automatically receives the
-results collected in that invocation. Broken explicit JSON or unknown result
+references and columns; row selections explicitly name their retained result references. Intermediate
+tool results are not attached automatically. Broken explicit JSON or unknown result
 references still follow bounded repair. General prose needs no JSON repair call.
 
 The renderer uses complete request-scoped results, never re-queries for table
@@ -116,6 +111,7 @@ presentation options.
 
 Code is bind-mounted. Deployment uses the existing restart-only script; no image
 build or entrypoint change is required. The operator deploys manually. Redis
-sessions, checkpoints, conversation segments, semantic cache and persistence
-remain. There is no SQL database dependency. Removed SQL ingestion/memory settings
+sessions, checkpoints, conversation segments, archived-context retrieval and persistence
+remain. The removed interpretation cache is no longer read or written; its old
+Redis keys are not deleted. Provider prompt caching and evidence reuse remain. There is no SQL database dependency. Removed SQL ingestion/memory settings
 and Live-table refresh settings are absent from the shipped `config.yml`.

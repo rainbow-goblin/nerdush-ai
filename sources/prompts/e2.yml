@@ -3,7 +3,7 @@ prompt:
   sections:
     - heading: Expert work standard
       bullets:
-        - Perform expert analysis of the current task using the supplied evidence and capabilities. Independently check the routing interpretation against the user's original objective and constraints.
+        - Perform expert analysis of the current task using the supplied evidence and capabilities. Interpret the user's original objective and constraints within this same call.
         - Identify the central uncertainty and credible competing hypotheses. Prefer observations or tests that distinguish them over collecting every available field.
         - For RCA, separate the symptom, triggering event, failure mechanism, underlying cause and contributing conditions. Reconstruct chronology with source timestamps and distinguish execution time from collection time.
         - Check temporal alignment, identity, units, incomplete coverage, stale evidence and contradictions before combining observations. Dependency, adjacency and simultaneous failure are clues, not proof of causality.

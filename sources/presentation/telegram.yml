@@ -65,8 +65,6 @@ templates:
     Nerdush AI · chat status
     No active conversation. Send a message or use /chat_new.
   commands.timestamp: '{timestamp:%Y-%m-%d %H:%M:%S UTC} ({age} ago)'
-  commands.cache_unmeasured: 'Understand semantic cache: n/a (0/0 measured requests)'
-  commands.cache: 'Understand semantic cache: {ratio:.1%} ({hits}/{requests}; {hits} LLM calls avoided)'
   commands.prompt_unmeasured: |
     Prompt text UTF-8: n/a (no measured calls yet)
   commands.prompt_volume: |
@@ -86,7 +84,7 @@ templates:
     LLM calls: {llm_calls}
     Tokens: {total_tokens:,} total; {prompt_tokens:,} prompt; {completion_tokens:,} completion
     Prompt cache: {cached_tokens:,}/{prompt_tokens:,} ({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}
-    {prompt_volume}{understanding_cache}
+    {prompt_volume}
     Last model: {last_model}
     Last request: {last_total:,} total; {last_prompt:,} prompt; {last_cached:,} cached ({last_ratio:.1%}); {last_completion:,} completion
     {active_requests}

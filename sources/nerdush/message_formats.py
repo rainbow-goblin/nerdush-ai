@@ -269,8 +269,6 @@ _TEMPLATE_FIELDS = {
     "commands.no_active": set(),
     "commands.status_inactive": set(),
     "commands.timestamp": {"age", "timestamp"},
-    "commands.cache_unmeasured": set(),
-    "commands.cache": {"hits", "requests", "ratio"},
     "commands.prompt_unmeasured": set(),
     "commands.prompt_volume": {
         "dynamic_kib",
@@ -309,7 +307,6 @@ _TEMPLATE_FIELDS = {
         "cache_ratio",
         "last_cached",
         "cached_tokens",
-        "understanding_cache",
         "last_ratio",
         "total_tokens",
         "last_prompt",

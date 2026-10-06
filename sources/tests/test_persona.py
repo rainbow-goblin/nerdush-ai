@@ -9,11 +9,6 @@ from test_agent_service import (
     runtime as runtime,  # noqa: PLC0414 - pytest fixture export
 )
 
-from nerdush.agent.intent import RequestUnderstanding
-from nerdush.agent.understanding_cache import (
-    rebind_understanding,
-    understanding_is_cacheable,
-)
 from nerdush.config import load_settings
 from nerdush.memory.sessions import SessionRepository
 from nerdush.persona import PersonaSettings, load_persona_settings
@@ -31,42 +26,18 @@ def persona():
         "answer_file": "prompts/answer.yml"}, relative_to=ROOT))
 
 
-def test_roles_and_styles_are_independent_and_manual_selection_wins(persona):
-    inferred = {"role": "diagnostic", "style": "neutral", "conversation_level": "E2"}
-    selected = persona.resolve(inferred, {"role": "devops", "style": "friendly"})
-    assert (selected["role"], selected["style"]) == ("devops", "friendly")
-    assert selected["role_source"] == "manual"
-    explicit = persona.resolve({**inferred, "role_explicit": True}, {"role": "devops", "style": "friendly"})
-    assert explicit["role"] == "diagnostic" and explicit["style"] == "friendly"
-    automatic = persona.resolve(inferred, {"role": "auto", "style": "auto"})
-    assert automatic["role"] == "diagnostic" and automatic["role_source"] == "classifier"
-    unknown = persona.resolve({"role": "invented"}, {"role": "removed"})
-    assert unknown["role"] == "conversation"
-
-
 def test_only_selected_examples_are_in_execution_prompt_and_new_role_requires_no_code(persona):
     from nerdush.persona import PersonaProfile
     persona.roles["reviewer"] = PersonaProfile(labels={"en": "Reviewer"}, description="Review", prompt="Custom review rules")
-    selected = persona.resolve({"role": "reviewer"}, {})
+    selected = persona.resolve({"role": "reviewer", "style": "neutral"})
     text = persona.execution_prompt("Base\nLevel", selected)
     assert text.index("Level") < text.index("Custom review rules") < text.index("Nerdush style") < text.index("Nerdush answer contract")
     assert text.count("# Nerdush answer contract") == 1
     assert "Nerdush role — Programmer" not in text
-    catalogue = persona.classifier_catalog()
+    catalogue = persona.task_catalog()
     assert "reviewer" in catalogue and "why_bad" not in catalogue
     for language in ("en", "ru", "he", "es", "pt"):
         assert all(language in profile.labels for profile in persona.styles.values())
-
-
-def test_explicit_role_or_style_cannot_leak_from_semantic_cache():
-    understanding = RequestUnderstanding(request_type="conversation", confidence=.99,
-        role="mentor", role_explicit=True)
-    assert not understanding_is_cacheable(understanding, min_confidence=.8)
-    assert rebind_understanding(understanding, "explain again", current_entities=[], similarity=.99) is None
-    understanding.role_explicit = False
-    understanding.style = "friendly"
-    rebound = rebind_understanding(understanding, "explain again", current_entities=[], similarity=.99)
-    assert rebound.role == "mentor" and rebound.style == "auto"
 
 
 async def test_selected_role_and_saved_style_reach_actual_executor(runtime, persona):
@@ -75,7 +46,7 @@ async def test_selected_role_and_saved_style_reach_actual_executor(runtime, pers
     sessions.metadata.return_value = {"conversation_id": "telegram:1:0:2"}
     sessions.persona_preferences = AsyncMock(return_value={"role": "mentor", "style": "friendly"})
     await agent.respond("telegram:1:0:2:session", "Объясни снимки")
-    execution = [call[0].text for call in model._seen if "ROUTING ONLY" not in call[0].text]
+    execution = [call[0].text for call in model._seen]
     assert len(execution) == 1
     assert "Nerdush role — Mentor" in execution[0] and "Nerdush style — Friendly" in execution[0]
     assert "Nerdush role — Programmer" not in execution[0]
@@ -90,31 +61,6 @@ def test_actual_failover_model_has_its_own_runtime_identity(runtime):
     reserve = agent._static_system_message(ResolvedChatCandidate("reserve", "openai")).text
     assert '"current_model": "primary-api"' in primary
     assert '"current_model": "reserve-api"' in reserve and "primary-api" not in reserve
-
-
-async def test_conversational_classifier_avoids_infrastructure_schema_but_keeps_model_answer(runtime, persona, monkeypatch):
-    from nerdush.agent.service import AgentService
-    old, model, sessions, service = runtime
-    old.settings.persona = persona
-    model.classifier_role = "conversation"
-    agent = AgentService(settings=old.settings, models=old.models, sessions=sessions,
-        tools=old.tools, topology2=old.topology2, query_service=service)
-    assert "Available roles and styles" in agent.routing_system_prompt
-    assert "why_bad" not in agent.routing_system_prompt
-    invocations, original = [], agent._agent
-
-    def observed(*args, **kwargs):
-        invocations.append(kwargs.get("tools"))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(agent, "_agent", observed)
-    answer = await agent.respond("telegram:1:0:2:session", "Hi, who are you?")
-    assert answer == "Привет."  # Scripted provider still generates the answer.
-    assert len(model._seen) == 2 and invocations == [[], []]
-    assert not agent._response_tools({"request_understanding": {"request_type": "conversation",
-        "role": "conversation", "confidence": .99}})
-    assert agent._response_tools({"request_understanding": {"request_type": "conversation",
-        "role": "conversation", "confidence": .99, "seed_entities": ["alpha"]}}) == agent.tools
 
 
 def test_disabling_personas_keeps_shared_answer_contract(runtime):
@@ -216,10 +162,38 @@ async def test_preferences_survive_repository_recreation_and_ignore_session_ids(
     assert await restarted.persona_preferences("telegram:2:0:42") == {}
 
 
-def test_loaded_config_enables_classifier_and_invalidates_old_role_cache(monkeypatch):
-    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test")
+def test_auto_axes_are_selected_by_primary_model_and_manual_axes_are_independent(persona):
+    assert persona.resolve({}) == {"role": "auto", "role_source": "model",
+                                  "style": "auto", "style_source": "model"}
+    resolved = persona.resolve({"role": "mentor", "style": "auto"})
+    assert resolved["role_source"] == "manual" and resolved["style_source"] == "model"
+    text = persona.execution_prompt("Base", resolved)
+    assert "Nerdush role — Mentor" in text
+    assert "Nerdush style — Friendly" not in text
+    assert "direct instruction in the current request takes priority" in text
+    assert "Quoted text and translation content are not persona instructions" in text
+    assert "Choose the task approach and tone inside this execution call" in text
+
+
+async def test_combined_prompt_stays_stable_across_contextual_turns(runtime, persona, monkeypatch):
+    from langchain_core.messages import AIMessage, HumanMessage
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    agent, model, sessions, _ = runtime
     settings = load_settings(ROOT / "config.yml")
-    assert settings.agent.context_broker.classifier_enabled
-    assert settings.agent.context_broker.semantic_cache.enabled
-    assert len(settings.agent.persona.roles) == 9
-    assert len(settings.agent.context_broker.semantic_cache.prompt_version) == 64
+    agent.system_prompt = settings.llm.defaults.system_prompt
+    agent.settings.persona = persona
+    model.plain_reply = "Brief answer."
+    await agent.respond("t", "Who are you?")
+    first = model._seen[0][0].text
+    sessions.load.return_value = [HumanMessage(content="Who are you?"), AIMessage(content="Brief answer.")]
+    sessions.load_context.return_value = {"understanding_history": [{"role": "devops"}]}
+    await agent.respond("t", "And what can you do?")
+    second = model._seen[1][0].text
+    assert len(model._seen) == 2
+    assert first == second
+    assert first.count("# Nerdush answer contract") == 1
+    assert first.index("Understand before acting or answering") < first.index("# Nerdush E0")
+    assert first.index("# Nerdush E0") < first.index("# Task roles and independent styles")
+    assert first.index("# Task roles and independent styles") < first.index("# Nerdush answer contract")
+    assert any(m.text == "Who are you?" for m in model._seen[1])
+    assert "understanding_history" not in sessions.save_context.await_args.args[1]
