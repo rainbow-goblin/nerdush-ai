@@ -65,37 +65,7 @@ _AMBIGUOUS_FORWARD_PATTERNS = (
 )
 
 
-_TOOL_CATALOG = (
-    (
-        "Monitoring",
-        {
-            "find_monitored_objects": "Find Check_MK hosts and services",
-            "get_critical_services": "Current actionable CRIT services",
-            "get_downtime_problems": "Problems inside scheduled downtime",
-            "get_group_problems": "Problems in a Check_MK group",
-            "get_host_context": "Host state, services, and dependencies",
-            "get_monitoring_summary": "Current Check_MK state totals",
-            "get_problem_hosts": "Current problem hosts",
-            "get_problem_services": "Current problem services",
-            "get_recent_state_changes": "Recent active state changes",
-            "get_service_context": "Detailed service metrics and state",
-        },
-    ),
-    (
-        "Discovery",
-        {
-            "discover_network_hosts": "Allow-listed ICMP network discovery",
-        },
-    ),
-    (
-        "Memory",
-        {
-            "get_conversation_segment": "Open an archived conversation segment",
-            "search_confirmed_incidents": "Search human-confirmed incidents",
-            "search_conversation_segments": "Search archived conversations",
-        },
-    ),
-)
+
 
 
 # Retrieve the shared application container from Telegram callback context.
@@ -189,51 +159,49 @@ def _integer(value, default: int = 0) -> int:
 
 
 # Format an elapsed age for compact mobile display.
-def _age_text(seconds) -> str:
+def _age_text(seconds, formats: MessageFormats | None = None) -> str:
+    formats = formats or default_message_formats()
     value = _integer(seconds, -1)
     if value < 0:
-        return "n/a"
+        return formats.render('commands.age_text.n_a')
     if value < 60:
-        return f"{value}s"
+        return formats.render('commands.age_text.value_s', value=value)
     if value < 3600:
-        return f"{value // 60}m"
+        return formats.render('commands.age_text.value_m', value_1=value // 60)
     if value < 86_400:
-        return f"{value // 3600}h"
-    return f"{value // 86_400}d"
+        return formats.render('commands.age_text.value_h', value_1=value // 3600)
+    return formats.render('commands.age_text.value_d', value_1=value // 86_400)
 
 
 # Format one host and its current state for a Telegram list.
-def _host_line(item: dict) -> str:
+def _host_line(item: dict, formats: MessageFormats | None = None) -> str:
+    formats = formats or default_message_formats()
     flags: list[str] = []
     if _integer(item.get("acknowledged")):
-        flags.append("ack")
+        flags.append(formats.render('commands.host_line.ack'))
     if _integer(item.get("scheduled_downtime_depth")):
-        flags.append("downtime")
+        flags.append(formats.render('commands.host_line.downtime'))
     if _integer(item.get("is_flapping")):
-        flags.append("flapping")
-    suffix = f" [{', '.join(flags)}]" if flags else ""
+        flags.append(formats.render('commands.host_line.flapping'))
+    suffix = formats.render('commands.host_line.value', value_1=formats.separators['items'].join(flags)) if flags else ""
     return (
-        f"🚨 {item.get('state_name', item.get('state', '?'))} "
-        f"{item.get('name', '?')} ({_age_text(item.get('state_age_seconds'))})"
-        f"{suffix}: {item.get('plugin_output', '')}"
+        formats.render('commands.host_line.row', value_1=item.get('state_name', item.get("state", formats.render("commands.common.unknown"))), value_2=item.get("name", formats.render("commands.common.unknown")), value_3=_age_text(item.get('state_age_seconds'), formats=formats), suffix=suffix, value_5=item.get('plugin_output', ''))
     )
 
 
 # Format one service alert for a Telegram list.
-def _service_line(item: dict) -> str:
+def _service_line(item: dict, formats: MessageFormats | None = None) -> str:
+    formats = formats or default_message_formats()
     flags: list[str] = []
     if _integer(item.get("acknowledged")):
-        flags.append("ack")
+        flags.append(formats.render('commands.service_line.ack'))
     if _integer(item.get("scheduled_downtime_depth")):
-        flags.append("downtime")
+        flags.append(formats.render('commands.service_line.downtime'))
     if _integer(item.get("is_flapping")):
-        flags.append("flapping")
-    suffix = f" [{', '.join(flags)}]" if flags else ""
+        flags.append(formats.render('commands.service_line.flapping'))
+    suffix = formats.render('commands.service_line.value', value_1=formats.separators['items'].join(flags)) if flags else ""
     return (
-        f"❗ {item.get('state_name', item.get('state', '?'))} "
-        f"{item.get('host_name', '?')} — {item.get('description', '?')} "
-        f"({_age_text(item.get('state_age_seconds'))}){suffix}: "
-        f"{item.get('plugin_output', '')}"
+        formats.render('commands.service_line.row', value_1=item.get('state_name', item.get("state", formats.render("commands.common.unknown"))), value_2=item.get("host_name", formats.render("commands.common.unknown")), value_3=item.get("description", formats.render("commands.common.unknown")), value_4=_age_text(item.get('state_age_seconds'), formats=formats), suffix=suffix, value_6=item.get('plugin_output', ''))
     )
 
 
@@ -253,6 +221,8 @@ def _telegram_table_pages(
     width_chars: int = TelegramSettings.model_fields["reply_table_width_chars"].default,
 ) -> list[str]:
     """Render Markdown data tables as short Telegram-safe code-block pages."""
+
+    formats = default_message_formats()
 
     pages: list[str] = []
     prose: list[str] = []
@@ -295,7 +265,7 @@ def _telegram_table_pages(
         prose.clear()
         table_pages = _render_telegram_table_pages(headers, rows, rows_per_page, width_chars)
         if prefix:
-            table_pages[0] = f"{prefix}\n\n{table_pages[0]}"
+            table_pages[0] = formats.render('commands.telegram_table_pages.prefix_value', prefix=prefix, value_2=table_pages[0])
         pages.extend(table_pages)
         index = cursor
 
@@ -326,11 +296,10 @@ async def _reply_text_chunks(
 
 
 # Deliver live error through the Telegram reply API.
-async def _reply_live_error(update: Update, action: str, exc: Exception) -> None:
+async def _reply_live_error(update: Update, action: str, exc: Exception, formats: MessageFormats | None = None) -> None:
+    formats = formats or default_message_formats()
     logger.exception("Check_MK command failed action=%s", action)
-    await update.effective_message.reply_text(
-        f"Check_MK Livestatus query failed: {type(exc).__name__}: {exc}"
-    )
+    await _send_reply_page(update, formats.render('commands.reply_live_error.check_mk_livestatus_query_failed', __name__=type(exc).__name__, exc=exc), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Format the message text from message.
@@ -417,13 +386,13 @@ def _message_formats(container) -> MessageFormats:
 
 # Handle the Telegram /start command.
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(
-        "Nerdush AI is ready. Send a question, forward an alert, or ask me to inspect Check_MK."
-    )
+    formats = _message_formats(_container(context))
+    await _send_reply_page(update, formats.render('commands.start.nerdush_ai_is_ready_send'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /hello command.
 async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     formats = _message_formats(container)
     try:
@@ -431,9 +400,9 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         redis_status = formats.render("commands.redis_ok")
     except Exception as exc:
         redis_status = formats.render("commands.redis_error", error=exc)
-    await update.effective_message.reply_text(formats.render("commands.hello",
+    await _send_reply_page(update, formats.render("commands.hello",
         version=__version__, redis_status=redis_status,
-        commands="/live_crit, /chat_status, /chat_new, /chat_end, /persona, /graph2_dump, /profiling"))
+        commands="/live_crit, /chat_status, /chat_new, /chat_end, /persona, /graph2_dump, /profiling"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Export this bot process's resident topology snapshots for an authorized operator.
@@ -446,6 +415,7 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Export this process's resident topology2 graph without recollecting static or Live data."""
 
+    formats = _message_formats(_container(context))
     container = _container(context)
     message = update.effective_message
     chat = update.effective_chat
@@ -455,9 +425,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         or user.id not in container.settings.telegram.allowed_user_ids
     ):
         if message is not None:
-            await message.reply_text(
-                "Дамп доступен только разрешённому пользователю в личном чате с ботом."
-            )
+            await _send_reply_page(update, formats.render('commands.graph2_dump.forbidden'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     if message is None:
         return
@@ -465,11 +433,11 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     try:
         resident = container.topology2.capture()
     except Topology2Unavailable:
-        await message.reply_text("Резидентный topology2 ещё не готов. Проверьте журнал запуска бота.")
+        await _send_reply_page(update, formats.render('commands.graph2_dump.not_ready'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     snapshot = resident.snapshot
     declaration = container.topology2.reader.catalogue.declaration
-    await message.reply_text("Выгружаю резидентный граф topology2 из памяти.")
+    await _send_reply_page(update, formats.render('commands.graph2_dump.started'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
     reference = None
     try:
         with tempfile.NamedTemporaryFile(mode="w+b", prefix="nerdush-graph2-", suffix=".zip") as output:
@@ -478,13 +446,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             )
             summary = manifest["summary"]
             caption = (
-                f"Резидентный граф второго поколения: {manifest['hosts']} хостов, "
-                f"{summary['ports']} портов, "
-                f"{summary['lldp_links']} связей LLDP. "
-                f"Объектов мониторинга без регистрации хоста: {manifest['monitoring_targets']}. "
-                f"Ошибок источников: {len(manifest['source_failures'])}. "
-
-                "Отчёт о сборе — внутри архива."
+                formats.render('commands.graph2_dump.caption', value_1=manifest['hosts'], value_2=summary['ports'], value_3=summary['lldp_links'], value_4=manifest['monitoring_targets'], value_5=len(manifest['source_failures']))
             )
             await message.reply_document(
                 document=output,
@@ -501,11 +463,12 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             )
     except Exception:
         logger.exception("GRAPH2_DUMP failed user_id=%s", user.id)
-        await message.reply_text("Не удалось сформировать или отправить дамп. Проверьте журнал бота.")
+        await _send_reply_page(update, formats.render('commands.graph2_dump.failed'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /new command.
 async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     conversation_id = _conversation_id(update)
     _runtime(context).reset_conversation(conversation_id)
@@ -517,13 +480,12 @@ async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         else:
             thread_id = await container.sessions.new_thread(conversation_id)
         session_id = thread_id.rsplit(":", 1)[-1]
-        await update.effective_message.reply_text(
-            _message_formats(container).render("commands.new", session_id=session_id)
-        )
+        await _send_reply_page(update, _message_formats(container).render("commands.new", session_id=session_id), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /end command.
 async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     conversation_id = _conversation_id(update)
     # Interrupt active sends and flood-control waits before waiting for the lock.
@@ -538,12 +500,10 @@ async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         else:
             thread_id = await container.sessions.end_thread(conversation_id)
         if thread_id is None:
-            await update.effective_message.reply_text(_message_formats(container).render("commands.no_active"))
+            await _send_reply_page(update, _message_formats(container).render("commands.no_active"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
             return
         session_id = thread_id.rsplit(":", 1)[-1]
-        await update.effective_message.reply_text(
-            _message_formats(container).render("commands.end", session_id=session_id)
-        )
+        await _send_reply_page(update, _message_formats(container).render("commands.end", session_id=session_id), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Produce session timestamp for Telegram presentation and delivery.
@@ -560,6 +520,7 @@ def _session_timestamp(raw: object, *, now: datetime, formats: MessageFormats | 
 # Read the command arguments, use the application container for data access, and send a
 # Telegram-sized result.
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     formats = _message_formats(container)
     active_requests = _runtime(context).active_requests(_conversation_id(update))
@@ -592,7 +553,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     cache_ratio = cached_tokens / prompt_tokens if prompt_tokens else 0.0
     if not llm_calls:
-        cache_class = "unknown (usage ещё не получен)"
+        cache_class = formats.render('commands.status.unknown_usage')
     elif cache_ratio >= 0.90:
         cache_class = "excellent"
     elif cache_ratio >= 0.70:
@@ -616,7 +577,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         else last_prompt + last_completion
     )
     last_ratio = last_cached / last_prompt if last_prompt else 0.0
-    last_model = metadata.get("llm_last_model") or "n/a"
+    last_model = metadata.get("llm_last_model") or formats.render('commands.status.n_a')
     measured_calls = int(metadata.get("llm_prompt_size_measured_calls", "0") or 0)
     stable_bytes = int(metadata.get("llm_stable_prompt_bytes", "0") or 0)
     dynamic_bytes = int(metadata.get("llm_dynamic_prompt_bytes", "0") or 0)
@@ -637,7 +598,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             state=item.state, operation=item.operation, started_at=item.started_at_iso,
             age_seconds=item.age_seconds) for item in active_requests)
 
-    await update.effective_message.reply_text(formats.render("commands.status",
+    await _send_reply_page(update, formats.render("commands.status",
         session_id=session_id, state=state, created_at=created_at, updated_at=updated_at,
         turn_count=turn_count, observed=recent_attempts['observed'], failed=recent_attempts['failed'],
         llm_calls=llm_calls, total_tokens=total_tokens, prompt_tokens=prompt_tokens,
@@ -645,42 +606,42 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         cache_class=cache_class, uncached_tokens=uncached_tokens, prompt_volume=prompt_volume,
         last_model=last_model,
         last_total=last_total, last_prompt=last_prompt, last_cached=last_cached,
-        last_ratio=last_ratio, last_completion=last_completion, active_requests="\n".join(request_lines)))
+        last_ratio=last_ratio, last_completion=last_completion, active_requests=formats.separators['line'].join(request_lines)), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /sessions command.
 async def sessions_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     sessions = await container.sessions.list_threads(_conversation_id(update))
     if not sessions:
-        await update.effective_message.reply_text("No saved conversations.")
+        await _send_reply_page(update, formats.render('commands.sessions.no_saved_conversations'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     lines = [
-        f"{item.get('session_id', item['thread_id'].rsplit(':', 1)[-1])} — "
-        f"{item.get('last_user_text', 'empty conversation')}"
+        formats.render('commands.sessions.value_value', value_1=item.get('session_id', item['thread_id'].rsplit(':', 1)[-1]), value_2=item.get('last_user_text', 'empty conversation'))
         for item in sessions
     ]
-    await update.effective_message.reply_text("\n".join(lines))
+    await _send_reply_page(update, formats.separators['line'].join(lines), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /resume command.
 async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     session_id = " ".join(context.args).strip()
     if not session_id:
-        await update.effective_message.reply_text("Usage: /chat_resume <session-id>")
+        await _send_reply_page(update, formats.render('commands.resume.usage_chat_resume_session_id'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     container = _container(context)
     conversation_id = _conversation_id(update)
     async with _runtime(context).conversation_lock(conversation_id):
         resumed = await container.sessions.resume_thread(conversation_id, session_id)
-        await update.effective_message.reply_text(
-            "Conversation resumed." if resumed else "Conversation not found or expired."
-        )
+        await _send_reply_page(update, formats.render('commands.resume.conversation_resumed') if resumed else formats.render('commands.resume.conversation_not_found_or_expired'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /live_crit command.
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Read filtered services/hosts directly; fixed commands need no graph scan."""
+    formats = _message_formats(_container(context))
     from time import perf_counter
     container = _container(context)
     selector = " ".join(context.args).strip()
@@ -689,7 +650,7 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         _runtime(context).clear_reply(_conversation_id(update))
         try:
             if not container.settings.agent.context_broker.collector_sources.checkmk:
-                await update.effective_message.reply_text("Check_MK source is disabled; current criticals were not checked.")
+                await _send_reply_page(update, formats.render('commands.live_crit.check_mk_source_is_disabled'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             from nerdush.agent.presentation import render_problem_report
             from nerdush.config import PresentationSettings
@@ -702,7 +663,7 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 text=render_problem_report(result, settings=settings, language=language))
             logger.info("LIVE_CRIT completed duration_ms=%.3f source_requests=2", (perf_counter() - started) * 1000)
         except Exception as exc:
-            await _reply_live_error(update, "live_crit", exc)
+            await _reply_live_error(update, "live_crit", exc, formats=formats)
 
 
 # Handle the Telegram /live_summary command.
@@ -710,21 +671,16 @@ async def live_summary_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     try:
         summary = await container.topology.monitoring_summary()
     except Exception as exc:
-        await _reply_live_error(update, "live_summary", exc)
+        await _reply_live_error(update, "live_summary", exc, formats=formats)
         return
     hosts = summary["hosts"]
     services = summary["services"]
-    await update.effective_message.reply_text(
-        "Check_MK live summary\n\n"
-        f"Hosts: UP {hosts['up']} | DOWN {hosts['down']} | "
-        f"UNREACHABLE {hosts['unreachable']} | PENDING {hosts['pending']}\n"
-        f"Services: OK {services['ok']} | WARN {services['warn']} | "
-        f"CRIT {services['crit']} | UNKNOWN {services['unknown']}"
-    )
+    await _send_reply_page(update, formats.render('commands.live_summary.check_mk_live_summary_hosts', value_1=hosts['up'], value_2=hosts['down'], value_3=hosts['unreachable'], value_4=hosts['pending'], value_5=services['ok'], value_6=services['warn'], value_7=services['crit'], value_8=services['unknown']), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /live_problems command.
@@ -732,30 +688,29 @@ async def live_problems_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     host = " ".join(context.args).strip()
     try:
         hosts = await container.topology.problem_hosts(host, limit=100)
         services = await container.topology.problem_services(host, limit=200)
     except Exception as exc:
-        await _reply_live_error(update, "live_problems", exc)
+        await _reply_live_error(update, "live_problems", exc, formats=formats)
         return
-    scope = f" for {host}" if host else ""
+    scope = formats.render('commands.live_problems.for_host', host=host) if host else ""
     host_text = (
-        "\n".join(_host_line(item) for item in hosts)
+        formats.separators['line'].join(_host_line(item, formats=formats) for item in hosts)
         if hosts
-        else "✅ No problem hosts."
+        else formats.render('commands.live_problems.no_problem_hosts')
     )
     service_text = (
-        "\n".join(_service_line(item) for item in services)
+        formats.separators['line'].join(_service_line(item, formats=formats) for item in services)
         if services
-        else "✅ No problem services."
+        else formats.render('commands.live_problems.no_problem_services')
     )
     await _reply_text_chunks(
         update,
-        f"All current Check_MK problems{scope}\n\n"
-        f"Hosts ({len(hosts)}):\n{host_text}\n\n"
-        f"Services ({len(services)}):\n{service_text}",
+        formats.render('commands.live_problems.all_current_check_mk_problems', scope=scope, value_2=len(hosts), host_text=host_text, value_4=len(services), service_text=service_text),
         container,
      context=context,)
 
@@ -765,6 +720,7 @@ async def live_recent_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     args = list(context.args)
     minutes = 60
@@ -783,21 +739,21 @@ async def live_recent_command(
             limit=100,
         )
     except Exception as exc:
-        await _reply_live_error(update, "live_recent", exc)
+        await _reply_live_error(update, "live_recent", exc, formats=formats)
         return
     hosts = changes["hosts"]
     services = changes["services"]
-    scope = f" for {host}" if host else ""
+    scope = formats.render('commands.live_recent.for_host', host=host) if host else ""
     lines = [
-        f"Active problems changed in the last {changes['window_minutes']}m{scope}",
+        formats.render('commands.live_recent.active_problems_changed_in_the', value_1=changes['window_minutes'], scope=scope),
         "",
-        f"Hosts ({len(hosts)}):",
-        *([_host_line(item) for item in hosts] or ["None"]),
+        formats.render('commands.live_recent.hosts_value', value_1=len(hosts)),
+        *([_host_line(item, formats=formats) for item in hosts] or [formats.render('commands.live_recent.none')]),
         "",
-        f"Services ({len(services)}):",
-        *([_service_line(item) for item in services] or ["None"]),
+        formats.render('commands.live_recent.services_value', value_1=len(services)),
+        *([_service_line(item, formats=formats) for item in services] or [formats.render('commands.live_recent.none_2')]),
     ]
-    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+    await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
 
 
 # Handle the Telegram /live_downtime command.
@@ -805,26 +761,27 @@ async def live_downtime_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     host = " ".join(context.args).strip()
     try:
         problems = await container.topology.downtime_problems(host, limit=100)
     except Exception as exc:
-        await _reply_live_error(update, "live_downtime", exc)
+        await _reply_live_error(update, "live_downtime", exc, formats=formats)
         return
     hosts = problems["hosts"]
     services = problems["services"]
-    scope = f" for {host}" if host else ""
+    scope = formats.render('commands.live_downtime.for_host', host=host) if host else ""
     lines = [
-        f"Problems inside scheduled downtime{scope}",
+        formats.render('commands.live_downtime.problems_inside_scheduled_downtime_scope', scope=scope),
         "",
-        f"Hosts ({len(hosts)}):",
-        *([_host_line(item) for item in hosts] or ["None"]),
+        formats.render('commands.live_downtime.hosts_value', value_1=len(hosts)),
+        *([_host_line(item, formats=formats) for item in hosts] or [formats.render('commands.live_downtime.none')]),
         "",
-        f"Services ({len(services)}):",
-        *([_service_line(item) for item in services] or ["None"]),
+        formats.render('commands.live_downtime.services_value', value_1=len(services)),
+        *([_service_line(item, formats=formats) for item in services] or [formats.render('commands.live_downtime.none_2')]),
     ]
-    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+    await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
 
 
 # Handle the Telegram /live_host command.
@@ -832,18 +789,19 @@ async def live_host_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     host = " ".join(context.args).strip()
     if not host:
-        await update.effective_message.reply_text("Usage: /live_host <exact-host-name>")
+        await _send_reply_page(update, formats.render('commands.live_host.usage_live_host_exact_host'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     try:
         details = await container.topology.host_context(host)
     except Exception as exc:
-        await _reply_live_error(update, "live_host", exc)
+        await _reply_live_error(update, "live_host", exc, formats=formats)
         return
     if not details.get("found"):
-        await update.effective_message.reply_text(f"Host not found: {host}")
+        await _send_reply_page(update, formats.render('commands.live_host.host_not_found_host', host=host), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     host_data = details["host"]
     problems = [
@@ -851,21 +809,21 @@ async def live_host_command(
     ]
     children = details["children"]
     lines = [
-        f"Check_MK host: {host}",
-        _host_line(host_data),
-        f"Address: {host_data.get('address', '')}",
-        f"Parents: {', '.join(host_data.get('parents') or []) or 'none'}",
-        f"Groups: {', '.join(host_data.get('groups') or []) or 'none'}",
+        formats.render('commands.live_host.check_mk_host_host', host=host),
+        _host_line(host_data, formats=formats),
+        formats.render('commands.live_host.address_value', value_1=host_data.get('address', '')),
+        formats.render('commands.live_host.parents_value', value_1=formats.separators['items'].join(host_data.get('parents') or []) or formats.render("commands.common.none")),
+        formats.render('commands.live_host.groups_value', value_1=formats.separators['items'].join(host_data.get('groups') or []) or formats.render("commands.common.none")),
         "",
-        f"Problem services ({len(problems)}):",
-        *([_service_line(item) for item in problems] or ["None"]),
+        formats.render('commands.live_host.problem_services_value', value_1=len(problems)),
+        *([_service_line(item, formats=formats) for item in problems] or [formats.render('commands.live_host.none')]),
         "",
-        f"Children ({len(children)}): "
-        + (", ".join(item.get("name", "?") for item in children) or "none"),
+        formats.render('commands.live_host.children_value', value_1=len(children))
+        + (formats.separators['items'].join(item.get("name", formats.render('commands.live_host.layout')) for item in children) or formats.render('commands.live_host.none_2')),
     ]
     if details.get("services_truncated"):
-        lines.append("Service list was truncated at 250 entries.")
-    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+        lines.append(formats.render('commands.live_host.service_list_was_truncated_at'))
+    await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
 
 
 # Handle the Telegram /live_discovery command.
@@ -874,16 +832,12 @@ async def live_host_command(
 async def live_discovery_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     args = [str(item).strip() for item in context.args if str(item).strip()]
 
     if not args:
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/live_discovery fping [network_id|all] - force-refresh reachability\n"
-            "/live_discovery nmap [network_id|all] - refresh expired per-host fast/deep stages\n"
-            "/live_discovery show [network_id|all] - show Redis caches without scanning"
-        )
+        await _send_reply_page(update, formats.render('commands.live_discovery.usage_live_discovery_fping_network'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
 
     action = args[0].lower()
@@ -901,18 +855,18 @@ async def live_discovery_command(
                 network_id=network_id, force_refresh=True
             )
             lines = [
-                "Network discovery refreshed (fping)",
-                f"Networks: {result['network_count']} | Alive hosts: {result['host_count']}",
-                f"Target timeout: {result['fping_timeout_ms']} ms | Redis TTL: {result['cache_ttl_seconds']} s",
+                formats.render('commands.live_discovery.network_discovery_refreshed_fping'),
+                formats.render('commands.live_discovery.networks_value_alive_hosts_value', value_1=result['network_count'], value_2=result['host_count']),
+                formats.render('commands.live_discovery.target_timeout_value_ms_redis', value_1=result['fping_timeout_ms'], value_2=result['cache_ttl_seconds']),
             ]
             for network in result["networks"]:
                 title = network.get("name") or network["network_id"]
                 lines.extend(
                     [
                         "",
-                        f"{title} [{network['network_id']}] {network['cidr']}",
-                        f"Alive ({network['host_count']}):",
-                        *(network["hosts"] or ["None"]),
+                        formats.render('commands.live_discovery.title_value_value', title=title, value_2=network['network_id'], value_3=network['cidr']),
+                        formats.render('commands.live_discovery.alive_value', value_1=network['host_count']),
+                        *(network["hosts"] or [formats.render('commands.live_discovery.none')]),
                     ]
                 )
 
@@ -923,12 +877,12 @@ async def live_discovery_command(
                 force_refresh=False,
             )
             fast_lines = [
-                "Fast nmap stage complete — deep scan has not started yet",
-                f"Networks: {fast_result['network_count']} | Hosts: {fast_result['host_count']}",
-                f"Fast TTL: {fast_result['fast_cache_ttl_seconds']} s",
+                formats.render('commands.live_discovery.fast_nmap_stage_complete_deep'),
+                formats.render('commands.live_discovery.networks_value_hosts_value', value_1=fast_result['network_count'], value_2=fast_result['host_count']),
+                formats.render('commands.live_discovery.fast_ttl_value_s', value_1=fast_result['fast_cache_ttl_seconds']),
             ]
-            fast_lines.extend(_format_nmap_networks(fast_result["networks"]))
-            await _reply_text_chunks(update, "\n".join(fast_lines), container, context=context)
+            fast_lines.extend(_format_nmap_networks(fast_result["networks"], formats=formats))
+            await _reply_text_chunks(update, formats.separators['line'].join(fast_lines), container, context=context)
 
             # Publish reverse DNS and current TCP openness before starting the
             # expensive all-port/service/OS/NSE/UDP enrichment. Deep consumes
@@ -941,28 +895,27 @@ async def live_discovery_command(
                 target_hosts_by_network=fast_result["target_hosts_by_network"],
             )
             lines = [
-                "Deep nmap stage complete",
-                f"Networks: {deep_result['network_count']} | Hosts: {deep_result['host_count']}",
-                f"Deep TTL: {deep_result['deep_cache_ttl_seconds']} s",
+                formats.render('commands.live_discovery.deep_nmap_stage_complete'),
+                formats.render('commands.live_discovery.networks_value_hosts_value_2', value_1=deep_result['network_count'], value_2=deep_result['host_count']),
+                formats.render('commands.live_discovery.deep_ttl_value_s', value_1=deep_result['deep_cache_ttl_seconds']),
             ]
-            lines.extend(_format_nmap_networks(deep_result["networks"]))
+            lines.extend(_format_nmap_networks(deep_result["networks"], formats=formats))
 
         else:
             fping_cache = await container.network_discovery.get_cached_fping(network_id)
             nmap_cache = await container.network_discovery.get_cached_nmap(network_id)
-            lines = ["Discovery Redis cache (no scan)", "", "fping:"]
+            lines = [formats.render('commands.live_discovery.discovery_redis_cache_no_scan'), "", "fping:"]
             for network in fping_cache["networks"]:
                 title = network.get("name") or network["network_id"]
                 if network.get("cache_missing"):
-                    lines.append(f"{title} [{network['network_id']}]: no cached result")
+                    lines.append(formats.render('commands.live_discovery.title_value_no_cached_result', title=title, value_2=network['network_id']))
                     continue
                 lines.append(
-                    f"{title} [{network['network_id']}]: {network['host_count']} alive, "
-                    f"TTL {network.get('cache_ttl_remaining_seconds', 0)} s"
+                    formats.render('commands.live_discovery.title_value_value_alive_ttl', title=title, value_2=network['network_id'], value_3=network['host_count'], value_4=network.get('cache_ttl_remaining_seconds', 0))
                 )
             lines.extend(["", "nmap:"])
             lines.extend(
-                _format_nmap_networks(nmap_cache["networks"], show_cache_state=True)
+                _format_nmap_networks(nmap_cache["networks"], show_cache_state=True, formats=formats)
             )
 
     except TimedOut:
@@ -982,7 +935,7 @@ async def live_discovery_command(
         try:
             await _reply_text_chunks(
                 update,
-                f"Network discovery failed: {type(exc).__name__}: {exc}",
+                formats.render('commands.live_discovery.network_discovery_failed_name_exc', __name__=type(exc).__name__, exc=exc),
                 container,
              context=context,)
         except TimedOut:
@@ -995,7 +948,7 @@ async def live_discovery_command(
         return
 
     try:
-        await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+        await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
     except TimedOut:
         logger.exception(
             "Network discovery Telegram delivery failed action=%s network_id=%s; "
@@ -1007,29 +960,28 @@ async def live_discovery_command(
 
 # Format nmap networks for display.
 def _format_nmap_networks(
-    networks: list[dict[str, object]], *, show_cache_state: bool = False
-) -> list[str]:
+    networks: list[dict[str, object]], *, show_cache_state: bool = False, formats: MessageFormats | None = None) -> list[str]:
+    formats = formats or default_message_formats()
     lines: list[str] = []
     for network in networks:
         network_id = str(network.get("network_id", ""))
         title = str(network.get("name") or network_id)
         cidr = str(network.get("cidr", ""))
         if network.get("cache_missing"):
-            lines.extend(["", f"{title} [{network_id}] {cidr}", "No cached nmap table"])
+            lines.extend(["", formats.render('commands.format_nmap_networks.title_network_id_cidr', title=title, network_id=network_id, cidr=cidr), formats.render('commands.format_nmap_networks.no_cached_nmap_table')])
             continue
 
         suffix = ""
         if show_cache_state:
             suffix = (
-                f" | fast cached {network.get('fast_cached_host_count', 0)}"
-                f" | deep cached {network.get('deep_cached_host_count', 0)}"
+                formats.render('commands.format_nmap_networks.fast_cached_value_deep_cached', value_1=network.get('fast_cached_host_count', 0), value_2=network.get('deep_cached_host_count', 0))
             )
         lines.extend(
             [
                 "",
-                f"{title} [{network_id}] {cidr}",
-                f"Hosts ({network.get('host_count', 0)}){suffix}:",
-                f"  refreshed: fast {network.get('fast_scanned_host_count', 0)} | deep {network.get('deep_scanned_host_count', 0)}",
+                formats.render('commands.format_nmap_networks.title_network_id_cidr_2', title=title, network_id=network_id, cidr=cidr),
+                formats.render('commands.format_nmap_networks.hosts_value_suffix', value_1=network.get('host_count', 0), suffix=suffix),
+                formats.render('commands.format_nmap_networks.refreshed_fast_value_deep_value', value_1=network.get('fast_scanned_host_count', 0), value_2=network.get('deep_scanned_host_count', 0)),
             ]
         )
         for host in network.get("hosts", []):
@@ -1044,18 +996,18 @@ def _format_nmap_networks(
             os_accuracy = os_data.get("accuracy") if os_data else None
             heading = ip
             if hostname:
-                heading += f" ({hostname})"
+                heading += formats.render('commands.format_nmap_networks.hostname', hostname=hostname)
             lines.append(heading)
             attrs = []
             if mac:
-                attrs.append(f"MAC {mac}" + (f" [{vendor}]" if vendor else ""))
+                attrs.append(formats.render('commands.format_nmap_networks.mac_mac', mac=mac) + (formats.render('commands.format_nmap_networks.vendor', vendor=vendor) if vendor else ""))
             if os_name:
-                accuracy = f" {os_accuracy}%" if os_accuracy is not None else ""
-                attrs.append(f"OS {os_name}{accuracy}")
+                accuracy = formats.render('commands.format_nmap_networks.os_accuracy', os_accuracy=os_accuracy) if os_accuracy is not None else ""
+                attrs.append(formats.render('commands.format_nmap_networks.os_os_name_accuracy', os_name=os_name, accuracy=accuracy))
             if host.get("distance") is not None:
-                attrs.append(f"distance {host['distance']} hop(s)")
+                attrs.append(formats.render('commands.format_nmap_networks.distance_value_hop_s', value_1=host['distance']))
             if attrs:
-                lines.append("  " + " | ".join(attrs))
+                lines.append(formats.render("commands.discovery.attributes", text=formats.table["cell_separator"].join(attrs)))
 
             stages = host.get("scan_stages")
             if isinstance(stages, dict):
@@ -1063,13 +1015,13 @@ def _format_nmap_networks(
                 for stage_name in ("fast", "deep"):
                     stage = stages.get(stage_name)
                     if not isinstance(stage, dict) or not stage.get("available"):
-                        stage_labels.append(f"{stage_name}: missing")
+                        stage_labels.append(formats.render('commands.format_nmap_networks.stage_name_missing', stage_name=stage_name))
                         continue
-                    marker = "refreshed" if stage.get("refreshed") else "cached"
+                    marker = formats.render('commands.format_nmap_networks.refreshed_2') if stage.get("refreshed") else formats.render('commands.format_nmap_networks.cached')
                     stage_labels.append(
-                        f"{stage_name}: {marker}, TTL {stage.get('ttl_remaining_seconds', 0)} s"
+                        formats.render('commands.format_nmap_networks.stage_name_marker_ttl_value', stage_name=stage_name, marker=marker, value_3=stage.get('ttl_remaining_seconds', 0))
                     )
-                lines.append("  scans: " + " | ".join(stage_labels))
+                lines.append(formats.render("commands.discovery.scans", text=formats.table["cell_separator"].join(stage_labels)))
 
             ports = host.get("ports", [])
             if isinstance(ports, list) and ports:
@@ -1082,25 +1034,25 @@ def _format_nmap_networks(
                         if isinstance(port.get("service"), dict)
                         else {}
                     )
-                    label = f"{port.get('port')}/{port.get('protocol')}"
+                    label = formats.render('commands.format_nmap_networks.value_value', value_1=port.get('port'), value_2=port.get('protocol'))
                     service_name = str(service.get("name") or "")
                     product = str(service.get("product") or "")
                     version = str(service.get("version") or "")
                     details = " ".join(
                         part for part in (service_name, product, version) if part
                     )
-                    rendered_ports.append(label + (f" {details}" if details else ""))
+                    rendered_ports.append(label + (formats.render('commands.format_nmap_networks.details', details=details) if details else ""))
                 if rendered_ports:
-                    lines.append("  open: " + ", ".join(rendered_ports))
+                    lines.append(formats.render("commands.discovery.ports", text=formats.separators["items"].join(rendered_ports)))
             else:
-                lines.append("  open: none detected")
+                lines.append(formats.render('commands.format_nmap_networks.open_none_detected'))
 
         skipped = network.get("deep_skipped_no_fast_hosts", [])
         if isinstance(skipped, list) and skipped:
-            rendered = ", ".join(str(ip) for ip in skipped[:10])
+            rendered = formats.separators['items'].join(str(ip) for ip in skipped[:10])
             if len(skipped) > 10:
-                rendered += f", +{len(skipped) - 10} more"
-            lines.append(f"  deep skipped (fast unavailable): {rendered}")
+                rendered += formats.render('commands.format_nmap_networks.value_more', value_1=len(skipped) - 10)
+            lines.append(formats.render('commands.format_nmap_networks.deep_skipped_fast_unavailable_rendered', rendered=rendered))
 
         errors = network.get("scan_errors", [])
         if isinstance(errors, list):
@@ -1110,16 +1062,15 @@ def _format_nmap_networks(
                 error_hosts = error.get("hosts", [])
                 if not isinstance(error_hosts, list):
                     error_hosts = []
-                rendered_hosts = ", ".join(str(ip) for ip in error_hosts[:5])
+                rendered_hosts = formats.separators['items'].join(str(ip) for ip in error_hosts[:5])
                 if len(error_hosts) > 5:
-                    rendered_hosts += f", +{len(error_hosts) - 5} more"
+                    rendered_hosts += formats.render('commands.format_nmap_networks.value_more_2', value_1=len(error_hosts) - 5)
                 stage = str(error.get("stage", "nmap"))
                 protocol = str(error.get("protocol", ""))
                 error_type = str(error.get("error_type", "Error"))
                 message = str(error.get("message", ""))
                 lines.append(
-                    f"  warning: {stage}/{protocol} failed for "
-                    f"{rendered_hosts or 'batch'}: {error_type}: {message}"
+                    formats.render('commands.format_nmap_networks.warning_stage_protocol_failed_for', stage=stage, protocol=protocol, value_3=rendered_hosts or 'batch', error_type=error_type, message=message)
                 )
     return lines
 
@@ -1129,39 +1080,38 @@ async def tool_run_disabled_command(
 ) -> None:
     """Reject direct name-and-arguments tool execution from Telegram."""
 
-    del context
-    await update.effective_message.reply_text(
-        "Direct tool execution from Telegram is disabled. "
-        "Use the local Nerdush tool CLI for operator testing."
-    )
+    formats = _message_formats(_container(context))
+    await _send_reply_page(update, formats.render('commands.tool_run_disabled.direct_tool_execution_from_telegram'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /tools command.
 async def tools_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     tools = {item.name: item for item in container.agent.tools}
-    lines = [f"Agent tools · {len(tools)}"]
+    lines = [formats.render('commands.tools.agent_tools_value', value_1=len(tools))]
     rendered: set[str] = set()
 
-    for heading, catalog in _TOOL_CATALOG:
+    for group in formats.tool_catalog:
+        heading, catalog = group["heading"], group["tools"]
         names = sorted(set(tools) & set(catalog))
         if not names:
             continue
         lines.extend(["", heading])
-        lines.extend(f"• {name} — {catalog[name]}" for name in names)
+        lines.extend(formats.render('commands.tools.name_value', name=name, value_2=catalog[name]) for name in names)
         rendered.update(names)
 
     remaining = sorted(set(tools) - rendered)
     if remaining:
-        lines.extend(["", "Other"])
+        lines.extend(["", formats.render('commands.tools.other')])
         for name in remaining:
             description = " ".join((tools[name].description or "").split())
-            summary = description.split(". ", 1)[0].rstrip(".") or "Agent tool"
+            summary = description.split(". ", 1)[0].rstrip(".") or formats.render('commands.tools.agent_tool')
             if len(summary) > 88:
-                summary = summary[:85].rstrip() + "…"
-            lines.append(f"• {name} — {summary}")
+                summary = formats.render("commands.tools.truncated", text=summary[:85].rstrip())
+            lines.append(formats.render('commands.tools.name_summary', name=name, summary=summary))
 
-    await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+    await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
 
 
 # Format elapsed for display.
@@ -1181,6 +1131,7 @@ def _format_elapsed(seconds: float, formats: MessageFormats | None = None) -> st
 # Read the command arguments, use the application container for data access, and send a
 # Telegram-sized result.
 async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    formats = _message_formats(_container(context))
     container = _container(context)
     profiler = container.profiler
     action = context.args[0].lower() if context.args else "status"
@@ -1189,58 +1140,51 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if action == "status":
             status = profiler.status()
             lines = [
-                f"Profiling enabled: {'yes' if status.enabled else 'no'}",
-                f"Profiling active: {'yes' if status.active else 'no'}",
+                formats.render('commands.profile.profiling_enabled_value', value_1=formats.render("commands.common.yes" if status.enabled else "commands.common.no")),
+                formats.render('commands.profile.profiling_active_value', value_1=formats.render("commands.common.yes" if status.active else "commands.common.no")),
             ]
             if status.active:
                 lines.extend(
                     [
-                        f"Clock: {status.clock_type}",
-                        f"Elapsed: {_format_elapsed(status.elapsed_seconds)}",
+                        formats.render('commands.profile.clock_clock_type', clock_type=status.clock_type),
+                        formats.render('commands.profile.elapsed_value', value_1=_format_elapsed(status.elapsed_seconds, formats)),
                     ]
                 )
             if status.last_pstat_path:
-                lines.append(f"Last pstat: {status.last_pstat_path}")
+                lines.append(formats.render('commands.profile.last_pstat_last_pstat_path', last_pstat_path=status.last_pstat_path))
             if status.last_text_path:
-                lines.append(f"Last text report: {status.last_text_path}")
-            await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+                lines.append(formats.render('commands.profile.last_text_report_last_text', last_text_path=status.last_text_path))
+            await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
             return
 
         if action == "start":
             clock = context.args[1].lower() if len(context.args) > 1 else None
             if clock is not None and clock not in {"wall", "cpu"}:
-                await update.effective_message.reply_text(
-                    "Usage: /profiling start [wall|cpu]"
-                )
+                await _send_reply_page(update, formats.render('commands.profile.usage_profiling_start_wall_cpu'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             was_active = profiler.status().active
             status = profiler.start(clock)
             if was_active:
-                await update.effective_message.reply_text(
-                    f"Profiling is already active ({status.clock_type}, "
-                    f"elapsed {_format_elapsed(status.elapsed_seconds)})."
-                )
+                await _send_reply_page(update, formats.render('commands.profile.profiling_is_already_active_clock', clock_type=status.clock_type, value_2=_format_elapsed(status.elapsed_seconds, formats)), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
             else:
-                await update.effective_message.reply_text(
-                    f"Profiling started. Clock: {status.clock_type}."
-                )
+                await _send_reply_page(update, formats.render('commands.profile.profiling_started_clock_clock_type', clock_type=status.clock_type), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
             return
 
         if action == "stop":
             report = profiler.stop()
             if report is None:
-                await update.effective_message.reply_text("Profiling is not active.")
+                await _send_reply_page(update, formats.render('commands.profile.profiling_is_not_active'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             lines = [
-                "Profiling stopped.",
-                f"Clock: {report.clock_type}",
-                f"Duration: {_format_elapsed(report.duration_seconds)}",
-                f"Functions recorded: {report.function_count}",
-                f"pstat: {report.pstat_path}",
-                f"Text report: {report.text_path}",
-                "Use /profiling top [N] [app|all] to show the slowest functions.",
+                formats.render('commands.profile.profiling_stopped'),
+                formats.render('commands.profile.clock_clock_type_2', clock_type=report.clock_type),
+                formats.render('commands.profile.duration_value', value_1=_format_elapsed(report.duration_seconds, formats)),
+                formats.render('commands.profile.functions_recorded_function_count', function_count=report.function_count),
+                formats.render('commands.profile.pstat_pstat_path', pstat_path=report.pstat_path),
+                formats.render('commands.profile.text_report_text_path', text_path=report.text_path),
+                formats.render('commands.profile.use_profiling_top_n_app'),
             ]
-            await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+            await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
             return
 
         if action == "top":
@@ -1256,27 +1200,25 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 except ValueError:
                     limit = 0
             if limit < 1 or limit > 500:
-                await update.effective_message.reply_text(
-                    "Usage: /profiling top [1-500] [app|all]"
-                )
+                await _send_reply_page(update, formats.render('commands.profile.usage_profiling_top_app_all'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             rows = profiler.top(limit, scope=scope)
             if not rows:
                 status = profiler.status()
                 message = (
-                    "No application functions have been recorded yet."
+                    formats.render('commands.profile.no_application_functions_have_been')
                     if status.active and scope == "app"
-                    else "No profiling report is available."
+                    else formats.render('commands.profile.no_profiling_report_is_available')
                 )
-                await update.effective_message.reply_text(message)
+                await _send_reply_page(update, message, TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             source = (
-                "live snapshot" if profiler.status().active else "last completed report"
+                formats.render('commands.profile.live_snapshot') if profiler.status().active else formats.render('commands.profile.last_completed_report')
             )
             await _reply_text_chunks(
                 update,
-                f"Top {len(rows)} functions by total time ({scope}, {source}):\n"
-                + "\n".join(rows),
+                formats.render('commands.profile.top_value_functions_by_total', value_1=len(rows), scope=scope, source=source)
+                + formats.separators['line'].join(rows),
                 container,
              context=context,)
             return
@@ -1289,39 +1231,33 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 except ValueError:
                     limit = 0
             if limit < 1 or limit > 50:
-                await update.effective_message.reply_text(
-                    "Usage: /profiling requests [1-50]"
-                )
+                await _send_reply_page(update, formats.render('commands.profile.usage_profiling_requests'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             items = container.request_timings.recent(limit)
             if not items:
-                await update.effective_message.reply_text(
-                    "No completed agent request timings are available."
-                )
+                await _send_reply_page(update, formats.render('commands.profile.no_completed_agent_request_timings'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
-            lines = [f"Recent agent request timings ({len(items)}):"]
+            lines = [formats.render('commands.profile.recent_agent_request_timings_value', value_1=len(items))]
             for item in items:
-                state = "ok" if item.success else "failed"
+                state = formats.render("commands.profile.success" if item.success else "commands.profile.failed")
                 lines.append(
-                    f"\n{item.request_id} [{state}] total={item.total_seconds or 0.0:.3f}s "
-                    f"thread={item.thread_id}"
+                    formats.render('commands.profile.request_id_state_total_value', request_id=item.request_id, state=state, value_3=item.total_seconds or 0.0, thread_id=item.thread_id)
                 )
                 for phase, seconds in sorted(
                     item.phases.items(), key=lambda pair: pair[1], reverse=True
                 ):
-                    lines.append(f"  {phase}: {seconds:.3f}s")
-            await _reply_text_chunks(update, "\n".join(lines), container, context=context)
+                    lines.append(formats.render('commands.profile.phase_seconds_f_s', phase=phase, seconds=seconds))
+            await _reply_text_chunks(update, formats.separators['line'].join(lines), container, context=context)
             return
 
-        await update.effective_message.reply_text(
-            "Usage: /profiling [status|start [wall|cpu]|stop|top [N] [app|all]|requests [N]]"
-        )
+        await _send_reply_page(update, formats.render('commands.profile.usage_profiling_status_start_wall'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
     except (RuntimeError, ValueError) as exc:
-        await update.effective_message.reply_text(f"Profiling error: {exc}")
+        await _send_reply_page(update, formats.render('commands.profile.profiling_error_exc', exc=exc), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 async def resolved_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Explicit human confirmation; never called by the model."""
+    formats = _message_formats(_container(context))
     container = _container(context)
     conversation_id = _conversation_id(update)
     async with _runtime(context).conversation_lock(conversation_id):
@@ -1329,9 +1265,7 @@ async def resolved_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _thread_id(update, container)
         )
         if last_turn is None:
-            await update.effective_message.reply_text(
-                "There is no previous incident discussion to confirm."
-            )
+            await _send_reply_page(update, formats.render('commands.resolved.there_is_no_previous_incident'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
             return
         problem, assistant_answer = last_turn
         supplied_resolution = " ".join(context.args).strip()
@@ -1341,54 +1275,54 @@ async def resolved_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             resolution=resolution,
             confirmation_text=_message_text(update.effective_message),
         )
-        await update.effective_message.reply_text(
-            f"Confirmed resolution stored: {incident_id}"
-        )
+        await _send_reply_page(update, formats.render('commands.resolved.confirmed_resolution_stored_incident_id', incident_id=incident_id), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Format the action proposal text from proposal.
-def _action_proposal_text(proposal: ActionProposal) -> str:
+def _action_proposal_text(proposal: ActionProposal, formats: MessageFormats | None = None) -> str:
+    formats = formats or default_message_formats()
     expires = datetime.fromtimestamp(proposal.expires_at, tz=UTC).isoformat(
         timespec="seconds"
     )
-    parameters = ", ".join(
-        f"{key}={value}" for key, value in sorted(proposal.parameters.items())
+    parameters = formats.separators['items'].join(
+        formats.render('commands.action_proposal_text.key_value', key=key, value=value) for key, value in sorted(proposal.parameters.items())
     )
     lines = [
-        f"Action: {proposal.title}",
-        f"ID: {proposal.proposal_id}",
-        f"Status: {proposal.status}",
-        f"Risk: {proposal.risk}",
-        f"Target: {proposal.target or 'n/a'}",
-        f"Expires: {expires}",
-        f"Description: {proposal.description}",
+        formats.render('commands.action_proposal_text.action_title', title=proposal.title),
+        formats.render('commands.action_proposal_text.id_proposal_id', proposal_id=proposal.proposal_id),
+        formats.render('commands.action_proposal_text.status_status', status=proposal.status),
+        formats.render('commands.action_proposal_text.risk_risk', risk=proposal.risk),
+        formats.render('commands.action_proposal_text.target_value', value_1=proposal.target or formats.render("commands.common.not_available")),
+        formats.render('commands.action_proposal_text.expires_expires', expires=expires),
+        formats.render('commands.action_proposal_text.description_description', description=proposal.description),
     ]
     if parameters:
-        lines.append(f"Parameters: {parameters}")
+        lines.append(formats.render('commands.action_proposal_text.parameters_parameters', parameters=parameters))
     if proposal.result_code:
-        lines.append(f"Result: {proposal.result_code}")
-    return "\n".join(lines)
+        lines.append(formats.render('commands.action_proposal_text.result_result_code', result_code=proposal.result_code))
+    return formats.separators['line'].join(lines)
 
 
 # Handle the Telegram /action_status command.
 async def action_status_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
+    formats = _message_formats(_container(context))
     proposal_id = " ".join(context.args).strip()
     if not re.fullmatch(r"[0-9a-f]{32}", proposal_id):
-        await update.effective_message.reply_text("Usage: /action_status <action-id>")
+        await _send_reply_page(update, formats.render('commands.action_status.usage_action_status_action_id'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     proposal = await _container(context).hitl.get(proposal_id)
     if proposal is None:
-        await update.effective_message.reply_text("Action proposal not found.")
+        await _send_reply_page(update, formats.render('commands.action_status.action_proposal_not_found'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     if (
         proposal.requested_by_user_id != update.effective_user.id
         or proposal.chat_id != update.effective_chat.id
     ):
-        await update.effective_message.reply_text("Action proposal is not accessible.")
+        await _send_reply_page(update, formats.render('commands.action_status.action_proposal_is_not_accessible'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
-    await update.effective_message.reply_text(_action_proposal_text(proposal))
+    await _send_reply_page(update, _action_proposal_text(proposal, formats=formats), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /_action_decision command.
@@ -1398,10 +1332,11 @@ async def _action_decision_command(
     *,
     approved: bool,
 ) -> None:
+    formats = _message_formats(_container(context))
     proposal_id = " ".join(context.args).strip()
     command = "action_approve" if approved else "action_reject"
     if not re.fullmatch(r"[0-9a-f]{32}", proposal_id):
-        await update.effective_message.reply_text(f"Usage: /{command} <action-id>")
+        await _send_reply_page(update, formats.render('commands.action_decision.usage_command_action_id', command=command), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
     try:
         proposal = await _container(context).hitl.decide(
@@ -1417,9 +1352,9 @@ async def _action_decision_command(
             update.effective_user.id,
             str(exc),
         )
-        await update.effective_message.reply_text(f"Action decision denied: {exc}")
+        await _send_reply_page(update, formats.render('commands.action_decision.action_decision_denied_exc', exc=exc), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
-    await update.effective_message.reply_text(_action_proposal_text(proposal))
+    await _send_reply_page(update, _action_proposal_text(proposal, formats=formats), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Handle the Telegram /action_approve command.
@@ -1444,6 +1379,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if update.effective_message is None or update.effective_user is None:
         return
     container = _container(context)
+    formats = _message_formats(container)
     if not await _claim_telegram_update(update, container):
         return
     conversation_id = _conversation_id(update)
@@ -1488,9 +1424,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     routing_text = _message_text(update.effective_message)
     text = _compose_input(update)
     if not text:
-        await update.effective_message.reply_text(
-            "This file type is not supported yet. Add a text caption or send text."
-        )
+        await _send_reply_page(update, formats.render('commands.handle_message.this_file_type_is_not'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
 
     explicit_reply_to_forward = bool(
@@ -1613,10 +1547,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 logger.exception(
                     "Agent request failed request_id=%s", request.request_id
                 )
-                await update.effective_message.reply_text(
-                    "I could not complete the request because all configured model "
-                    "paths failed. Check the service logs."
-                )
+                await _send_reply_page(update, "I could not complete the request because all configured model "
+                    "paths failed. Check the service logs.", TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             request.state = "replying"
             if session_revision != runtime.session_revision(conversation_id):
@@ -1729,14 +1661,14 @@ async def _reply_text_with_flood_retry(message, *args, max_retries: int = 3, **k
 # Send a response in Telegram-sized pieces while preserving the chosen rendering format.
 # This is the final delivery boundary; failures here must not be mistaken for model
 # failures.
-async def _send_reply_page(update: Update, text: str, timeout: float) -> object:
+async def _send_reply_page(update: Update, text: str, timeout: float, formats: MessageFormats | None = None, **delivery_options) -> object:
     """Convert Markdown once and preserve flood retries and plain-text fallback."""
     kwargs = {"read_timeout": timeout, "write_timeout": timeout,
-              "connect_timeout": min(timeout, 10.0), "pool_timeout": min(timeout, 10.0)}
+              "connect_timeout": min(timeout, 10.0), "pool_timeout": min(timeout, 10.0), **delivery_options}
     try:
         return await _reply_text_with_flood_retry(update.effective_message,
-            markdown_to_telegram_html(text), parse_mode=ParseMode.HTML, **kwargs)
-    except BadRequest as exc:
+            markdown_to_telegram_html(text, formats), parse_mode=ParseMode.HTML, **kwargs)
+    except (BadRequest, KeyError, ValueError) as exc:
         logger.warning("TELEGRAM_FORMAT_FALLBACK error=%s", str(exc))
         return await _reply_text_with_flood_retry(update.effective_message,
             markdown_to_plain_text(text), **kwargs)
@@ -1755,7 +1687,7 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
         for index, page in enumerate(candidates):
             if sent_count >= limit:
                 break
-            sent = await _cancellable_delivery(reply, _send_reply_page(update, page.text, timeout))
+            sent = await _cancellable_delivery(reply, _send_reply_page(update, page.text, timeout, reply.formats))
             if reply.cancel_event.is_set():
                 return
             previous_position = reply.position
@@ -1782,8 +1714,7 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                 callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
             InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all"),
         ]])
-        sent = await _cancellable_delivery(reply, _reply_text_with_flood_retry(update.effective_message, reply.notice(),
-                                                reply_markup=keyboard, read_timeout=timeout))
+        sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.notice(), timeout, reply.formats, reply_markup=keyboard))
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
             reply.message_ids.append(message_id)
@@ -1870,7 +1801,7 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     if reply is None or (token is not None and token != reply.token):
         if token is not None or text.strip().casefold() in {"ещё", "еще", "дальше", "next", "more"}:
             formats = reply.formats if reply else _message_formats(_container(context))
-            await update.effective_message.reply_text(formats.label("paging.expired", reply.language if reply else "ru"))
+            await _send_reply_page(update, formats.label("paging.expired", reply.language if reply else "ru"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
             return True
         return False
     settings = _container(context).settings.telegram
@@ -1891,6 +1822,7 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
 
 async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Authorize the requesting user and ignore stale/cross-conversation buttons."""
+    formats = _message_formats(_container(context))
     query = update.callback_query
     data = str(query.data or "")
     match = re.fullmatch(r"nerdush:page:([a-f0-9]{16}):(all|[1-9][0-9]*)", data)
@@ -1908,10 +1840,10 @@ async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     if (update.effective_user.id not in settings.allowed_user_ids or
         (update.effective_chat.type != "private" and settings.allowed_chat_ids and
          update.effective_chat.id not in settings.allowed_chat_ids)):
-        await query.answer("Access denied", show_alert=True)
+        await query.answer(formats.render('commands.reply_page_callback.access_denied'), show_alert=True)
         return
     if match is None:
-        await query.answer("This paging control is invalid.", show_alert=True)
+        await query.answer(formats.render('commands.reply_page_callback.this_paging_control_is_invalid'), show_alert=True)
         return
     await query.answer()
     token, amount = match.groups()
@@ -1945,7 +1877,7 @@ async def _reply_chunks(
     reply = PendingReply.parse(text, chunk_size=chunk_size, page_rows=table_page_rows,
                                width_chars=table_width_chars)
     for page in reply.pages(None):
-        sent = await _send_reply_page(update, page.text, reply_timeout_seconds)
+        sent = await _send_reply_page(update, page.text, reply_timeout_seconds, reply.formats)
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
             ids.append(message_id)
@@ -1954,15 +1886,8 @@ async def _reply_chunks(
 
 # Set commands.
 async def set_commands(application) -> None:
-    commands = [
-        BotCommand("hello", "Show Nerdush AI version and health"),
-        BotCommand("chat_status", "Show conversation and LLM usage status"),
-        BotCommand("chat_new", "Start a new conversation"),
-        BotCommand("chat_end", "End the active conversation"),
-        BotCommand("live_crit", "Show actionable critical problems"),
-        BotCommand("profiling", "Control on-demand Python profiling"),
-        BotCommand("persona", "Choose bot role and style, or return to auto"),
-    ]
+    formats = _message_formats(getattr(application, "bot_data", {}).get("container"))
+    commands = [BotCommand(item["command"], item["description"]) for item in formats.command_menu]
     await application.bot.set_my_commands(commands)
     await application.bot.set_my_commands(
         commands, scope=BotCommandScopeAllGroupChats()

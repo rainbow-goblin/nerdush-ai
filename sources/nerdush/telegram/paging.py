@@ -166,8 +166,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
             line_overhead = len(formats.render("monitoring.detail_line", text=""))
             parts = split_message(record["details"].replace("<br>", "\n"), max(1, chunk_size - len(title) - 64 - line_overhead))
             for part in parts:
-                pieces.append(title + "\n" + "\n".join(
-                    formats.render("monitoring.detail_line", text=line) for line in part.splitlines()))
+                pieces.append(title + formats.separators["line"] + formats.separators["line"].join(formats.render("monitoring.detail_line", text=line) for line in part.splitlines()))
         return pieces
     headers = [value.strip() for value in headers]
     original_rows = [[value.strip() for value in row] for row in rows]
@@ -203,15 +202,15 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                 for index, column in enumerate(columns)
             ]
             return [
-                "  ".join(
-                    (part[line] if line < len(part) else "").ljust(widths[index])
+                formats.separators["grid_cells"].join(
+                    formats.render("grid.cell", value=(part[line] if line < len(part) else ""), padding=formats.separators["grid_padding"] * max(0, widths[index] - len(part[line] if line < len(part) else "")))
                     for index, part in enumerate(parts)
                 ).rstrip()
                 for line in range(max(map(len, parts)))
             ]
 
-        heading = wrapped(headers) + ["  ".join("-" * width for width in widths)]
-        row_blocks = ["\n".join(wrapped(row)) for row in rows]
+        heading = wrapped(headers) + [formats.render("grid.separator", line=formats.separators["grid_cells"].join( (formats.separators["grid_border"] * width for width in widths)))]
+        row_blocks = [formats.separators["line"].join(wrapped(row)) for row in rows]
         pending: list[tuple[int, str]] = []
 
         def flush() -> None:
@@ -222,12 +221,12 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
             if len(panels) > 1:
                 caption += formats.render("paging.panel_suffix", panels_label=panel_word, panel=panel_number, panels=len(panels))
             pieces.append(formats.render("paging.grid", caption=caption,
-                header="\n".join(heading), rows="\n".join(block for _, block in pending)))
+                header=formats.separators["line"].join(heading), rows=formats.separators["line"].join(block for _, block in pending)))
             pending.clear()
 
         for offset, block in enumerate(row_blocks):
             pending.append((start + offset, block))
-            caption_budget = 100 + sum(len(line) + 1 for line in heading) + len("```text\n\n```")
+            caption_budget = 100 + sum(len(line) + 1 for line in heading) + len(formats.render("paging.grid", caption="", header="", rows=""))
             if len(block) + caption_budget > chunk_size:
                 # The configured cell cap should make this exceptional. Keep the
                 # row atomic and let its already-clipped representation stand alone.
@@ -236,7 +235,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                     flush()
                     pending.append(current)
                 flush()
-            elif len("\n".join(value for _, value in pending)) + caption_budget > chunk_size:
+            elif len(formats.separators["line"].join(value for _, value in pending)) + caption_budget > chunk_size:
                 current = pending.pop()
                 flush()
                 pending.append(current)
@@ -249,7 +248,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
             if len(value) > transport_cell_limit:
                 pieces.append(formats.render("paging.full_text", label=full_label, row=start + offset, column=headers[column]))
                 fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", value)), default=0))
-                pieces.extend(prose_blocks(f"{fence}text\n{value}\n{fence}", chunk_size))
+                pieces.extend(prose_blocks(formats.render("answers.code", fence=fence, language="text", text=value), chunk_size))
     return pieces
 
 

@@ -152,6 +152,7 @@ def build_container(settings: Settings) -> Container:
         output_dir=settings.profiling.output_dir,
         default_clock=settings.profiling.default_clock,
         default_top=settings.profiling.default_top,
+        formats=settings.telegram.message_formats,
     )
     request_timings = RequestTimingRegistry()
     checkpointer = build_conversation_checkpointer(
@@ -193,3 +194,4 @@ def build_container(settings: Settings) -> Container:
         web_search=web_search,
         agent=agent,
     )
+

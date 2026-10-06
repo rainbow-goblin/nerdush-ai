@@ -99,6 +99,9 @@ class MessageFormats(BaseModel):
     monitoring: MonitoringFormat
     table: dict[str, str]
     table_rendering: TableRendering
+    separators: dict[str, str]
+    tool_catalog: list[dict[str, object]]
+    command_menu: list[dict[str, str]]
 
     @model_validator(mode="after")
     def validate_catalog(self):
@@ -106,8 +109,11 @@ class MessageFormats(BaseModel):
         languages = {"en", "ru", "he", "es", "pt"}
         if set(self.languages) != languages:
             raise ValueError("Telegram formats require all five supported languages")
-        for key, required in _TEMPLATE_FIELDS.items():
-            template = self.templates.get(key)
+        for key in _TEMPLATE_FIELDS:
+            if key not in self.templates:
+                raise ValueError(f"Missing Telegram template: {key}")
+        for key, template in self.templates.items():
+            required = _TEMPLATE_FIELDS.get(key)
             if not isinstance(template, str) or not template.strip():
                 raise ValueError(f"Missing Telegram template: {key}")
             fields = set()
@@ -121,7 +127,7 @@ class MessageFormats(BaseModel):
                     ):
                         raise ValueError(f"Unsafe Telegram template placeholder: {key}")
                     fields.add(name)
-            if fields != required:
+            if required is not None and fields != required:
                 raise ValueError(
                     f"Invalid Telegram template fields: {key}; expected {sorted(required)}"
                 )
@@ -137,15 +143,51 @@ class MessageFormats(BaseModel):
             raise ValueError(
                 "Telegram table policy requires cell_separator and separator_cell"
             )
+        if set(self.separators) != {
+            "line",
+            "block",
+            "inline",
+            "items",
+            "grid_cells",
+            "grid_border",
+            "grid_padding",
+            "list_indent",
+        } or any(not value for value in self.separators.values()):
+            raise ValueError("Telegram separator policy is incomplete")
+        if (
+            len(self.separators["grid_padding"]) != 1
+            or len(self.separators["grid_border"]) != 1
+        ):
+            raise ValueError("Grid padding and border must be single characters")
+        for group in self.tool_catalog:
+            if not isinstance(group.get("heading"), str) or not isinstance(
+                group.get("tools"), dict
+            ):
+                raise ValueError("Invalid Telegram tool catalogue")
+        for item in self.command_menu:
+            if (
+                set(item) != {"command", "description"}
+                or not re.fullmatch(r"[a-z0-9_]{1,32}", item["command"])
+                or not 1 <= len(item["description"]) <= 256
+            ):
+                raise ValueError("Invalid Telegram command menu")
         return self
 
-    def render(self, key: str, **values: object) -> str:
+    def render(self, template_key: str, **values: object) -> str:
         """Substitute calculated values; callers own escaping appropriate to their channel."""
-        return self.templates[key].format(**values)
+        template = self.templates.get(template_key)
+        if template is None:
+            # Standalone/older catalogues use bundled YAML only as a fallback.
+            template = _bundled_formats().templates[template_key]
+        return template.format(**values)
 
     def label(self, key: str, language: str) -> str:
         """Use English for unsupported delivery languages, without a model call."""
         return self.labels[key].get(language, self.labels[key]["en"])
+
+    def join(self, kind: str, values) -> str:
+        """Compose rendered pieces using the catalogue's spacing policy."""
+        return self.separators[kind].join(values)
 
     def column_role(self, header: str) -> str | None:
         """Resolve a display header using only the configured aliases and localized captions."""
@@ -228,6 +270,28 @@ def default_message_formats() -> MessageFormats:
 
 # Renderer interface, not appearance defaults. Actual text and markup live in YAML.
 _TEMPLATE_FIELDS = {
+    **{
+        f"html.{key}": {"text"}
+        for key in (
+            "blockquote",
+            "heading",
+            "bold",
+            "italic",
+            "strike",
+            "code",
+            "code_block",
+            "task_checked",
+            "task_unchecked",
+        )
+    },
+    "html.link": {"url", "text"},
+    "html.ordered_item": {"indent", "number", "text"},
+    "html.bullet_item": {"indent", "text"},
+    "html.rule": set(),
+    "grid.cell": {"value", "padding"},
+    "grid.separator": {"line"},
+    "persona.menu": {"title", "role_label", "role", "style_label", "style"},
+    "persona.selected": {"label"},
     "monitoring.title": {"age", "state", "host"},
     "monitoring.detail_line": {"text"},
     "monitoring.service_details": {"output", "service"},

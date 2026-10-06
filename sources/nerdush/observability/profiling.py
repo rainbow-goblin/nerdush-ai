@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from nerdush.message_formats import MessageFormats, default_message_formats
+
 
 ClockType = Literal["wall", "cpu"]
 
@@ -53,7 +55,9 @@ class ProfilerService:
         default_clock: ClockType = "wall",
         default_top: int = 30,
         backend: Any | None = None,
+        formats: MessageFormats | None = None,
     ) -> None:
+        self.formats = formats or default_message_formats()
         self.enabled = enabled
         self.output_dir = Path(output_dir)
         self.default_clock = default_clock
@@ -126,8 +130,12 @@ class ProfilerService:
             text_path = base.with_suffix(".txt")
             stats.save(str(pstat_path), type="pstat")
 
-            rows = tuple(self._format_rows(stats, limit=None, scope="all"))
-            app_rows = tuple(self._format_rows(stats, limit=None, scope="app"))
+            rows = tuple(
+                self._format_rows(stats, limit=None, scope="all", formats=self.formats)
+            )
+            app_rows = tuple(
+                self._format_rows(stats, limit=None, scope="app", formats=self.formats)
+            )
             text_path.write_text(
                 self._render_text_report(
                     clock_type=clock_type,
@@ -135,6 +143,7 @@ class ProfilerService:
                     stopped_at=stopped_at,
                     duration_seconds=duration,
                     rows=rows,
+                    formats=self.formats,
                 ),
                 encoding="utf-8",
             )
@@ -195,7 +204,11 @@ class ProfilerService:
             if self._active:
                 stats = self._yappi().get_func_stats()
                 stats.sort("ttot", "desc")
-                return tuple(self._format_rows(stats, limit=selected, scope=scope))
+                return tuple(
+                    self._format_rows(
+                        stats, limit=selected, scope=scope, formats=self.formats
+                    )
+                )
 
             if self._last_report is None:
                 return ()
@@ -209,7 +222,9 @@ class ProfilerService:
         stats: Any,
         limit: int | None,
         scope: str = "all",
+        formats: MessageFormats | None = None,
     ) -> list[str]:
+        formats = formats or default_message_formats()
         rows: list[str] = []
         iterable = stats
         for stat in iterable:
@@ -219,13 +234,23 @@ class ProfilerService:
             index = len(rows) + 1
             name = str(getattr(stat, "name", "") or "<unknown>")
             lineno = getattr(stat, "lineno", 0) or 0
-            location = f"{module}:{lineno} {name}" if module else name
+            location = (
+                formats.render(
+                    "commands.profiling.location", module=module, line=lineno, name=name
+                )
+                if module
+                else name
+            )
             rows.append(
-                f"{index:>3}. calls={getattr(stat, 'ncall', 0)} "
-                f"total={float(getattr(stat, 'ttot', 0.0)):.6f}s "
-                f"own={float(getattr(stat, 'tsub', 0.0)):.6f}s "
-                f"avg={float(getattr(stat, 'tavg', 0.0)):.6f}s "
-                f"{location}"
+                formats.render(
+                    "commands.profiling.row",
+                    index=index,
+                    calls=getattr(stat, "ncall", 0),
+                    total=float(getattr(stat, "ttot", 0.0)),
+                    own=float(getattr(stat, "tsub", 0.0)),
+                    average=float(getattr(stat, "tavg", 0.0)),
+                    location=location,
+                )
             )
             if limit is not None and len(rows) >= limit:
                 break
@@ -256,15 +281,15 @@ class ProfilerService:
         stopped_at: datetime,
         duration_seconds: float,
         rows: tuple[str, ...],
+        formats: MessageFormats | None = None,
     ) -> str:
-        header = [
-            "Nerdush AI profiling report",
-            f"Clock: {clock_type}",
-            f"Started: {started_at.isoformat()}",
-            f"Stopped: {stopped_at.isoformat()}",
-            f"Duration: {duration_seconds:.3f}s",
-            f"Functions: {len(rows)}",
-            "",
-            "Sorted by total time (ttot):",
-        ]
-        return "\n".join([*header, *rows, ""])
+        formats = formats or default_message_formats()
+        return formats.render(
+            "commands.profiling.report",
+            clock=clock_type,
+            started=started_at.isoformat(),
+            stopped=stopped_at.isoformat(),
+            duration=duration_seconds,
+            count=len(rows),
+            text=formats.join("line", rows),
+        )

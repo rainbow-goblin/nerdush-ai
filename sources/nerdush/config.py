@@ -57,6 +57,7 @@ class RuntimePathsSettings(BaseModel):
 
 
 class TelegramActivitySettings(BaseModel):
+    message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     enabled: bool = True
     native_draft_enabled: bool = True
     group_ephemeral_enabled: bool = True
@@ -84,7 +85,24 @@ class TelegramActivitySettings(BaseModel):
         languages = set(catalog.get("languages", []))
         if languages != {"en", "ru", "he", "es", "pt"}:
             raise ValueError("Progress catalog must declare all five supported languages")
+        expected_templates = {"row": {"status", "icon", "label", "details"},
+                              "counter": {"current", "total"}, "position": {"current"}, "float": {"value"}}
+        for key, template in catalog.get("templates", {}).items():
+            if key not in expected_templates or not isinstance(template, str) or not template.strip():
+                raise ValueError("Invalid progress template")
+            fields = set()
+            for _, name, spec, conversion in Formatter().parse(template):
+                if name is not None:
+                    if not name.isidentifier() or conversion is not None or "{" in spec or "}" in spec:
+                        raise ValueError("Unsafe progress template placeholder")
+                    fields.add(name)
+            if fields != expected_templates[key]:
+                raise ValueError("Invalid progress template fields")
+        if "details_separator" in catalog and not isinstance(catalog["details_separator"], str):
+            raise ValueError("Progress details separator must be text")
         entries = [(item["label"], set()) for item in catalog["stages"].values()]
+        if "initial" in catalog:
+            entries.append((catalog["initial"], set()))
         entries += [(item, {"value"}) for item in catalog["fields"].values()]
         entries += [(item, set()) for item in catalog["reasons"].values()]
         entries += [(catalog[key], placeholders) for key, placeholders in (
@@ -1793,6 +1811,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
             formats_path = config_path.parent / formats_path
         telegram["message_formats"] = load_message_formats(formats_path)
     activity = telegram.get("activity", {})
+    if telegram.get("message_formats") is not None:
+        activity["message_formats"] = telegram["message_formats"]
     if activity.get("progress_catalog_file"):
         catalog_path = Path(activity["progress_catalog_file"])
         if not catalog_path.is_absolute():

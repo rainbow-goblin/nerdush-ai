@@ -83,7 +83,7 @@ def test_group_activity_uses_one_user_scoped_ephemeral_message_and_deletes_it() 
                 {
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
-                    "text": bot._post.await_args_list[0].args[1]["text"],
+                    "parse_mode": "HTML", "text": bot._post.await_args_list[0].args[1]["text"],
                     "disable_notification": True,
                     "message_thread_id": 77,
                 },
@@ -127,7 +127,7 @@ def test_group_activity_without_ephemeral_id_does_not_send_periodic_calls() -> N
             {
                 "chat_id": -1002297313639,
                 "receiver_user_id": 392865341,
-                "text": bot._post.await_args_list[0].args[1]["text"],
+                "parse_mode": "HTML", "text": bot._post.await_args_list[0].args[1]["text"],
                 "disable_notification": True,
             },
         )
@@ -268,7 +268,7 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
                 {
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
-                    "text": bot._post.await_args_list[0].args[1]["text"],
+                    "parse_mode": "HTML", "text": bot._post.await_args_list[0].args[1]["text"],
                     "disable_notification": True,
                 },
             ),
@@ -278,7 +278,7 @@ def test_group_activity_rate_limits_ephemeral_progress_edits() -> None:
                     "chat_id": -1002297313639,
                     "receiver_user_id": 392865341,
                     "ephemeral_message_id": 12345,
-                    "text": bot._post.await_args_list[1].args[1]["text"],
+                    "parse_mode": "HTML", "text": bot._post.await_args_list[1].args[1]["text"],
                 },
             ),
             call(
@@ -413,3 +413,4 @@ def test_progress_policy_covers_each_runtime_stage(language):
         timeline = ProgressTimeline(settings, language)
         timeline.publish(ProgressEvent.create(request_id="r", phase=_NODE_PHASES[name], node=name))
         assert settings.progress_catalog["stages"][name]["label"][language] in timeline.render()
+

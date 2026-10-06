@@ -1,5 +1,5 @@
-# Telegram display policy. Problems use compact records; OK checks use neutral tables.
-# Restart after editing; schema: docs/telegram-message-formats.md.
+# Telegram presentation catalogue: markup, message templates and layout policy.
+# Restart after editing; interface and examples: docs/telegram-message-formats.md.
 languages:
 - en
 - ru
@@ -107,6 +107,250 @@ templates:
   paging.large_notice: |-
     {found_label}: {total:,} {noun}.
     {question}
+  html.blockquote: <blockquote>{text}</blockquote>
+  html.heading: <b>{text}</b>
+  html.bold: <b>{text}</b>
+  html.italic: <i>{text}</i>
+  html.strike: <s>{text}</s>
+  html.code: <code>{text}</code>
+  html.code_block: <pre><code>{text}</code></pre>
+  html.link: <a href="{url}">{text}</a>
+  html.ordered_item: '{indent}{number}. {text}'
+  html.bullet_item: '{indent}• {text}'
+  html.task_checked: ☑ {text}
+  html.task_unchecked: ☐ {text}
+  html.rule: —
+  grid.cell: '{value}{padding}'
+  grid.separator: '{line}'
+  answers.compact_field: '{label}: {value}'
+  answers.repeated: '{count}× ({value})'
+  answers.quantity: '{value} {unit}'
+  answers.path: '{path} / {label}'
+  answers.byte_column: '{label}, GiB'
+  answers.reference_item: item {number}
+  answers.reference_hidden: '[reference]'
+  answers.summary: |-
+    {name}
+    {text}
+  answers.coverage: |-
+    {label}
+    {text}
+  persona.menu: |-
+    {title}
+
+    {role_label}: {role}
+    {style_label}: {style}
+  persona.selected: ✓ {label}
+  commands.age_text.n_a: n/a
+  commands.age_text.value_s: '{value}s'
+  commands.age_text.value_m: '{value_1}m'
+  commands.age_text.value_h: '{value_1}h'
+  commands.age_text.value_d: '{value_1}d'
+  commands.host_line.ack: ack
+  commands.host_line.downtime: downtime
+  commands.host_line.flapping: flapping
+  commands.host_line.value: ' [{value_1}]'
+  commands.service_line.ack: ack
+  commands.service_line.downtime: downtime
+  commands.service_line.flapping: flapping
+  commands.service_line.value: ' [{value_1}]'
+  commands.telegram_table_pages.prefix_value: |-
+    {prefix}
+
+    {value_2}
+  commands.reply_live_error.check_mk_livestatus_query_failed: 'Check_MK Livestatus query failed: {__name__}: {exc}'
+  commands.start.nerdush_ai_is_ready_send: Nerdush AI is ready. Send a question, forward an alert, or ask me to
+    inspect Check_MK.
+  commands.status.unknown_usage: unknown (usage ещё не получен)
+  commands.status.n_a: n/a
+  commands.sessions.no_saved_conversations: No saved conversations.
+  commands.sessions.value_value: '{value_1} — {value_2}'
+  commands.resume.usage_chat_resume_session_id: 'Usage: /chat_resume <session-id>'
+  commands.resume.conversation_resumed: Conversation resumed.
+  commands.resume.conversation_not_found_or_expired: Conversation not found or expired.
+  commands.live_crit.check_mk_source_is_disabled: Check_MK source is disabled; current criticals were not checked.
+  commands.live_summary.check_mk_live_summary_hosts: |-
+    Check_MK live summary
+
+    Hosts: UP {value_1} | DOWN {value_2} | UNREACHABLE {value_3} | PENDING {value_4}
+    Services: OK {value_5} | WARN {value_6} | CRIT {value_7} | UNKNOWN {value_8}
+  commands.live_problems.for_host: ' for {host}'
+  commands.live_problems.no_problem_hosts: ✅ No problem hosts.
+  commands.live_problems.no_problem_services: ✅ No problem services.
+  commands.live_problems.all_current_check_mk_problems: |-
+    All current Check_MK problems{scope}
+
+    Hosts ({value_2}):
+    {host_text}
+
+    Services ({value_4}):
+    {service_text}
+  commands.live_recent.for_host: ' for {host}'
+  commands.live_recent.active_problems_changed_in_the: Active problems changed in the last {value_1}m{scope}
+  commands.live_recent.hosts_value: 'Hosts ({value_1}):'
+  commands.live_recent.none: None
+  commands.live_recent.services_value: 'Services ({value_1}):'
+  commands.live_recent.none_2: None
+  commands.live_downtime.for_host: ' for {host}'
+  commands.live_downtime.problems_inside_scheduled_downtime_scope: Problems inside scheduled downtime{scope}
+  commands.live_downtime.hosts_value: 'Hosts ({value_1}):'
+  commands.live_downtime.none: None
+  commands.live_downtime.services_value: 'Services ({value_1}):'
+  commands.live_downtime.none_2: None
+  commands.live_host.usage_live_host_exact_host: 'Usage: /live_host <exact-host-name>'
+  commands.live_host.host_not_found_host: 'Host not found: {host}'
+  commands.live_host.check_mk_host_host: 'Check_MK host: {host}'
+  commands.live_host.address_value: 'Address: {value_1}'
+  commands.live_host.parents_value: 'Parents: {value_1}'
+  commands.live_host.groups_value: 'Groups: {value_1}'
+  commands.live_host.problem_services_value: 'Problem services ({value_1}):'
+  commands.live_host.none: None
+  commands.live_host.children_value: 'Children ({value_1}): '
+  commands.live_host.layout: '?'
+  commands.live_host.none_2: none
+  commands.live_host.service_list_was_truncated_at: Service list was truncated at 250 entries.
+  commands.live_discovery.usage_live_discovery_fping_network: |-
+    Usage:
+    /live_discovery fping [network_id|all] - force-refresh reachability
+    /live_discovery nmap [network_id|all] - refresh expired per-host fast/deep stages
+    /live_discovery show [network_id|all] - show Redis caches without scanning
+  commands.live_discovery.network_discovery_refreshed_fping: Network discovery refreshed (fping)
+  commands.live_discovery.networks_value_alive_hosts_value: 'Networks: {value_1} | Alive hosts: {value_2}'
+  commands.live_discovery.target_timeout_value_ms_redis: 'Target timeout: {value_1} ms | Redis TTL: {value_2} s'
+  commands.live_discovery.title_value_value: '{title} [{value_2}] {value_3}'
+  commands.live_discovery.alive_value: 'Alive ({value_1}):'
+  commands.live_discovery.none: None
+  commands.live_discovery.fast_nmap_stage_complete_deep: Fast nmap stage complete — deep scan has not started yet
+  commands.live_discovery.networks_value_hosts_value: 'Networks: {value_1} | Hosts: {value_2}'
+  commands.live_discovery.fast_ttl_value_s: 'Fast TTL: {value_1} s'
+  commands.live_discovery.deep_nmap_stage_complete: Deep nmap stage complete
+  commands.live_discovery.networks_value_hosts_value_2: 'Networks: {value_1} | Hosts: {value_2}'
+  commands.live_discovery.deep_ttl_value_s: 'Deep TTL: {value_1} s'
+  commands.live_discovery.discovery_redis_cache_no_scan: Discovery Redis cache (no scan)
+  commands.live_discovery.title_value_no_cached_result: '{title} [{value_2}]: no cached result'
+  commands.live_discovery.title_value_value_alive_ttl: '{title} [{value_2}]: {value_3} alive, TTL {value_4} s'
+  commands.live_discovery.network_discovery_failed_name_exc: 'Network discovery failed: {__name__}: {exc}'
+  commands.format_nmap_networks.title_network_id_cidr: '{title} [{network_id}] {cidr}'
+  commands.format_nmap_networks.no_cached_nmap_table: No cached nmap table
+  commands.format_nmap_networks.fast_cached_value_deep_cached: ' | fast cached {value_1} | deep cached {value_2}'
+  commands.format_nmap_networks.title_network_id_cidr_2: '{title} [{network_id}] {cidr}'
+  commands.format_nmap_networks.hosts_value_suffix: 'Hosts ({value_1}){suffix}:'
+  commands.format_nmap_networks.refreshed_fast_value_deep_value: '  refreshed: fast {value_1} | deep {value_2}'
+  commands.format_nmap_networks.hostname: ' ({hostname})'
+  commands.format_nmap_networks.mac_mac: MAC {mac}
+  commands.format_nmap_networks.vendor: ' [{vendor}]'
+  commands.format_nmap_networks.os_accuracy: ' {os_accuracy}%'
+  commands.format_nmap_networks.os_os_name_accuracy: OS {os_name}{accuracy}
+  commands.format_nmap_networks.distance_value_hop_s: distance {value_1} hop(s)
+  commands.format_nmap_networks.stage_name_missing: '{stage_name}: missing'
+  commands.format_nmap_networks.refreshed: refreshed
+  commands.format_nmap_networks.refreshed_2: refreshed
+  commands.format_nmap_networks.cached: cached
+  commands.format_nmap_networks.stage_name_marker_ttl_value: '{stage_name}: {marker}, TTL {value_3} s'
+  commands.format_nmap_networks.value_value: '{value_1}/{value_2}'
+  commands.format_nmap_networks.details: ' {details}'
+  commands.format_nmap_networks.open_none_detected: '  open: none detected'
+  commands.format_nmap_networks.value_more: ', +{value_1} more'
+  commands.format_nmap_networks.deep_skipped_fast_unavailable_rendered: '  deep skipped (fast unavailable): {rendered}'
+  commands.format_nmap_networks.value_more_2: ', +{value_1} more'
+  commands.format_nmap_networks.warning_stage_protocol_failed_for: '  warning: {stage}/{protocol} failed for {value_3}:
+    {error_type}: {message}'
+  commands.tool_run_disabled.direct_tool_execution_from_telegram: Direct tool execution from Telegram is disabled.
+    Use the local Nerdush tool CLI for operator testing.
+  commands.tools.agent_tools_value: Agent tools · {value_1}
+  commands.tools.name_value: • {name} — {value_2}
+  commands.tools.other: Other
+  commands.tools.agent_tool: Agent tool
+  commands.tools.name_summary: • {name} — {summary}
+  commands.profile.profiling_enabled_value: 'Profiling enabled: {value_1}'
+  commands.profile.profiling_active_value: 'Profiling active: {value_1}'
+  commands.profile.clock_clock_type: 'Clock: {clock_type}'
+  commands.profile.elapsed_value: 'Elapsed: {value_1}'
+  commands.profile.last_pstat_last_pstat_path: 'Last pstat: {last_pstat_path}'
+  commands.profile.last_text_report_last_text: 'Last text report: {last_text_path}'
+  commands.profile.usage_profiling_start_wall_cpu: 'Usage: /profiling start [wall|cpu]'
+  commands.profile.profiling_is_already_active_clock: Profiling is already active ({clock_type}, elapsed {value_2}).
+  commands.profile.profiling_started_clock_clock_type: 'Profiling started. Clock: {clock_type}.'
+  commands.profile.profiling_is_not_active: Profiling is not active.
+  commands.profile.profiling_stopped: Profiling stopped.
+  commands.profile.clock_clock_type_2: 'Clock: {clock_type}'
+  commands.profile.duration_value: 'Duration: {value_1}'
+  commands.profile.functions_recorded_function_count: 'Functions recorded: {function_count}'
+  commands.profile.pstat_pstat_path: 'pstat: {pstat_path}'
+  commands.profile.text_report_text_path: 'Text report: {text_path}'
+  commands.profile.use_profiling_top_n_app: Use /profiling top [N] [app|all] to show the slowest functions.
+  commands.profile.usage_profiling_top_app_all: 'Usage: /profiling top [1-500] [app|all]'
+  commands.profile.no_application_functions_have_been: No application functions have been recorded yet.
+  commands.profile.no_profiling_report_is_available: No profiling report is available.
+  commands.profile.live_snapshot: live snapshot
+  commands.profile.last_completed_report: last completed report
+  commands.profile.top_value_functions_by_total: |
+    Top {value_1} functions by total time ({scope}, {source}):
+  commands.profile.usage_profiling_requests: 'Usage: /profiling requests [1-50]'
+  commands.profile.no_completed_agent_request_timings: No completed agent request timings are available.
+  commands.profile.recent_agent_request_timings_value: 'Recent agent request timings ({value_1}):'
+  commands.profile.request_id_state_total_value: |2-
+
+    {request_id} [{state}] total={value_3:.3f}s thread={thread_id}
+  commands.profile.phase_seconds_f_s: '  {phase}: {seconds:.3f}s'
+  commands.profile.usage_profiling_status_start_wall: 'Usage: /profiling [status|start [wall|cpu]|stop|top [N] [app|all]|requests
+    [N]]'
+  commands.profile.profiling_error_exc: 'Profiling error: {exc}'
+  commands.resolved.there_is_no_previous_incident: There is no previous incident discussion to confirm.
+  commands.resolved.confirmed_resolution_stored_incident_id: 'Confirmed resolution stored: {incident_id}'
+  commands.action_proposal_text.key_value: '{key}={value}'
+  commands.action_proposal_text.action_title: 'Action: {title}'
+  commands.action_proposal_text.id_proposal_id: 'ID: {proposal_id}'
+  commands.action_proposal_text.status_status: 'Status: {status}'
+  commands.action_proposal_text.risk_risk: 'Risk: {risk}'
+  commands.action_proposal_text.target_value: 'Target: {value_1}'
+  commands.action_proposal_text.expires_expires: 'Expires: {expires}'
+  commands.action_proposal_text.description_description: 'Description: {description}'
+  commands.action_proposal_text.parameters_parameters: 'Parameters: {parameters}'
+  commands.action_proposal_text.result_result_code: 'Result: {result_code}'
+  commands.action_status.usage_action_status_action_id: 'Usage: /action_status <action-id>'
+  commands.action_status.action_proposal_not_found: Action proposal not found.
+  commands.action_status.action_proposal_is_not_accessible: Action proposal is not accessible.
+  commands.action_decision.usage_command_action_id: 'Usage: /{command} <action-id>'
+  commands.action_decision.action_decision_denied_exc: 'Action decision denied: {exc}'
+  commands.handle_message.this_file_type_is_not: This file type is not supported yet. Add a text caption or send
+    text.
+  commands.reply_page_callback.access_denied: Access denied
+  commands.reply_page_callback.this_paging_control_is_invalid: This paging control is invalid.
+  commands.discovery.attributes: '  {text}'
+  commands.discovery.scans: '  scans: {text}'
+  commands.discovery.ports: '  open: {text}'
+  commands.discovery.service_details: '{name} {product} {version}'
+  commands.discovery.more: ', +{count} more'
+  commands.tools.truncated: '{text}…'
+  commands.profiling.location: '{module}:{line} {name}'
+  commands.profiling.row: '{index:>3}. calls={calls} total={total:.6f}s own={own:.6f}s avg={average:.6f}s {location}'
+  commands.profiling.report: |
+    Nerdush AI profiling report
+    Clock: {clock}
+    Started: {started}
+    Stopped: {stopped}
+    Duration: {duration:.3f}s
+    Functions: {count}
+
+    Sorted by total time (ttot):
+    {text}
+  commands.graph2_dump.forbidden: Дамп доступен только разрешённому пользователю в личном чате с ботом.
+  commands.graph2_dump.not_ready: Резидентный topology2 ещё не готов. Проверьте журнал запуска бота.
+  commands.graph2_dump.started: Выгружаю резидентный граф topology2 из памяти.
+  commands.graph2_dump.failed: Не удалось сформировать или отправить дамп. Проверьте журнал бота.
+  commands.graph2_dump.caption: 'Резидентный граф второго поколения: {value_1} хостов, {value_2} портов, {value_3}
+    связей LLDP. Объектов мониторинга без регистрации хоста: {value_4}. Ошибок источников: {value_5}. Отчёт о сборе
+    — внутри архива.'
+  commands.host_line.row: '🚨 {value_1} {value_2} ({value_3}){suffix}: {value_5}'
+  commands.service_line.row: '❗ {value_1} {value_2} — {value_3} ({value_4}){suffix}: {value_6}'
+  commands.common.yes: 'yes'
+  commands.common.no: 'no'
+  commands.common.none: none
+  commands.common.not_available: n/a
+  commands.common.unknown: '?'
+  commands.profile.success: ok
+  commands.profile.failed: failed
 labels:
   paging.found:
     en: Found
@@ -282,6 +526,54 @@ labels:
     he: בדיקה
     es: Comprobación
     pt: Verificação
+  persona.title:
+    en: Bot role and style
+    ru: Роль и стиль бота
+    he: תפקיד וסגנון הבוט
+    es: Rol y estilo del bot
+    pt: Papel e estilo do bot
+  persona.role:
+    en: Role
+    ru: Роль
+    he: תפקיד
+    es: Rol
+    pt: Papel
+  persona.style:
+    en: Style
+    ru: Стиль
+    he: סגנון
+    es: Estilo
+    pt: Estilo
+  persona.auto:
+    en: Auto
+    ru: Авто
+    he: אוטומטי
+    es: Auto
+    pt: Auto
+  persona.reset:
+    en: Reset both to auto
+    ru: Всё в авто
+    he: איפוס לאוטומטי
+    es: Restablecer ambos a auto
+    pt: Redefinir ambos para auto
+  persona.back:
+    en: Back
+    ru: Назад
+    he: חזרה
+    es: Volver
+    pt: Voltar
+  persona.unavailable:
+    en: Selection unavailable
+    ru: Выбор недоступен
+    he: הבחירה אינה זמינה
+    es: Selección no disponible
+    pt: Seleção indisponível
+  persona.other_conversation:
+    en: This menu belongs to another conversation
+    ru: Это меню другой беседы
+    he: התפריט שייך לשיחה אחרת
+    es: Este menú pertenece a otra conversación
+    pt: Este menu pertence a outra conversa
 monitoring:
   layout: blockquote
   columns:
@@ -415,3 +707,51 @@ table_rendering:
   - age
   - details
   details_priority_weight: 4.0
+separators:
+  line: |2+
+
+  block: |2+
+
+
+  inline: '; '
+  items: ', '
+  grid_cells: '  '
+  grid_border: '-'
+  grid_padding: ' '
+  list_indent: '  '
+tool_catalog:
+- heading: Monitoring
+  tools:
+    find_monitored_objects: Find Check_MK hosts and services
+    get_critical_services: Current actionable CRIT services
+    get_downtime_problems: Problems inside scheduled downtime
+    get_group_problems: Problems in a Check_MK group
+    get_host_context: Host state, services, and dependencies
+    get_monitoring_summary: Current Check_MK state totals
+    get_problem_hosts: Current problem hosts
+    get_problem_services: Current problem services
+    get_recent_state_changes: Recent active state changes
+    get_service_context: Detailed service metrics and state
+- heading: Discovery
+  tools:
+    discover_network_hosts: Allow-listed ICMP network discovery
+- heading: Memory
+  tools:
+    get_conversation_segment: Open an archived conversation segment
+    search_confirmed_incidents: Search human-confirmed incidents
+    search_conversation_segments: Search archived conversations
+command_menu:
+- command: hello
+  description: Show Nerdush AI version and health
+- command: chat_status
+  description: Show conversation and LLM usage status
+- command: chat_new
+  description: Start a new conversation
+- command: chat_end
+  description: End the active conversation
+- command: live_crit
+  description: Show actionable critical problems
+- command: profiling
+  description: Control on-demand Python profiling
+- command: persona
+  description: Choose bot role and style, or return to auto

@@ -37,7 +37,6 @@ telegram:
     enabled: true
     native_draft_enabled: true
     group_ephemeral_enabled: true
-    group_ephemeral_text: "Processing request…"
     spinner_enabled: true
     progress_enabled: true
     progress_min_interval_seconds: 1.5
@@ -883,3 +882,4 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
+

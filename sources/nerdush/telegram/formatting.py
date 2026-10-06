@@ -5,6 +5,8 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
+from nerdush.message_formats import MessageFormats, default_message_formats
+
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(?:\s*[\w.+-]+)?\s*$")
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _ORDERED_LIST_RE = re.compile(r"^(\s*)(\d+)[.)]\s+(.+)$")
@@ -33,13 +35,14 @@ def split_message(text: str, limit: int) -> list[str]:
     return chunks
 
 
-def markdown_to_telegram_html(text: str) -> str:
+def markdown_to_telegram_html(text: str, formats: MessageFormats | None = None) -> str:
     """Render the safe Markdown subset used by model replies as Telegram HTML.
 
     Telegram's Markdown dialect is not CommonMark-compatible.  Rendering a small,
     explicit subset to HTML keeps ordinary model output readable while escaping
     every raw HTML character before it reaches Telegram.
     """
+    formats = formats or default_message_formats()
     rendered: list[str] = []
     code_lines: list[str] = []
     fence: str | None = None
@@ -48,21 +51,28 @@ def markdown_to_telegram_html(text: str) -> str:
     def flush_quote():
         """Render contiguous quoted lines as one Telegram entity."""
         if quote_lines:
-            rendered.append("<blockquote>" + "\n".join(quote_lines) + "</blockquote>")
+            rendered.append(
+                formats.render(
+                    "html.blockquote", text=formats.join("line", quote_lines)
+                )
+            )
             quote_lines.clear()
 
     for line in text.splitlines():
         quote = re.match(r"^\s{0,3}>\s?(.*)$", line) if fence is None else None
         if quote:
-            quote_lines.append(_render_inline(quote.group(1)))
+            quote_lines.append(_render_inline(quote.group(1), formats))
             continue
         flush_quote()
         fence_match = _FENCE_RE.match(line)
         if fence is not None:
-            if (fence_match and fence_match.group(1)[0] == fence[0]
-                    and len(fence_match.group(1)) >= len(fence)
-                    and not line.strip()[len(fence_match.group(1)):]):
-                rendered.append(_render_code_block(code_lines))
+            if (
+                fence_match
+                and fence_match.group(1)[0] == fence[0]
+                and len(fence_match.group(1)) >= len(fence)
+                and not line.strip()[len(fence_match.group(1)) :]
+            ):
+                rendered.append(_render_code_block(code_lines, formats))
                 code_lines = []
                 fence = None
             else:
@@ -75,14 +85,23 @@ def markdown_to_telegram_html(text: str) -> str:
 
         heading = _HEADING_RE.match(line)
         if heading:
-            rendered.append(f"<b>{_render_inline(heading.group(1))}</b>")
+            rendered.append(
+                formats.render(
+                    "html.heading", text=_render_inline(heading.group(1), formats)
+                )
+            )
             continue
 
         ordered = _ORDERED_LIST_RE.match(line)
         if ordered:
             indent, number, content = ordered.groups()
             rendered.append(
-                f"{_list_indent(indent)}{number}. {_render_list_item(content)}"
+                formats.render(
+                    "html.ordered_item",
+                    indent=_list_indent(indent, formats),
+                    number=number,
+                    text=_render_list_item(content, formats),
+                )
             )
             continue
 
@@ -90,29 +109,37 @@ def markdown_to_telegram_html(text: str) -> str:
         if bullet:
             indent, content = bullet.groups()
             rendered.append(
-                f"{_list_indent(indent)}• {_render_list_item(content)}"
+                formats.render(
+                    "html.bullet_item",
+                    indent=_list_indent(indent, formats),
+                    text=_render_list_item(content, formats),
+                )
             )
             continue
 
         if re.fullmatch(r"\s{0,3}(?:-{3,}|_{3,}|\*{3,})\s*", line):
-            rendered.append("—")
+            rendered.append(formats.render("html.rule"))
             continue
 
         quote = re.match(r"^\s{0,3}>\s?(.*)$", line)
         if quote:
-            rendered.append(f"<blockquote>{_render_inline(quote.group(1))}</blockquote>")
+            rendered.append(
+                formats.render(
+                    "html.blockquote", text=_render_inline(quote.group(1), formats)
+                )
+            )
             continue
 
-        rendered.append(_render_inline(line))
+        rendered.append(_render_inline(line, formats))
 
     flush_quote()
     if fence is not None:
-        rendered.append(_render_code_block(code_lines))
+        rendered.append(_render_code_block(code_lines, formats))
 
-    return "\n".join(rendered)
+    return formats.join("line", rendered)
 
 
-def markdown_to_plain_text(text: str) -> str:
+def markdown_to_plain_text(text: str, formats: MessageFormats | None = None) -> str:
     """Remove Markdown markers for the last-resort Telegram fallback.
 
     The HTML renderer already normalizes headings, lists, quotes, and code while
@@ -121,7 +148,7 @@ def markdown_to_plain_text(text: str) -> str:
     an entity.
     """
     parser = _TelegramHTMLTextExtractor()
-    parser.feed(markdown_to_telegram_html(text))
+    parser.feed(markdown_to_telegram_html(text, formats))
     parser.close()
     return parser.text
 
@@ -143,52 +170,63 @@ class _TelegramHTMLTextExtractor(HTMLParser):
 
 
 # Render code block for the response surface.
-def _render_code_block(lines: list[str]) -> str:
-    return f"<pre><code>{html.escape(chr(10).join(lines))}</code></pre>"
+def _render_code_block(lines: list[str], formats: MessageFormats) -> str:
+    return formats.render(
+        "html.code_block", text=html.escape(formats.join("line", lines))
+    )
 
 
 # List indent.
-def _list_indent(indent: str) -> str:
-    return "  " * min(3, len(indent.expandtabs(2)) // 2)
+def _list_indent(indent: str, formats: MessageFormats) -> str:
+    return formats.separators["list_indent"] * min(3, len(indent.expandtabs(2)) // 2)
 
 
 # Render list item for the response surface.
-def _render_list_item(text: str) -> str:
+def _render_list_item(text: str, formats: MessageFormats) -> str:
     task = re.match(r"^\[([ xX])]\s+(.*)$", text)
     if task:
-        marker = "☑" if task.group(1).lower() == "x" else "☐"
-        return f"{marker} {_render_inline(task.group(2))}"
-    return _render_inline(text)
+        key = (
+            "html.task_checked"
+            if task.group(1).lower() == "x"
+            else "html.task_unchecked"
+        )
+        return formats.render(key, text=_render_inline(task.group(2), formats))
+    return _render_inline(text, formats)
 
 
 # Render inline for the response surface.
-def _render_inline(text: str) -> str:
+def _render_inline(text: str, formats: MessageFormats) -> str:
     rendered: list[str] = []
     cursor = 0
     for match in _INLINE_CODE_RE.finditer(text):
-        rendered.append(_render_links_and_emphasis(text[cursor : match.start()]))
-        rendered.append(f"<code>{html.escape(match.group(2))}</code>")
+        rendered.append(
+            _render_links_and_emphasis(text[cursor : match.start()], formats)
+        )
+        rendered.append(formats.render("html.code", text=html.escape(match.group(2))))
         cursor = match.end()
-    rendered.append(_render_links_and_emphasis(text[cursor:]))
+    rendered.append(_render_links_and_emphasis(text[cursor:], formats))
     return "".join(rendered)
 
 
 # Render links and emphasis for the response surface.
-def _render_links_and_emphasis(text: str) -> str:
+def _render_links_and_emphasis(text: str, formats: MessageFormats) -> str:
     rendered: list[str] = []
     cursor = 0
     for match in _LINK_RE.finditer(text):
-        rendered.append(_render_emphasis(text[cursor : match.start()]))
+        rendered.append(_render_emphasis(text[cursor : match.start()], formats))
         label, url = match.groups()
         if _safe_link(url):
             rendered.append(
-                f'<a href="{html.escape(url, quote=True)}">'
-                f"{_render_emphasis(label)}</a>"
+                formats.render(
+                    "html.link",
+                    url=html.escape(url, quote=True),
+                    text=_render_emphasis(label, formats),
+                )
             )
         else:
-            rendered.append(_render_emphasis(match.group(0)))
+            rendered.append(_render_emphasis(match.group(0), formats))
         cursor = match.end()
-    rendered.append(_render_emphasis(text[cursor:]))
+    rendered.append(_render_emphasis(text[cursor:], formats))
     return "".join(rendered)
 
 
@@ -198,23 +236,35 @@ def _safe_link(url: str) -> bool:
 
 
 # Render emphasis for the response surface.
-def _render_emphasis(text: str) -> str:
+def _render_emphasis(text: str, formats: MessageFormats) -> str:
     # Some providers escape CommonMark emphasis even though Telegram receives
     # an HTML projection. Normalize only emphasis punctuation outside code so
     # users never see literal ``\*\*`` markers.
     text = re.sub(r"\\([*_~])", r"\1", text)
     value = html.escape(text)
-    value = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", value)
-    value = re.sub(r"__(?=\S)(.+?)(?<=\S)__", r"<b>\1</b>", value)
-    value = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<s>\1</s>", value)
+    value = re.sub(
+        r"\*\*(?=\S)(.+?)(?<=\S)\*\*",
+        lambda m: formats.render("html.bold", text=m.group(1)),
+        value,
+    )
+    value = re.sub(
+        r"__(?=\S)(.+?)(?<=\S)__",
+        lambda m: formats.render("html.bold", text=m.group(1)),
+        value,
+    )
+    value = re.sub(
+        r"~~(?=\S)(.+?)(?<=\S)~~",
+        lambda m: formats.render("html.strike", text=m.group(1)),
+        value,
+    )
     value = re.sub(
         r"(?<!\*)\*(?=\S)(.+?)(?<=\S)\*(?!\*)",
-        r"<i>\1</i>",
+        lambda m: formats.render("html.italic", text=m.group(1)),
         value,
     )
     value = re.sub(
         r"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)",
-        r"<i>\1</i>",
+        lambda m: formats.render("html.italic", text=m.group(1)),
         value,
     )
     return value

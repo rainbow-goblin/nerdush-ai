@@ -26,7 +26,9 @@ class ProgressTimeline:
     Only metadata keys declared in YAML can appear in the user-facing view.
     """
 
-    def __init__(self, settings: TelegramActivitySettings, language: str = "en") -> None:
+    def __init__(
+        self, settings: TelegramActivitySettings, language: str = "en"
+    ) -> None:
         self.settings = settings
         self.catalog = settings.progress_catalog
         self.language = language.split("-")[0]
@@ -53,23 +55,33 @@ class ProgressTimeline:
             # A request abort closes pending operations, not successful stages.
             for row in self.rows.values():
                 if row.event.status == "started":
-                    row.event = replace(row.event, status=event.status,
-                                        elapsed_seconds=time.monotonic() - row.started_at)
+                    row.event = replace(
+                        row.event,
+                        status=event.status,
+                        elapsed_seconds=time.monotonic() - row.started_at,
+                    )
         elif event.phase != "queued":
             self.finished = False
             queued = self.rows.get("queued:")
             if queued and queued.event.status == "started":
-                queued.event = replace(queued.event, status="completed",
-                                      elapsed_seconds=time.monotonic() - queued.started_at)
+                queued.event = replace(
+                    queued.event,
+                    status="completed",
+                    elapsed_seconds=time.monotonic() - queued.started_at,
+                )
         existing = self.rows.get(key)
         if existing:
             existing.event = event
         else:
-            self.rows[key] = ProgressRow(event, time.monotonic() - event.elapsed_seconds)
+            self.rows[key] = ProgressRow(
+                event, time.monotonic() - event.elapsed_seconds
+            )
         self.current_row = self.rows[key]
         while len(self.rows) > self.settings.progress_history_rows:
             # Active operations remain visible even during many short child calls.
-            removable = next((k for k, r in self.rows.items() if r.event.status != "started"), None)
+            removable = next(
+                (k for k, r in self.rows.items() if r.event.status != "started"), None
+            )
             if removable is None:
                 break
             del self.rows[removable]
@@ -80,7 +92,11 @@ class ProgressTimeline:
         if isinstance(value, bool):
             return self.text(self.catalog.get("yes" if value else "no", {}))
         if isinstance(value, float):
-            return f"{value:.2f}"
+            return (
+                self.catalog.get("templates", {})
+                .get("float", "{value:.2f}")
+                .format(value=value)
+            )
         return " ".join(str(value).split())[:128]
 
     def _row(self, row: ProgressRow, now: float) -> str:
@@ -94,25 +110,52 @@ class ProgressTimeline:
             icon = self.catalog.get("retry_icon", "")
         else:
             icon = stage.get("icon", "")
-        elapsed = event.elapsed_seconds if event.status != "started" else now - row.started_at
+        elapsed = (
+            event.elapsed_seconds if event.status != "started" else now - row.started_at
+        )
         metadata = dict(event.metadata)
-        if event.phase == "retry_wait" and event.status == "started" and "delay_seconds" in metadata:
-            metadata["remaining_seconds"] = max(0.0, float(metadata["delay_seconds"]) - elapsed)
+        if (
+            event.phase == "retry_wait"
+            and event.status == "started"
+            and "delay_seconds" in metadata
+        ):
+            metadata["remaining_seconds"] = max(
+                0.0, float(metadata["delay_seconds"]) - elapsed
+            )
         details = []
         for key, translations in self.catalog.get("fields", {}).items():
             if key in metadata:
                 value = metadata[key]
                 if key == "reason":
-                    value = self.text(self.catalog.get("reasons", {}).get(str(value), {})) or value
+                    value = (
+                        self.text(self.catalog.get("reasons", {}).get(str(value), {}))
+                        or value
+                    )
                 details.append(self.text(translations).format(value=self._value(value)))
         if event.current:
-            details.append(f"{event.current}/{event.total}" if event.total else f"#{event.current}")
-        details.append(self.text(self.catalog.get("duration", {})).format(seconds=f"{elapsed:.1f}"))
-        return f"{status} {icon} {label} · " + " · ".join(details)
+            key = "counter" if event.total else "position"
+            fallback = "{current}/{total}" if event.total else "#{current}"
+            details.append(
+                self.catalog.get("templates", {})
+                .get(key, fallback)
+                .format(current=event.current, total=event.total)
+            )
+        details.append(
+            self.text(self.catalog.get("duration", {})).format(seconds=elapsed)
+        )
+        template = self.catalog.get("templates", {}).get(
+            "row", "{status} {icon} {label} · {details}"
+        )
+        return template.format(
+            status=status,
+            icon=icon,
+            label=label,
+            details=self.catalog.get("details_separator", " · ").join(details),
+        )
 
     def render(self) -> str:
         """Replace the previous stage with one line, without history or a footer."""
         if self.current_row is None:
             return ""
         text = self._row(self.current_row, time.monotonic())
-        return " ".join(text.split())[:self.settings.progress_max_chars]
+        return text.strip()[: self.settings.progress_max_chars]

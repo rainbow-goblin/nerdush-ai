@@ -90,7 +90,7 @@ def _fragments(
                 if len(pending) + 1 + len(rendered) > chunk_size and pending != title:
                     pages.append(pending)
                     pending = title
-                pending += "\n" + rendered
+                pending = formats.separators["line"].join((pending, rendered))
     pages.append(pending)
     return pages
 
@@ -205,7 +205,9 @@ def render_mobile_table(
         if pending and len(pending) + 2 + len(record) > chunk_size:
             pages.append(pending)
             pending = ""
-        pending = pending + "\n\n" + record if pending else record
+        pending = (
+            formats.separators["block"].join((pending, record)) if pending else record
+        )
     if pending:
         pages.append(pending)
     return pages
@@ -279,7 +281,8 @@ def render_adaptive_table(
                 if (
                     index != anchor
                     and len(columns) > 1
-                    and len("\n".join([*prefix, line])) < chunk_size // 3
+                    and len(formats.separators["line"].join([*prefix, line]))
+                    < chunk_size // 3
                 ):
                     prefix.append(line)
                     columns.remove(index)
@@ -294,7 +297,7 @@ def render_adaptive_table(
             ):
                 columns.remove(index)
         if not columns:
-            return ["\n".join(prefix)]
+            return [formats.separators["line"].join(prefix)]
         if healthy:
             order = formats.table_rendering.healthy_column_order
             columns.sort(
@@ -310,7 +313,7 @@ def render_adaptive_table(
                     formats.state_icon(row[position], host_state=host_state)
                     or row[position]
                 )
-        heading = "\n".join(prefix)
+        heading = formats.separators["line"].join(prefix)
         pages = grid(
             [
                 formats.monitoring.state_marker
@@ -323,7 +326,7 @@ def render_adaptive_table(
             max(1, chunk_size - len(heading) - 2),
         )
         if heading and pages:
-            pages[0] = heading + "\n\n" + pages[0]
+            pages[0] = formats.separators["block"].join((heading, pages[0]))
         return pages
 
     if not monitoring:

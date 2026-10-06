@@ -6,13 +6,14 @@ import secrets
 import time
 from typing import Self
 
-from telegram.constants import ChatAction, ChatType
+from telegram.constants import ChatAction, ChatType, ParseMode
 from telegram.error import TelegramError
 
 from nerdush.agent.progress import ProgressEvent
 from nerdush.config import TelegramActivitySettings
 
 from .progress import ProgressTimeline
+from .formatting import markdown_to_telegram_html
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +193,8 @@ class TelegramActivity:
                 self._draft_id = secrets.randbelow(2_147_483_646) + 1
             await send_message_draft(
                 draft_id=self._draft_id,
-                text=text,
+                text=markdown_to_telegram_html(text, self._settings.message_formats),
+                parse_mode=ParseMode.HTML,
                 message_thread_id=thread_id,
             )
             return True
@@ -274,7 +276,8 @@ class TelegramActivity:
                         "chat_id": chat_id,
                         "receiver_user_id": self._ephemeral_receiver_user_id,
                         "ephemeral_message_id": self._ephemeral_message_id,
-                        "text": text,
+                        "text": markdown_to_telegram_html(text, self._settings.message_formats),
+                        "parse_mode": ParseMode.HTML,
                     },
                 )
                 return True
@@ -299,7 +302,8 @@ class TelegramActivity:
         data = {
             "chat_id": chat_id,
             "receiver_user_id": receiver_user_id,
-            "text": text or self._settings.group_ephemeral_text,
+            "text": markdown_to_telegram_html(text or self._timeline.text(self._settings.progress_catalog.get("initial", {})) or self._settings.group_ephemeral_text, self._settings.message_formats),
+            "parse_mode": ParseMode.HTML,
             "disable_notification": True,
         }
         thread_id = getattr(self._message, "message_thread_id", None)

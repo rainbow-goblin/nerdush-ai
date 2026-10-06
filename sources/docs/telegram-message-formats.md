@@ -4,11 +4,11 @@ The active display catalogues are separate UTF-8 YAML files:
 
 | File | Responsibility | Selected by |
 | --- | --- | --- |
-| `presentation/telegram.yml` | Monitoring blockquotes, state icons, field order, durations, table/card/list/code wrappers, paging controls, `/hello`, `/chat_status`, `/chat_new`, `/chat_end` | `telegram.formats_catalog_file` in `config.yml` |
+| `presentation/telegram.yml` | Monitoring blockquotes, state icons, field order, durations, HTML wrappers, table/card/list/code templates, separators, paging controls, commands and persona menus | `telegram.formats_catalog_file` in `config.yml` |
 | `presentation/answers.yml` | Semantic column captions and translations of data values | `agent.e0.presentation.catalog_file` |
-| `presentation/progress.yml` | Progress stages, icons, translations and diagnostic field captions | `telegram.activity.progress_catalog_file` |
+| `presentation/progress.yml` | Progress row/counter/number templates, separators, stages, icons, translations and diagnostic field captions | `telegram.activity.progress_catalog_file` |
 
-The model formats its explanations with paragraphs, lists, emphasis and useful comparison tables. Infrastructure row selections explicitly name the retained results to display. Intermediate tool results are never automatically appended to a complete plain-text or structured explanation. The shared delivery boundary normalizes recognized Markdown data tables, including tables authored by the model, and retained evidence. Arbitrary prose is not reinterpreted as structured rows. Legacy administrative commands retain their individual wording; their replies still pass through the shared table/paging transport where applicable. If Telegram rejects the HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before the existing plain-text delivery fallback.
+The model formats its explanations with paragraphs, lists, emphasis and useful comparison tables. Infrastructure row selections explicitly name the retained results to display. Intermediate tool results are never automatically appended to a complete plain-text or structured explanation. The shared delivery boundary normalizes recognized Markdown data tables, including tables authored by the model, and retained evidence. Arbitrary prose is not reinterpreted as structured rows. Legacy administrative wording, help text, tool descriptions, the command menu and persona labels also live in the Telegram YAML catalogue. Command messages use the same HTML projection as ordinary replies; long results use the shared table/paging transport. If Telegram rejects the HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before the existing plain-text delivery fallback.
 
 ## Default adaptive layout
 
@@ -80,11 +80,38 @@ Keep `>` in both blockquote templates. Details retain their full text and receiv
 
 Templates use Python-style named placeholders and numeric format specifications such as `{ratio:.1%}`. They do not execute code. Required placeholders and five-language translations are checked at startup; attribute/index lookup in placeholders is forbidden. Literal braces must be escaped as `{{` and `}}`.
 
+## HTML and complete template ownership
+
+All normal-path appearance is declared in YAML. `telegram.yml` owns `html.blockquote`, `html.heading`, `html.bold`, `html.italic`, `html.strike`, `html.code`, `html.code_block`, `html.link`, list/task wrappers and the horizontal rule. `html.*` placeholders receive escaped text or HTML already produced by the same adapter; the link URL is escaped independently. Raw model/evidence HTML is never treated as trusted markup.
+
+```yaml
+templates:
+  html.blockquote: '<blockquote>{text}</blockquote>'
+  html.bold: '<b>{text}</b>'
+  html.code_block: '<pre><code>{text}</code></pre>'
+  html.link: '<a href="{url}">{text}</a>'
+  grid.cell: '{value}{padding}'
+  grid.separator: '{line}'
+  persona.selected: '✓ {label}'
+separators:
+  grid_cells: '  '
+  grid_border: '-'
+  grid_padding: ' '
+```
+
+`paging.grid` declares the complete visible table wrapper. Telegram grids are literal aligned text in a code block; changing `html.code_block` changes their final HTML wrapper. Border and cell separators are configurable without changing the width calculation. Keep code fences in Markdown grid templates and line/block separators as newlines when using row-aware table parsing. These delimiters are part of the intermediate table/code representation; choosing arbitrary delimiters can prevent it from being recognized as a table.
+
+`templates.commands.*` contains all command wording and per-item templates, including legacy monitoring/discovery commands, profiling rows/reports, action proposals, usage and error messages. `tool_catalog` supplies the grouped `/tools` headings/descriptions. `command_menu` supplies BotCommand names/descriptions; it does not register new handlers. `labels.persona.*`, `persona.menu` and `persona.selected` own the role/style menu. Command/message templates use Markdown; only `html.*` contains raw HTML. Document captions and Telegram callback alerts are plain text.
+
+`answers.compact_field`, `answers.repeated`, `answers.quantity`, `answers.path` and `answers.byte_column` control compact nested values and units. `separators.line`, `block`, `inline`, `items` and `list_indent` control display spacing. No renderer uses a mutable global policy: answer rendering, delivery, continuations, commands, activity and profiling receive the configured catalogue.
+
+`progress.yml` owns `templates.row`, `counter`, `position`, `float`, `details_separator`, localized `duration` and `initial`. For example, change `row` to `'{status} {icon} **{label}** · {details}'` to make stage names bold. Progress is projected through the configured HTML adapter for private drafts and group ephemeral messages. The old `telegram.activity.group_ephemeral_text` field is retained only as a compatibility fallback when no initial text exists in the catalogue. Python progress templates are only fallback values for older/minimal catalogues.
+
 ## Loading and code boundary
 
 Paths in `config.yml` are resolved relative to that file. The loaded Telegram catalogue is passed to both `PresentationSettings` and Telegram delivery, including retained continuations; catalogues are not set through mutable process-global policy.
 
-`message_formats.py` loads and validates the catalogue. `agent/presentation.py` maps data into display fields. `telegram/paging.py` renders retained rows with the configured templates. `telegram/formatting.py` remains the safe Markdown-to-Telegram-HTML transport adapter: escaping, accepted Markdown syntax and Telegram HTML tags are protocol mechanics, not external templates.
+`message_formats.py` loads and validates the catalogue. `agent/presentation.py` maps data into display fields. `telegram/paging.py` renders retained rows with the configured templates. `telegram/formatting.py` parses the accepted Markdown syntax and escapes untrusted content. Every generated HTML wrapper is selected from `templates.html.*`; Python contains no normal-path HTML appearance templates. Calculation, parsing, wrapping, pagination, access checks and transport retries remain code. If Telegram rejects custom HTML, delivery falls back to plain text through the bundled safe YAML projection.
 
 Restart the bot after YAML changes using the existing manual deployment procedure. No image rebuild is needed.
 

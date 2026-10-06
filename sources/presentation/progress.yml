@@ -1,4 +1,4 @@
-# User-facing progress policy; stages appear only when real events are observed.
+# Progress display templates and five-language labels.
 languages:
 - en
 - ru
@@ -454,11 +454,11 @@ reasons:
   es: 'no'
   pt: não
 duration:
-  en: '{seconds} s'
-  ru: '{seconds} с'
-  he: '{seconds} שנ׳'
-  es: '{seconds} s'
-  pt: '{seconds} s'
+  en: '{seconds:.1f} s'
+  ru: '{seconds:.1f} с'
+  he: '{seconds:.1f} שנ׳'
+  es: '{seconds:.1f} s'
+  pt: '{seconds:.1f} s'
 total:
   en: '⏱ Total: {seconds} s'
   ru: '⏱ Всего: {seconds} с'
@@ -471,3 +471,15 @@ earlier:
   he: '📜 פעולות קודמות: {count}'
   es: '📜 Operaciones anteriores: {count}'
   pt: '📜 Operações anteriores: {count}'
+templates:
+  row: '{status} {icon} {label} · {details}'
+  counter: '{current}/{total}'
+  position: '#{current}'
+  float: '{value:.2f}'
+details_separator: ' · '
+initial:
+  en: Processing request…
+  ru: Обработка запроса…
+  he: מעבד בקשה…
+  es: Procesando solicitud…
+  pt: Processando solicitação…
