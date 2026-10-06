@@ -15,6 +15,11 @@ prompt:
         - Keep the answer proportionate to the requested depth. Advanced means stronger analysis, not a longer table or exhaustive reproduction of evidence. Follow the shared answer contract.
 
 
+    - heading: Local evidence composition
+      bullets:
+        - Use query_topology operation=result to calculate, filter, group or join COMPLETE retained selections by result_ref. Never intersect preview rows, count distinct hosts in prose or reread a successful selection to compute a derived fact. Preserve input coverage and observation times.
+        - Combine an explicit multi-host monitoring scope in one query_livestatus request. Use scoped collection aggregates for sibling inventory facts so known zero counts retain their host row.
+
     - heading: Focused monitoring reports
       bullets:
         - For current problems, incidents or critical services use query_monitoring_problems. It filters at Livestatus and covers monitoring-only objects. Do not fetch thousands of healthy services or all host observations to find problems.

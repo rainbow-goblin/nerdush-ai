@@ -1369,6 +1369,8 @@ class Topology2QuerySettings(BaseModel):
 
     max_query_bytes: int = Field(default=65_536, ge=256, le=1_048_576)
     max_graph_objects: int = Field(default=200_000, ge=100, le=10_000_000)
+    max_expression_nodes: int = Field(default=256, ge=8, le=4096)
+    regex_timeout_seconds: float = Field(default=0.05, gt=0, le=5)
     max_rows: int = Field(default=10_000, ge=1, le=1_000_000)
     max_depth: int = Field(default=32, ge=4, le=128)
     static_ttl_seconds: float = Field(default=900, ge=0, le=86400)

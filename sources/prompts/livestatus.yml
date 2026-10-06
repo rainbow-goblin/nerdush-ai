@@ -72,7 +72,9 @@ prompt:
         The tool adds no Limit. Explicit Limit makes aggregate coverage limited; do not claim fleet totals.
         LQL is not topology queries: no arbitrary joins or SELECT expressions, generic nested dictionary projection,
         HAVING or window functions. Do not invent Stats: avg performance_data.load1; dict aggregation
-        may silently fall back to counts. Use query_topology for resident inventory calculations; joins are not part of either query language.
+        may silently fall back to counts. Use query_topology for resident inventory calculations.
+        For local calculations or joins over COMPLETE retained results, use query_topology with
+        request.operation=result and GET result; this never repeats the monitoring read.
       code: |
         GET services
         Columns: host_name
@@ -126,3 +128,22 @@ prompt:
         Filter: acknowledged = 0
         Filter: scheduled_downtime_depth = 0
         Filter: host_scheduled_downtime_depth = 0
+    - heading: One selection for an explicit host set
+      paragraphs: |
+        For WARN/CRIT checks over several already identified hosts, combine their exact identity
+        filters and state filters in ONE request. Do not fetch fleet problems first or query each
+        host separately. Return last_check with state and output when freshness matters.
+        Native LQL has no generic count_distinct or expression AS aliases; perform those local
+        extensions over its result_ref using query_topology operation=result.
+      code_language: text
+      code: |
+        GET services
+        Columns: host_name description state plugin_output performance_data last_check
+        Filter: host_name = gpu-dm
+        Filter: host_name = gpu-dm2
+        Or: 2
+        Filter: state = 1
+        Filter: state = 2
+        Or: 2
+        And: 2
+        Filter: has_been_checked = 1

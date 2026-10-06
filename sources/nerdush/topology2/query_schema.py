@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from copy import deepcopy
+from copy import copy, deepcopy
 
 from .query_language import QueryError
 
@@ -22,27 +22,71 @@ class QuerySchema:
         """Copy static declarations without adding virtual monitoring aliases."""
         self.kinds = deepcopy(catalogue.declaration.kinds)
         self.roots = self.kinds["Snapshot"]["fields"]
+        self.ancestors = ()
+        self.aliases = {}
+        self.key_type = "str"
+        self.ancestor_keys = ()
 
-    def root_kind(self, path: list[str]) -> str:
-        """Validate a collection traversal and return its record type."""
-        kind = "Snapshot"
+    def scoped(self, ancestors=(), aliases=None):
+        """Make per-query context without mutating the shared resident catalogue."""
+        result = copy(self)
+        result.ancestors = tuple(ancestors)
+        result.aliases = dict(aliases or {})
+        return result
+
+    def traversal(self, path):
+        """Return the selected kind and every enclosing declared record kind."""
+        kind, ancestors, keys, key_type = "Snapshot", [], [], "str"
         for name in path:
+            ancestors.append(kind)
+            keys.append(key_type)
             spec = self.kinds.get(kind, {}).get("fields", {}).get(name)
             if spec is None:
                 raise QueryError(f"unknown_static_field: {kind}.{name}")
             declared = spec["type"].removesuffix("?")
             collection = collection_type(declared)
             kind = collection[1] if collection else declared
+            key_type = "int" if collection and collection[0] == "list" else "str"
         if kind not in self.kinds:
             raise QueryError("GET_requires_record_collection")
-        return kind
+        scoped = self.scoped(ancestors)
+        scoped.key_type = key_type
+        scoped.ancestor_keys = tuple(keys)
+        return kind, scoped
+
+    def root_kind(self, path: list[str]) -> str:
+        """Validate a collection traversal and return its record type."""
+        return self.traversal(path)[0]
 
     def validate_path(self, kind: str, path: list[str]) -> None:
         """Reject unknown fields independently of the presence of runtime values."""
-        if path in (["key"], ["value"]):
-            return
-        if path and path[0] == "host":
-            kind, path = "Host", path[1:]
+        self.path_type(kind, path)
+
+    def path_type(self, kind: str, path: list[str]) -> str:
+        """Resolve field types, owner aliases and parent keys before reading data."""
+        path = list(path)
+        ancestors = list(self.ancestors)
+        keys, key_type = list(self.ancestor_keys), self.key_type
+        if path and path[0] == "value" and "value" not in self.kinds.get(kind, {}).get("fields", {}):
+            path = path[1:]
+        if path and path[0] == "host" and "Host" in self.kinds:
+            kind = next((k for k in reversed(ancestors + [kind]) if k in {"Host", "MonitoringTarget"}), "Host")
+            path = path[1:]
+        elif path and path[0] == "parent":
+            while path and path[0] == "parent":
+                if not ancestors:
+                    raise QueryError("parent_context_unavailable")
+                kind, path = ancestors.pop(), path[1:]
+                key_type = keys.pop() if keys else "str"
+        elif path and path[0] in {k.lower() for k in ancestors if k != "Snapshot"}:
+            alias = path.pop(0)
+            index = next(i for i in reversed(range(len(ancestors))) if ancestors[i].lower() == alias)
+            kind = ancestors[index]
+            key_type = keys[index] if index < len(keys) else "str"
+        if path == ["key"] and "key" not in self.kinds.get(kind, {}).get("fields", {}):
+            return key_type
+        if not path:
+            return kind
         for index, name in enumerate(path):
             spec = self.kinds.get(kind, {}).get("fields", {}).get(name)
             if name.startswith("_") or spec is None:
@@ -51,6 +95,30 @@ class QuerySchema:
             if collection_type(declared) and index < len(path) - 1:
                 raise QueryError("collection_requires_GET_traversal")
             kind = declared
+        return kind
+
+    def child_scope(self, kind, path):
+        """Compile collection predicates with the same typed traversal as GET."""
+        declared = self.path_type(kind, path)
+        collection = collection_type(declared)
+        if not collection:
+            raise QueryError("collection_function_requires_collection")
+        # All intervening single records also become addressable parents.
+        ancestors, keys, current, key_type = list(self.ancestors), list(self.ancestor_keys), kind, self.key_type
+        for name in path:
+            ancestors.append(current)
+            keys.append(key_type)
+            spec = self.kinds.get(current, {}).get("fields", {}).get(name)
+            if spec is None:
+                raise QueryError("collection_function_requires_local_path")
+            declared = spec["type"].removesuffix("?")
+            nested = collection_type(declared)
+            current = nested[1] if nested else declared
+            key_type = "int" if nested and nested[0] == "list" else "str"
+        scoped = self.scoped(ancestors)
+        scoped.key_type = "int" if collection[0] == "list" else "str"
+        scoped.ancestor_keys = tuple(keys)
+        return collection[1], scoped
 
     def document(self, kinds: list[str] | None = None) -> dict:
         """Provide detailed fields on demand without loading them into every prompt."""

@@ -584,6 +584,8 @@ agent:
   topology2_query:
     max_query_bytes: 65536
     max_graph_objects: 200000
+    max_expression_nodes: 256
+    regex_timeout_seconds: 0.05
     max_rows: 10000
     max_depth: 32
     # Refresh ahead of expiry; 0 disables the corresponding background refresh.

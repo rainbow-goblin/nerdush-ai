@@ -15,6 +15,7 @@ from nerdush.agent.progress import progress_operation
 
 from .query_language import QueryError, execute
 from .query_schema import QuerySchema
+from .query_results import execute_result
 from .repository import Topology2Repository, Topology2Unavailable
 
 
@@ -114,6 +115,8 @@ class GraphQueryService:
                     raise QueryError("schema_has_no_headers")
                 kinds = lines[0].split()[2:]
                 return self.schema.document(kinds or None)
+            if operation == "result":
+                return await self.query_result(request, scope=scope, static_enabled=static_enabled, live_enabled=live_enabled)
             if not static_enabled:
                 return {
                     "error": "source_disabled",
@@ -151,7 +154,7 @@ class GraphQueryService:
                     }
                 return self.page(token, pages, metadata, index)
             if operation != "query":
-                raise QueryError("operation must be schema, query or continue")
+                raise QueryError("operation must be schema, query, result or continue")
             if (
                 scope in self.active_scopes
                 and (
@@ -292,13 +295,56 @@ class GraphQueryService:
                 "delivery_complete": True,
                 "rows": [],
             }
-        except (TypeError, KeyError, RecursionError, ValueError) as exc:
+        except (TypeError, KeyError, RecursionError, ValueError, ArithmeticError) as exc:
             return {
                 "error": f"invalid_request: {exc}",
                 "query_complete": False,
                 "delivery_complete": True,
                 "rows": [],
             }
+
+    async def query_result(self, request, *, scope, static_enabled, live_enabled):
+        """Apply local LQL to complete retained rows without recapturing topology or Live."""
+        shape(request, {"operation", "query", "result_ref", "combine", "page_size"},
+              {"operation", "query", "result_ref"})
+        if not isinstance(request["query"], str) or not isinstance(request["result_ref"], str):
+            raise QueryError("result_query_requires_query_and_reference")
+        inputs = [self.result(request["result_ref"], scope=scope)]
+        if request.get("combine") is not None:
+            combination = request["combine"]
+            if not isinstance(combination, dict) or not isinstance(combination.get("result_ref"), str):
+                raise QueryError("invalid_result_combination")
+            inputs.append(self.result(combination["result_ref"], scope=scope))
+        for result in inputs:
+            dependencies = result.get("source_dependencies", [result.get("source")])
+            if not static_enabled and "topology" in dependencies:
+                raise QueryError("source_disabled: cache")
+            if not live_enabled and ("livestatus" in dependencies or result.get("live_provenance")):
+                raise QueryError("source_disabled: checkmk")
+        page_size = request.get("page_size", self.limits.page_size)
+        if type(page_size) is not int or page_size < 1:
+            raise QueryError("page_size must be a positive integer")
+        active_turn = scope in self.active_scopes
+        if len(self.results) + sum(self.pending_results.values()) >= self.limits.max_retained_results:
+            raise QueryError("result_retention_limit")
+        self.pending_results[scope] = self.pending_results.get(scope, 0) + 1
+        try:
+            with progress_operation("topology_query", source="retained"):
+                result = await asyncio.to_thread(execute_result, request, inputs, self.limits)
+        finally:
+            remaining = self.pending_results[scope] - 1
+            if remaining:
+                self.pending_results[scope] = remaining
+            else:
+                del self.pending_results[scope]
+        if active_turn and scope not in self.active_scopes:
+            raise QueryError("request_scope_closed")
+        result["source_dependencies"] = sorted({source for original in inputs
+            for source in original.get("source_dependencies", [original.get("source")]) if source})
+        delivered = self.retain_report(result, scope=scope)
+        delivered["rows"] = delivered["rows"][:min(page_size, self.limits.page_size)]
+        delivered["preview_complete"] = len(delivered["rows"]) == delivered["total_rows"]
+        return delivered
 
     def page(self, token: str, pages: list[dict], metadata: dict, index: int) -> dict:
         """Advance a cursor, placing the presentation contract before bulky diagnostics."""

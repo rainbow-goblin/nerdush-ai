@@ -30,14 +30,31 @@ from nerdush.topology2.repository import Topology2Repository
 from .tool_execution import execute_tool
 
 
+class ResultJoinKey(BaseModel):
+    """Exact scalar paths used to correlate two complete retained selections."""
+    model_config = ConfigDict(extra="forbid")
+    left: str
+    right: str
+
+
+class ResultCombination(BaseModel):
+    """Bounded local set operations and one-to-many joins; no source recollection."""
+    model_config = ConfigDict(extra="forbid")
+    result_ref: str
+    how: Literal["inner", "left", "anti", "intersection", "union"]
+    on: list[ResultJoinKey] | None = None
+
+
 class TopologyPlan(BaseModel):
     """One direct object query or a retained-result continuation."""
     model_config = ConfigDict(extra="forbid")
-    operation: Literal["query", "schema", "continue"] = "query"
+    operation: Literal["query", "schema", "continue", "result"] = "query"
     query: str | None = None
     kinds: list[str] | None = None
     cursor: str | None = None
     page_size: int | None = None
+    result_ref: str | None = None
+    combine: ResultCombination | None = None
 
 logger = logging.getLogger(__name__)
 

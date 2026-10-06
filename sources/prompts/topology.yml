@@ -1,29 +1,65 @@
 prompt:
-  title: Nerdush topology — direct object queries
+  title: Nerdush topology and retained-result LQL
   sections:
-    - heading: Source and query language
+    - heading: Sources and scope
       bullets:
-        - query_topology reads the published resident topology object directly. It executes no topology queries, performs no socket requests, and does not refresh inventory. Use query_livestatus for current monitoring, history and metrics; query_monitoring_problems for current incidents.
-        - Start with GET followed by a declared Snapshot path, for example hosts, hosts.hardware.gpus, hosts.hardware.disks, hosts.network.interfaces, hosts.storage.zfs or subnets. Each map/list expands into records; nested records retain host as an owner alias. Use host.name when querying host children. key is the original map key or zero-based list index; value is the current element. Select key to preserve identifiers such as interface IP addresses stored as map keys.
-        - Columns uses comma-separated field paths or expressions with optional AS aliases. Space-separated simple fields also work. Arithmetic supports + - * / %, parentheses, numeric constants and len(collection). Missing inputs and division by zero produce null. Bytes stay bytes unless explicitly converted.
-        - Filter uses field-or-expression operator literal. Operators are = != > >= < <=, ~ for case-sensitive substring, ~~ for case-insensitive substring, exists and !exists. Numeric and boolean literals follow JSON; string literals may be bare or JSON-quoted. Multiple filters default to AND. And/Or followed by a count combines the preceding filters; Negate inverts the last filter. Unknown comparisons remain unknown and are excluded, with counts reported in coverage.
-        - OrderBy uses comma-separated expressions with optional asc/desc. Limit is optional and explicitly bounds the selection; no implicit selection limit is added. All requested rows are retained, while the model receives only a configured preview. Never requery for pages.
-        - Repeat Stats for count, count field, sum field, min field, max field or avg field, optionally AS alias. StatsGroupBy uses field expressions and aliases. Statistics cover all matching records before Limit. count field counts known values; bare count counts records. No values means null for sum/min/max/avg, not zero.
-        - GET schema returns the declaration; GET schema Host Hardware Memory Gpu returns only those kinds. Use the supplied catalogue first. Select needed fields and query complete scopes in a small number of calls.
-        - Return result_ref in an infrastructure answer declaration. Coverage reports input records, matching records, unknown comparisons and known/unknown projected fields over the input scope. Source failures, collection time and static staleness remain visible. An empty child collection or missing model does not prove that equipment is absent from reality.
-    - heading: Examples
+        - query_topology reads the published resident topology object directly. Static queries perform no socket requests and never refresh inventory. query_livestatus is the native Checkmk language for current monitoring, metrics and history. query_monitoring_problems is a focused current-incident selection.
+        - Start static queries with GET followed by a declared Snapshot path such as hosts, monitoring_targets, hosts.hardware.disks, hosts.hardware.gpus, hosts.network.interfaces.addresses or subnets. hosts contains registered inventory assets; monitoring_targets contains objects excluded from hosts because identity/registration was unavailable or rejected, including duplicate identity.
+        - Every map/list expands into records. host is the owning Host or MonitoringTarget; key is the current map key or list index; value is the current element. parent exposes the immediately enclosing record and parent.key preserves its key. Typed ancestor aliases such as interface.name choose the nearest enclosing Interface. parent.parent is also available. Declared value fields keep their ordinary meaning.
+        - GET schema returns the declaration; GET schema Host Hardware Memory Disk Address selects kinds. Use the supplied catalogue first, and discover only a concrete uncertain field. Missing inventory and an empty resident collection do not prove that equipment is absent.
+    - heading: Compatible core and explicit extensions
+      bullets:
+        - Columns uses comma-separated fields/expressions with optional AS aliases. Space-separated simple fields also work. Strings, parentheses and multi-argument functions are parsed without splitting internal commas. Aliases can be referenced in Filter, StatsGroupBy, Stats and OrderBy; prefer an AS identifier for computed columns.
+        - Filter uses field-or-expression OPERATOR literal, with spaces around the operator. String operators are = != =~ !=~ ~ ~~ !~ !~~. =~ is case-insensitive equality; ~ is regex search; ~~ is case-insensitive regex search. contains and icontains are explicit substring extensions. Never send a regex to contains.
+        - Numeric/boolean operands use the declared field or expression type. Bare numeric-looking STRING identifiers such as 1.10, 001, true and null remain exact strings. JSON-quoted strings are a topology extension; native Livestatus scalar filters use the literal remainder without those quotes.
+        - Integer ~ and !~ test bitmask superset/not-superset; =~ and !=~ test subset/not-subset; ~~ and !~~ test any/no shared bits, matching Checkmk IntFilter. Regex operators are unavailable for float/decimal/boolean fields. Native dictionary KEY VALUE filter syntax is not a topology scalar comparison; traverse declared maps or use collection functions instead.
+        - Lists use >= for exact membership, < for absence, <= and > for case-insensitive membership/absence. An empty RHS with = or != tests empty/nonempty lists. exists and !exists test whether a field is known, not whether a collection is nonempty; use len or collection predicates for that.
+        - Multiple Filter lines default to AND. And N and Or N are written as headers And followed by a colon and count, or Or followed by a colon and count; they combine the last N expressions. Negate followed by a colon has no argument. Unknown outcomes propagate through boolean groups and negation and are excluded from the selected rows.
+        - With Stats, Columns declares GROUPING KEYS, as in native Livestatus. StatsGroupBy remains a topology compatibility alias. If both are supplied, they must name the same expressions and labels. Without grouping keys, Stats covers the complete matching scope.
+        - Conditional Stats uses the same comparison as Filter, e.g. "Stats: platform = linux AS linux". StatsAnd, StatsOr and StatsNegate combine conditional counters using the same stack rules; numeric aggregates cannot participate in those groups.
+        - Numeric Stats supports sum, min, max, avg, std (population deviation), suminv (sum of reciprocals) and avginv (mean of reciprocals). Topology extensions are count, count FIELD (known values), and count_distinct FIELD (distinct known scalar values). Repeat Stats and optionally AS a label. Null operands are excluded and explicitly counted in coverage.statistics; no numeric evidence gives null, not zero. A zero reciprocal operand gives null.
+        - OrderBy accepts comma-separated expressions with asc/desc. For Stats it sorts OUTPUT group/measure labels after aggregation, before Limit. Otherwise it sorts row expressions. Unknown values are last in both directions.
+        - Topology Limit bounds OUTPUT rows after complete filtering and aggregation. It is optional; no implicit Limit is added. Native Livestatus Limit can restrict Stats INPUT, so never transfer the topology totals interpretation to native LQL. Model preview/page_size only bounds delivery; all selected rows are retained in result_ref.
+    - heading: Pure calculations and collection predicates
+      bullets:
+        - Arithmetic supports + - * / %, parentheses and numeric constants; missing operands and division by zero give null. Bytes remain bytes unless explicitly converted. Expressions cannot access virtual live properties or execute Python.
+        - len(COLLECTION) counts resident entries. any_where(COLLECTION, "FIELD OP VALUE"), all_where(COLLECTION, "FIELD OP VALUE") and count_where(COLLECTION, "FIELD OP VALUE") evaluate the predicate under the declared child type. sum_where(COLLECTION, "FIELD OP VALUE", "NUMERIC_FIELD") sums matching child values. Collection paths must be local paths from the selected record.
+        - Empty known collections give false for any_where, true for all_where, and zero for count_where/sum_where. A missing collection gives null. Unknown child outcomes propagate unless any/all has a decisive known outcome; conditional counts/sums become null if an unknown child could change them. A zero resident count is not proof of source inventory coverage.
+        - Filter IP_FIELD in_cidr NETWORK and !in_cidr implement IPv4/IPv6 membership, including IP/prefix address values. Invalid address evidence remains unknown; an invalid NETWORK is a query error. Use CIDR membership rather than a text prefix or broad regex.
+        - perf(MAPPING_OR_PERF_DATA, "metric name") extracts an exact numeric metric from retained performance_data or perf_data. Missing/unknown metrics give null; ambiguous duplicate labels give an error. It performs no source I/O. Respect metric units and scales; an average percentage is not capacity-weighted utilization.
+    - heading: Retained evidence selections and combinations
+      bullets:
+        - To filter, sort, aggregate or calculate over a COMPLETE retained result, call query_topology with request.operation=result, request.result_ref set to its reference, and request.query starting with GET result. Do not copy preview rows or reread the source. References must belong to the current request scope.
+        - Optional request.combine contains result_ref for a second retained selection, how=inner|left|anti|intersection|union and on as a list of objects with left and right scalar key paths. Composite service identity uses host plus service description. Host names match exactly; do not invent identity conversions.
+        - inner and left joins return nested left/right records; select left.host or right.state with AS. One-to-many matches are retained. left joins retain unmatched left rows with null right. anti returns known-key left rows without a match. intersection returns one left row per matching composite key. union deduplicates exact rows and has no on keys.
+        - Unknown join keys never match each other. Join uncertainty, limited input selections, source issues and incomplete inputs remain visible; an incomplete anti-join cannot establish global absence. Input observation timestamps, generation and source metadata are retained in input_provenance; execution time does not become observation time.
+        - All operations use the same work/deadline/size bounds and retained-result lifecycle. Source switches apply to inherited dependencies. Return the NEW result_ref for final presentation. Further result processing is an analysis operation, not pagination.
+    - heading: Efficient query examples
       code_language: text
       code: |
-        GET hosts
-        Columns: name AS host, hardware.memory.usable_bytes AS ram_bytes
-        Filter: hardware.memory.usable_bytes > 322122547200
-        OrderBy: name
+        GET hosts.hardware.disks
+        Columns: model
+        Filter: model exists
+        Stats: count AS devices
+        Stats: count_distinct host.name AS hosts
+        OrderBy: devices desc
 
-        GET hosts.hardware.gpus
-        Columns: host.name AS host, model, vendor
-        OrderBy: host.name
+        GET hosts.network.interfaces.addresses
+        Columns: host.name AS host, interface.name AS interface, key AS ip, prefix
+        Filter: key in_cidr 192.168.52.0/22
+
+        GET hosts
+        Columns: name AS host, hardware.memory.installed_bytes AS ram_bytes, count_where(hardware.disks, "type ~~ nvme") AS nvme
+        Filter: len(hardware.gpus) > 0
+        OrderBy: host
 
         GET hosts.hardware.disks
+        Columns: host.name AS host
         Filter: type ~~ nvme
-        StatsGroupBy: host.name AS host
+        Filter: host.platform = linux
+        Filter: host.hardware.memory.installed_bytes >= 322122547200
         Stats: count AS nvme_devices
+
+        GET result
+        Columns: left.host AS host, left.ram AS ram_bytes, right.state AS state
+        OrderBy: host
