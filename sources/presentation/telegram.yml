@@ -1,0 +1,250 @@
+# Telegram display policy. Values are data; Python only renders and transports them.
+# Restart the bot after editing. See docs/telegram-message-formats.md for placeholders.
+languages:
+- en
+- ru
+- he
+- es
+- pt
+unknown_value: —
+templates:
+  monitoring.title: '> {state} **{host}** · {age}'
+  monitoring.detail_line: '> {text}'
+  monitoring.service_details: '{service}: {output}'
+  monitoring.counts: '{services_label}: {services}; {hosts_label}: {hosts}.'
+  age.days: '{days}d {hours}h'
+  age.hours: '{hours}h {minutes}m'
+  age.minutes: '{minutes}m'
+  paging.caption: '> {rows_label} {first}–{last} {of_label} {total}'
+  paging.panel_suffix: ' · {panels_label} {panel}/{panels}'
+  paging.grid: |-
+    {caption}
+
+    ```text
+    {header}
+    {rows}
+    ```
+  paging.full_text: '{label} · {row} · {column}'
+  paging.clip_suffix: ' … (+{count} chars)'
+  paging.notice: |-
+    {total_label}: {total} {noun}. {shown_label}: {shown}. {remaining_label}: {remaining}.
+    {question}
+  paging.next_button: '{label} {count}'
+  answers.field: '- {label}: {value}'
+  answers.inline_field: '{label}: {value}'
+  answers.row_number: |2-
+
+    {number}.
+  answers.table_row: '| {cells} |'
+  answers.list_item: '- {text}'
+  answers.step: '{number}. {text}'
+  answers.code: |-
+    {fence}{language}
+    {text}
+    {fence}
+  answers.empty_rows: 'topology2: 0 rows'
+  answers.hidden_rows: 'topology2: {count} rows (internal references hidden)'
+  answers.issues: |-
+    topology2 issues:
+    {text}
+  commands.hello: |-
+    👋 Nerdush AI
+    Version: {version}
+    Status: ready
+    {redis_status}
+
+    Commands: {commands}
+  commands.redis_ok: ✅ Redis connected
+  commands.redis_error: '❌ Redis error: {error}'
+  commands.new: 'New conversation started: {session_id}'
+  commands.end: |-
+    Conversation ended: {session_id}
+    The next message will start a new context.
+  commands.no_active: No active conversation.
+  commands.status_inactive: |-
+    Nerdush AI · chat status
+    No active conversation. Send a message or use /chat_new.
+  commands.timestamp: '{timestamp:%Y-%m-%d %H:%M:%S UTC} ({age} ago)'
+  commands.cache_unmeasured: 'Understand semantic cache: n/a (0/0 measured requests)'
+  commands.cache: 'Understand semantic cache: {ratio:.1%} ({hits}/{requests}; {hits} LLM calls avoided)'
+  commands.prompt_unmeasured: |
+    Prompt text UTF-8: n/a (no measured calls yet)
+  commands.prompt_volume: |
+    Prompt text UTF-8 ({measured_calls}/{llm_calls} measured calls): stable {stable_kib:,.1f} KiB; dynamic {dynamic_kib:,.1f} KiB
+    Last call text: stable {last_stable_kib:,.1f} KiB; dynamic {last_dynamic_kib:,.1f} KiB
+  commands.active_none: 'Active requests: none'
+  commands.active_count: 'Active requests: {count}'
+  commands.active_request: '- {request_id} | {state} | {operation} | started {started_at} ({age_seconds}s ago)'
+  commands.status: |-
+    Nerdush AI · chat status
+    Session: {session_id}
+    State: {state}
+    Started: {created_at}
+    Last activity: {updated_at}
+    Turns: {turn_count}
+    Requests on this worker: {observed} observed; {failed} failed before turn persistence
+    LLM calls: {llm_calls}
+    Tokens: {total_tokens:,} total; {prompt_tokens:,} prompt; {completion_tokens:,} completion
+    Prompt cache: {cached_tokens:,}/{prompt_tokens:,} ({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}
+    {prompt_volume}{understanding_cache}
+    Last model: {last_model}
+    Last request: {last_total:,} total; {last_prompt:,} prompt; {last_cached:,} cached ({last_ratio:.1%}); {last_completion:,} completion
+    {active_requests}
+  elapsed.seconds: '{seconds:.1f}s'
+  elapsed.minutes: '{minutes}m {seconds}s'
+  elapsed.hours: '{hours}h {minutes}m {seconds}s'
+labels:
+  paging.rows:
+    ru: Строки
+    en: Rows
+    he: שורות
+    es: Filas
+    pt: Linhas
+  paging.of:
+    ru: из
+    en: of
+    he: מתוך
+    es: de
+    pt: de
+  paging.total:
+    ru: Всего
+    en: Total
+    he: סה״כ
+    es: Total
+    pt: Total
+  paging.shown:
+    ru: Показано
+    en: Shown
+    he: הוצגו
+    es: Mostradas
+    pt: Exibidas
+  paging.remaining:
+    ru: Осталось
+    en: Remaining
+    he: נותרו
+    es: Restantes
+    pt: Restantes
+  paging.next:
+    ru: Следующие
+    en: Next
+    he: הבאות
+    es: Siguientes
+    pt: Próximas
+  paging.all:
+    ru: Всё
+    en: All
+    he: הכול
+    es: Todas
+    pt: Todas
+  paging.question:
+    ru: 'Вывести всё или сколько ещё строк? Например: «ещё 25».'
+    en: 'Show all or how many more rows? For example: ''next 25''.'
+    he: 'להציג הכול או כמה שורות נוספות? למשל: עוד 25.'
+    es: '¿Mostrar todas o cuántas filas más? Por ejemplo: más 25.'
+    pt: 'Mostrar tudo ou quantas linhas mais? Por exemplo: mais 25.'
+  answers.not_reported:
+    en: not reported
+    ru: не указано
+    he: לא דווח
+    es: no indicado
+    pt: não informado
+  answers.incomplete:
+    en: 'Incomplete topology2 coverage:'
+    ru: 'Неполное покрытие topology2:'
+    he: 'כיסוי topology2 חלקי:'
+    es: 'Cobertura incompleta de topology2:'
+    pt: 'Cobertura incompleta do topology2:'
+  answers.unknown_note:
+    en: '—: value not reported; object absence is not confirmed.'
+    ru: '—: значение не указано; отсутствие объекта не подтверждено.'
+    he: '—: הערך לא דווח; היעדר האובייקט לא אושר.'
+    es: '—: valor no indicado; no se ha confirmado la ausencia del objeto.'
+    pt: '—: valor não informado; a ausência do objeto não foi confirmada.'
+  paging.panels:
+    en: Columns
+    ru: Колонки
+    he: עמודות
+    es: Columnas
+    pt: Colunas
+  paging.full_text:
+    en: Full text
+    ru: Полный текст
+    he: הטקסט המלא
+    es: Texto completo
+    pt: Texto completo
+  paging.table_rows:
+    en: table rows
+    ru: строк таблиц
+    he: שורות טבלה
+    es: filas de tabla
+    pt: linhas de tabela
+  paging.blocks:
+    en: blocks
+    ru: блоков
+    he: קטעים
+    es: bloques
+    pt: blocos
+  monitoring.host:
+    en: Host
+    ru: Хост
+    he: מארח
+    es: Host
+    pt: Host
+  monitoring.age:
+    en: Age
+    ru: Возраст
+    he: משך
+    es: Edad
+    pt: Idade
+  monitoring.details:
+    en: Details
+    ru: Подробности
+    he: פרטים
+    es: Detalles
+    pt: Detalhes
+  monitoring.services:
+    en: Problem services
+    ru: Проблемные сервисы
+    he: שירותים עם בעיות
+    es: Servicios con problemas
+    pt: Serviços com problemas
+  monitoring.hosts:
+    en: Problem hosts
+    ru: Проблемные хосты
+    he: מארחים עם בעיות
+    es: Hosts con problemas
+    pt: Hosts com problemas
+  monitoring.unchecked:
+    en: not checked
+    ru: не проверено
+    he: לא נבדק
+    es: sin verificar
+    pt: não verificado
+  monitoring.actionable:
+    en: HARD, unacknowledged, outside scheduled downtime.
+    ru: Только HARD, без подтверждения и вне планового обслуживания.
+    he: רק HARD, ללא אישור ומחוץ לתחזוקה מתוכננת.
+    es: Solo HARD, sin reconocer y fuera de mantenimiento.
+    pt: Apenas HARD, sem reconhecimento e fora de manutenção.
+  paging.expired:
+    en: This result is no longer available. Repeat the original request.
+    ru: Результат больше не доступен для продолжения. Повторите исходный запрос.
+    he: התוצאה אינה זמינה עוד. חזור על הבקשה המקורית.
+    es: Este resultado ya no está disponible. Repite la solicitud original.
+    pt: Este resultado não está mais disponível. Repita a solicitação original.
+monitoring:
+  layout: blockquote
+  columns:
+  - state
+  - host
+  - age
+  - details
+  state_marker: ●
+  icons:
+    ok: 🟢
+    warn: 🟡
+    crit: 🔴
+    unknown: ⚪
+table:
+  cell_separator: ' | '
+  separator_cell: '---'

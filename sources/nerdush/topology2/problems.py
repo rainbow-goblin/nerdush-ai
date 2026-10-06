@@ -6,6 +6,7 @@ import asyncio
 from datetime import UTC, datetime
 
 from nerdush.agent.progress import progress_operation
+from nerdush.message_formats import MessageFormats, default_message_formats
 
 
 async def read_monitoring_problems(repository, *, severity: str = "all", actionable: bool = False,
@@ -36,9 +37,7 @@ async def read_monitoring_problems(repository, *, severity: str = "all", actiona
         for item in outcome:
             changed = item.get("last_state_change")
             elapsed = max(0, int(now.timestamp() - changed)) if isinstance(changed, (int, float)) and changed > 0 else None
-            age = (f"{elapsed // 86400}d {(elapsed % 86400) // 3600}h" if elapsed is not None and elapsed >= 86400 else
-                   f"{elapsed // 3600}h {(elapsed % 3600) // 60}m" if elapsed is not None and elapsed >= 3600 else
-                   f"{elapsed // 60}m" if elapsed is not None else None)
+            age = default_message_formats().age(elapsed) if elapsed is not None else None
             rows.append({"host": item.get("host_name", item.get("name")),
                          "service": item.get("description") if kind == "services" else "Host",
                          "state": states.get(item.get("state"), str(item.get("state"))),
@@ -53,19 +52,18 @@ async def read_monitoring_problems(repository, *, severity: str = "all", actiona
             "summaries": {}}
 
 
-def problem_report_text(result: dict, language: str) -> list[str]:
-    """Describe verified counts and missing sources without asserting fleet health."""
-    words = {
-        "ru": ("Проблемные сервисы", "Проблемные хосты", "не проверено", "Только HARD, без подтверждения и вне планового обслуживания."),
-        "he": ("שירותים עם בעיות", "מארחים עם בעיות", "לא נבדק", "רק HARD, ללא אישור ומחוץ לתחזוקה מתוכננת."),
-        "es": ("Servicios con problemas", "Hosts con problemas", "sin verificar", "Solo HARD, sin reconocer y fuera de mantenimiento."),
-        "pt": ("Serviços com problemas", "Hosts com problemas", "não verificado", "Apenas HARD, sem reconhecimento e fora de manutenção."),
-    }.get(language, ("Problem services", "Problem hosts", "not checked", "HARD, unacknowledged, outside scheduled downtime."))
+def problem_report_text(result: dict, language: str, *, formats: MessageFormats | None = None) -> list[str]:
+    """Describe verified counts using the external localized display catalogue."""
+    formats = formats or default_message_formats()
     if result.get("error"):
         return [str(result["error"])]
     counts = result.get("counts", {})
-    lines = [(f"{words[0]}: {counts.get('services') if counts.get('services') is not None else words[2]}; "
-             f"{words[1]}: {counts.get('hosts') if counts.get('hosts') is not None else words[2]}.")]
+    unchecked = formats.label("monitoring.unchecked", language)
+    lines = [formats.render("monitoring.counts",
+        services_label=formats.label("monitoring.services", language),
+        services=counts.get("services") if counts.get("services") is not None else unchecked,
+        hosts_label=formats.label("monitoring.hosts", language),
+        hosts=counts.get("hosts") if counts.get("hosts") is not None else unchecked)]
     if result.get("filters", {}).get("actionable"):
-        lines.append(words[3])
+        lines.append(formats.label("monitoring.actionable", language))
     return lines

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from time import monotonic
 from uuid import uuid4
 
+from nerdush.message_formats import MessageFormats, default_message_formats
+
 from .formatting import split_message
 
 
@@ -37,33 +39,26 @@ def response_language(text: str) -> str:
     return "en"
 
 
-_LABELS = {
-    "ru": ("Строки", "из", "Всего", "Показано", "Осталось", "Следующие", "Всё", "Вывести всё или сколько ещё строк? Например: «ещё 25»."),
-    "en": ("Rows", "of", "Total", "Shown", "Remaining", "Next", "All", "Show all or how many more rows? For example: 'next 25'."),
-    "he": ("שורות", "מתוך", "סה״כ", "הוצגו", "נותרו", "הבאות", "הכול", "להציג הכול או כמה שורות נוספות? למשל: עוד 25."),
-    "es": ("Filas", "de", "Total", "Mostradas", "Restantes", "Siguientes", "Todas", "¿Mostrar todas o cuántas filas más? Por ejemplo: más 25."),
-    "pt": ("Linhas", "de", "Total", "Exibidas", "Restantes", "Próximas", "Todas", "Mostrar tudo ou quantas linhas mais? Por exemplo: mais 25."),
-}
+def labels(language: str, formats: MessageFormats | None = None) -> tuple[str, ...]:
+    """Read all navigation labels from the external display catalogue."""
+    formats = formats or default_message_formats()
+    return tuple(formats.label("paging." + key, language) for key in
+                 ("rows", "of", "total", "shown", "remaining", "next", "all", "question"))
 
 
-def labels(language: str) -> tuple[str, ...]:
-    """Return the existing supported delivery-language labels."""
-    return _LABELS.get(language, _LABELS["en"])
-
-
-def _clip_cell(value: str, limit: int) -> str:
+def _clip_cell(value: str, limit: int, formats: MessageFormats) -> str:
     """Bound a chat cell while the complete result remains retained upstream."""
     if len(value) <= limit:
         return value
-    suffix = f" … (+{len(value) - limit} chars)"
+    suffix = formats.render("paging.clip_suffix", count=len(value) - limit)
     return value[: max(1, limit - len(suffix))].rstrip() + suffix
 
 
-def _column_metrics(headers: list[str], rows: list[list[str]]) -> tuple[list[int], list[int], list[int]]:
+def _column_metrics(headers: list[str], rows: list[list[str]], unknown_value: str) -> tuple[list[int], list[int], list[int]]:
     """Measure minimum, natural and content load without domain-specific names."""
     minimums, naturals, loads = [], [], []
     for column, header in enumerate(headers):
-        values = [header, *(row[column] or "—" for row in rows)]
+        values = [header, *(row[column] or unknown_value for row in rows)]
         natural = max(len(value) for value in values)
         longest_word = max(
             (len(word) for value in values for word in re.findall(r"\S+", value)),
@@ -135,16 +130,22 @@ def _allocated_widths(
 
 def render_table(headers: list[str], rows: list[list[str]], *, start: int, total: int,
                  width_chars: int, chunk_size: int, language: str,
-                 cell_max_chars: int = 600) -> list[str]:
+                 cell_max_chars: int = 600, formats: MessageFormats | None = None) -> list[str]:
     """Render complete rows in adaptive column panels without splitting a row."""
-    if headers and headers[0].strip() == "●" and len(headers) == 4:
+    formats = formats or default_message_formats()
+    policy = formats.monitoring
+    state_index = policy.columns.index("state")
+    if len(headers) == 4 and headers[state_index].strip() == policy.state_marker and policy.layout == "blockquote":
         pieces = []
-        for offset, (state, host, age, details) in enumerate(rows):
-            title = f"> {state} **{host}** · {age}"
-            # Preserve every character; only transport-sized fragments are split.
-            parts = split_message(details.replace("<br>", "\n"), max(1, chunk_size - len(title) - 64))
+        for row in rows:
+            record = dict(zip(policy.columns, row, strict=True))
+            title = formats.render("monitoring.title", **record)
+            # Preserve complete details; only transport-sized fragments are split.
+            line_overhead = len(formats.render("monitoring.detail_line", text=""))
+            parts = split_message(record["details"].replace("<br>", "\n"), max(1, chunk_size - len(title) - 64 - line_overhead))
             for part in parts:
-                pieces.append(title + "\n" + "\n".join("> " + line for line in part.splitlines()))
+                pieces.append(title + "\n" + "\n".join(
+                    formats.render("monitoring.detail_line", text=line) for line in part.splitlines()))
         return pieces
     headers = [value.strip() for value in headers]
     original_rows = [[value.strip() for value in row] for row in rows]
@@ -154,15 +155,15 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
     )
     rows = [
         [
-            _clip_cell(value.strip(), transport_cell_limit)
+            _clip_cell(value.strip(), transport_cell_limit, formats)
             for value in row
         ]
         for row in rows
     ]
-    minimums, naturals, loads = _column_metrics(headers, rows)
+    minimums, naturals, loads = _column_metrics(headers, rows, formats.unknown_value)
     panels = _column_panels(minimums, width_chars)
-    name, of, *_ = labels(language)
-    panel_word = {"ru": "Колонки", "he": "עמודות", "es": "Columnas", "pt": "Colunas"}.get(language, "Columns")
+    name, of, *_ = labels(language, formats)
+    panel_word = formats.label("paging.panels", language)
     pieces: list[str] = []
     for panel_number, columns in enumerate(panels, 1):
         widths = _allocated_widths(columns, minimums, naturals, loads, width_chars)
@@ -170,7 +171,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
         def wrapped(values: list[str]) -> list[str]:
             parts = [
                 textwrap.wrap(
-                    values[column] or "—",
+                    values[column] or formats.unknown_value,
                     width=widths[index],
                     replace_whitespace=False,
                     drop_whitespace=False,
@@ -194,17 +195,11 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
             if not pending:
                 return
             first, last = pending[0][0], pending[-1][0]
-            caption = f"> {name} {first}–{last} {of} {total}"
+            caption = formats.render("paging.caption", rows_label=name, first=first, last=last, of_label=of, total=total)
             if len(panels) > 1:
-                caption += f" · {panel_word} {panel_number}/{len(panels)}"
-            pieces.append(
-                caption
-                + "\n\n```text\n"
-                + "\n".join(heading)
-                + "\n"
-                + "\n".join(block for _, block in pending)
-                + "\n```"
-            )
+                caption += formats.render("paging.panel_suffix", panels_label=panel_word, panel=panel_number, panels=len(panels))
+            pieces.append(formats.render("paging.grid", caption=caption,
+                header="\n".join(heading), rows="\n".join(block for _, block in pending)))
             pending.clear()
 
         for offset, block in enumerate(row_blocks):
@@ -225,11 +220,11 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
         flush()
     # Expand every clipped value alongside its row. Next/all therefore preserve
     # the complete text, not just a preview whose hidden tail cannot be requested.
-    full_label = {"ru": "Полный текст", "he": "הטקסט המלא", "es": "Texto completo", "pt": "Texto completo"}.get(language, "Full text")
+    full_label = formats.label("paging.full_text", language)
     for offset, row in enumerate(original_rows):
         for column, value in enumerate(row):
             if len(value) > transport_cell_limit:
-                pieces.append(f"{full_label} · {start + offset} · {headers[column]}")
+                pieces.append(formats.render("paging.full_text", label=full_label, row=start + offset, column=headers[column]))
                 fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", value)), default=0))
                 pieces.extend(prose_blocks(f"{fence}text\n{value}\n{fence}", chunk_size))
     return pieces
@@ -303,6 +298,7 @@ class PendingReply:
     page_rows: int
     width_chars: int
     cell_max_chars: int = 600
+    formats: MessageFormats = field(default_factory=default_message_formats)
     primary_table_id: int = 0
     token: str = field(default_factory=lambda: uuid4().hex[:16])
     position: int = 0
@@ -313,7 +309,8 @@ class PendingReply:
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
-              language: str | None = None, cell_max_chars: int = 600) -> PendingReply:
+              language: str | None = None, cell_max_chars: int = 600,
+              formats: MessageFormats | None = None) -> PendingReply:
         """Parse all Markdown tables and preserve surrounding prose in source order."""
         source, units, prose, index, table_id = text.splitlines(), [], [], 0, 0
         def flush() -> None:
@@ -368,6 +365,7 @@ class PendingReply:
             width_chars=width_chars,
             cell_max_chars=cell_max_chars,
             primary_table_id=primary_table_id,
+            formats=formats or default_message_formats(),
         )
 
     @property
@@ -427,7 +425,7 @@ class PendingReply:
             rows = [u.row for u in self.units[position:end]]
             pieces = render_table(unit.headers, rows, start=unit.row_index, total=unit.table_total,
                                   width_chars=self.width_chars, chunk_size=self.chunk_size,
-                                  language=self.language, cell_max_chars=self.cell_max_chars)
+                                  language=self.language, cell_max_chars=self.cell_max_chars, formats=self.formats)
             for i, piece in enumerate(pieces):
                 # A row split across messages is committed only after all its fragments arrive.
                 pages.append(Page(piece, end if i == len(pieces) - 1 else position))
@@ -437,9 +435,12 @@ class PendingReply:
 
     def notice(self) -> str:
         """Disclose full size and requested-delivery controls without claiming full delivery."""
-        _, _, total, shown, remaining, _, _, question = labels(self.language)
-        noun = {"ru": "строк таблиц" if self.tabular else "блоков", "en": "table rows" if self.tabular else "blocks"}.get(self.language, "")
-        return f"{total}: {self.total} {noun}. {shown}: {self.shown}. {remaining}: {self.remaining}.\n{question}"
+        _, _, total, shown, remaining, _, _, question = labels(self.language, self.formats)
+        noun = self.formats.label("paging.table_rows" if self.tabular else "paging.blocks", self.language)
+        return self.formats.render("paging.notice", total_label=total, total=self.total,
+            noun=noun, shown_label=shown, shown=self.shown, remaining_label=remaining,
+            remaining=self.remaining, question=question)
+
 
 
 def continuation_count(text: str, default: int) -> int | None | bool:

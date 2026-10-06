@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from nerdush.config import PresentationSettings
+from nerdush.message_formats import MessageFormats, default_message_formats
 from nerdush.topology2.query import GraphQueryService, QueryError
 
 ByteUnit = Literal["bytes", "KiB", "MiB", "GiB", "TiB", "kB", "MB", "GB", "TB"]
@@ -25,33 +26,6 @@ _BYTE_FACTORS = {
     "MB": 1000**2,
     "GB": 1000**3,
     "TB": 1000**4,
-}
-_DISPLAY_TEXT = {
-    "en": (
-        "not reported",
-        "Incomplete topology2 coverage:",
-        "—: value not reported; object absence is not confirmed.",
-    ),
-    "ru": (
-        "не указано",
-        "Неполное покрытие topology2:",
-        "—: значение не указано; отсутствие объекта не подтверждено.",
-    ),
-    "he": (
-        "לא דווח",
-        "כיסוי topology2 חלקי:",
-        "—: הערך לא דווח; היעדר האובייקט לא אושר.",
-    ),
-    "es": (
-        "no indicado",
-        "Cobertura incompleta de topology2:",
-        "—: valor no indicado; no se ha confirmado la ausencia del objeto.",
-    ),
-    "pt": (
-        "não informado",
-        "Cobertura incompleta do topology2:",
-        "—: valor não informado; a ausência do objeto não foi confirmada.",
-    ),
 }
 
 
@@ -127,7 +101,7 @@ class AnswerDraft(BaseModel):
 
 
 def parse_draft(text: str) -> AnswerDraft:
-    """Accept the JSON contract; never pass model-authored markup to delivery."""
+    """Parse an explicitly structured answer; ordinary prose follows the text path."""
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
     return AnswerDraft.model_validate_json(text)
 
@@ -175,9 +149,9 @@ def _visible(value: object, show_references: bool) -> object:
     return value
 
 
-def _scalar(value: object) -> str:
+def _scalar(value: object, formats: MessageFormats | None = None) -> str:
     if value is None or value == "":
-        return "—"
+        return (formats or default_message_formats()).unknown_value
     if isinstance(value, dict) and set(value) == {"decimal"}:
         return str(value["decimal"])
     text = str(value)
@@ -196,7 +170,9 @@ class _Values:
     def __init__(self, settings: PresentationSettings, language: str):
         self.settings = settings
         self.language = language
-        self.text = _DISPLAY_TEXT.get(language, _DISPLAY_TEXT["en"])
+        self.formats = settings.message_formats
+        self.text = tuple(self.formats.label("answers." + key, language) for key in
+                          ("not_reported", "incomplete", "unknown_note"))
         self.unknown = False
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
@@ -204,7 +180,7 @@ class _Values:
         if not _complex(value):
             if value is None or value == "":
                 self.unknown = True
-            return _scalar(value)
+            return _scalar(value, self.formats)
         if not value:
             self.unknown = True
             return self.text[0]
@@ -265,7 +241,7 @@ class _Values:
 
     def details(self, value: object, path: str) -> list[str]:
         if not _complex(value) or not value:
-            return [f"- {path}: {self.compact(value)}"]
+            return [self.formats.render("answers.field", label=path, value=self.compact(value))]
         items = value.items() if isinstance(value, dict) else enumerate(value, 1)
         return [
             line
@@ -330,77 +306,79 @@ def _render_rows(
 ) -> str:
     """Render every projected value using structure/form, without relevance heuristics."""
     if not rows:
-        return "topology2: 0 rows"
+        return values.formats.render("answers.empty_rows")
     if not columns:
-        return f"topology2: {len(rows)} rows (internal references hidden)"
+        return values.formats.render("answers.hidden_rows", count=len(rows))
     monitoring = all("state" in row and any(key in row for key in ("host", "host_name", "name"))
                      and any(key in row for key in ("output", "plugin_output")) for row in rows)
     if monitoring:
-        detail_label = {"ru": "Подробности", "he": "פרטים", "es": "Detalles", "pt": "Detalhes"}.get(values.language, "Details")
-        host_label = {"ru": "Хост", "he": "מארח", "es": "Host", "pt": "Host"}.get(values.language, "Host")
-        age_label = {"ru": "Возраст", "he": "משך", "es": "Edad", "pt": "Idade"}.get(values.language, "Age")
-        lines = [f"| ● | {host_label} | {age_label} | {detail_label} |", "| --- | --- | --- | --- |"]
+        formats = values.formats
+        policy = formats.monitoring
+        headings = {"state": policy.state_marker, **{key: formats.label("monitoring." + key, values.language)
+                    for key in ("host", "age", "details")}}
+        lines = [formats.render("answers.table_row", cells=formats.table["cell_separator"].join(headings[key] for key in policy.columns)),
+                 formats.render("answers.table_row", cells=formats.table["cell_separator"].join(formats.table["separator_cell"] for _ in policy.columns))]
         for row in rows:
             state = str(row["state"]).upper()
             host_only = row.get("kind") == "hosts" or ("name" in row and "host_name" not in row and "service" not in row)
-            circle = ("🟢" if state in {"0", "OK", "UP"} else "🔴" if state in {"2", "CRIT", "DOWN", "UNREACHABLE"} or host_only and state == "1" else "🟡" if state in {"1", "WARN"} else "⚪")
+            status = ("ok" if state in {"0", "OK", "UP"} else "crit" if state in {"2", "CRIT", "DOWN", "UNREACHABLE"} or host_only and state == "1" else "warn" if state in {"1", "WARN"} else "unknown")
+            circle = policy.icons[status]
             host = row.get("host", row.get("host_name", row.get("name")))
             age = row.get("age")
-            if age is None and isinstance(row.get("last_state_change"), (int, float)) and row["last_state_change"] > 0:
+            if isinstance(row.get("last_state_change"), (int, float)) and row["last_state_change"] > 0:
                 seconds = max(0, int(datetime.now(UTC).timestamp() - row["last_state_change"]))
-                age = f"{seconds // 86400}d {(seconds % 86400) // 3600}h" if seconds >= 86400 else f"{seconds // 3600}h {(seconds % 3600) // 60}m" if seconds >= 3600 else f"{seconds // 60}m"
+                age = formats.age(seconds)
             service = row.get("service", row.get("description", ""))
             output = row.get("output", row.get("plugin_output", ""))
-            details = (str(service) + ": " if service else "") + str(output or "")
-            lines.append("| " + " | ".join(_scalar(str(value)) if value is not None else "—" for value in (circle, host, age, details)) + " |")
+            details = formats.render("monitoring.service_details", service=service, output=output or "") if service else str(output or "")
+            record = {"state": circle, "host": host, "age": age, "details": details}
+            lines.append(formats.render("answers.table_row", cells=formats.table["cell_separator"].join(
+                _scalar(record[key], formats) for key in policy.columns)))
         return "\n".join(lines)
     kind = presentation.kind
     if kind == "auto":
         kind = "card" if presentation.purpose == "diagnosis" and len(rows) <= values.settings.card_max_rows else "table"
     if kind == "card":
         return "\n\n".join("\n".join(
-            f"- {_scalar(column.label)}: {values.cell(row.get(column.key), column)}"
+            values.formats.render("answers.field", label=_scalar(column.label), value=values.cell(row.get(column.key), column))
             for column in columns) for row in rows)
     if presentation.purpose == "details" or any(
         _requires_blocks(row.get(c.key)) for row in rows for c in columns
     ):
         lines = []
         for number, row in enumerate(rows, 1):
-            lines.append(f"\n{number}.")
+            lines.append(values.formats.render("answers.row_number", number=number))
             for column in columns:
                 value = row.get(column.key)
                 if _complex(value):
                     lines.extend(values.details(value, _scalar(column.label)))
                 else:
                     lines.append(
-                            f"- {_scalar(column.label)}: {values.cell(value, column)}"
+                            values.formats.render("answers.field", label=_scalar(column.label), value=values.cell(value, column))
                     )
         return "\n".join(lines)
     if kind == "table":
         lines = [
-            "| " + " | ".join(_scalar(c.label) for c in columns) + " |",
-            "| " + " | ".join("---" for _ in columns) + " |",
+            values.formats.render("answers.table_row", cells=values.formats.table["cell_separator"].join(_scalar(c.label) for c in columns)),
+            values.formats.render("answers.table_row", cells=values.formats.table["cell_separator"].join(values.formats.table["separator_cell"] for _ in columns)),
         ]
         lines.extend(
-            "| "
-            + " | ".join(
+            values.formats.render("answers.table_row", cells=values.formats.table["cell_separator"].join(
                 values.cell(
                     row.get(c.key),
                     c,
                     summarize=presentation.purpose != "details",
                 )
                 for c in columns
-            )
-            + " |"
+            ))
             for row in rows
         )
         return "\n".join(lines)
     return "\n".join(
-        "- "
-        + "; ".join(
-            f"{_scalar(c.label)}: {values.cell(row.get(c.key), c, summarize=presentation.purpose != 'details')}"
+        values.formats.render("answers.list_item", text="; ".join(
+            values.formats.render("answers.inline_field", label=_scalar(c.label), value=values.cell(row.get(c.key), c, summarize=presentation.purpose != "details"))
             for c in columns
-        )
+        ))
         for row in rows
     )
 
@@ -417,24 +395,24 @@ def render_answer(
     values = _Values(settings or PresentationSettings(), language)
     blocks = list(draft.content.paragraphs)
     if draft.presentation.kind == "code":
-        blocks = [f"```{draft.presentation.language}\n" + "\n\n".join(blocks) + "\n```"]
+        blocks = [values.formats.render("answers.code", fence="```", language=draft.presentation.language, text="\n\n".join(blocks))]
     elif draft.presentation.kind == "list":
-        blocks = ["\n".join("- " + paragraph for paragraph in blocks)]
+        blocks = ["\n".join(values.formats.render("answers.list_item", text=paragraph) for paragraph in blocks)]
     elif draft.presentation.kind == "steps":
-        blocks = ["\n".join(f"{i}. {paragraph}" for i, paragraph in enumerate(blocks, 1))]
+        blocks = ["\n".join(values.formats.render("answers.step", number=i, text=paragraph) for i, paragraph in enumerate(blocks, 1))]
     for block in draft.content.blocks:
         if block.kind == "code":
             fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", block.text)), default=0))
-            blocks.append(f"{fence}{block.language}\n{block.text}\n{fence}")
+            blocks.append(values.formats.render("answers.code", fence=fence, language=block.language, text=block.text))
         elif block.kind == "steps":
-            blocks.append("\n".join(f"{i}. {item}" for i, item in enumerate(block.items, 1)))
+            blocks.append("\n".join(values.formats.render("answers.step", number=i, text=item) for i, item in enumerate(block.items, 1)))
         else:
             blocks.append(block.text)
     for reference in dict.fromkeys(draft.presentation.result_refs):
         result = service.result(reference, scope=scope)
         if result.get("source") == "livestatus" and result.get("query_language") != "lql":
             from nerdush.topology2.problems import problem_report_text
-            blocks.extend(line for line in problem_report_text(result, language) if line not in blocks)
+            blocks.extend(line for line in problem_report_text(result, language, formats=values.formats) if line not in blocks)
         # Overview/analysis may deliberately display query summaries only. Missing
         # summaries fall back to selected rows, preserving evidence without repair.
         if draft.presentation.include_rows or not any(
@@ -496,15 +474,14 @@ def render_answer(
             )
             if result.get("issues"):
                 blocks.append(
-                    "topology2 issues:\n"
-                    + "\n".join(
+                    values.formats.render("answers.issues", text="\n".join(
                         values.details(
                             _visible(
                                 result["issues"], draft.presentation.show_references
                             ),
                             "issues",
                         )
-                    )
+                    ))
                 )
     blocks.extend(draft.content.caveats)
     if values.unknown:
@@ -521,7 +498,7 @@ def render_problem_report(result: dict, *, settings: PresentationSettings, langu
             """Present already-read evidence without any graph or socket access."""
             return result
 
-    draft = AnswerDraft(content=AnswerContent(paragraphs=problem_report_text(result, language)),
+    draft = AnswerDraft(content=AnswerContent(paragraphs=problem_report_text(result, language, formats=settings.message_formats)),
         presentation=Presentation(kind="table", purpose="diagnosis",
                                   result_refs=["report"] if result.get("rows") else []))
     return render_answer(draft, Report(), scope="command", settings=settings, language=language)

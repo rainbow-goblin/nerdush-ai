@@ -9,6 +9,8 @@ paths:
   base_dir: /opt/nerdush
 
 telegram:
+  # Layouts, state icons, localized paging labels and command templates.
+  formats_catalog_file: presentation/telegram.yml
   bot_token: null
   token_env: NERDUSH_TELEGRAM_BOT_TOKEN
   allowed_user_ids:

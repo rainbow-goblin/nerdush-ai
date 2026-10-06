@@ -24,6 +24,11 @@ from nerdush.linguistic_models import (
     STANZA_MODEL_DIR,
     STANZA_RESOURCES_VERSION,
 )
+from nerdush.message_formats import (
+    MessageFormats,
+    default_message_formats,
+    load_message_formats,
+)
 from nerdush.persona import PersonaSettings, load_persona_settings
 from nerdush.prompts import compose_prompt_files, load_prompt_file
 
@@ -98,6 +103,8 @@ class TelegramActivitySettings(BaseModel):
 
 
 class TelegramSettings(BaseModel):
+    formats_catalog_file: str | None = None
+    message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     bot_token: SecretStr | None = None
     token_env: str = "NERDUSH_TELEGRAM_BOT_TOKEN"
     allowed_user_ids: set[int] = Field(default_factory=set)
@@ -1432,6 +1439,7 @@ class LivestatusQuerySettings(BaseModel):
 
 class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
+    message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
     catalog_file: str | None = None
     field_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -1855,6 +1863,11 @@ def load_settings(path: str | Path | None = None) -> Settings:
     _resolve_runtime_paths(data)
 
     telegram = data.get("telegram", {})
+    if telegram.get("formats_catalog_file"):
+        formats_path = Path(telegram["formats_catalog_file"])
+        if not formats_path.is_absolute():
+            formats_path = config_path.parent / formats_path
+        telegram["message_formats"] = load_message_formats(formats_path)
     activity = telegram.get("activity", {})
     if activity.get("progress_catalog_file"):
         catalog_path = Path(activity["progress_catalog_file"])
@@ -1922,6 +1935,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if presentation.get("catalog_file"):
         with (config_path.parent / presentation["catalog_file"]).open(encoding="utf-8") as stream:
             presentation.update(yaml.safe_load(stream))
+    if telegram.get("message_formats") is not None:
+        presentation["message_formats"] = telegram["message_formats"]
     context_broker = agent.setdefault("context_broker", {})
     if agent["persona"].get("catalog_hash"):
         cache = context_broker.setdefault("semantic_cache", {})

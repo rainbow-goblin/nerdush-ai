@@ -30,6 +30,7 @@ from nerdush.config import TelegramSettings
 from nerdush.hitl import ActionDecisionRejected, ActionPolicyDenied, ActionProposal
 from nerdush.memory.segment_manager import SessionLifecycleRace
 from nerdush.memory.turn_receipts import DeliveryStatus
+from nerdush.message_formats import MessageFormats, default_message_formats
 from nerdush.topology2.dump import write_graph2_dump
 from nerdush.topology2.repository import Topology2Unavailable
 
@@ -408,6 +409,12 @@ def _compose_input(update: Update) -> str:
     return text
 
 
+def _message_formats(container) -> MessageFormats:
+    """Use the configured YAML catalogue, including minimal standalone command contexts."""
+    settings = getattr(getattr(container, "settings", None), "telegram", None)
+    return getattr(settings, "message_formats", None) or default_message_formats()
+
+
 # Handle the Telegram /start command.
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
@@ -418,19 +425,15 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 # Handle the Telegram /hello command.
 async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
+    formats = _message_formats(container)
     try:
         await container.redis.runtime.ping()
-        redis_status = "✅ Redis connected"
+        redis_status = formats.render("commands.redis_ok")
     except Exception as exc:
-        redis_status = f"❌ Redis error: {exc}"
-    await update.effective_message.reply_text(
-        "👋 Nerdush AI\n"
-        f"Version: {__version__}\n"
-        "Status: ready\n"
-        f"{redis_status}\n\n"
-        "Commands: /live_crit, /chat_status, /chat_new, /chat_end, /persona, "
-        "/graph2_dump, /profiling"
-    )
+        redis_status = formats.render("commands.redis_error", error=exc)
+    await update.effective_message.reply_text(formats.render("commands.hello",
+        version=__version__, redis_status=redis_status,
+        commands="/live_crit, /chat_status, /chat_new, /chat_end, /persona, /graph2_dump, /profiling"))
 
 
 # Export this bot process's resident topology snapshots for an authorized operator.
@@ -514,7 +517,7 @@ async def new_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             thread_id = await container.sessions.new_thread(conversation_id)
         session_id = thread_id.rsplit(":", 1)[-1]
         await update.effective_message.reply_text(
-            f"New conversation started: {session_id}"
+            _message_formats(container).render("commands.new", session_id=session_id)
         )
 
 
@@ -532,39 +535,36 @@ async def end_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         else:
             thread_id = await container.sessions.end_thread(conversation_id)
         if thread_id is None:
-            await update.effective_message.reply_text("No active conversation.")
+            await update.effective_message.reply_text(_message_formats(container).render("commands.no_active"))
             return
         session_id = thread_id.rsplit(":", 1)[-1]
         await update.effective_message.reply_text(
-            f"Conversation ended: {session_id}\n"
-            "The next message will start a new context."
+            _message_formats(container).render("commands.end", session_id=session_id)
         )
 
 
 # Produce session timestamp for Telegram presentation and delivery.
-def _session_timestamp(raw: object, *, now: datetime) -> str:
+def _session_timestamp(raw: object, *, now: datetime, formats: MessageFormats | None = None) -> str:
     try:
         timestamp = datetime.fromtimestamp(float(raw), tz=UTC)
     except (TypeError, ValueError, OSError):
         return "n/a"
     age = max(0.0, (now - timestamp).total_seconds())
-    return f"{timestamp:%Y-%m-%d %H:%M:%S UTC} ({_format_elapsed(age)} ago)"
+    return (formats or default_message_formats()).render("commands.timestamp", timestamp=timestamp, age=_format_elapsed(age, formats))
 
 
 # Produce understanding cache status for Telegram presentation and delivery.
-def _understanding_cache_status(metadata: dict[str, str]) -> str:
+def _understanding_cache_status(metadata: dict[str, str], formats: MessageFormats | None = None) -> str:
+    formats = formats or default_message_formats()
     requests = max(0, int(metadata.get("understanding_requests", "0") or 0))
     hits = min(
         requests,
         max(0, int(metadata.get("understanding_cache_hits", "0") or 0)),
     )
     if not requests:
-        return "Understand semantic cache: n/a (0/0 measured requests)"
+        return formats.render("commands.cache_unmeasured")
     ratio = hits / requests
-    return (
-        f"Understand semantic cache: {ratio:.1%} "
-        f"({hits}/{requests}; {hits} LLM calls avoided)"
-    )
+    return formats.render("commands.cache", ratio=ratio, hits=hits, requests=requests)
 
 
 # Handle the Telegram /status command.
@@ -572,12 +572,12 @@ def _understanding_cache_status(metadata: dict[str, str]) -> str:
 # Telegram-sized result.
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     container = _container(context)
+    formats = _message_formats(container)
     active_requests = _runtime(context).active_requests(_conversation_id(update))
     thread_id = await _current_thread_id(update, container)
     if thread_id is None:
         await update.effective_message.reply_text(
-            "Nerdush AI · chat status\n"
-            "No active conversation. Send a message or use /chat_new.",
+            formats.render("commands.status_inactive"),
             do_quote=False,
         )
         return
@@ -586,8 +586,8 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     state = metadata.get("state", "active")
     turn_count = metadata.get("turn_count", "0")
     now = datetime.now(tz=UTC)
-    created_at = _session_timestamp(metadata.get("created_at"), now=now)
-    updated_at = _session_timestamp(metadata.get("updated_at"), now=now)
+    created_at = _session_timestamp(metadata.get("created_at"), now=now, formats=formats)
+    updated_at = _session_timestamp(metadata.get("updated_at"), now=now, formats=formats)
     llm_calls = int(metadata.get("llm_calls", "0") or 0)
     prompt_tokens = int(metadata.get("llm_prompt_tokens", "0") or 0)
     cached_tokens = min(
@@ -634,48 +634,29 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     last_stable_bytes = int(metadata.get("llm_last_stable_prompt_bytes", "0") or 0)
     last_dynamic_bytes = int(metadata.get("llm_last_dynamic_prompt_bytes", "0") or 0)
     if measured_calls:
-        prompt_volume = (
-            f"Prompt text UTF-8 ({measured_calls}/{llm_calls} measured calls): "
-            f"stable {stable_bytes / 1024:,.1f} KiB; "
-            f"dynamic {dynamic_bytes / 1024:,.1f} KiB\n"
-            f"Last call text: stable {last_stable_bytes / 1024:,.1f} KiB; "
-            f"dynamic {last_dynamic_bytes / 1024:,.1f} KiB\n"
-        )
+        prompt_volume = formats.render("commands.prompt_volume", measured_calls=measured_calls,
+            llm_calls=llm_calls, stable_kib=stable_bytes / 1024, dynamic_kib=dynamic_bytes / 1024,
+            last_stable_kib=last_stable_bytes / 1024, last_dynamic_kib=last_dynamic_bytes / 1024)
     else:
-        prompt_volume = "Prompt text UTF-8: n/a (no measured calls yet)\n"
+        prompt_volume = formats.render("commands.prompt_unmeasured")
     recent_attempts = container.request_timings.thread_summary(thread_id)
 
-    request_lines = ["Active requests: none"]
+    request_lines = [formats.render("commands.active_none")]
     if active_requests:
-        request_lines = [f"Active requests: {len(active_requests)}"]
-        request_lines.extend(
-            f"- {item.request_id} | {item.state} | {item.operation} | "
-            f"started {item.started_at_iso} ({item.age_seconds}s ago)"
-            for item in active_requests
-        )
+        request_lines = [formats.render("commands.active_count", count=len(active_requests))]
+        request_lines.extend(formats.render("commands.active_request", request_id=item.request_id,
+            state=item.state, operation=item.operation, started_at=item.started_at_iso,
+            age_seconds=item.age_seconds) for item in active_requests)
 
-    await update.effective_message.reply_text(
-        "Nerdush AI · chat status\n"
-        f"Session: {session_id}\n"
-        f"State: {state}\n"
-        f"Started: {created_at}\n"
-        f"Last activity: {updated_at}\n"
-        f"Turns: {turn_count}\n"
-        f"Requests on this worker: {recent_attempts['observed']} observed; "
-        f"{recent_attempts['failed']} failed before turn persistence\n"
-        f"LLM calls: {llm_calls}\n"
-        f"Tokens: {total_tokens:,} total; {prompt_tokens:,} prompt; "
-        f"{completion_tokens:,} completion\n"
-        f"Prompt cache: {cached_tokens:,}/{prompt_tokens:,} "
-        f"({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}\n"
-        f"{prompt_volume}"
-        f"{_understanding_cache_status(metadata)}\n"
-        f"Last model: {last_model}\n"
-        f"Last request: {last_total:,} total; {last_prompt:,} prompt; "
-        f"{last_cached:,} cached ({last_ratio:.1%}); "
-        f"{last_completion:,} completion\n"
-        + "\n".join(request_lines)
-    )
+    await update.effective_message.reply_text(formats.render("commands.status",
+        session_id=session_id, state=state, created_at=created_at, updated_at=updated_at,
+        turn_count=turn_count, observed=recent_attempts['observed'], failed=recent_attempts['failed'],
+        llm_calls=llm_calls, total_tokens=total_tokens, prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens, cached_tokens=cached_tokens, cache_ratio=cache_ratio,
+        cache_class=cache_class, uncached_tokens=uncached_tokens, prompt_volume=prompt_volume,
+        understanding_cache=_understanding_cache_status(metadata, formats), last_model=last_model,
+        last_total=last_total, last_prompt=last_prompt, last_cached=last_cached,
+        last_ratio=last_ratio, last_completion=last_completion, active_requests="\n".join(request_lines)))
 
 
 # Handle the Telegram /sessions command.
@@ -1195,14 +1176,16 @@ async def tools_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 # Format elapsed for display.
-def _format_elapsed(seconds: float) -> str:
+def _format_elapsed(seconds: float, formats: MessageFormats | None = None) -> str:
+    """Calculate components and apply the YAML duration template."""
+    formats = formats or default_message_formats()
     if seconds < 60:
-        return f"{seconds:.1f}s"
+        return formats.render("elapsed.seconds", seconds=seconds)
     minutes, remainder = divmod(int(seconds), 60)
     if minutes < 60:
-        return f"{minutes}m {remainder}s"
+        return formats.render("elapsed.minutes", minutes=minutes, seconds=remainder)
     hours, minutes = divmod(minutes, 60)
-    return f"{hours}h {minutes}m {remainder}s"
+    return formats.render("elapsed.hours", hours=hours, minutes=minutes, seconds=remainder)
 
 
 # Handle the Telegram /profile command.
@@ -1767,9 +1750,9 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
         if isinstance(message_id, int):
             reply.message_ids.append(message_id)
     if not reply.complete:
-        _, _, _, _, _, next_label, all_label, _ = labels(reply.language)
+        _, _, _, _, _, next_label, all_label, _ = labels(reply.language, reply.formats)
         keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton(f"{next_label} {min(reply.page_rows, reply.remaining)}",
+            InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining)),
                 callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
             InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all"),
         ]])
@@ -1800,7 +1783,8 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
             logger.warning("TELEGRAM_DELIVERY language metadata unavailable")
     reply = PendingReply.parse(text, chunk_size=setting("reply_chunk_size"),
         page_rows=setting("reply_table_page_rows"), width_chars=setting("reply_table_width_chars"),
-        language=language, cell_max_chars=setting("reply_table_cell_max_chars"))
+        language=language, cell_max_chars=setting("reply_table_cell_max_chars"),
+        formats=_message_formats(container))
     reply.request_id = request_id
     if delivered_message_ids is not None:
         reply.message_ids = delivered_message_ids
@@ -1836,8 +1820,8 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
         return False
     if reply is None or (token is not None and token != reply.token):
         if token is not None or text.strip().casefold() in {"ещё", "еще", "дальше", "next", "more"}:
-            await update.effective_message.reply_text("Результат больше не доступен для продолжения. Повторите исходный запрос."
-                if not reply or reply.language == "ru" else "This result is no longer available. Repeat the original request.")
+            formats = reply.formats if reply else _message_formats(_container(context))
+            await update.effective_message.reply_text(formats.label("paging.expired", reply.language if reply else "ru"))
             return True
         return False
     settings = _container(context).settings.telegram
