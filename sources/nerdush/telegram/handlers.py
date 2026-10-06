@@ -1735,7 +1735,8 @@ async def _send_reply_page(update: Update, text: str, timeout: float) -> object:
     try:
         return await _reply_text_with_flood_retry(update.effective_message,
             markdown_to_telegram_html(text), parse_mode=ParseMode.HTML, **kwargs)
-    except BadRequest:
+    except BadRequest as exc:
+        logger.warning("TELEGRAM_FORMAT_FALLBACK error=%s", str(exc))
         return await _reply_text_with_flood_retry(update.effective_message,
             markdown_to_plain_text(text), **kwargs)
 
@@ -1743,7 +1744,7 @@ async def _send_reply_page(update: Update, text: str, timeout: float) -> object:
 async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
     """Commit cursor positions after sends, so undisplayed rows remain available."""
-    for page in reply.pages(count):
+    for page in reply.pages(count) if count != 0 else []:
         sent = await _send_reply_page(update, page.text, timeout)
         reply.position = page.end
         message_id = getattr(sent, "message_id", None)
@@ -1751,6 +1752,9 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
             reply.message_ids.append(message_id)
     if not reply.complete:
         _, _, _, _, _, next_label, all_label, _ = labels(reply.language, reply.formats)
+        if reply.large_selection and reply.shown == 0:
+            next_label = reply.formats.label("paging.first", reply.language)
+            all_label = reply.formats.label("paging.large_all", reply.language)
         keyboard = InlineKeyboardMarkup([[
             InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining)),
                 callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
@@ -1799,6 +1803,8 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
             max_results=setting("reply_pending_max_results"))
     # Deliver a useful initial prose section; tables continue counting exact rows.
     count = reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
+    if runtime is not None and reply.large_selection:
+        count = 0
     await _send_pending(update, reply, count if runtime is not None else None,
                         setting("reply_timeout_seconds"))
     if reply.complete and runtime is not None:

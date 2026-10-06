@@ -280,8 +280,8 @@ def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
 
     assert len(pages) == 2
     assert "**node2 — ZFS datasets**" in pages[0]
-    assert "> Rows 1–2 of 3" in pages[0]
-    assert "> Rows 3–3 of 3" in pages[1]
+    assert "Rows 1–2 of 3" in pages[0]
+    assert "Rows 3–3 of 3" in pages[1]
     assert "```text" in pages[0]
     assert "dpool16/cpbclouds/agplenus/workarea" in pages[0]
     assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
@@ -295,26 +295,25 @@ def test_telegram_table_pages_render_single_column_host_list() -> None:
     )
 
     assert len(pages) == 2
-    assert "> Rows 1–2 of 3" in pages[0]
+    assert "Rows 1–2 of 3" in pages[0]
     assert "```text\nHost" in pages[0]
     assert "node3" in pages[1]
 
 
-def test_wide_table_wraps_every_value_in_bounded_grid() -> None:
+def test_wide_single_host_table_preserves_every_value_in_records() -> None:
     model = "AMD EPYC 73F3 16-Core Processor"
     text = f"| Host | CPU | RAM | Disks |\n|---|---|---|---|\n| pve1 | {model} | 1024 GiB | 4 × Samsung SSD 870, 500 GB each |"
     pages = _telegram_table_pages(text, 10, width_chars=60)
-    assert len(pages) == 1 and "```text" in pages[0]
+    assert len(pages) == 1 and "> **pve1**" in pages[0]
     assert "pve1" in pages[0] and "1024 GiB" in pages[0]
-    lines = pages[0].split("```text\n")[1].split("\n```")[0].splitlines()
-    assert max(map(len, lines)) <= 60
+    assert model in pages[0]
     assert "AMD EPYC" in pages[0] and "500 GB" in pages[0]
 
 
 def test_table_values_with_literal_pipe_keep_their_column() -> None:
     pages = _telegram_table_pages("| Host | Model |\n|---|---|\n| node | vendor\\|model |", 10)
     assert len(pages) == 1 and "vendor|model" in pages[0]
-    assert "> Rows 1–1 of 1" in pages[0]
+    assert "Rows 1–1 of 1" in pages[0]
 
 # Regression case: agent reply uses telegram html.
 def test_agent_reply_uses_telegram_html() -> None:

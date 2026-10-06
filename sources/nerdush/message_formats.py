@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from string import Formatter
@@ -19,6 +20,7 @@ class MonitoringFormat(BaseModel):
     columns: list[Literal["state", "host", "age", "details"]]
     state_marker: str = Field(min_length=1)
     icons: dict[str, str]
+    include_service: bool
 
     @model_validator(mode="after")
     def complete_columns_and_icons(self):
@@ -39,6 +41,51 @@ class MonitoringFormat(BaseModel):
         return self
 
 
+class TableRendering(BaseModel):
+    """YAML policy for every table, including ordinary model-authored Markdown."""
+
+    model_config = ConfigDict(extra="forbid")
+    layout: Literal["auto", "blockquote", "grid"]
+    grid_max_columns: int = Field(ge=1)
+    healthy_column_order: list[str]
+    details_priority_weight: float = Field(ge=1)
+    deduplicate_columns: bool
+    column_alias_separator: str = Field(min_length=1)
+    multirow_grid: bool
+    contextual_constants: bool
+    large_result_rows: int = Field(ge=0)
+    column_roles: dict[str, list[str]]
+    states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
+
+    @model_validator(mode="after")
+    def complete_roles(self):
+        """Catch missing role/state domains once during catalogue loading."""
+        if set(self.column_roles) != {
+            "state",
+            "host_state",
+            "host",
+            "identity",
+            "age",
+            "details",
+            "service",
+        }:
+            raise ValueError("Table column role policy is incomplete")
+        if len(set(self.healthy_column_order)) != len(
+            self.healthy_column_order
+        ) or not set(self.healthy_column_order) <= set(self.column_roles):
+            raise ValueError("Healthy column order requires distinct known roles")
+        if set(self.states) != {"services", "hosts"}:
+            raise ValueError("Table state mappings require services and hosts")
+        aliases = [
+            value.strip().casefold()
+            for values in self.column_roles.values()
+            for value in values
+        ]
+        if not all(aliases) or len(aliases) != len(set(aliases)):
+            raise ValueError("Table column roles must have unique nonempty aliases")
+        return self
+
+
 class MessageFormats(BaseModel):
     """Validated templates and five-language labels; no executable template language."""
 
@@ -49,6 +96,7 @@ class MessageFormats(BaseModel):
     labels: dict[str, dict[str, str]]
     monitoring: MonitoringFormat
     table: dict[str, str]
+    table_rendering: TableRendering
 
     @model_validator(mode="after")
     def validate_catalog(self):
@@ -97,6 +145,46 @@ class MessageFormats(BaseModel):
         """Use English for unsupported delivery languages, without a model call."""
         return self.labels[key].get(language, self.labels[key]["en"])
 
+    def column_role(self, header: str) -> str | None:
+        """Resolve a display header using only the configured aliases and localized captions."""
+        normalized = header.strip().strip("*_`").casefold()
+        if self.table_rendering.column_alias_separator in normalized:
+            roles = [
+                self.column_role(part)
+                for part in normalized.split(
+                    self.table_rendering.column_alias_separator
+                )
+            ]
+            return next((role for role in roles if role is not None), None)
+        if normalized == self.monitoring.state_marker.casefold():
+            return "state"
+        for role, names in self.table_rendering.column_roles.items():
+            if normalized in {name.casefold() for name in names}:
+                return role
+        for role in ("host", "age", "details", "service"):
+            if normalized in {
+                v.casefold() for v in self.labels["monitoring." + role].values()
+            }:
+                return role
+        return None
+
+    def state_icon(self, value: object, *, host_state: bool = False) -> str | None:
+        """Keep host/service state meanings distinct and preserve already-rendered icons."""
+        normalized = str(value).strip().strip("*_`").casefold()
+        for icon in self.monitoring.icons.values():
+            if normalized == icon.casefold() or normalized.startswith(
+                icon.casefold() + " "
+            ):
+                return icon
+        states = self.table_rendering.states["hosts" if host_state else "services"]
+        category = states.get(normalized)
+        if category is None:
+            for token in re.split(r"\s+", normalized):
+                if token in states:
+                    category = states[token]
+                    break
+        return self.monitoring.icons[category] if category else None
+
     def age(self, seconds: int | None) -> str:
         """Apply the external duration format to an already-calculated elapsed value."""
         if seconds is None:
@@ -138,40 +226,40 @@ def default_message_formats() -> MessageFormats:
 
 # Renderer interface, not appearance defaults. Actual text and markup live in YAML.
 _TEMPLATE_FIELDS = {
-    "monitoring.title": {"age", "host", "state"},
+    "monitoring.title": {"age", "state", "host"},
     "monitoring.detail_line": {"text"},
     "monitoring.service_details": {"output", "service"},
-    "monitoring.counts": {"services", "hosts", "hosts_label", "services_label"},
+    "monitoring.counts": {"services_label", "services", "hosts_label", "hosts"},
     "age.days": {"hours", "days"},
-    "age.hours": {"hours", "minutes"},
+    "age.hours": {"minutes", "hours"},
     "age.minutes": {"minutes"},
-    "paging.caption": {"of_label", "total", "last", "rows_label", "first"},
+    "paging.caption": {"of_label", "rows_label", "first", "last", "total"},
     "paging.panel_suffix": {"panel", "panels_label", "panels"},
-    "paging.grid": {"caption", "rows", "header"},
-    "paging.full_text": {"label", "column", "row"},
+    "paging.grid": {"rows", "header", "caption"},
+    "paging.full_text": {"row", "column", "label"},
     "paging.clip_suffix": {"count"},
     "paging.notice": {
-        "shown_label",
-        "question",
-        "shown",
-        "remaining",
-        "total",
-        "noun",
         "total_label",
+        "shown_label",
+        "noun",
+        "shown",
         "remaining_label",
+        "question",
+        "total",
+        "remaining",
     },
-    "paging.next_button": {"label", "count"},
-    "answers.field": {"label", "value"},
-    "answers.inline_field": {"label", "value"},
+    "paging.next_button": {"count", "label"},
+    "answers.field": {"value", "label"},
+    "answers.inline_field": {"value", "label"},
     "answers.row_number": {"number"},
     "answers.table_row": {"cells"},
     "answers.list_item": {"text"},
-    "answers.step": {"number", "text"},
-    "answers.code": {"language", "fence", "text"},
+    "answers.step": {"text", "number"},
+    "answers.code": {"text", "language", "fence"},
     "answers.empty_rows": set(),
     "answers.hidden_rows": {"count"},
     "answers.issues": {"text"},
-    "commands.hello": {"version", "commands", "redis_status"},
+    "commands.hello": {"commands", "redis_status", "version"},
     "commands.redis_ok": set(),
     "commands.redis_error": {"error"},
     "commands.new": {"session_id"},
@@ -180,77 +268,97 @@ _TEMPLATE_FIELDS = {
     "commands.status_inactive": set(),
     "commands.timestamp": {"age", "timestamp"},
     "commands.cache_unmeasured": set(),
-    "commands.cache": {"hits", "ratio", "requests"},
+    "commands.cache": {"hits", "requests", "ratio"},
     "commands.prompt_unmeasured": set(),
     "commands.prompt_volume": {
-        "last_dynamic_kib",
-        "measured_calls",
-        "llm_calls",
-        "stable_kib",
         "dynamic_kib",
+        "measured_calls",
         "last_stable_kib",
+        "stable_kib",
+        "last_dynamic_kib",
+        "llm_calls",
     },
     "commands.active_none": set(),
     "commands.active_count": {"count"},
     "commands.active_request": {
-        "started_at",
-        "request_id",
         "state",
-        "operation",
+        "request_id",
+        "started_at",
         "age_seconds",
+        "operation",
     },
     "commands.status": {
+        "completion_tokens",
+        "active_requests",
         "observed",
-        "last_cached",
-        "cache_class",
         "prompt_tokens",
-        "uncached_tokens",
+        "updated_at",
+        "llm_calls",
+        "prompt_volume",
+        "last_model",
+        "created_at",
+        "last_total",
+        "session_id",
+        "cache_class",
         "turn_count",
         "last_completion",
+        "uncached_tokens",
+        "failed",
         "cache_ratio",
-        "active_requests",
-        "updated_at",
-        "last_model",
-        "last_total",
-        "state",
+        "last_cached",
+        "cached_tokens",
+        "understanding_cache",
+        "last_ratio",
         "total_tokens",
         "last_prompt",
-        "cached_tokens",
-        "last_ratio",
-        "llm_calls",
-        "completion_tokens",
-        "failed",
-        "understanding_cache",
-        "prompt_volume",
-        "session_id",
-        "created_at",
+        "state",
     },
     "elapsed.seconds": {"seconds"},
-    "elapsed.minutes": {"seconds", "minutes"},
-    "elapsed.hours": {"seconds", "hours", "minutes"},
+    "elapsed.minutes": {"minutes", "seconds"},
+    "elapsed.hours": {"minutes", "hours", "seconds"},
+    "monitoring.title_without_age": {"state", "host"},
+    "record.title": {"identity", "state", "age"},
+    "record.state_prefix": {"state"},
+    "record.age_suffix": {"age"},
+    "record.field": {"value", "label"},
+    "record.details": {"value"},
+    "record.named_identity": {"value", "label"},
+    "record.literal": {"value", "fence"},
+    "tables.ok_summary": {"count", "label"},
+    "tables.group_header": {"host"},
+    "record.literal_title": {"identity", "state", "age"},
+    "paging.table_caption": {"of_label", "rows_label", "first", "last", "total"},
+    "tables.context_field": {"label", "value"},
+    "paging.large_notice": {"found_label", "total", "noun", "question"},
 }
 _LABEL_KEYS = {
-    "monitoring.host",
-    "monitoring.details",
-    "paging.rows",
-    "paging.remaining",
-    "paging.panels",
-    "paging.next",
-    "monitoring.age",
-    "monitoring.services",
-    "answers.not_reported",
-    "answers.incomplete",
-    "paging.full_text",
-    "answers.unknown_note",
-    "paging.expired",
-    "paging.shown",
-    "paging.all",
-    "paging.blocks",
-    "paging.of",
+    "paging.found",
+    "paging.large_question",
+    "paging.first",
+    "paging.large_all",
     "monitoring.actionable",
-    "monitoring.hosts",
-    "monitoring.unchecked",
+    "paging.blocks",
+    "paging.remaining",
     "paging.question",
+    "paging.full_text",
+    "monitoring.details",
+    "paging.shown",
+    "paging.rows",
+    "answers.incomplete",
+    "answers.not_reported",
+    "paging.panels",
+    "monitoring.hosts",
+    "paging.of",
+    "answers.unknown_note",
     "paging.total",
+    "paging.next",
+    "paging.expired",
+    "paging.all",
     "paging.table_rows",
+    "monitoring.services",
+    "tables.ok_label",
+    "monitoring.host",
+    "monitoring.service",
+    "monitoring.age",
+    "monitoring.unchecked",
 }

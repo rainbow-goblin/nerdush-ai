@@ -10,14 +10,19 @@ from uuid import uuid4
 from nerdush.message_formats import MessageFormats, default_message_formats
 
 from .formatting import split_message
+from .table_layout import deduplicate_columns, render_adaptive_table, render_mobile_table
 
 
 def table_cells(line: str) -> list[str] | None:
     """Parse escaped pipes and preserve empty table cells."""
     line = line.strip()
-    if not (line.startswith("|") and line.endswith("|")):
+    if not re.search(r"(?<!\\)\|", line):
         return None
-    return [value.strip().replace(r"\|", "|") for value in re.split(r"(?<!\\)\|", line[1:-1])]
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith(r"\|"):
+        line = line[:-1]
+    return [value.strip().replace(r"\|", "|") for value in re.split(r"(?<!\\)\|", line)]
 
 
 def table_separator(line: str) -> bool:
@@ -130,9 +135,25 @@ def _allocated_widths(
 
 def render_table(headers: list[str], rows: list[list[str]], *, start: int, total: int,
                  width_chars: int, chunk_size: int, language: str,
-                 cell_max_chars: int = 600, formats: MessageFormats | None = None) -> list[str]:
+                 cell_max_chars: int = 600, formats: MessageFormats | None = None,
+                 shared_host: str | None = None,
+                 shared_fields: list[tuple[int, str]] | None = None) -> list[str]:
     """Render complete rows in adaptive column panels without splitting a row."""
     formats = formats or default_message_formats()
+    if formats.table_rendering.layout == "auto":
+        grid_formats = formats.model_copy(deep=True)
+        grid_formats.table_rendering.layout = "grid"
+        grid_formats.monitoring.layout = "grid"
+        def grid(selected_headers, selected_rows, offset, limit):
+            """Apply the existing literal-grid transport only to selected compact columns."""
+            return render_table(selected_headers, selected_rows, start=start + offset, total=total,
+                width_chars=width_chars, chunk_size=limit, language=language,
+                cell_max_chars=cell_max_chars, formats=grid_formats)
+        return render_adaptive_table(headers, rows, formats=formats, chunk_size=chunk_size,
+                                     language=language, total=total, grid=grid, shared_host=shared_host,
+                                     shared_fields=shared_fields or [])
+    if formats.table_rendering.layout == "blockquote":
+        return render_mobile_table(headers, rows, formats=formats, chunk_size=chunk_size)
     policy = formats.monitoring
     state_index = policy.columns.index("state")
     if len(headers) == 4 and headers[state_index].strip() == policy.state_marker and policy.layout == "blockquote":
@@ -161,6 +182,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
         for row in rows
     ]
     minimums, naturals, loads = _column_metrics(headers, rows, formats.unknown_value)
+    loads = [load * formats.table_rendering.details_priority_weight if formats.column_role(headers[i]) == "details" else load for i, load in enumerate(loads)]
     panels = _column_panels(minimums, width_chars)
     name, of, *_ = labels(language, formats)
     panel_word = formats.label("paging.panels", language)
@@ -195,7 +217,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
             if not pending:
                 return
             first, last = pending[0][0], pending[-1][0]
-            caption = formats.render("paging.caption", rows_label=name, first=first, last=last, of_label=of, total=total)
+            caption = formats.render("paging.table_caption", rows_label=name, first=first, last=last, of_label=of, total=total)
             if len(panels) > 1:
                 caption += formats.render("paging.panel_suffix", panels_label=panel_word, panel=panel_number, panels=len(panels))
             pieces.append(formats.render("paging.grid", caption=caption,
@@ -280,6 +302,8 @@ class Unit:
     row_index: int = 0
     table_total: int = 0
     table_id: int = 0
+    shared_host: str | None = None
+    shared_fields: list[tuple[int, str]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -313,6 +337,7 @@ class PendingReply:
               formats: MessageFormats | None = None) -> PendingReply:
         """Parse all Markdown tables and preserve surrounding prose in source order."""
         source, units, prose, index, table_id = text.splitlines(), [], [], 0, 0
+        formats = formats or default_message_formats()
         def flush() -> None:
             value = "\n".join(prose).strip()
             # Blank-delimited records remain together unless transport size requires splitting.
@@ -345,8 +370,22 @@ class PendingReply:
                 continue
             flush()
             table_id += 1
+            headers, rows = deduplicate_columns(headers, rows, formats)
+            host_index = next((i for i, header in enumerate(headers)
+                               if formats.column_role(header) == "host"), None)
+            hosts = {row[host_index] for row in rows} if host_index is not None else set()
+            shared_host = next(iter(hosts)) if len(hosts) == 1 and next(iter(hosts)) not in {"", formats.unknown_value} else None
+            shared_fields = []
+            if formats.table_rendering.contextual_constants and len(rows) > 1:
+                for i, header in enumerate(headers):
+                    if formats.column_role(header) is not None:
+                        continue
+                    values = {row[i] for row in rows}
+                    if len(values) == 1 and rows[0][i] not in {"", formats.unknown_value}:
+                        shared_fields.append((i, rows[0][i]))
             units.extend(Unit(headers=headers, row=row, row_index=i + 1,
-                              table_total=len(rows), table_id=table_id)
+                              table_total=len(rows), table_id=table_id, shared_host=shared_host,
+                              shared_fields=shared_fields)
                          for i, row in enumerate(rows))
             index = cursor
         flush()
@@ -395,6 +434,12 @@ class PendingReply:
     def complete(self) -> bool:
         return self.position >= len(self.units)
 
+    @property
+    def large_selection(self) -> bool:
+        """Request delivery choice for large retained row sets using external policy."""
+        threshold = self.formats.table_rendering.large_result_rows
+        return self.tabular and threshold > 0 and self.total >= threshold
+
     def pages(self, count: int | None) -> list[Page]:
         """Render the next exact N rows (or all); advance only after successful sends."""
         position, consumed, pages = self.position, 0, []
@@ -425,7 +470,8 @@ class PendingReply:
             rows = [u.row for u in self.units[position:end]]
             pieces = render_table(unit.headers, rows, start=unit.row_index, total=unit.table_total,
                                   width_chars=self.width_chars, chunk_size=self.chunk_size,
-                                  language=self.language, cell_max_chars=self.cell_max_chars, formats=self.formats)
+                                  language=self.language, cell_max_chars=self.cell_max_chars, formats=self.formats,
+                                  shared_host=unit.shared_host, shared_fields=unit.shared_fields)
             for i, piece in enumerate(pieces):
                 # A row split across messages is committed only after all its fragments arrive.
                 pages.append(Page(piece, end if i == len(pieces) - 1 else position))
@@ -437,6 +483,10 @@ class PendingReply:
         """Disclose full size and requested-delivery controls without claiming full delivery."""
         _, _, total, shown, remaining, _, _, question = labels(self.language, self.formats)
         noun = self.formats.label("paging.table_rows" if self.tabular else "paging.blocks", self.language)
+        if self.large_selection and self.shown == 0:
+            return self.formats.render("paging.large_notice",
+                found_label=self.formats.label("paging.found", self.language), total=self.total,
+                noun=noun, question=self.formats.label("paging.large_question", self.language))
         return self.formats.render("paging.notice", total_label=total, total=self.total,
             noun=noun, shown_label=shown, shown=self.shown, remaining_label=remaining,
             remaining=self.remaining, question=question)

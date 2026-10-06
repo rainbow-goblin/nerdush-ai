@@ -8,11 +8,27 @@ The active display catalogues are separate UTF-8 YAML files:
 | `presentation/answers.yml` | Semantic column captions and translations of data values | `agent.e0.presentation.catalog_file` |
 | `presentation/progress.yml` | Progress stages, icons, translations and diagnostic field captions | `telegram.activity.progress_catalog_file` |
 
-The model's prose remains content authored by the model. These catalogues describe the bot's presentation of that content and retained evidence. Legacy administrative commands retain their individual wording; their replies still pass through the shared table/paging transport where applicable.
+The model formats its explanations with paragraphs, lists, emphasis and useful comparison tables. The shared delivery boundary normalizes recognized Markdown data tables, including tables authored by the model, and retained evidence. Arbitrary prose is not reinterpreted as structured rows. Legacy administrative commands retain their individual wording; their replies still pass through the shared table/paging transport where applicable. If Telegram rejects the HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before the existing plain-text delivery fallback.
+
+## Default adaptive layout
+
+`table_rendering.layout: auto` is the default and applies to bot-generated and model-authored Markdown tables.
+
+- Problems use compact blockquote records: state circle, host, meaningful age and full-width Details. A separate Service field is omitted; `monitoring.include_service: true` can add its name inside Details if desired.
+- Multiple OK checks use a neutral compact table. A repeated host is shown once above the group; repeated green icons and empty ages are omitted. Check names are kept here because they identify the measurements. One summary gives the number of OK checks displayed, without asserting whole-host/fleet health.
+- One host reachability observation remains one short state record. The deterministic `host_status` action does not query or print CPU/RAM/disk/GPU inventory.
+- Small inventory tables stay tables; with `multirow_grid: true`, wider row selections such as interfaces and neighbours also stay tables with compact nested cells. Wider single-object results become full-width records. `grid_max_columns` controls the single-object transition; `details_priority_weight` gives Details more space in a grid. Explicit recursive details remain field-by-field.
+- `deduplicate_columns: true` compares exact displayed column vectors across the complete retained selection before pagination. Identical meaningful columns share one value with captions joined using `column_alias_separator`, for example `Interface / Name`. Missing-only columns and distinct State/Host/Age/Service/Details roles stay separate. Identical host values across the entire selection move to a shared heading in neutral tables; a single page cannot cause a host column to disappear. With `contextual_constants: true`, other meaningful constant properties also move above neutral tables while preserving an identity column and the original row counts; large context values remain cells.
+- `large_result_rows: 1000` asks for a delivery choice before any rows or introductory output are sent for a large selection in interactive Telegram delivery. The notice shows the retained row count and offers First N / Print everything using the existing continuation buttons. Selected delivery reads retained rows without another model or data query. `0` disables this gate; smaller selections keep the normal initial page.
+- Mixed WARN/CRIT and OK results retain source order and exact next-N/all row counts. Literal user code fences are never interpreted as data tables.
+
+`table_rendering.column_roles` contains five-language aliases for State, Host, Age, Details and Service, so a model-authored `State / Host / Service / Details` table follows the same policy as native monitoring output. Unknown header roles keep their values. `states.services` and `states.hosts` keep numeric host and service state meanings distinct.
+
+`table_rendering.layout: grid` explicitly selects grids; `blockquote` explicitly selects full-width records. `healthy_column_order` controls the neutral OK table's column order. The default is Check, Age (when known), Details.
 
 ## Monitoring
 
-`monitoring.layout` accepts `blockquote` or `grid`. `monitoring.columns` defines the order of the four fields: `state`, `host`, `age`, `details`. Each must appear once. The internal Markdown table uses `monitoring.state_marker` to identify this layout; the marker is not a visible State label in a blockquote.
+`monitoring.layout` accepts `blockquote` or `grid`. `monitoring.columns` defines the order of the four fields: `state`, `host`, `age`, `details`. Each must appear once. The internal Markdown table carries the service/check identity as metadata so healthy-check tables can name their rows. The delivery renderer omits it from problem records. `monitoring.state_marker` identifies the state column and is not a visible State label in a blockquote.
 
 `monitoring.icons` maps semantic categories `ok`, `warn`, `crit`, `unknown` to display symbols. Numeric host state 1 is DOWN and uses `crit`; numeric service state 1 is WARN and uses `warn`. Source semantics are not changed by editing icons.
 
@@ -21,6 +37,7 @@ monitoring:
   layout: blockquote
   columns: [state, host, age, details]
   state_marker: '●'
+  include_service: false
   icons:
     ok: '🟢'
     warn: '🟡'

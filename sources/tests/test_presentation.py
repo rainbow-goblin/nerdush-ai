@@ -50,7 +50,7 @@ def test_nested_selected_values_are_complete_and_original_evidence_is_unchanged(
     assert all(f"node-{i}" in answer for i in range(21))
     assert "graph/" not in answer and "sha256:" not in answer
     assert '"partitions"' not in answer and "serial-25" in answer
-    assert "partitions / part: 25" in answer
+    assert "partitions: part: 25" in answer
     assert "(+" not in answer and "Нужны подробности?" not in answer
     assert service.payload == before
 

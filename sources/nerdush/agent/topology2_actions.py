@@ -90,6 +90,12 @@ class Topology2Actions:
                     retain(await self.live(monitoring_query(names=names, selector="monitoring.problem_service")))
                 else:
                     caveats.append("Live monitoring tools are disabled.")
+            elif action == "host_status":
+                # A reachability question requests the host observation, not its inventory.
+                if self.live:
+                    retain(await self.live(monitoring_query(names=names)))
+                else:
+                    caveats.append("Live monitoring tools are disabled; host state was not checked: " + ", ".join(names))
             elif action == "host_group_report":
                 if self.live:
                     retain(await self.live(monitoring_query(names=names, selector=selector)))
@@ -98,7 +104,7 @@ class Topology2Actions:
             else:
                 # Monitoring-only objects may lack static inventory; report that gap.
                 retain(await self.query(host_query(names=names, resources=True)))
-                if action in {"host_status", "compare_hosts"}:
+                if action == "compare_hosts":
                     if self.live:
                         retain(await self.live(monitoring_query(names=names)))
                     else:

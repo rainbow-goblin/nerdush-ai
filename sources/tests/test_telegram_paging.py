@@ -70,6 +70,39 @@ def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
     asyncio.run(exercise())
 
 
+def test_large_result_asks_before_sending_rows_and_reuses_retained_selection():
+    async def exercise():
+        message, update, context, container, runtime = environment()
+        assert not await _deliver_reply(update, context=context, container=container, text=table(1000))
+        pending = runtime.pending_reply("telegram:123:0:456")
+        assert (pending.total, pending.shown) == (1000, 0)
+        assert message.reply_text.await_count == 1
+        notice = message.reply_text.await_args.args[0]
+        assert "1,000" in notice and "действительно вывести всё" in notice and "host-000" not in notice
+        buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        assert [button.text for button in buttons] == ["Первые 10", "Вывести всё"]
+        message.reply_text.reset_mock()
+        assert await _continue_reply(update, context, "10")
+        assert pending.shown == 10 and pending.remaining == 990
+        message.reply_text.reset_mock()
+        assert await _continue_reply(update, context, "вывести всё")
+        assert runtime.pending_reply("telegram:123:0:456") is None
+        output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "host-999" in output
+        container.agent.respond.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_large_result_threshold_is_configurable_and_can_be_disabled():
+    from nerdush.message_formats import default_message_formats
+    policy = default_message_formats()
+    policy.table_rendering.large_result_rows = 12
+    pending = PendingReply.parse(table(12), chunk_size=1000, page_rows=10, width_chars=80, formats=policy)
+    assert pending.large_selection
+    policy.table_rendering.large_result_rows = 0
+    assert not pending.large_selection
+
+
 @pytest.mark.parametrize("text, expected", [("ещё 25", 25), ("25", 25), ("следующие 3 строки", 3),
     ("вывести всё", None), ("все", None), ("all", None), ("more 17 rows", 17),
     ("ещё", 10), ("Show status of host 25", False), ("0", False), ("RAM больше 25", False)])
@@ -243,27 +276,15 @@ def test_large_table_cell_has_complete_details_and_commits_after_all_fragments()
     assert "last" in pages[0].text and "chars" in pages[0].text
 
 
-def test_wide_table_uses_column_panels_and_gives_text_column_room():
+def test_wide_table_defaults_to_complete_full_width_records():
     headers = ["Host", *[f"Metric {index}" for index in range(1, 10)], "Description"]
     row = ["worker-long-name", *[str(index) for index in range(1, 10)], "important text " * 20]
-    pages = render_table(
-        headers,
-        [row],
-        start=1,
-        total=1,
-        width_chars=80,
-        chunk_size=4000,
-        language="en",
-    )
-    assert len(pages) > 1
-    assert all("Columns" in page and "worker-long-name" in page for page in pages)
-    description_page = next(page for page in pages if "Description" in page)
-    separator = next(
-        line
-        for line in description_page.splitlines()
-        if "-" in line and set(line) <= {"-", " "}
-    )
-    assert max(map(len, separator.split())) >= 30
+    pages = render_table(headers, [row], start=1, total=1, width_chars=80,
+                         chunk_size=4000, language="en")
+    assert len(pages) == 1
+    assert pages[0].startswith("> **worker-long-name**")
+    assert all(f"Metric {i}: {i}" in pages[0] for i in range(1, 10))
+    assert row[-1] in pages[0] and "```" not in pages[0] and "Columns" not in pages[0]
 
 
 def test_prose_and_multiple_tables_are_retained_in_order():
@@ -274,7 +295,7 @@ def test_prose_and_multiple_tables_are_retained_in_order():
     reply.position = pages[-1].end
     assert reply.shown == 10 and reply.remaining == 1
     remaining = "\n".join(p.text for p in reply.pages(None))
-    assert "host-010" in remaining and "unknown" in remaining and "Last caveat" in remaining
+    assert "host-010" in remaining and "⚪" in remaining and "Last caveat" in remaining
 
 
 def test_small_prose_reply_is_not_paginated():
@@ -377,7 +398,7 @@ def test_monitoring_quotes_preserve_details_and_wait_for_next_rows():
     reply.position = first[-1].end
     assert reply.shown == 2 and reply.remaining == 2
     later = "\n".join(page.text for page in reply.pages(None))
-    assert "host-2" in later and "🟢" in later and "⚪" in later
+    assert "host-2" in later and "Показано OK-проверок: 1" in later and "🟢" not in later and "⚪" in later
 
 
 def test_multiline_quote_has_one_safe_telegram_entity():

@@ -185,8 +185,6 @@ class _Values:
             self.unknown = True
             return self.text[0]
         if isinstance(value, dict):
-            if summarize and value and all(_complex(item) for item in value.values()):
-                return self.compact(list(value.values()), summarize=True)
             return "; ".join(
                 f"{_scalar(key)}: {self.compact(item, summarize=summarize)}"
                 for key, item in value.items()
@@ -284,23 +282,6 @@ def _display_columns(
     ]
 
 
-def _requires_blocks(value: object) -> bool:
-    """Use labeled blocks for deeper structures; shallow projected groups can stay inline."""
-    if isinstance(value, dict) and _complex(value):
-        return any(
-            _complex(item)
-            and not (
-                isinstance(item, (list, tuple)) and all(not _complex(v) for v in item)
-            )
-            for item in value.values()
-        )
-    if isinstance(value, (list, tuple)):
-        return any(
-            _requires_blocks(item) or isinstance(item, (list, tuple)) for item in value
-        )
-    return False
-
-
 def _render_rows(
     rows: list[dict], columns: list[Column], presentation: Presentation, values: _Values
 ) -> str:
@@ -316,13 +297,11 @@ def _render_rows(
         policy = formats.monitoring
         headings = {"state": policy.state_marker, **{key: formats.label("monitoring." + key, values.language)
                     for key in ("host", "age", "details")}}
-        lines = [formats.render("answers.table_row", cells=formats.table["cell_separator"].join(headings[key] for key in policy.columns)),
-                 formats.render("answers.table_row", cells=formats.table["cell_separator"].join(formats.table["separator_cell"] for _ in policy.columns))]
+        lines = [formats.render("answers.table_row", cells=formats.table["cell_separator"].join(headings[key] for key in policy.columns) + formats.table["cell_separator"] + formats.label("monitoring.service", values.language)),
+                 formats.render("answers.table_row", cells=formats.table["cell_separator"].join(formats.table["separator_cell"] for _ in [*policy.columns, "service"]))]
         for row in rows:
-            state = str(row["state"]).upper()
             host_only = row.get("kind") == "hosts" or ("name" in row and "host_name" not in row and "service" not in row)
-            status = ("ok" if state in {"0", "OK", "UP"} else "crit" if state in {"2", "CRIT", "DOWN", "UNREACHABLE"} or host_only and state == "1" else "warn" if state in {"1", "WARN"} else "unknown")
-            circle = policy.icons[status]
+            circle = formats.state_icon(row["state"], host_state=host_only) or policy.icons["unknown"]
             host = row.get("host", row.get("host_name", row.get("name")))
             age = row.get("age")
             if isinstance(row.get("last_state_change"), (int, float)) and row["last_state_change"] > 0:
@@ -330,10 +309,10 @@ def _render_rows(
                 age = formats.age(seconds)
             service = row.get("service", row.get("description", ""))
             output = row.get("output", row.get("plugin_output", ""))
-            details = formats.render("monitoring.service_details", service=service, output=output or "") if service else str(output or "")
+            details = str(output or "")
             record = {"state": circle, "host": host, "age": age, "details": details}
             lines.append(formats.render("answers.table_row", cells=formats.table["cell_separator"].join(
-                _scalar(record[key], formats) for key in policy.columns)))
+                _scalar(record[key], formats) for key in policy.columns) + formats.table["cell_separator"] + _scalar(service, formats)))
         return "\n".join(lines)
     kind = presentation.kind
     if kind == "auto":
@@ -342,8 +321,9 @@ def _render_rows(
         return "\n\n".join("\n".join(
             values.formats.render("answers.field", label=_scalar(column.label), value=values.cell(row.get(column.key), column))
             for column in columns) for row in rows)
-    if presentation.purpose == "details" or any(
-        _requires_blocks(row.get(c.key)) for row in rows for c in columns
+    if presentation.purpose == "details" or (
+        presentation.purpose == "diagnosis" and len(rows) == 1
+        and any(_complex(row.get(c.key)) for row in rows for c in columns)
     ):
         lines = []
         for number, row in enumerate(rows, 1):

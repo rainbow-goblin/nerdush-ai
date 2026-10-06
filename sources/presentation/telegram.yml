@@ -1,5 +1,5 @@
-# Telegram display policy. Values are data; Python only renders and transports them.
-# Restart the bot after editing. See docs/telegram-message-formats.md for placeholders.
+# Telegram display policy. Problems use compact records; OK checks use neutral tables.
+# Restart after editing; schema: docs/telegram-message-formats.md.
 languages:
 - en
 - ru
@@ -93,7 +93,47 @@ templates:
   elapsed.seconds: '{seconds:.1f}s'
   elapsed.minutes: '{minutes}m {seconds}s'
   elapsed.hours: '{hours}h {minutes}m {seconds}s'
+  monitoring.title_without_age: '> {state} **{host}**'
+  record.title: '> {state}**{identity}**{age}'
+  record.state_prefix: '{state} '
+  record.age_suffix: ' · {age}'
+  record.field: '> {label}: {value}'
+  record.details: '> {value}'
+  record.named_identity: '{label}: {value}'
+  record.literal: '{fence} {value} {fence}'
+  tables.ok_summary: '{label}: {count}.'
+  tables.group_header: '**{host}**'
+  record.literal_title: '> {state}{identity}{age}'
+  paging.table_caption: '{rows_label} {first}–{last} {of_label} {total}'
+  tables.context_field: '**{label}**: {value}'
+  paging.large_notice: |-
+    {found_label}: {total:,} {noun}.
+    {question}
 labels:
+  paging.found:
+    en: Found
+    ru: Найдено
+    he: נמצאו
+    es: Se encontraron
+    pt: Encontrado
+  paging.large_question:
+    en: Show the first rows or print everything?
+    ru: Показать первые строки или действительно вывести всё?
+    he: להציג את השורות הראשונות או את הכול?
+    es: ¿Mostrar las primeras filas o imprimir todo?
+    pt: Mostrar as primeiras linhas ou imprimir tudo?
+  paging.first:
+    en: First
+    ru: Первые
+    he: הראשונות
+    es: Primeras
+    pt: Primeiras
+  paging.large_all:
+    en: Print everything
+    ru: Вывести всё
+    he: הצג הכול
+    es: Mostrar todo
+    pt: Mostrar tudo
   paging.rows:
     ru: Строки
     en: Rows
@@ -232,6 +272,18 @@ labels:
     he: התוצאה אינה זמינה עוד. חזור על הבקשה המקורית.
     es: Este resultado ya no está disponible. Repite la solicitud original.
     pt: Este resultado não está mais disponível. Repita a solicitação original.
+  tables.ok_label:
+    en: OK checks shown
+    ru: Показано OK-проверок
+    he: בדיקות OK שהוצגו
+    es: Comprobaciones OK mostradas
+    pt: Verificações OK exibidas
+  monitoring.service:
+    en: Check
+    ru: Проверка
+    he: בדיקה
+    es: Comprobación
+    pt: Verificação
 monitoring:
   layout: blockquote
   columns:
@@ -245,6 +297,121 @@ monitoring:
     warn: 🟡
     crit: 🔴
     unknown: ⚪
+  include_service: false
 table:
   cell_separator: ' | '
   separator_cell: '---'
+table_rendering:
+  layout: auto
+  deduplicate_columns: true
+  column_alias_separator: ' / '
+  multirow_grid: true
+  contextual_constants: true
+  large_result_rows: 1000
+  column_roles:
+    state:
+    - state
+    - status
+    - severity
+    - состояние
+    - статус
+    - מצב
+    - estado
+    - ●
+    host_state:
+    - host state
+    - host_state
+    - состояние хоста
+    - מצב מארח
+    - estado del host
+    - estado do host
+    host:
+    - host
+    - host_name
+    - server
+    - hostname
+    - хост
+    - сервер
+    - מארח
+    - שרת
+    - servidor
+    identity:
+    - name
+    - entity
+    - device
+    - object
+    - название
+    - имя
+    - объект
+    - מכשיר
+    - שם
+    - nombre
+    - nome
+    age:
+    - age
+    - time in state
+    - age of alert
+    - duration
+    - возраст
+    - время в состоянии
+    - משך
+    - משך המצב
+    - edad
+    - tiempo en el estado
+    - idade
+    - tempo no estado
+    details:
+    - details
+    - output
+    - plugin_output
+    - finding
+    - message
+    - description
+    - подробности
+    - описание
+    - сообщение
+    - פרטים
+    - ממצא
+    - descripción
+    - detalles
+    - descrição
+    - detalhes
+    service:
+    - service
+    - service_name
+    - сервис
+    - служба
+    - שירות
+    - servicio
+    - serviço
+  states:
+    services:
+      '0': ok
+      '1': warn
+      '2': crit
+      '3': unknown
+      ok: ok
+      up: ok
+      warn: warn
+      warning: warn
+      crit: crit
+      critical: crit
+      down: crit
+      unreachable: crit
+      unknown: unknown
+      unavailable: unknown
+    hosts:
+      '0': ok
+      '1': crit
+      '2': crit
+      ok: ok
+      up: ok
+      down: crit
+      unreachable: crit
+      unknown: unknown
+  grid_max_columns: 3
+  healthy_column_order:
+  - service
+  - age
+  - details
+  details_priority_weight: 4.0

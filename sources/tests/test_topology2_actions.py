@@ -32,7 +32,9 @@ async def test_actions_use_direct_topology_and_current_socket_tools(environment,
         [{"action_id": action, "slots": slots}], language="ru")
     assert draft.presentation.result_refs
     assert render_answer(draft, service, scope="action")
-    if action in {"host_status", "compare_hosts"}:
+    if action == "host_status":
+        assert [source for source, _ in seen] == ["live"]
+    if action == "compare_hosts":
         assert [source for source, _ in seen] == ["static", "live"]
     if action == "fleet_resources":
         assert [source for source, _ in seen] == ["static"]
@@ -40,10 +42,11 @@ async def test_actions_use_direct_topology_and_current_socket_tools(environment,
         assert [source for source, _ in seen] == ["problems"]
 
 
-async def test_disabled_live_action_reports_gap_and_keeps_inventory(environment):
+async def test_disabled_live_status_reports_gap_without_inventory(environment):
     service, repository, *_ = environment
     draft = await Topology2Actions(repository, lambda request: service.query(request, scope="action")).execute(
         [{"action_id": "host_status", "slots": {"host": "alpha"}}], language="en")
+    assert not draft.presentation.result_refs
     assert "disabled" in " ".join(draft.content.caveats)
     assert "alpha" in render_answer(draft, service, scope="action")
 
