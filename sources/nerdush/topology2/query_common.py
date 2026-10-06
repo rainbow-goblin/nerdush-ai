@@ -132,4 +132,3 @@ def group_count(text, size):
     if not 1 <= count <= size:
         raise QueryError("invalid_filter_group")
     return count
-
