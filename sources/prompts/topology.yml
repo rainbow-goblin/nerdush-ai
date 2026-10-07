@@ -25,11 +25,12 @@ prompt:
         - Arithmetic supports + - * / %, parentheses and numeric constants; missing operands and division by zero give null. Bytes remain bytes unless explicitly converted. Expressions cannot access virtual live properties or execute Python.
         - len(COLLECTION) counts resident entries. any_where(COLLECTION, "FIELD OP VALUE"), all_where(COLLECTION, "FIELD OP VALUE") and count_where(COLLECTION, "FIELD OP VALUE") evaluate the predicate under the declared child type. sum_where(COLLECTION, "FIELD OP VALUE", "NUMERIC_FIELD") sums matching child values. Collection paths must be local paths from the selected record.
         - Empty known collections give false for any_where, true for all_where, and zero for count_where/sum_where. A missing collection gives null. Unknown child outcomes propagate unless any/all has a decisive known outcome; conditional counts/sums become null if an unknown child could change them. A zero resident count is not proof of source inventory coverage.
+        - count_known_where(COLLECTION, "FIELD OP VALUE") counts confirmed resident matches even when other children have unknown fields. count_unknown_where uses the same predicate and counts indeterminate children. Use both for recorded-device counts and disclose uncertainty; strict count_where describes an exact count only when all children can be classified. An unknown disk type does not mean disk inventory is unavailable.
         - Filter IP_FIELD in_cidr NETWORK and !in_cidr implement IPv4/IPv6 membership, including IP/prefix address values. Invalid address evidence remains unknown; an invalid NETWORK is a query error. Use CIDR membership rather than a text prefix or broad regex.
         - perf(MAPPING_OR_PERF_DATA, "metric name") extracts an exact numeric metric from retained performance_data or perf_data. Missing/unknown metrics give null; ambiguous duplicate labels give an error. It performs no source I/O. Respect metric units and scales; an average percentage is not capacity-weighted utilization.
     - heading: Retained evidence selections and combinations
       bullets:
-        - To filter, sort, aggregate or calculate over a COMPLETE retained result, call query_topology with request.operation=result, request.result_ref set to its reference, and request.query starting with GET result. Do not copy preview rows or reread the source. References must belong to the current request scope.
+        - To filter, sort, aggregate or calculate over a COMPLETE retained result, call query_topology with request.operation=result, request.result_ref set to its reference, and request.query starting with GET result. Do not copy preview rows or reread the source. Current-turn results and the PREVIOUS FINAL SELECTION catalogue belong to this session. Use result_ref=previous when that catalogue contains a single selection. Earlier intermediate references are unavailable; use the runtime catalogue rather than historical rendered text. An unavailable reference requires reconstructing the selection from its source, never a guessed answer.
         - Optional request.combine contains result_ref for a second retained selection, how=inner|left|anti|intersection|union and on as a list of objects with left and right scalar key paths. Composite service identity uses host plus service description. Host names match exactly; do not invent identity conversions.
         - inner and left joins return nested left/right records; select left.host or right.state with AS. One-to-many matches are retained. left joins retain unmatched left rows with null right. anti returns known-key left rows without a match. intersection returns one left row per matching composite key. union deduplicates exact rows and has no on keys.
         - Unknown join keys never match each other. Join uncertainty, limited input selections, source issues and incomplete inputs remain visible; an incomplete anti-join cannot establish global absence. Input observation timestamps, generation and source metadata are retained in input_provenance; execution time does not become observation time.
@@ -49,7 +50,7 @@ prompt:
         Filter: key in_cidr 192.168.52.0/22
 
         GET hosts
-        Columns: name AS host, hardware.memory.installed_bytes AS ram_bytes, count_where(hardware.disks, "type ~~ nvme") AS nvme
+        Columns: name AS host, hardware.memory.installed_bytes AS ram_bytes, count_known_where(hardware.disks, "type = nvme") AS nvme, count_unknown_where(hardware.disks, "type = nvme") AS unknown_disk_types
         Filter: len(hardware.gpus) > 0
         OrderBy: host
 
@@ -63,3 +64,10 @@ prompt:
         GET result
         Columns: left.host AS host, left.ram AS ram_bytes, right.state AS state
         OrderBy: host
+
+        GET hosts
+        Filter: platform = linux
+        Filter: machine_type = physical
+        Stats: sum hardware.memory.installed_bytes AS total_bytes
+        Stats: avg hardware.memory.installed_bytes AS average_bytes
+        Stats: count hardware.memory.installed_bytes AS known_hosts

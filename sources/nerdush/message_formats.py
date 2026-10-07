@@ -54,6 +54,11 @@ class TableRendering(BaseModel):
     equivalent_columns: list[list[str]] = Field(default_factory=list)
     multirow_grid: bool
     contextual_constants: bool
+    model_tables_contextual_constants: bool = False
+    preserve_columns_purposes: list[str] = Field(default_factory=lambda: ["comparison", "details"])
+    preserved_columns_layout: Literal["auto", "blockquote", "grid"] = "grid"
+    full_delivery_patterns: list[str] = Field(default_factory=list)
+    preserve_columns_patterns: list[str] = Field(default_factory=list)
     large_result_rows: int = Field(ge=0)
     large_result_blocks: int = Field(ge=0)
     max_messages_per_batch: int = Field(ge=1)
@@ -86,6 +91,11 @@ class TableRendering(BaseModel):
         ]
         if not all(aliases) or len(aliases) != len(set(aliases)):
             raise ValueError("Table column roles must have unique nonempty aliases")
+        for pattern in [*self.full_delivery_patterns, *self.preserve_columns_patterns]:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError("Invalid presentation request pattern") from exc
         return self
 
 

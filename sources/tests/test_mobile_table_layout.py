@@ -14,9 +14,9 @@ from nerdush.telegram.handlers import _reply_chunks
 from nerdush.telegram.paging import PendingReply
 
 
-def reply(text, page_rows=10):
+def reply(text, page_rows=10, *, formats=None):
     return PendingReply.parse(
-        text, chunk_size=1000, page_rows=page_rows, width_chars=80
+        text, chunk_size=1000, page_rows=page_rows, width_chars=80, formats=formats
     )
 
 
@@ -179,9 +179,12 @@ def test_host_context_is_decided_before_pagination():
 
 
 def test_constant_properties_use_context_without_collapsing_identical_rows():
+    formats = default_message_formats().model_copy(deep=True)
+    formats.table_rendering.model_tables_contextual_constants = True
     pending = reply(
         "| Interface | Kind | Speed |\n|---|---|---|\n| eno1 | physical | 10000 |\n| eno1 | physical | 10000 |",
         page_rows=1,
+        formats=formats,
     )
     output = pending.pages(1)[0].text
     assert "**Kind**: physical" in output and "**Speed**: 10000" in output
@@ -198,8 +201,11 @@ def test_context_constants_are_not_inferred_from_one_page():
 
 
 def test_constant_missing_neighbor_is_one_note_above_the_table():
+    formats = default_message_formats().model_copy(deep=True)
+    formats.table_rendering.model_tables_contextual_constants = True
     pending = reply(
-        "| Host | Interface | Recorded LLDP neighbor |\n|---|---|---|\n| node2 | eno1 | not reported |\n| node3 | eno2 | not reported |"
+        "| Host | Interface | Recorded LLDP neighbor |\n|---|---|---|\n| node2 | eno1 | not reported |\n| node3 | eno2 | not reported |",
+        formats=formats,
     )
     output = pending.pages(None)[0].text
     assert output.count("not reported") == 1

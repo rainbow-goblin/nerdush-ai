@@ -58,6 +58,8 @@ class Presentation(BaseModel):
     include_rows: bool = True
     show_references: bool = False
     delivery: Literal["page", "all"] = "page"
+    preserve_columns: bool = False
+    query: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -90,11 +92,18 @@ class AnswerBlock(BaseModel):
     items: list[str] = Field(default_factory=list)
 
 
+class AnswerFact(Column):
+    """A scalar statement resolved from tool data, never a model-supplied number."""
+
+    result_ref: str
+
+
 class AnswerContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     paragraphs: list[str] = Field(default_factory=list)
     caveats: list[str] = Field(default_factory=list)
     blocks: list[AnswerBlock] = Field(default_factory=list)
+    facts: list[AnswerFact] = Field(default_factory=list)
 
 
 class AnswerDraft(BaseModel):
@@ -190,6 +199,7 @@ class _Values:
         self.unknown = False
         self.table_policies = []
         self.exact_columns = set()
+        self.precision = {}
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -251,18 +261,19 @@ class _Values:
                             unit="bytes",
                         )
                     amount = quantity / _BYTE_FACTORS[unit]
-                    rounded = format(
-                        amount, "f" if column.key in self.exact_columns else "." + str(self.settings.quantity_decimal_places) + "f"
-                    )
+                    rounded = format(amount, "." + str(self.precision.get(
+                        column.key, self.settings.quantity_decimal_places)) + "f")
                     rounded = (
                         rounded.rstrip("0").rstrip(".") if "." in rounded else rounded
                     )
                     # Never turn a positive observation into an apparent zero.
                     if amount and Decimal(rounded) == 0:
                         rounded = format(amount, "f").rstrip("0").rstrip(".")
-                    return self.formats.render(
+                    displayed = self.formats.render(
                         "answers.quantity", value=rounded, unit=unit
                     )
+                    return self.formats.render("answers.quantity_exact", value=displayed,
+                                              bytes=format(quantity, "f")) if column.key in self.exact_columns else displayed
             except (InvalidOperation, ValueError, TypeError) as exc:
                 raise QueryError("presentation_unit_requires_numeric_value") from exc
         if not _complex(value) and value is not None:
@@ -413,18 +424,25 @@ def _render_rows(
     constants = tuple(i for i, c in enumerate(columns)
                       if len(rows) > 1 and all(row.get(c.key) == rows[0].get(c.key) for row in rows)
                       and rows[0].get(c.key) is not None)
-    values.exact_columns = set()
+    values.exact_columns, values.precision = set(), {}
     for c in columns:
         if c.unit != "bytes":
             continue
-        rendered = {}
-        for row in rows:
-            raw = row.get(c.key)
-            label = values.cell(raw, c)
-            identity = json.dumps(raw, sort_keys=True, default=str)
-            rendered.setdefault(label, set()).add(identity)
-        if any(len(raws) > 1 for raws in rendered.values()):
+        for precision in range(values.settings.quantity_decimal_places,
+                               max(values.settings.quantity_decimal_places, values.settings.quantity_max_decimal_places) + 1):
+            values.precision[c.key] = precision
+            rendered = {}
+            for row in rows:
+                raw = row.get(c.key)
+                label = values.cell(raw, c)
+                identity = json.dumps(raw, sort_keys=True, default=str)
+                rendered.setdefault(label, set()).add(identity)
+            if not any(len(raws) > 1 for raws in rendered.values()):
+                break
+        else:
             values.exact_columns.add(c.key)
+    if presentation.preserve_columns or presentation.purpose in values.formats.table_rendering.preserve_columns_purposes:
+        constants = ()
     kind = presentation.kind
     if kind == "auto":
         kind = (
@@ -445,11 +463,11 @@ def _render_rows(
             )
             for row in rows
         )
-    if presentation.purpose == "details" or (
+    if not (kind == "table" and presentation.preserve_columns) and (presentation.purpose == "details" or (
         presentation.purpose == "diagnosis"
         and len(rows) == 1
         and any(_complex(row.get(c.key)) for row in rows for c in columns)
-    ):
+    )):
         lines = []
         for number, row in enumerate(rows, 1):
             lines.append(values.formats.render("answers.row_number", number=number))
@@ -467,7 +485,8 @@ def _render_rows(
                     )
         return values.formats.separators["line"].join(lines)
     if kind == "table":
-        values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants))
+        values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
+                                                presentation.preserve_columns or presentation.purpose == "comparison"))
         lines = [
             values.formats.render(
                 "answers.table_row",
@@ -515,6 +534,24 @@ def _render_rows(
     )
 
 
+def fact_value(result: dict, path: str):
+    """Resolve a declared scalar path, including projected keys containing literal dots."""
+    value, parts = result, path.split(".")
+    while parts:
+        remaining = ".".join(parts)
+        if isinstance(value, dict) and remaining in value:
+            value, parts = value[remaining], []
+        elif isinstance(value, dict):
+            value = value[parts.pop(0)]
+        elif isinstance(value, list) and parts[0].isdecimal():
+            value = value[int(parts.pop(0))]
+        else:
+            raise QueryError("fact_requires_scalar_path")
+    if isinstance(value, (dict, list)) and not (isinstance(value, dict) and set(value) == {"decimal"}):
+        raise QueryError("fact_requires_scalar_value")
+    return value
+
+
 def render_answer(
     draft: AnswerDraft,
     service: GraphQueryService,
@@ -528,6 +565,7 @@ def render_answer(
     blocks = list(draft.content.paragraphs)
     emitted_observation_notes = set()
     observation_contexts = []
+    selected_refs = []
     if draft.presentation.kind == "code":
         blocks = [
             values.formats.render(
@@ -577,12 +615,23 @@ def render_answer(
             )
         else:
             blocks.append(block.text)
-    for reference in dict.fromkeys(draft.presentation.result_refs):
+    for fact in draft.content.facts:
+        try:
+            result = service.result(fact.result_ref, scope=scope)
+            value = fact_value(result, fact.key)
+            blocks.append(values.formats.render("answers.fact", label=fact.label,
+                                               value=values.cell(value, fact)))
+        except (QueryError, KeyError, IndexError, TypeError):
+            blocks.append(values.formats.label("observations.result_unavailable", language))
+    references = dict.fromkeys([*draft.presentation.result_refs,
+                                *(fact.result_ref for fact in draft.content.facts)])
+    for reference in references:
         try:
             result = service.result(reference, scope=scope)
         except QueryError:
             blocks.append(values.formats.label("observations.result_unavailable", language))
             continue
+        selected_refs.append(result.get("result_ref", reference))
         if (
             result.get("source") == "livestatus"
             and result.get("query_language") != "lql"
@@ -600,6 +649,7 @@ def render_answer(
             # Delivery retains only metadata and identities, never another copy
             # of the complete hardware/live data or a source-service reference.
             observation_contexts.append({"source": result.get("source"), "observations": result["observations"],
+                "selection_reuse": result.get("selection_reuse"),
                 "rows": [{key: value for key, value in row.items() if key in {"host", "host_name", "target", "name"}}
                          for row in result.get("rows", [])]})
         for note in observation_notes(result, values.formats, language):
@@ -608,9 +658,8 @@ def render_answer(
                 emitted_observation_notes.add(note)
         # Overview/analysis may deliberately display query summaries only. Missing
         # summaries fall back to selected rows, preserving evidence without repair.
-        if draft.presentation.include_rows or not any(
-            result.get("summaries", {}).values()
-        ):
+        if reference in draft.presentation.result_refs and (draft.presentation.include_rows or (
+            not draft.content.facts and not any(result.get("summaries", {}).values()))):
             rows = result["rows"]
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys
@@ -723,6 +772,7 @@ def render_answer(
         values.formats.separators["block"].join(block for block in blocks if block).strip(),
         tables=values.table_policies, delivery=draft.presentation.delivery,
         observation_contexts=observation_contexts, observation_notes=emitted_observation_notes,
+        result_refs=selected_refs, presentation=draft.presentation.model_dump(),
     )
 
 

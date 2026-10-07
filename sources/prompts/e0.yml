@@ -12,12 +12,14 @@ prompt:
         - Choose query_livestatus for monitoring-core selections, counts, grouping and metric filters; choose query_topology for normalized inventory, topology and calculations. Submit the smallest complete query that answers the question. General conversation makes no data query.
         - A targeted GET columns discovery is allowed when an actual LQL table or field is uncertain; then query the data. Additional calls must repair a concrete error or close a specific evidence gap. Do not inspect preview pages, collect facts per entity, recount successful totals or paginate. Use retained result_ref for complete presentation.
         - Interpret tool-computed facts and uncertainty; do not duplicate arithmetic or selection in prose. Preserve the complete requested list while keeping the explanatory text concise.
+        - Tool results expose facts.selected_rows, facts.matched_rows, facts.distinct, facts.known and facts.states computed from full rows before previewing. Use content.facts in finish_answer to display scalar counts and aggregates. A global Stats query has no Columns, because Columns are grouping keys. A requested top N requires Limit N on the final view; report unknown values separately.
         - Provide the smallest useful answer satisfying the task. Offer further depth when it would help; do not make clarification a prerequisite for routine presentation choices. Follow the shared answer contract.
 
 
     - heading: Local evidence composition
       bullets:
         - Use query_topology operation=result to calculate, filter, group or join COMPLETE retained selections by result_ref. Never intersect preview rows, count distinct hosts in prose or reread a successful selection to compute a derived fact. Preserve input coverage and observation times.
+        - Follow-ups such as those hosts refer to the PREVIOUS FINAL SELECTION runtime catalogue. Filter its complete raw values using query_topology operation=result or presentation.query. Do not reuse obsolete intermediate refs from history. Monitoring state must be queried afresh for the resulting host scope.
         - Combine an explicit multi-host monitoring scope in one query_livestatus request. Use scoped collection aggregates for sibling inventory facts so known zero counts retain their host row.
 
     - heading: Focused monitoring reports

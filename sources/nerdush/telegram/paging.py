@@ -308,6 +308,7 @@ class Unit:
     table_id: int = 0
     shared_host: str | None = None
     shared_fields: list[tuple[int, str]] = field(default_factory=list)
+    force_grid: bool = False
 
 
 @dataclass(slots=True)
@@ -396,7 +397,8 @@ class PendingReply:
             hosts = {row[host_index] for row in rows} if host_index is not None else set()
             shared_host = next(iter(hosts)) if len(hosts) == 1 and next(iter(hosts)) not in {"", formats.unknown_value} else None
             shared_fields = []
-            if formats.table_rendering.contextual_constants and len(rows) > 1:
+            allow_constants = (policy is not None or formats.table_rendering.model_tables_contextual_constants)
+            if allow_constants and formats.table_rendering.contextual_constants and len(rows) > 1:
                 for i, header in enumerate(headers):
                     if formats.column_role(header) is not None or (policy is not None and i not in policy.constants):
                         continue
@@ -405,7 +407,8 @@ class PendingReply:
                         shared_fields.append((i, rows[0][i] or formats.unknown_value))
             units.extend(Unit(headers=headers, row=row, row_index=i + 1,
                               table_total=len(rows), table_id=table_id, shared_host=shared_host,
-                              shared_fields=shared_fields)
+                              shared_fields=shared_fields,
+                              force_grid=bool((policy and policy.force_grid) or getattr(text, "presentation", {}).get("preserve_columns")))
                          for i, row in enumerate(rows))
             index = cursor
         flush()
@@ -504,9 +507,13 @@ class PendingReply:
                 batch_weight += candidate_weight
                 end += 1
             rows = [u.row for u in self.units[position:end]]
+            formats = self.formats
+            if unit.force_grid:
+                formats = self.formats.model_copy(deep=True)
+                formats.table_rendering.layout = formats.table_rendering.preserved_columns_layout
             pieces = render_table(unit.headers, rows, start=unit.row_index, total=unit.table_total,
                                   width_chars=self.width_chars, chunk_size=self.chunk_size,
-                                  language=self.language, cell_max_chars=self.cell_max_chars, formats=self.formats,
+                                  language=self.language, cell_max_chars=self.cell_max_chars, formats=formats,
                                   shared_host=unit.shared_host, shared_fields=unit.shared_fields)
             for i, piece in enumerate(pieces):
                 # A row split across messages is committed only after all its fragments arrive.

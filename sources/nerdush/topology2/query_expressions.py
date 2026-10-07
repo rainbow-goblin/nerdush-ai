@@ -13,7 +13,7 @@ import regex
 from .query_common import QueryError, member
 
 
-def split_top(text, delimiter=","):
+def split_top(text, delimiter=",", *, spans=False):
     """Split outside quotes and parentheses, keeping call arguments and quoted commas."""
     result, start, depth, quote, escaped = [], 0, 0, None, False
     for index, char in enumerate(text):
@@ -32,12 +32,12 @@ def split_top(text, delimiter=","):
             depth -= 1
             if depth < 0:
                 raise QueryError("unbalanced_expression")
-        elif char == delimiter and depth == 0:
-            result.append(text[start:index].strip())
+        elif (char == delimiter or (delimiter is None and char.isspace())) and depth == 0:
+            result.append((text[start:index].strip(), start, index) if spans else text[start:index].strip())
             start = index + 1
     if quote or depth:
         raise QueryError("unbalanced_expression")
-    result.append(text[start:].strip())
+    result.append((text[start:].strip(), start, len(text)) if spans else text[start:].strip())
     return result
 
 
@@ -149,7 +149,7 @@ class Expression:
         if name == "perf" and len(args) == 2 and isinstance(args[1], ast.Constant) and isinstance(args[1].value, str):
             self._validate(args[0], schema, kind)
             return "decimal"
-        if name not in {"any_where", "all_where", "count_where", "sum_where"} or len(args) != (3 if name == "sum_where" else 2):
+        if name not in {"any_where", "all_where", "count_where", "count_known_where", "count_unknown_where", "sum_where"} or len(args) != (3 if name == "sum_where" else 2):
             raise QueryError("unsupported_expression: invalid function or argument count")
         path = path_parts(args[0])
         child_kind, child_schema = schema.child_scope(kind, path)
@@ -162,7 +162,7 @@ class Expression:
                 raise QueryError("collection_sum_field_must_be_string")
             field = Expression(args[2].value, child_schema, child_kind, self.budget)
         self.calls[id(node)] = (path, predicate, field)
-        return "bool" if name in {"any_where", "all_where"} else "int" if name == "count_where" else "decimal"
+        return "bool" if name in {"any_where", "all_where"} else "int" if name.startswith("count_") else "decimal"
 
     def value(self, record, context):
         """Memoize observations of pure values per record/context for this query only."""
@@ -238,6 +238,10 @@ class Expression:
                     return True if True in outcomes else None if unknown else False
                 if name == "all_where":
                     return False if False in outcomes else None if unknown else True
+                if name == "count_known_where":
+                    return total
+                if name == "count_unknown_where":
+                    return sum(outcome is None for outcome in outcomes)
                 return None if unknown else total
             if isinstance(node, ast.UnaryOp):
                 value = read(node.operand)
@@ -319,10 +323,18 @@ def literal_value(text, value_type, op):
 
 def condition(text, schema, kind, budget=None):
     """Parse complete operator tokens so =~ can never silently become =."""
-    match = re.fullmatch(r"(.+?)\s+(!in_cidr|in_cidr|icontains|contains|!exists|exists|!=~|!~~|!~|=~|~~|!>=|!<=|!>|!<|>=|<=|!=|=|>|<|~)(?:\s+(.*))?", text.strip())
-    if not match:
+    # Operators inside quoted collection predicates or arithmetic calls are not
+    # the outer comparison. Tokenize only at the expression's top level.
+    text = text.strip()
+    tokens = [token for token in split_top(text, None, spans=True) if token[0]]
+    operators = {"!in_cidr", "in_cidr", "icontains", "contains", "!exists", "exists",
+                 "!=~", "!~~", "!~", "=~", "~~", "!>=", "!<=", "!>", "!<",
+                 ">=", "<=", "!=", "=", ">", "<", "~"}
+    index = next((i for i, token in enumerate(tokens) if token[0] in operators), None)
+    if index is None or index == 0:
         raise QueryError("invalid_filter: separate a supported operator with spaces")
-    path, op, literal = match.groups()
+    op, start, end = tokens[index]
+    path, literal = text[:start].rstrip(), text[end:].lstrip()
     op = {"!>": "<=", "!<": ">=", "!>=": "<", "!<=": ">"}.get(op, op)
     literal = literal or ""
     expression = Expression(path, schema, kind, budget)

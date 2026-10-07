@@ -12,6 +12,7 @@ class TablePolicy:
     headers: tuple[str, ...]
     rows: int
     constants: tuple[int, ...] = ()
+    force_grid: bool = False
 
 
 class RenderedAnswer(str):
@@ -25,10 +26,14 @@ class RenderedAnswer(str):
         delivery="page",
         observation_contexts=(),
         observation_notes=(),
+        result_refs=(),
+        presentation=None,
     ):
         instance = super().__new__(cls, text)
         instance.tables = tuple(tables)
         instance.delivery = delivery
         instance.observation_contexts = tuple(observation_contexts)
         instance.observation_notes = tuple(observation_notes)
+        instance.result_refs = tuple(result_refs)
+        instance.presentation = presentation or {}
         return instance

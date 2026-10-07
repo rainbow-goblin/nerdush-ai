@@ -48,8 +48,8 @@ Unknown, invalid, naive or future source timestamps do not prove freshness.
 Local `GET result` filtering, sorting, joins, unions and aggregation carry the
 origin IDs of contributing rows. Joined direct field projections also declare
 their cell's source. Derived calculations retain contributing selection
-provenance conservatively. Evidence IDs are retained with the existing
-request-scoped result registry; this release does not create a durable incident
+provenance conservatively. Evidence IDs remain with their selections in the
+request registry and bounded session archive; this is not a durable incident
 evidence store. A future SSH collector can use the same adapter with genuine
 measurement/acquisition times and explicit failure records.
 
@@ -68,6 +68,51 @@ are never automatically appended. Invalid or expired references preserve the
 explanation and disclose the unavailable result; unavailable columns normalize
 to valid selected fields rather than discarding the entire answer.
 
+Final selected results, including original rows, units, observation times and
+coverage, are archived in the session Redis database. Only results referenced
+by the final presentation or `content.facts` are archived; intermediate tool
+results are released after the turn. The key contains a hash of the complete
+tenant/chat/session thread ID, so a different session cannot use its references.
+The archive survives worker restarts. `previous` names the last final selection
+when that selection has one result. A compact schema/facts catalogue is added
+to the next prompt; the full rows stay outside conversation/checkpoint history.
+Older selected references remain accessible within the configured count/size
+bounds. Their source timestamps are never refreshed by a subsequent read.
+Session reuse is explicitly marked in YAML notices, including on later Telegram
+pages; the original observation groups and per-value freshness remain unchanged.
+
+`agent.topology2_query` in `config.yml` configures the key prefix, idle retention
+(`session_result_ttl_seconds`, default 3600), Redis I/O timeout, maximum saved
+results (8) and total bytes per session (8 MiB). Expired or unavailable archives
+produce unavailable references rather than fabricated subsets. Redis failures
+are logged and do not reject an otherwise completed answer. Explicit thread
+clearing removes its archive. Runtimes without session Redis use a bounded
+in-memory archive, which does not survive a restart.
+
+Every full source/derived selection also exposes `facts.selected_rows`,
+`facts.matched_rows`, `facts.distinct`, `facts.known` and `facts.states`, computed
+before preview truncation. `content.facts` entries declare a `result_ref`, scalar
+`key`, label and optional byte units. Examples: `facts.distinct.host`,
+`facts.states.2` for numeric service CRIT, and `rows.0.total_bytes` from a Stats
+query. The renderer resolves the original scalar, formats it using YAML and
+archives its source even when no rows are displayed. A fact-only answer need
+not attach a table. Sums and averages must come from Stats, not manual addition
+in model prose. This binds declared facts to evidence; it does not semantically
+validate every arbitrary sentence written by the model.
+
+`presentation.query` supplies a local `GET result` final view with Filter,
+OrderBy, Stats and Limit, without another model call. This supports actual top-N
+selections and global aggregates. Global Stats omit Columns; projected Columns
+group the calculation. Compatible comparison results are unioned before display.
+Unknown optional tool arguments are normalized before `finish_answer` validation,
+preserving valid explanations and declarations; an internal terminal tool error
+cannot be accepted as ordinary user-facing prose.
+
+Collection counts distinguish unknown coverage without losing confirmed matches:
+`count_where` remains strict, `count_known_where` counts true predicates and
+`count_unknown_where` counts unevaluable predicates. An unreported collection
+remains unknown for all three; a recorded empty collection yields zero.
+
 The renderer reads full retained rows, not the model preview. It recognizes
 monitoring records from source fields and applies the state-circle/Host/Age/
 Details policy irrespective of model-provided column labels. The default hides
@@ -77,13 +122,23 @@ original values before formatting. Different properties with coincidentally
 equal numbers are not deduplicated. Plain-text tables use only explicitly
 configured semantic aliases for column deduplication.
 
+Comparison/detail purposes preserve requested columns, including constant
+values. `preserve_columns` can request this for other views. Close byte values
+gain decimal places up to `quantity_max_decimal_places` (default 6); if they
+still collide, the YAML form adds exact source bytes. Comparison tables use
+grids/panels. The delivery renderer does not infer constants from rounded
+model-authored cells by default (`model_tables_contextual_constants: false`).
+
 `RenderedAnswer` remains a string for callers/history but carries request-local
 table policies and delivery intent into Telegram. The policies survive streamed
 graph responses and freeing source results. Telegram does not re-run source
 comparisons on rounded cells. A plain-string fallback remains available.
 
 `presentation.delivery=page` delivers the configured first page;
-`presentation.delivery=all` delivers the selected complete rows within the
+`presentation.delivery=all` is accepted only when the original user message
+explicitly requests full output using `table_rendering.full_delivery_patterns`
+from YAML. Such a request also selects all delivery when the model omits it.
+Complete output delivers the selected complete rows within the
 existing message-per-batch cap. The configured large-result threshold still
 asks for a delivery choice. Further rows remain retained, and cancellation on
 session changes still interrupts an active send or rate-limit wait. Complete
@@ -94,6 +149,7 @@ selection and complete Telegram delivery are separate facts.
 All new human-facing forms, translations and display policy are in
 `presentation/telegram.yml`: `observations.*`, `observation_display`,
 `monitoring`, `table_rendering`, and `table_rendering.equivalent_columns`.
+Full-delivery and explicit-table request patterns also live in that catalogue.
 Existing general field captions remain in `presentation/answers.yml`.
 Templates define HTML/Markdown appearance and wording. Code performs source
 adaptation, exact comparisons, escaping, bounds, freshness and cancellation.

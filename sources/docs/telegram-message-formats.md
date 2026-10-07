@@ -8,7 +8,7 @@ The active display catalogues are separate UTF-8 YAML files:
 | `presentation/answers.yml` | Semantic column captions and translations of data values | `agent.e0.presentation.catalog_file` |
 | `presentation/progress.yml` | Progress row/counter/number templates, separators, stages, icons, translations and diagnostic field captions | `telegram.activity.progress_catalog_file` |
 
-The model formats its explanations with paragraphs, lists, emphasis and useful comparison tables. Infrastructure row selections explicitly name the retained results to display. Intermediate tool results are never automatically appended to a complete plain-text or structured explanation. The shared delivery boundary normalizes recognized Markdown data tables, including tables authored by the model, and retained evidence. Arbitrary prose is not reinterpreted as structured rows. Legacy administrative wording, help text, tool descriptions, the command menu and persona labels also live in the Telegram YAML catalogue. Command messages use the same HTML projection as ordinary replies; long results use the shared table/paging transport. If Telegram rejects the HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before the existing plain-text delivery fallback.
+The model writes explanations with paragraphs, lists and emphasis. Infrastructure tables select retained results through `finish_answer`; scalar numerical conclusions can use `content.facts` references. The renderer resolves original values and supplies table/fact forms. Intermediate tool results are never automatically appended to a complete plain-text or structured explanation. The shared delivery boundary also normalizes recognized legacy Markdown data tables. Arbitrary prose is not reinterpreted as structured rows. Legacy administrative wording, help text, tool descriptions, the command menu and persona labels also live in the Telegram YAML catalogue. Command messages use the same HTML projection as ordinary replies; long results use the shared table/paging transport. If Telegram rejects the HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before the existing plain-text delivery fallback.
 
 ## Default adaptive layout
 
@@ -23,6 +23,12 @@ The model formats its explanations with paragraphs, lists, emphasis and useful c
 - `large_result_blocks: 50` also requires an initial delivery choice for long unstructured output or auxiliary text blocks. Text blocks cannot bypass the message cap by appearing alongside a table.
 - `large_result_rows: 1000` asks for a delivery choice before any rows or introductory output are sent for a large selection in interactive Telegram delivery. The notice shows the retained row count and offers First N / Print everything using the existing continuation buttons. Selected delivery reads retained rows without another model or data query. `0` disables this gate; smaller selections keep the normal initial page.
 - Mixed WARN/CRIT and OK results retain source order and exact next-N/all row counts. Literal user code fences are never interpreted as data tables.
+- Comparisons and details preserve constant columns using `preserve_columns_purposes`; `preserved_columns_layout: grid` selects grids/panels for comparison and explicitly preserved table views. A user asking for a table also preserves columns using `preserve_columns_patterns`. Model-authored tables do not infer constant properties from rounded strings by default (`model_tables_contextual_constants: false`). Source-backed tables compare raw values.
+- `full_delivery_patterns` recognizes explicit requests for complete output in the original user message. A model's `delivery: all` alone cannot start a complete send. Large-result confirmation and message limits still apply.
+
+`answers.fact`, `answers.quantity` and `answers.quantity_exact` format scalar
+observations. Decimal precision limits live in `agent.e0.presentation` in
+`config.yml`; units and human-facing forms remain separate from the arithmetic.
 
 `table_rendering.column_roles` contains five-language aliases for State, Host, Age, Details and Service, so a model-authored `State / Host / Service / Details` table follows the same policy as native monitoring output. Unknown header roles keep their values. `states.services` and `states.hosts` keep numeric host and service state meanings distinct.
 

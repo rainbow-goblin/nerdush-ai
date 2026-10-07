@@ -29,6 +29,8 @@ def observation_notes(result, formats, language):
         if value.get("availability") == "source_failed"
     )
     notes, stale = [], {}
+    if result.get("selection_reuse"):
+        notes.append(formats.label("observations.previous_selection", language))
     selection = contract.get("selection", {})
     matched, selected = selection.get("matched_rows"), selection.get("selected_rows")
     if selection.get("unknown_filter_inputs"):

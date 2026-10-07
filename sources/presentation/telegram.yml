@@ -131,6 +131,8 @@ templates:
   answers.compact_field: '{label}: {value}'
   answers.repeated: '{count}× ({value})'
   answers.quantity: '{value} {unit}'
+  answers.quantity_exact: '{value} ({bytes} bytes)'
+  answers.fact: '**{label}**: {value}'
   answers.path: '{path} / {label}'
   answers.byte_column: '{label}, GiB'
   answers.reference_item: item {number}
@@ -358,6 +360,18 @@ templates:
   commands.profile.success: ok
   commands.profile.failed: failed
 labels:
+  observations.previous_selection:
+    en: Uses previously selected data; stored observations were not refreshed.
+    ru: Использованы данные прежней выборки; сохранённые наблюдения не обновлялись.
+    he: נעשה שימוש בנתונים שנבחרו בעבר; התצפיות השמורות לא רועננו.
+    es: Se usan datos seleccionados anteriormente; las observaciones guardadas no se actualizaron.
+    pt: São usados dados selecionados anteriormente; as observações armazenadas não foram atualizadas.
+  observations.view_not_applied:
+    en: The requested local view could not be applied; available source data is retained.
+    ru: Запрошенное представление не удалось построить; доступные исходные данные сохранены.
+    he: לא ניתן היה לבנות את התצוגה המבוקשת; נתוני המקור הזמינים נשמרו.
+    es: No se pudo aplicar la vista solicitada; se conservan los datos de origen disponibles.
+    pt: Não foi possível aplicar a visualização solicitada; os dados de origem disponíveis foram preservados.
   observations.unknown_filter:
     en: Inputs whose filter could not be evaluated
     ru: Записи, для которых не удалось проверить условие
@@ -667,6 +681,18 @@ table_rendering:
   column_alias_separator: ' / '
   multirow_grid: true
   contextual_constants: true
+  model_tables_contextual_constants: false
+  preserve_columns_purposes: [comparison, details]
+  preserved_columns_layout: grid
+  # These instructions govern all entities and sources, independently of model preferences.
+  full_delivery_patterns:
+    - '\b(?:list|show|print|display|output)\s+(?:them\s+)?all\b|\b(?:complete|full|entire)\s+(?:list|table|results|output)\b'
+    - '(?:покажи|выведи|напечатай|перечисли)\s+(?:мне\s+)?(?:все|всё)|(?:полный|весь|всю)\s+(?:список|вывод|таблиц)'
+    - '(?:muestra|muéstrame|lista|imprime)\s+(?:todo|todos|todas)|(?:lista|tabla)\s+completa'
+    - '(?:mostra|mostre|liste|imprima)\s+(?:tudo|todos|todas)|(?:lista|tabela)\s+completa'
+    - '(?:הצג|תציג|הדפס)\s+(?:את\s+)?(?:כל|הכל)|(?:רשימה|טבלה)\s+מלאה'
+  preserve_columns_patterns:
+    - '\btable\b|таблиц|\btabla\b|\btabela\b|טבלה'
   large_result_rows: 1000
   large_result_blocks: 50
   max_messages_per_batch: 8

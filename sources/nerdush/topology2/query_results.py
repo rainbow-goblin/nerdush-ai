@@ -219,6 +219,8 @@ def execute_result(request, inputs, limits):
                   issues=[issue for original in inputs for issue in original.get("issues", [])])
     if result["input_selection_limited"]:
         result["query_complete"] = False
+    if any(original.get("selection_reuse") for original in inputs):
+        result["selection_reuse"] = {"kind": "session"}
     if join_coverage is not None:
         result["coverage"]["join"] = join_coverage
         if any(join_coverage.values()):
@@ -226,4 +228,3 @@ def execute_result(request, inputs, limits):
     result["row_count"] = len(result["rows"])
     from nerdush.observations.adapters import compose_observations
     return compose_observations(result, inputs, origins)
-

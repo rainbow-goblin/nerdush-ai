@@ -144,7 +144,7 @@ class Topology2Repository:
             if not name:
                 continue
             for match in re.finditer(
-                r"(?<![\w.:-])" + re.escape(name) + r"(?![\w.:-])",
+                r"(?<![\w.:-])" + re.escape(name) + r"(?!\w|[.:-]\w)",
                 text,
                 re.IGNORECASE,
             ):

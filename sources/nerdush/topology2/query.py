@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from nerdush.agent.progress import progress_operation
 from nerdush.observations.adapters import normalize_result, preview_observations
+from nerdush.observations.facts import with_selection_facts
 
 from .query_language import QueryError, execute
 from .query_results import execute_result
@@ -38,14 +39,27 @@ class GraphQueryService:
         self.results: OrderedDict[str, tuple[float, str, dict]] = OrderedDict()
         self.active_scopes: set[str] = set()
         self.pending_results: dict[str, int] = {}
+        self.inherited_results: dict[str, dict[str, dict]] = {}
+        self.inherited_primary: dict[str, list[str]] = {}
 
-    def begin_scope(self, scope: str) -> None:
+    def begin_scope(self, scope: str, *, inherited: dict | None = None,
+                    primary_refs: list[str] | None = None) -> None:
         """Retain this bounded turn's results through slow model calls."""
         self.active_scopes.add(scope)
+        if inherited:
+            self.inherited_results[scope] = {ref: {**result, "selection_reuse": {"kind": "session"}}
+                                              for ref, result in inherited.items()}
+            self.inherited_primary[scope] = primary_refs or list(inherited)
 
     def result(self, reference: str, *, scope: str) -> dict:
         """Read a materialized selection for presentation, never recollect Live."""
         entry = self.results.get(reference)
+        inherited = self.inherited_results.get(scope, {})
+        primary = self.inherited_primary.get(scope, list(inherited))
+        if reference == "previous" and len(primary) == 1 and primary[0] in inherited:
+            return inherited[primary[0]]
+        if reference in inherited:
+            return inherited[reference]
         if (
             entry is None
             or entry[1] != scope
@@ -54,9 +68,53 @@ class GraphQueryService:
             raise QueryError("result_expired_or_unknown")
         return entry[2]
 
-    def retain_report(self, result: dict, *, scope: str) -> dict:
+    def previous_context(self, scope: str) -> dict:
+        """Describe only the final results inherited by this session's active turn."""
+        from nerdush.memory.selections import selection_context
+        return selection_context({"results": self.inherited_results.get(scope, {}),
+                                  "primary_refs": self.inherited_primary.get(scope, [])})
+
+    async def final_view(self, references: list[str], *, scope: str, query: str | None = None,
+                         merge: bool = False, protected_refs: tuple[str, ...] = ()) -> str | None:
+        """Materialize a final local projection, freeing only unselected turn intermediates."""
+        inputs = [self.result(reference, scope=scope) for reference in dict.fromkeys(references)]
+        if not inputs or (len(inputs) > 1 and not merge):
+            if query:
+                raise QueryError("final_view_requires_one_selection_or_compatible_comparison")
+            return None
+        if len(inputs) > 1 and any(set(inputs[0].get("columns", [])) != set(item.get("columns", []))
+                                   for item in inputs[1:]):
+            if query:
+                raise QueryError("final_view_requires_compatible_columns")
+            return None
+        active_turn = scope in self.active_scopes
+        source = inputs[0]
+        for item in inputs[1:]:
+            source = await asyncio.to_thread(execute_result, {
+                "query": "GET result", "combine": {"how": "union", "result_ref": "right"}},
+                [source, item], self.limits)
+        if query:
+            source = await asyncio.to_thread(execute_result, {"query": query}, [source], self.limits)
+        if len(inputs) == 1 and not query:
+            return inputs[0].get("result_ref", references[0])
+        if active_turn and scope not in self.active_scopes:
+            raise QueryError("request_scope_closed")
+        source["source_dependencies"] = sorted({dependency for item in inputs
+            for dependency in item.get("source_dependencies", [item.get("source")]) if dependency})
+        # The terminal declaration has selected its inputs; discarded discovery
+        # results no longer need a retention slot and cannot become attachments.
+        discarded = tuple(key for key, entry in self.results.items()
+                          if entry[1] == scope and key not in protected_refs)
+        return self.retain_report(source, scope=scope, replace_refs=discarded)["result_ref"]
+
+    def retention_count(self, scope: str) -> int:
+        """Active requests have independent result budgets, including pending work."""
+        return (sum(entry[1] == scope for entry in self.results.values()) + self.pending_results.get(scope, 0)
+                if scope in self.active_scopes else len(self.results) + sum(self.pending_results.values()))
+
+    def retain_report(self, result: dict, *, scope: str, replace_refs: tuple[str, ...] = ()) -> dict:
         """Retain filtered source evidence under the same bounded presentation lifecycle."""
-        result = normalize_result(result, self.observation_policy)
+        result = with_selection_facts(normalize_result(result, self.observation_policy))
         if len(result.get("rows", [])) > self.limits.max_rows:
             raise QueryError("result_row_limit")
         if len(json.dumps(result, ensure_ascii=False).encode()) > self.limits.max_result_bytes:
@@ -64,8 +122,11 @@ class GraphQueryService:
         for key, entry in list(self.results.items()):
             if entry[1] not in self.active_scopes and time.monotonic() >= entry[0]:
                 del self.results[key]
-        if len(self.results) + sum(self.pending_results.values()) >= self.limits.max_retained_results:
+        discarded = {key for key in replace_refs if key in self.results and self.results[key][1] == scope}
+        if self.retention_count(scope) - len(discarded) >= self.limits.max_retained_results:
             raise QueryError("result_retention_limit")
+        for key in discarded:
+            del self.results[key]
         reference = "topology2:" + uuid4().hex
         retained = {**result, "result_ref": reference}
         self.results[reference] = (time.monotonic() + self.limits.cursor_ttl_seconds, scope, retained)
@@ -77,6 +138,8 @@ class GraphQueryService:
     def release(self, scope: str) -> None:
         """Drop all selections once the owning turn has been persisted."""
         self.active_scopes.discard(scope)
+        self.inherited_results.pop(scope, None)
+        self.inherited_primary.pop(scope, None)
         for registry in (self.results, self.cursors):
             for key, entry in list(registry.items()):
                 if entry[1] == scope:
@@ -219,7 +282,7 @@ class GraphQueryService:
                 "ttl_seconds": self.limits.static_ttl_seconds,
                 "stale": None if age is None else bool(self.limits.static_ttl_seconds and age >= self.limits.static_ttl_seconds),
             }
-            result = normalize_result(result, self.observation_policy)
+            result = with_selection_facts(normalize_result(result, self.observation_policy))
             encoded = json.dumps(
                 result, ensure_ascii=False, separators=(",", ":"), allow_nan=False
             )
@@ -330,7 +393,7 @@ class GraphQueryService:
         if type(page_size) is not int or page_size < 1:
             raise QueryError("page_size must be a positive integer")
         active_turn = scope in self.active_scopes
-        if len(self.results) + sum(self.pending_results.values()) >= self.limits.max_retained_results:
+        if self.retention_count(scope) >= self.limits.max_retained_results:
             raise QueryError("result_retention_limit")
         self.pending_results[scope] = self.pending_results.get(scope, 0) + 1
         try:
@@ -386,4 +449,3 @@ class GraphQueryService:
         start = sum(len(page.get("rows", [])) for page in pages[:index]) + len({
             page["row_fragment"]["row"] for page in pages[:index] if "row_fragment" in page})
         return preview_observations(result, start, len(result.get("rows", [])))
-

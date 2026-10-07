@@ -114,6 +114,8 @@ class AgentService(E0Nodes):
         self.tools = [*tools, register_finish_answer_tool(settings.e0.finish_answer_file)]
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
+        from nerdush.memory.selections import SelectionArchive
+        self.selection_archive = SelectionArchive(settings.topology2_query, getattr(sessions, "redis", None))
         self.schema_hash = hashlib.sha256(
             (query_service.schema.description() + settings.livestatus_query.language_description
              + str(settings.livestatus_query.enabled) + str("search_web" in tool_names)).encode()
@@ -332,14 +334,15 @@ class AgentService(E0Nodes):
                 type(exc).__name__,
             )
             language, confidence = "xx", None
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}", routing_text) and any(
-            character.isdigit() or character in ".:-" for character in routing_text
-        ):
+        reference = bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}", routing_text))
+        nonlinguistic = reference and (bool(re.fullmatch(r"[A-Z0-9]+", routing_text)) or any(
+            character.isdigit() or character in ".:-" for character in routing_text))
+        if self.settings.response_language.inherit_short_reference_language and nonlinguistic:
             for message in reversed(state.get("messages", [])):
                 if not isinstance(message, HumanMessage):
                     continue
                 previous = _content_text(message.content).strip()
-                if len(previous.split()) < 3:
+                if len(previous.split()) < self.settings.response_language.history_language_min_words:
                     continue
                 try:
                     inherited, inherited_confidence = self.nlp_router.detect_language(
@@ -934,7 +937,9 @@ class AgentService(E0Nodes):
                 )
                 graph_started = time.perf_counter()
                 result_scope = graph_scope()
-                self.query_service.begin_scope(result_scope)
+                archive = await self.selection_archive.load(thread_id)
+                self.query_service.begin_scope(result_scope, inherited=archive.get("results", {}),
+                                               primary_refs=archive.get("primary_refs"))
                 try:
                     graph_inputs = {
                         "request_id": request_id,
@@ -957,6 +962,15 @@ class AgentService(E0Nodes):
                             config=graph_config,
                             callback=progress_callback,
                         )
+                    final = result.get("answer", "")
+                    selected = {}
+                    for reference in getattr(final, "result_refs", ()):
+                        try:
+                            selected[reference] = self.query_service.result(reference, scope=result_scope)
+                        except ValueError:
+                            continue
+                    if selected:
+                        await self.selection_archive.save(thread_id, selected, getattr(final, "presentation", {}))
                 finally:
                     self.query_service.release(result_scope)
                     self.request_timings.add(
@@ -977,4 +991,3 @@ class AgentService(E0Nodes):
                 if entry.get("name") != "consult_model"
             ]
             return result["answer"]
-

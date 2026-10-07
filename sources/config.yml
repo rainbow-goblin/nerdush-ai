@@ -587,6 +587,7 @@ agent:
       catalog_file: presentation/answers.yml
       card_max_rows: 3
       quantity_decimal_places: 2
+      quantity_max_decimal_places: 6
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
     max_query_bytes: 65536
@@ -605,6 +606,13 @@ agent:
     page_chars: 12000
     cursor_ttl_seconds: 300
     max_retained_results: 8
+    # Final selections survive turns and worker restarts; source timestamps do not change.
+    session_result_key_prefix: "nerdush:session-selections:v1:"
+    session_result_ttl_seconds: 3600
+    session_result_io_timeout_seconds: 2.0
+    max_session_results: 8
+    max_session_result_bytes: 8388608
+    max_session_result_sessions: 128
   # Direct model-visible LQL; uses the same checkmk.livestatus_socket via socat.
   # Full results share topology2_query retention bounds and result_ref rendering.
   livestatus_query:
@@ -669,6 +677,8 @@ agent:
   response_language:
     enabled: true
     min_confidence: 0.60
+    inherit_short_reference_language: true
+    history_language_min_words: 3
     # Request-local context; explicit reply/translation language takes priority.
     context_template: >-
       RESPONSE LANGUAGE
@@ -891,5 +901,3 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
-
-

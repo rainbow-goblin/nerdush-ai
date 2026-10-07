@@ -1253,6 +1253,8 @@ class ResponseLanguageSettings(BaseModel):
 
     enabled: bool = True
     min_confidence: float = Field(default=0.60, ge=0.0, le=1.0)
+    inherit_short_reference_language: bool = True
+    history_language_min_words: int = Field(default=3, ge=1, le=20)
     context_template: str = ""
     names: dict[str, str] = Field(
         default_factory=lambda: {
@@ -1383,6 +1385,12 @@ class Topology2QuerySettings(BaseModel):
     page_chars: int = Field(default=12_000, ge=256, le=1_000_000)
     cursor_ttl_seconds: float = Field(default=300, gt=0, le=3600)
     max_retained_results: int = Field(default=8, ge=1, le=128)
+    session_result_key_prefix: str = "nerdush:session-selections:v1:"
+    session_result_ttl_seconds: int = Field(default=3600, ge=1, le=86400)
+    session_result_io_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    max_session_results: int = Field(default=8, ge=1, le=128)
+    max_session_result_bytes: int = Field(default=8388608, ge=1024, le=67108864)
+    max_session_result_sessions: int = Field(default=128, ge=1, le=10000)
 
 
 class LivestatusQuerySettings(BaseModel):
@@ -1407,6 +1415,7 @@ class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
     message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
+    quantity_max_decimal_places: int = Field(default=6, ge=0, le=12)
     catalog_file: str | None = None
     field_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
     value_labels: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
@@ -1893,4 +1902,3 @@ def load_settings(path: str | Path | None = None) -> Settings:
     ).hexdigest()
 
     return Settings.model_validate(data)
-

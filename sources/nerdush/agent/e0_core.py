@@ -220,6 +220,9 @@ class E0Nodes:
                         state.get("persona_preferences", {})))
                      if self.settings.persona.enabled else ""),
                     ConversationContext.from_dict(state["context"]).prompt_context(),
+                    ("PREVIOUS FINAL SELECTION (historical observations, not a fresh check)\n" +
+                     json.dumps(self.query_service.previous_context(graph_scope()), ensure_ascii=False)
+                     if self.query_service.inherited_results.get(graph_scope()) else ""),
                     (
                         "PREVIOUS EXECUTION PROVENANCE (runtime metadata; never current infrastructure evidence)\n"
                         + json.dumps(
@@ -304,7 +307,9 @@ class E0Nodes:
             terminal = next((message for message in reversed(result["messages"])
                              if isinstance(message, ToolMessage) and message.name == "finish_answer"
                              and message.status != "error"), None)
-            text = sanitize_model_output(content_text((terminal or result["messages"][-1]).content))
+            last = terminal or result["messages"][-1]
+            # Tool failures are execution metadata, never ordinary model prose.
+            text = "" if isinstance(last, ToolMessage) and last.status == "error" else sanitize_model_output(content_text(last.content))
             try:
                 with progress_operation("answer_check", attempt=repair + 1):
                     try:
@@ -321,9 +326,33 @@ class E0Nodes:
                         not any(p.strip() for p in draft.content.paragraphs)
                         and not draft.content.caveats
                         and not draft.content.blocks
+                        and not draft.content.facts
                         and not draft.presentation.result_refs
                     ):
                         raise ValueError("empty_answer_draft")
+                    if draft.presentation.query or (draft.presentation.purpose == "comparison"
+                                                     and len(draft.presentation.result_refs) > 1):
+                        try:
+                            previous_refs = list(draft.presentation.result_refs)
+                            queried = bool(draft.presentation.query)
+                            reference = await self.query_service.final_view(
+                                draft.presentation.result_refs, scope=graph_scope(),
+                                query=draft.presentation.query,
+                                merge=draft.presentation.purpose == "comparison",
+                                protected_refs=tuple(fact.result_ref for fact in draft.content.facts
+                                    if not (queried and len(previous_refs) == 1
+                                            and fact.result_ref == previous_refs[0])))
+                            if reference:
+                                if queried and len(previous_refs) == 1:
+                                    for fact in draft.content.facts:
+                                        if fact.result_ref == previous_refs[0]:
+                                            fact.result_ref = reference
+                                draft.presentation.result_refs = [reference]
+                                draft.presentation.query = None
+                        except ValueError:
+                            draft.content.caveats.append(self.settings.e0.presentation.message_formats.label(
+                                "observations.view_not_applied", state.get("detected_language", "en")))
+                    self._apply_presentation_policy(draft, state)
                     # Validate every reference and projected column before accepting a declaration.
                     rendered = render_answer(draft, self.query_service, scope=graph_scope(),
                                   settings=self.settings.e0.presentation,
@@ -397,8 +426,20 @@ class E0Nodes:
         )
         return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}
 
+    def _apply_presentation_policy(self, draft: AnswerDraft, state: dict) -> None:
+        """Use the original request and YAML preferences for model and NLP answers."""
+        from nerdush.presentation.intent import authorize_delivery, request_matches
+
+        formats = self.settings.e0.presentation.message_formats
+        draft.presentation.delivery = authorize_delivery(state["user_text"], formats)
+        explicit_table = request_matches(state["user_text"], formats.table_rendering.preserve_columns_patterns)
+        draft.presentation.preserve_columns |= explicit_table
+        if explicit_table and draft.presentation.result_refs:
+            draft.presentation.kind = "table"
+
     async def _present_answer_node(self, state: dict) -> dict:
         draft = AnswerDraft.model_validate(state["draft"])
+        self._apply_presentation_policy(draft, state)
         answer = state.get("rendered_answer") or render_answer(draft, self.query_service, scope=graph_scope(),
                                settings=self.settings.e0.presentation,
                                language=state.get("detected_language", "en"))
@@ -423,7 +464,8 @@ class E0Nodes:
         }
 
     async def clear_thread(self, thread_id: str) -> None:
+        """Remove session state and its bounded final selections together."""
+        await self.selection_archive.clear(thread_id)
         await self.sessions.clear(thread_id)
         if self.checkpointer is not None:
             await self.checkpointer.adelete_thread(thread_id)
-
