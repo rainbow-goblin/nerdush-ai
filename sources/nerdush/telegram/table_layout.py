@@ -18,9 +18,7 @@ def deduplicate_columns(headers, rows, formats):
     """Merge identical complete vectors, preserving captions and semantic state fields."""
     if not formats.table_rendering.deduplicate_columns or not rows:
         return headers, rows
-    roles = [formats.column_role(header) for header in headers]
     kept, labels, vectors = [], [], []
-    protected = {"state", "host_state", "host", "age", "service", "details"}
     for index, header in enumerate(headers):
         vector = tuple(row[index] for row in rows)
         # Equal missing values are not evidence that two properties are the same.
@@ -32,8 +30,9 @@ def deduplicate_columns(headers, rows, formats):
                 if meaningful
                 and vector == other
                 and (
-                    roles[index] == roles[kept[position]]
-                    or not ({roles[index], roles[kept[position]]} & protected)
+                    header.casefold() == headers[kept[position]].casefold()
+                    or any({header.casefold(), headers[kept[position]].casefold()} <= set(group)
+                           for group in formats.table_rendering.equivalent_columns)
                 )
             ),
             None,

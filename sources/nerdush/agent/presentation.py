@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from nerdush.config import PresentationSettings
 from nerdush.message_formats import MessageFormats, default_message_formats
+from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
+from nerdush.presentation.observations import observation_notes
 from nerdush.topology2.query import GraphQueryService, QueryError
 
 ByteUnit = Literal["bytes", "KiB", "MiB", "GiB", "TiB", "kB", "MB", "GB", "TB"]
@@ -55,6 +57,7 @@ class Presentation(BaseModel):
     )
     include_rows: bool = True
     show_references: bool = False
+    delivery: Literal["page", "all"] = "page"
 
     @model_validator(mode="before")
     @classmethod
@@ -185,6 +188,8 @@ class _Values:
             for key in ("not_reported", "incomplete", "unknown_note")
         )
         self.unknown = False
+        self.table_policies = []
+        self.exact_columns = set()
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -247,7 +252,7 @@ class _Values:
                         )
                     amount = quantity / _BYTE_FACTORS[unit]
                     rounded = format(
-                        amount, "." + str(self.settings.quantity_decimal_places) + "f"
+                        amount, "f" if column.key in self.exact_columns else "." + str(self.settings.quantity_decimal_places) + "f"
                     )
                     rounded = (
                         rounded.rstrip("0").rstrip(".") if "." in rounded else rounded
@@ -334,7 +339,7 @@ def _render_rows(
 ) -> str:
     """Render every projected value using structure/form, without relevance heuristics."""
     if not rows:
-        return values.formats.render("answers.empty_rows")
+        return values.formats.label("observations.no_rows", values.language)
     if not columns:
         return values.formats.render("answers.hidden_rows", count=len(rows))
     monitoring = all(
@@ -402,7 +407,24 @@ def _render_rows(
                     + _scalar(service, formats),
                 )
             )
+        headers = tuple([headings[key] for key in policy.columns] + [formats.label("monitoring.service", values.language)])
+        values.table_policies.append(TablePolicy(headers, len(rows)))
         return values.formats.separators["line"].join(lines)
+    constants = tuple(i for i, c in enumerate(columns)
+                      if len(rows) > 1 and all(row.get(c.key) == rows[0].get(c.key) for row in rows)
+                      and rows[0].get(c.key) is not None)
+    values.exact_columns = set()
+    for c in columns:
+        if c.unit != "bytes":
+            continue
+        rendered = {}
+        for row in rows:
+            raw = row.get(c.key)
+            label = values.cell(raw, c)
+            identity = json.dumps(raw, sort_keys=True, default=str)
+            rendered.setdefault(label, set()).add(identity)
+        if any(len(raws) > 1 for raws in rendered.values()):
+            values.exact_columns.add(c.key)
     kind = presentation.kind
     if kind == "auto":
         kind = (
@@ -445,6 +467,7 @@ def _render_rows(
                     )
         return values.formats.separators["line"].join(lines)
     if kind == "table":
+        values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants))
         lines = [
             values.formats.render(
                 "answers.table_row",
@@ -503,6 +526,8 @@ def render_answer(
     """Deliver the retained projection and summaries without sampling their contents."""
     values = _Values(settings or PresentationSettings(), language)
     blocks = list(draft.content.paragraphs)
+    emitted_observation_notes = set()
+    observation_contexts = []
     if draft.presentation.kind == "code":
         blocks = [
             values.formats.render(
@@ -553,7 +578,11 @@ def render_answer(
         else:
             blocks.append(block.text)
     for reference in dict.fromkeys(draft.presentation.result_refs):
-        result = service.result(reference, scope=scope)
+        try:
+            result = service.result(reference, scope=scope)
+        except QueryError:
+            blocks.append(values.formats.label("observations.result_unavailable", language))
+            continue
         if (
             result.get("source") == "livestatus"
             and result.get("query_language") != "lql"
@@ -567,6 +596,16 @@ def render_answer(
                 )
                 if line not in blocks
             )
+        if result.get("observations"):
+            # Delivery retains only metadata and identities, never another copy
+            # of the complete hardware/live data or a source-service reference.
+            observation_contexts.append({"source": result.get("source"), "observations": result["observations"],
+                "rows": [{key: value for key, value in row.items() if key in {"host", "host_name", "target", "name"}}
+                         for row in result.get("rows", [])]})
+        for note in observation_notes(result, values.formats, language):
+            if note not in emitted_observation_notes:
+                blocks.append(note)
+                emitted_observation_notes.add(note)
         # Overview/analysis may deliberately display query summaries only. Missing
         # summaries fall back to selected rows, preserving evidence without repair.
         if draft.presentation.include_rows or not any(
@@ -579,10 +618,28 @@ def render_answer(
                 selected_keys, values.settings, language
             )
             if any(column.key not in keys for column in columns) and rows:
-                raise QueryError("presentation_column_not_in_result")
+                columns = [column for column in columns if column.key in keys] or _default_columns(selected_keys, values.settings, language)
+                blocks.append(values.formats.label("observations.missing_columns", language))
             columns = _display_columns(
                 columns, rows, draft.presentation.show_references
             )
+            # Only declared equivalent properties may merge; equality is tested
+            # over the full raw selection, before units/rounding hide differences.
+            paths = result.get("column_paths", {})
+            kept = []
+            for column in columns:
+                duplicate = next((existing for existing in kept
+                    if ((paths.get(column.key) is not None and paths.get(column.key) == paths.get(existing.key))
+                        or any({column.key.casefold(), existing.key.casefold()} <= set(group)
+                               for group in values.formats.table_rendering.equivalent_columns))
+                    and column.unit == existing.unit and column.display_unit == existing.display_unit
+                    and all(row.get(column.key) == row.get(existing.key) for row in rows)
+                    and any(row.get(column.key) is not None for row in rows)), None)
+                if duplicate is not None and values.formats.table_rendering.deduplicate_columns:
+                    duplicate.label += values.formats.table_rendering.column_alias_separator + column.label
+                else:
+                    kept.append(column.model_copy())
+            columns = kept
             rows = [
                 _visible(row, draft.presentation.show_references, values.formats)
                 for row in rows
@@ -662,10 +719,10 @@ def render_answer(
     blocks.extend(draft.content.caveats)
     if values.unknown:
         blocks.append(values.text[2])
-    return (
-        values.formats.separators["block"]
-        .join(block for block in blocks if block)
-        .strip()
+    return RenderedAnswer(
+        values.formats.separators["block"].join(block for block in blocks if block).strip(),
+        tables=values.table_policies, delivery=draft.presentation.delivery,
+        observation_contexts=observation_contexts, observation_notes=emitted_observation_notes,
     )
 
 

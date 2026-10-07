@@ -63,7 +63,7 @@ def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
     topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
                                  live_enabled=settings.agent.context_broker.collector_sources.checkmk)
-    query_service = GraphQueryService(topology2, settings.agent.topology2_query)
+    query_service = GraphQueryService(topology2, settings.agent.topology2_query, observations=settings.agent.observations)
     models = ModelRegistry(
         settings.llm.connections,
         settings.llm.models,

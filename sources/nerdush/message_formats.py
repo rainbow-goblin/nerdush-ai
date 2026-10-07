@@ -51,6 +51,7 @@ class TableRendering(BaseModel):
     details_priority_weight: float = Field(ge=1)
     deduplicate_columns: bool
     column_alias_separator: str = Field(min_length=1)
+    equivalent_columns: list[list[str]] = Field(default_factory=list)
     multirow_grid: bool
     contextual_constants: bool
     large_result_rows: int = Field(ge=0)
@@ -102,6 +103,7 @@ class MessageFormats(BaseModel):
     separators: dict[str, str]
     tool_catalog: list[dict[str, object]]
     command_menu: list[dict[str, str]]
+    observation_display: dict[str, bool] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_catalog(self):
@@ -179,11 +181,17 @@ class MessageFormats(BaseModel):
         if template is None:
             # Standalone/older catalogues use bundled YAML only as a fallback.
             template = _bundled_formats().templates[template_key]
-        return template.format(**values)
+        try:
+            return template.format(**values)
+        except (KeyError, ValueError, IndexError):
+            # Optional/new forms in a custom catalogue may lag behind runtime.
+            # Preserve useful data using the bundled YAML appearance fallback.
+            return _bundled_formats().templates[template_key].format(**values)
 
     def label(self, key: str, language: str) -> str:
         """Use English for unsupported delivery languages, without a model call."""
-        return self.labels[key].get(language, self.labels[key]["en"])
+        labels = self.labels.get(key) or _bundled_formats().labels[key]
+        return labels.get(language, labels["en"])
 
     def join(self, kind: str, values) -> str:
         """Compose rendered pieces using the catalogue's spacing policy."""

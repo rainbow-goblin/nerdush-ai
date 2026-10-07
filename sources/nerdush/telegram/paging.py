@@ -11,7 +11,11 @@ from uuid import uuid4
 from nerdush.message_formats import MessageFormats, default_message_formats
 
 from .formatting import split_message
-from .table_layout import deduplicate_columns, render_adaptive_table, render_mobile_table
+from .table_layout import (
+    deduplicate_columns,
+    render_adaptive_table,
+    render_mobile_table,
+)
 
 
 def table_cells(line: str) -> list[str] | None:
@@ -332,13 +336,24 @@ class PendingReply:
     message_ids: list[int] = field(default_factory=list)
     fragments: list[Page] = field(default_factory=list)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    delivery: str = "page"
+    observation_contexts: tuple = ()
+    delivered_observation_notes: set[str] = field(default_factory=set)
+    observation_fragments: list[str] = field(default_factory=list)
+    observation_batch_notes: list[str] = field(default_factory=list)
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
               language: str | None = None, cell_max_chars: int = 600,
               formats: MessageFormats | None = None) -> PendingReply:
         """Parse all Markdown tables and preserve surrounding prose in source order."""
-        source, units, prose, index, table_id = text.splitlines(), [], [], 0, 0
+        # Recompute trusted runtime notices at send time, including later pages.
+        # Ordinary model prose is never filtered or interpreted as metadata.
+        source_text = str(text)
+        for note in getattr(text, "observation_notes", ()):
+            source_text = re.sub(r"(?m)^" + re.escape(note) + r"$", "", source_text)
+        source = source_text.splitlines()
+        units, prose, index, table_id = [], [], 0, 0
         formats = formats or default_message_formats()
         def flush() -> None:
             value = "\n".join(prose).strip()
@@ -372,7 +387,10 @@ class PendingReply:
                 continue
             flush()
             table_id += 1
-            headers, rows = deduplicate_columns(headers, rows, formats)
+            policy = next((policy for policy in getattr(text, "tables", ())
+                           if tuple(headers) == policy.headers and len(rows) == policy.rows), None)
+            if policy is None:
+                headers, rows = deduplicate_columns(headers, rows, formats)
             host_index = next((i for i, header in enumerate(headers)
                                if formats.column_role(header) == "host"), None)
             hosts = {row[host_index] for row in rows} if host_index is not None else set()
@@ -380,7 +398,7 @@ class PendingReply:
             shared_fields = []
             if formats.table_rendering.contextual_constants and len(rows) > 1:
                 for i, header in enumerate(headers):
-                    if formats.column_role(header) is not None:
+                    if formats.column_role(header) is not None or (policy is not None and i not in policy.constants):
                         continue
                     values = {row[i] for row in rows}
                     if len(values) == 1:
@@ -392,7 +410,7 @@ class PendingReply:
             index = cursor
         flush()
         if table_id == 0 and len(text) <= chunk_size:
-            units = [Unit(text=text.strip())]
+            units = [Unit(text="\n".join(source).strip())] if any(line.strip() for line in source) else []
         table_sizes = {
             candidate: sum(unit.table_id == candidate for unit in units)
             for candidate in range(1, table_id + 1)
@@ -407,6 +425,8 @@ class PendingReply:
             cell_max_chars=cell_max_chars,
             primary_table_id=primary_table_id,
             formats=formats or default_message_formats(),
+            delivery=getattr(text, "delivery", "page"),
+            observation_contexts=getattr(text, "observation_contexts", ())
         )
 
     @property
@@ -434,7 +454,7 @@ class PendingReply:
 
     @property
     def complete(self) -> bool:
-        return self.position >= len(self.units)
+        return self.position >= len(self.units) and not self.observation_fragments
 
     @property
     def large_selection(self) -> bool:
@@ -444,6 +464,17 @@ class PendingReply:
         blocks = sum(unit.row is None for unit in self.units)
         return (self.tabular and threshold > 0 and self.total >= threshold) or (
             block_threshold > 0 and blocks >= block_threshold)
+
+    def prepare_observation_updates(self) -> None:
+        """Reassess original timestamps after model latency or a user's paging delay."""
+        if self.observation_fragments:
+            return
+        from nerdush.presentation.observations import observation_notes
+        current = list(dict.fromkeys(note for source in self.observation_contexts
+                       for note in observation_notes(source, self.formats, self.language)))
+        self.observation_batch_notes = [note for note in current if note not in self.delivered_observation_notes]
+        if self.observation_batch_notes:
+            self.observation_fragments = prose_blocks(self.formats.join("line", self.observation_batch_notes), self.chunk_size)
 
     def pages(self, count: int | None) -> list[Page]:
         """Render the next exact N rows (or all); advance only after successful sends."""

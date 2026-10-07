@@ -567,6 +567,12 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
+  observations:
+    # Tolerance for source measurements; cache retention is configured independently.
+    freshness_max_age_seconds:
+      topology: 86400
+      livestatus: 300
+      ssh: 300
   persona:
     enabled: true
     catalog_file: prompts/roles/catalog.yml
@@ -576,6 +582,7 @@ agent:
     default_style: neutral
   e0:
     max_draft_repairs: 1
+    finish_answer_file: prompts/finish_answer.yml
     presentation:
       catalog_file: presentation/answers.yml
       card_max_rows: 3
@@ -884,4 +891,5 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
+
 

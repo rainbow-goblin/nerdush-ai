@@ -12,10 +12,11 @@ from typing import Any
 from uuid import uuid4
 
 from nerdush.agent.progress import progress_operation
+from nerdush.observations.adapters import normalize_result, preview_observations
 
 from .query_language import QueryError, execute
-from .query_schema import QuerySchema
 from .query_results import execute_result
+from .query_schema import QuerySchema
 from .repository import Topology2Repository, Topology2Unavailable
 
 
@@ -27,8 +28,9 @@ def shape(value, allowed, required):
 class GraphQueryService:
     """Own bounded, scope-isolated cursors for exact materialized query results."""
 
-    def __init__(self, repository: Topology2Repository, limits: Any) -> None:
+    def __init__(self, repository: Topology2Repository, limits: Any, *, observations=None) -> None:
         self.repository, self.limits = repository, limits
+        self.observation_policy = observations
         self.schema = QuerySchema(repository.reader.catalogue)
         self.cursors: OrderedDict[str, tuple[float, str, list[dict], dict]] = (
             OrderedDict()
@@ -54,6 +56,7 @@ class GraphQueryService:
 
     def retain_report(self, result: dict, *, scope: str) -> dict:
         """Retain filtered source evidence under the same bounded presentation lifecycle."""
+        result = normalize_result(result, self.observation_policy)
         if len(result.get("rows", [])) > self.limits.max_rows:
             raise QueryError("result_row_limit")
         if len(json.dumps(result, ensure_ascii=False).encode()) > self.limits.max_result_bytes:
@@ -66,9 +69,10 @@ class GraphQueryService:
         reference = "topology2:" + uuid4().hex
         retained = {**result, "result_ref": reference}
         self.results[reference] = (time.monotonic() + self.limits.cursor_ttl_seconds, scope, retained)
-        return {**retained, "rows": retained["rows"][:self.limits.page_size],
+        return preview_observations({**retained, "rows": retained["rows"][:self.limits.page_size],
                 "total_rows": len(retained["rows"]),
-                "preview_complete": len(retained["rows"]) <= self.limits.page_size}
+                "preview_complete": len(retained["rows"]) <= self.limits.page_size},
+                0, min(len(retained["rows"]), self.limits.page_size))
 
     def release(self, scope: str) -> None:
         """Drop all selections once the owning turn has been persisted."""
@@ -206,15 +210,16 @@ class GraphQueryService:
                         - datetime.fromisoformat(resident.collected_at)
                     ).total_seconds(),
                 )
-            except ValueError:
-                # Test/import adapters may supply an opaque collection marker.
-                age = 0.0
+            except (ValueError, TypeError):
+                # An opaque publish marker does not prove freshness.
+                age = None
             result["static_cache"] = {
                 "observed_at": resident.collected_at,
-                "age_seconds": round(age, 3),
+                "age_seconds": round(age, 3) if age is not None else None,
                 "ttl_seconds": self.limits.static_ttl_seconds,
-                "stale": bool(self.limits.static_ttl_seconds and age >= self.limits.static_ttl_seconds),
+                "stale": None if age is None else bool(self.limits.static_ttl_seconds and age >= self.limits.static_ttl_seconds),
             }
+            result = normalize_result(result, self.observation_policy)
             encoded = json.dumps(
                 result, ensure_ascii=False, separators=(",", ":"), allow_nan=False
             )
@@ -344,7 +349,7 @@ class GraphQueryService:
         delivered = self.retain_report(result, scope=scope)
         delivered["rows"] = delivered["rows"][:min(page_size, self.limits.page_size)]
         delivered["preview_complete"] = len(delivered["rows"]) == delivered["total_rows"]
-        return delivered
+        return preview_observations(delivered, 0, len(delivered["rows"]))
 
     def page(self, token: str, pages: list[dict], metadata: dict, index: int) -> dict:
         """Advance a cursor, placing the presentation contract before bulky diagnostics."""
@@ -378,4 +383,7 @@ class GraphQueryService:
             "delivery_complete": not more,
             "next_cursor": f"{token}:{next_index}" if more else None,
         })
-        return result
+        start = sum(len(page.get("rows", [])) for page in pages[:index]) + len({
+            page["row_fragment"]["row"] for page in pages[:index] if "row_fragment" in page})
+        return preview_observations(result, start, len(result.get("rows", [])))
+

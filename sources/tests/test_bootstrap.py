@@ -1,8 +1,10 @@
 """Build the real E0 container without connecting to external services."""
 from pathlib import Path
+
 import pytest
 from nerdush.bootstrap import build_container
 from nerdush.config import load_settings
+
 
 @pytest.fixture
 def container(monkeypatch):
@@ -15,7 +17,7 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service is container.query_service
     assert container.agent.nlp_router is container.nlp_router
-    assert [t.name for t in container.agent.tools] == ["query_topology", "query_monitoring_problems", "query_livestatus", "search_web"]
+    assert [t.name for t in container.agent.tools] == ["query_topology", "query_monitoring_problems", "query_livestatus", "search_web", "finish_answer"]
     assert set(container.agent.enabled_collector_sources) <= {"cache", "checkmk", "web_search"}
     assert not hasattr(container, "topology_repository")
     assert not hasattr(container, "network_discovery")
@@ -30,3 +32,4 @@ def test_persistence_and_checkpointing_are_shared(container):
 def test_graph_nodes_are_the_e0_flow(container):
     assert set(container.agent.graph.nodes) == {"__start__", "load_context", "detect_language", "route_request",
         "execute_action", "prepare_prompt", "respond", "present_answer", "persist"}
+

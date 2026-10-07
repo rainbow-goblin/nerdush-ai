@@ -1,0 +1,10 @@
+prompt:
+  title: Finish a tool-backed answer
+  sections:
+    - heading: Select a final view
+      bullets:
+        - Terminal presentation tool. Call once when the infrastructure evidence answers the request. It ends the turn without another model call. Ordinary conversation and web explanations can end with natural text.
+        - content contains paragraphs, caveats or blocks with your explanation. presentation.result_refs contains only exact retained result_ref values selected for the final answer. Never attach every intermediate result, invent rows, or retype a partial preview as a complete table.
+        - presentation.columns optionally selects existing keys, labels and declared byte units. Use query_topology operation=result with GET result for filtering, ordering, aggregation and joins over retained full rows before finishing. The runtime preserves original values and builds tables from the selected results.
+        - presentation.delivery is page by default, or all when the user explicitly requests the complete list. Large selections still require a delivery choice and every send is bounded/cancellable. No delivery intent can remove source coverage limits.
+        - Observation availability, source check times, cache acquisition and query completeness are runtime metadata. Unknown source age is not fresh. Missing values are not proof of absent hardware. Fresh socket reads do not trigger monitoring checks.

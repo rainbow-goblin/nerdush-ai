@@ -29,6 +29,7 @@ from nerdush.message_formats import (
     default_message_formats,
     load_message_formats,
 )
+from nerdush.observations.records import ObservationSettings
 from nerdush.persona import PersonaSettings, load_persona_settings
 from nerdush.prompts import compose_prompt_files, load_prompt_file
 
@@ -1416,10 +1417,12 @@ class E0Settings(BaseModel):
     """Shared answer repair/presentation settings for the bounded executor."""
     model_config = {"extra": "forbid"}
     max_draft_repairs: int = Field(default=1, ge=0, le=3)
+    finish_answer_file: str = "prompts/finish_answer.yml"
     presentation: PresentationSettings = Field(default_factory=PresentationSettings)
 
 
 class AgentSettings(BaseModel):
+    observations: ObservationSettings = Field(default_factory=ObservationSettings)
     persona: PersonaSettings = Field(default_factory=PersonaSettings)
     e0: E0Settings = Field(default_factory=E0Settings)
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
@@ -1890,3 +1893,4 @@ def load_settings(path: str | Path | None = None) -> Settings:
     ).hexdigest()
 
     return Settings.model_validate(data)
+

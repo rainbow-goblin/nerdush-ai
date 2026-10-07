@@ -11,6 +11,7 @@ from langchain_core.messages import (
     HumanMessage,
     RemoveMessage,
     SystemMessage,
+    ToolMessage,
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
@@ -300,7 +301,10 @@ class E0Nodes:
                 context=await self._runtime_context(state["thread_id"]),
             )
             selected = selected_model_candidate(result["messages"])
-            text = sanitize_model_output(content_text(result["messages"][-1].content))
+            terminal = next((message for message in reversed(result["messages"])
+                             if isinstance(message, ToolMessage) and message.name == "finish_answer"
+                             and message.status != "error"), None)
+            text = sanitize_model_output(content_text((terminal or result["messages"][-1]).content))
             try:
                 with progress_operation("answer_check", attempt=repair + 1):
                     try:
@@ -422,3 +426,4 @@ class E0Nodes:
         await self.sessions.clear(thread_id)
         if self.checkpointer is not None:
             await self.checkpointer.adelete_thread(thread_id)
+

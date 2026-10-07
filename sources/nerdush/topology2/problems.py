@@ -42,7 +42,7 @@ async def read_monitoring_problems(repository, *, severity: str = "all", actiona
                          "service": item.get("description") if kind == "services" else "Host",
                          "state": states.get(item.get("state"), str(item.get("state"))),
                          "age": age, "output": item.get("plugin_output", ""),
-                         "last_state_change": changed, "kind": kind})
+                         "last_state_change": changed, "last_check": item.get("last_check"), "kind": kind})
     order = {"DOWN": 0, "UNREACHABLE": 0, "CRIT": 0, "UNKNOWN": 1, "WARN": 2}
     rows.sort(key=lambda row: (order.get(row["state"], 3), str(row["host"]), str(row["service"])))
     return {"rows": rows, "source": "livestatus", "query_complete": not issues,

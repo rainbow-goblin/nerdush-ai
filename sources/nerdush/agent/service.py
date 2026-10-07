@@ -110,7 +110,9 @@ class AgentService(E0Nodes):
             sessions,
             tools,
         )
-        self._tools_by_name = {tool.name: tool for tool in tools}
+        from .finish_answer_tool import register_finish_answer_tool
+        self.tools = [*tools, register_finish_answer_tool(settings.e0.finish_answer_file)]
+        self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
         self.schema_hash = hashlib.sha256(
             (query_service.schema.description() + settings.livestatus_query.language_description
@@ -693,7 +695,7 @@ class AgentService(E0Nodes):
                     continue
                 for update in payload.values():
                     if isinstance(update, Mapping) and update.get("answer"):
-                        answer = str(update["answer"])
+                        answer = update["answer"]
         if not answer:
             raise RuntimeError("graph stream completed without a final answer")
         return {"answer": answer}
@@ -974,4 +976,5 @@ class AgentService(E0Nodes):
                 for entry in snapshot["entries"]
                 if entry.get("name") != "consult_model"
             ]
-            return str(result["answer"])
+            return result["answer"]
+

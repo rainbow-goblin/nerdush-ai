@@ -5,7 +5,17 @@ import math
 from dataclasses import is_dataclass
 from decimal import Decimal
 
-from .query_common import OwnerContext, QueryError, WorkBudget, combine, group_count, member, negate, plain, scalar_key
+from .query_common import (
+    OwnerContext,
+    QueryError,
+    WorkBudget,
+    combine,
+    group_count,
+    member,
+    negate,
+    plain,
+    scalar_key,
+)
 from .query_expressions import Expression, condition, expressions, split_top
 
 
@@ -153,7 +163,7 @@ def aggregate(fn, values):
     return reciprocal_sum if fn == "suminv" else reciprocal_sum / len(values)
 
 
-def select_rows(candidates, lines, schema, kind, budget, *, plan=None):
+def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_lineage=False):
     """Evaluate a full scope, sort resulting aggregates and apply only an explicit output limit."""
     columns, filters, stats, groups, order, limit = plan or compile_plan(lines, schema, kind, budget)
     matching, unknown_filters = [], 0
@@ -174,6 +184,7 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None):
         matched_coverage[label] = {"known": known_matched, "unknown": len(matching) - known_matched}
     coverage = {"inputs": len(candidates), "matched": len(matching), "unknown_filters": unknown_filters,
                 "fields": field_coverage, "matched_fields": matched_coverage, "statistics": {}}
+    lineage = {}
     if stats:
         buckets = {}
         for record, owner in matching:
@@ -198,6 +209,8 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None):
                 detail["known"] += len(items) - unknown
                 detail["unknown"] += unknown
             rows.append(row)
+            if include_lineage:
+                lineage[id(row)] = [owner.key for _, owner in items]
             if len(rows) > budget.limits.max_rows:
                 raise QueryError("result_row_limit")
         rows = sorted_items(rows, order, lambda row, key: row[key], budget)
@@ -211,14 +224,27 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None):
                         item[0] if is_dataclass(item[0]) or isinstance(item[0], dict) else
                         {"key": item[1].key, "value": item[0]})
         names = [label for _, label in columns]
+    matched_rows = len(rows)
     limited = limit is not None and len(rows) > limit
     if limit is not None:
         rows = rows[:limit]
     if len(rows) > budget.limits.max_rows:
         raise QueryError("result_row_limit")
-    return {"rows": [plain(row, guard=budget.check, max_depth=budget.limits.max_depth) for row in rows],
+    selected_lineage = ([lineage[id(row)] for row in rows] if stats else
+                        [[item[1].key] for item in matching[:len(rows)]]) if include_lineage else None
+    result = {"rows": [plain(row, guard=budget.check, max_depth=budget.limits.max_depth) for row in rows],
             "query_language": "topology-lql", "selection_limited": limited, "coverage": coverage,
-            "columns": names, "summaries": {}}
+            "columns": names, "summaries": {}, "matched_row_count": matched_rows,
+            "column_paths": ({label: expr.text for expr, label in groups} |
+                             {label: fn + (" " + expr.text if expr else "") for fn, expr, _, label in stats}) if stats else
+                            {label: expr.text for expr, label in columns},
+            "column_units": ({label: "bytes" if expr.text.endswith("_bytes") else None for expr, label in groups} |
+                             {label: "bytes" if fn in {"sum", "min", "max", "avg", "std"} and expr and expr.text.endswith("_bytes") else None
+                              for fn, expr, _, label in stats}) if stats else
+                            {label: "bytes" if expr.text.endswith("_bytes") else None for expr, label in columns}}
+    if include_lineage:
+        result["_row_lineage"] = selected_lineage
+    return result
 
 
 def execute(snapshot, query, schema, limits):
@@ -255,3 +281,4 @@ def execute(snapshot, query, schema, limits):
     result.update(query_complete=not snapshot.source_failures, source="topology",
                   issues=[{"source": key, "error": value} for key, value in snapshot.source_failures.items()])
     return result
+

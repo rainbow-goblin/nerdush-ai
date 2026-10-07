@@ -113,22 +113,22 @@ queries:
   # Fixed read-only critical reports filter at the source, including monitoring-only objects.
   actionable_services:
     table: services
-    columns: [host_name, description, state, plugin_output, last_state_change]
+    columns: [host_name, description, state, plugin_output, last_state_change, last_check]
     filters: [state = 2, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [host_name, description]
   actionable_hosts:
     table: hosts
-    columns: [name, state, plugin_output, last_state_change]
+    columns: [name, state, plugin_output, last_state_change, last_check]
     filters: [state != 0, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [name]
   actionable_services_host:
     table: services
-    columns: [host_name, description, state, plugin_output, last_state_change]
+    columns: [host_name, description, state, plugin_output, last_state_change, last_check]
     filters: [host_name = $name, state = 2, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [host_name, description]
   actionable_hosts_host:
     table: hosts
-    columns: [name, state, plugin_output, last_state_change]
+    columns: [name, state, plugin_output, last_state_change, last_check]
     filters: [name = $name, state != 0, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [name]
   problems_services:
@@ -139,6 +139,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - state != 0
     order_by:
@@ -152,6 +153,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - host_name = $name
     - state != 0
@@ -165,6 +167,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - state != 0
     order_by:
@@ -176,6 +179,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - name = $name
     - state != 0
@@ -189,6 +193,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - state = 2
     order_by:
@@ -202,6 +207,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - host_name = $name
     - state = 2
@@ -215,6 +221,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - state != 0
     order_by:
@@ -226,6 +233,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - name = $name
     - state != 0
@@ -239,6 +247,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - state != 0
     - state_type = 1
@@ -255,6 +264,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - host_name = $name
     - state != 0
@@ -271,6 +281,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - state != 0
     - state_type = 1
@@ -285,6 +296,7 @@ queries:
     - state
     - plugin_output
     - last_state_change
+    - last_check
     filters:
     - name = $name
     - state != 0

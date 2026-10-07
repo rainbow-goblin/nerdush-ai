@@ -202,6 +202,8 @@ def register_topology2_tools(
             """Use the existing source switch, result bounds and request ownership."""
             result = await read_monitoring_problems(repository, severity=severity,
                 actionable=actionable, host=host, live_enabled=collector_source_enabled("checkmk"))
+            from nerdush.observations.adapters import normalize_result
+            result = normalize_result(result, service.observation_policy)
             return result if result.get("error") else service.retain_report(result, scope=graph_scope())
 
         return await execute_tool("query_monitoring_problems",
@@ -218,3 +220,4 @@ def register_topology2_tools(
             "A successful empty result means no matching problems, not proof that all infrastructure is healthy. "
             "Use this tool for check problems/current incidents; do not hydrate the whole fleet or requery to paginate."))
     return [query_tool, problems_tool]
+

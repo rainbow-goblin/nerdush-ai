@@ -46,11 +46,18 @@ def prepare_lql(query: str, settings: LivestatusQuerySettings) -> tuple[list[str
             raise ValueError("Timelimit must be a positive integer in seconds") from exc
         if timelimit <= 0:
             raise ValueError("Timelimit must be a positive integer in seconds")
+    observation_columns = []
+    # Extra observation metadata must never change Stats grouping or aggregation.
+    if match[1] in {"hosts", "services"} and not stats and "Columns" in headers:
+        if "last_check" not in headers["Columns"].split():
+            output = [line + " last_check" if line.startswith("Columns:") else line for line in output]
+            observation_columns.append("last_check")
     # ColumnHeaders MUST follow Stats: the core resets that option when parsing Stats.
     output.extend([f"Timelimit: {timelimit}", "OutputFormat: json", "ResponseHeader: fixed16",
                    "KeepAlive: off", "ColumnHeaders: on", "", ""])
     return output, {"table": match[1], "stats": stats, "limit": headers.get("Limit"),
-                    "order_by": headers.get("OrderBy"), "timelimit_seconds": timelimit}
+                    "order_by": headers.get("OrderBy"), "timelimit_seconds": timelimit,
+                    "observation_columns": observation_columns}
 
 
 class LivestatusQueryService:
@@ -63,6 +70,7 @@ class LivestatusQueryService:
             socat_inactivity_timeout_seconds=settings.socat_inactivity_timeout_seconds)
 
     async def query(self, query: str) -> dict:
+        attempted_at = datetime.now(UTC).isoformat()
         try:
             lines, metadata = prepare_lql(query, self.settings)
             response = await self.reader.request_lql(
@@ -84,14 +92,14 @@ class LivestatusQueryService:
             # an exactly-full response cannot prove that no further matches exist.
             limited = limit is not None and (bool(metadata["stats"]) or len(rows) >= int(limit))
             return {"source": "livestatus", "query_language": "lql", "rows": rows,
-                    "columns": columns, "display_columns": columns, "summaries": {},
+                    "columns": columns, "display_columns": [key for key in columns if key not in metadata["observation_columns"]], "summaries": {},
                     "row_count": len(rows), "query_complete": not limited,
-                    "observed_at": datetime.now(UTC).isoformat(), "query": metadata,
+                    "observed_at": datetime.now(UTC).isoformat(), "attempted_at": attempted_at, "query": metadata,
                     "coverage": {"selection": "limited" if limited else "complete",
                                  "input_limit": limit, "stats": metadata["stats"]}, "issues": []}
         except asyncio.TimeoutError:
             return {"error": "Livestatus request deadline exceeded (including queue time)",
-                    "source": "livestatus", "query_complete": False}
+                    "source": "livestatus", "attempted_at": attempted_at, "query_complete": False}
         except (ValueError, LivestatusError, OSError) as exc:
             return {"error": str(exc), "status": getattr(exc, "status", None),
-                    "source": "livestatus", "query_complete": False}
+                    "source": "livestatus", "attempted_at": attempted_at, "query_complete": False}

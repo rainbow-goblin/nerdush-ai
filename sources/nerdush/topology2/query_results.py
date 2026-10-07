@@ -88,7 +88,7 @@ def scalar_type(values):
     return "unknown"
 
 
-def join_rows(left, right, left_schema, right_schema, spec, budget):
+def join_rows(left, right, left_schema, right_schema, spec, budget, lineage=None):
     """Hash join scalar composite keys, retaining one-to-many matches and unknown-key coverage."""
     how = spec.get("how")
     if how not in {"inner", "left", "anti", "intersection", "union"}:
@@ -98,13 +98,16 @@ def join_rows(left, right, left_schema, right_schema, spec, budget):
     if how == "union":
         if spec.get("on"):
             raise QueryError("union_has_no_join_keys")
-        seen, rows = set(), []
+        seen, rows = {}, []
         for row in [*left, *right]:
             budget.check()
             key = json.dumps(plain(row, guard=budget.check, max_depth=budget.limits.max_depth), sort_keys=True, separators=(",", ":"), allow_nan=False)
             if key not in seen:
-                seen.add(key)
+                seen[key] = row
                 rows.append(row)
+            elif lineage is not None:
+                previous = seen[key]
+                lineage[id(previous)] = list(dict.fromkeys([*lineage[id(previous)], *lineage[id(row)]]))
         if len(rows) > budget.limits.max_rows:
             raise QueryError("result_row_limit")
         return rows, row_schema(rows, list({*left_schema.kinds["ResultRow"]["fields"], *right_schema.kinds["ResultRow"]["fields"]}), budget), {"unknown_left_keys": 0, "unknown_right_keys": 0}
@@ -145,14 +148,22 @@ def join_rows(left, right, left_schema, right_schema, spec, budget):
             if matches and key not in intersection_keys:
                 intersection_keys.add(key)
                 rows.append(row)
+                if lineage is not None:
+                    lineage[id(row)] = list(dict.fromkeys([*lineage[id(row)], *(ref for match in matches for ref in lineage[id(match)])]))
         elif matches:
             for match in matches:
                 budget.check()
-                rows.append({"left": row, "right": match})
+                joined = {"left": row, "right": match}
+                rows.append(joined)
+                if lineage is not None:
+                    lineage[id(joined)] = [*lineage[id(row)], *lineage[id(match)]]
                 if len(rows) > budget.limits.max_rows:
                     raise QueryError("result_row_limit")
         elif how == "left":
-            rows.append({"left": row, "right": None})
+            joined = {"left": row, "right": None}
+            rows.append(joined)
+            if lineage is not None:
+                lineage[id(joined)] = lineage[id(row)]
         if len(rows) > budget.limits.max_rows:
             raise QueryError("result_row_limit")
     if how in {"inner", "left"}:
@@ -181,16 +192,21 @@ def execute_result(request, inputs, limits):
         raise QueryError("retained_query_requires_GET_result")
     left = inputs[0]
     rows = restore(left["rows"], budget)
+    lineage = {id(row): [(0, index)] for index, row in enumerate(rows)}
     schema = row_schema(rows, left.get("columns") or [], budget)
     combine = request.get("combine")
     join_coverage = None
     if combine:
         right = inputs[1]
         right_rows = restore(right["rows"], budget)
+        lineage.update({id(row): [(1, index)] for index, row in enumerate(right_rows)})
         right_schema = row_schema(right_rows, right.get("columns") or [], budget)
-        rows, schema, join_coverage = join_rows(rows, right_rows, schema, right_schema, combine, budget)
+        rows, schema, join_coverage = join_rows(rows, right_rows, schema, right_schema, combine, budget, lineage)
     candidates = [(row, OwnerContext(None, index, record=row)) for index, row in enumerate(rows)]
-    result = select_rows(candidates, text[1:], schema, "ResultRow", budget)
+    result = select_rows(candidates, text[1:], schema, "ResultRow", budget, include_lineage=True)
+    selected_lineage = result.pop("_row_lineage")
+    origins = [list(dict.fromkeys(ref for index in indices for ref in lineage[id(rows[index])]))
+               for indices in selected_lineage]
     provenance = []
     for original in inputs:
         entry = {key: original[key] for key in ("result_ref", "source", "query_language", "query_complete",
@@ -208,4 +224,6 @@ def execute_result(request, inputs, limits):
         if any(join_coverage.values()):
             result["query_complete"] = False
     result["row_count"] = len(result["rows"])
-    return result
+    from nerdush.observations.adapters import compose_observations
+    return compose_observations(result, inputs, origins)
+

@@ -118,7 +118,7 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert sessions.append_turn.await_args.args[2] == answer
     assert not service.results and not service.cursors and not service.active_scopes
     assert len(model._seen) == 2  # one tool plan and final answer
-    assert [tool.name for tool in agent.tools] == ["query_topology", "query_monitoring_problems"]
+    assert [tool.name for tool in agent.tools] == ["query_topology", "query_monitoring_problems", "finish_answer"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
 
@@ -306,13 +306,14 @@ async def test_plain_infrastructure_answer_still_requires_evidence_contract(runt
     assert len(model._seen) == 1
 
 
-async def test_conversation_still_validates_declared_result_references(runtime):
+async def test_unavailable_result_preserves_explanation_with_explicit_gap(runtime):
     agent, model, _, _ = runtime
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Intro"]),
         presentation=Presentation(result_refs=["unknown-result"])).model_dump_json()
     answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
-    assert "Intro" not in answer and "unknown-result" not in answer
-    assert len(model._seen) == 2
+    assert "Intro" in answer and "unknown-result" not in answer
+    assert "expired or is unavailable" in answer
+    assert len(model._seen) == 1
 
 
 async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
@@ -341,3 +342,4 @@ async def test_structured_explanation_without_selected_refs_is_not_expanded(runt
     answer = await agent.respond("t", "Summarize hosts")
     assert answer == "Three hosts were examined."
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
+

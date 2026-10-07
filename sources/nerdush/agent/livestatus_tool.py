@@ -32,6 +32,8 @@ def register_livestatus_tools(service: LivestatusQueryService, results, *,
     async def query_livestatus(query: str) -> str:
         async def run():
             result = await service.query(query)
+            from nerdush.observations.adapters import normalize_result
+            result = normalize_result(result, results.observation_policy)
             if result.get("error"):
                 return result
             try:

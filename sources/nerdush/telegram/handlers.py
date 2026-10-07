@@ -657,6 +657,8 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             from nerdush.topology2.problems import read_monitoring_problems
             result = await read_monitoring_problems(container.topology2, severity="critical",
                 actionable=True, host=selector or None)
+            from nerdush.observations.adapters import normalize_result
+            result = normalize_result(result, getattr(container.settings.agent, "observations", None))
             settings = getattr(getattr(container.settings.agent, "e0", None), "presentation", PresentationSettings())
             language = (getattr(update.effective_user, "language_code", None) or "en").split("-")[0]
             await _deliver_reply(update, context=context, container=container,
@@ -1679,6 +1681,20 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
     """Bound every send batch, retaining atomic-row fragments and interrupting waits."""
     limit = reply.formats.table_rendering.max_messages_per_batch
     shown_before, sent_count = reply.shown, 0
+    if count != 0:
+        reply.prepare_observation_updates()
+    while count != 0 and reply.observation_fragments and sent_count < limit:
+        sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.observation_fragments[0], timeout, reply.formats))
+        if reply.cancel_event.is_set():
+            return
+        reply.observation_fragments.pop(0)
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            reply.message_ids.append(message_id)
+        sent_count += 1
+        if not reply.observation_fragments:
+            reply.delivered_observation_notes.update(reply.observation_batch_notes)
+            reply.observation_batch_notes = []
     while count != 0 and sent_count < limit and not reply.complete:
         remaining = None if count is None else max(0, count - (reply.shown - shown_before))
         candidates = reply.fragments or reply.pages(remaining)
@@ -1776,7 +1792,7 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
             ttl_seconds=setting("reply_pending_ttl_seconds"),
             max_results=setting("reply_pending_max_results"))
     # Deliver a useful initial prose section; tables continue counting exact rows.
-    count = reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
+    count = None if reply.delivery == "all" else reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
     if runtime is not None and reply.large_selection:
         count = 0
     await _send_pending(update, reply, count if runtime is not None else None,
