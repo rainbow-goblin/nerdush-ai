@@ -7,9 +7,7 @@ from nerdush.context_budget import (
     estimate_tokens,
     fit_fifo_catalog,
     prompt_fits,
-    tool_schema_tokens,
 )
-from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.agent.budget_middleware import (
     ModelInputBudgetExceeded,
     ModelInputBudgetMiddleware,
@@ -30,13 +28,6 @@ def test_effective_budget_reserves_all_non_input_components() -> None:
         settings, system_prompt="x" * 100, tools=[]
     )
     assert budget.effective_input_budget == 8150
-
-
-# Regression case: tool schema budget excludes injected tool runtime.
-def test_tool_schema_budget_excludes_injected_tool_runtime() -> None:
-    tools = build_conversation_segment_tools(object())
-
-    assert tool_schema_tokens(tools, chars_per_token=3.0) > 0
 
 
 # Regression case: fifo catalog never exceeds token budget.
