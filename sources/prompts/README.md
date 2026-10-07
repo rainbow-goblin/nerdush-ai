@@ -1,60 +1,65 @@
 # Nerdush prompt layers
 
-| File | Responsibility | Current use |
-|---|---|---|
-| `base.yml` | Identity, evidence, languages and general task discipline | Stable executor prefix |
-| `interpret.yml` | Understand the objective, relevant dialogue, ambiguity, selection, tone and analysis depth | Inside the main execution call |
-| `e0.yml` | Routine evidence interpretation and conversation | Active E0 executor |
-| `e1.yml`, `e2.yml` | Advanced and expert execution policies | Configured for future runtime selection |
-| `roles/catalog.yml`, `styles.yml` | Independent task approaches and tones | Main-call catalogue and manual `/persona` profiles |
-| `topology.yml`, `livestatus.yml` | Query grammar and evidence handling | Registered tool descriptions |
-| `answer.yml` | Shared response and presentation contract | Appended once after persona guidance |
+All model-facing prompt text lives in this directory. YAML mappings that declare
+schemas, tools or runtime templates are consumed explicitly by their owners; the
+prompt loader renders only the `prompt` mapping and ordered `includes`.
 
-## Composition
+| File | Responsibility |
+|---|---|
+| `base.yml` | Identity, evidence discipline, languages and communication |
+| `interpret.yml` | Intent, contextual selection, ambiguity and analysis scope |
+| `e0.yml`, `e1.yml`, `e2.yml` | Analysis guidance for the configured execution level |
+| `e0_contract.yml` | Query interface guidance, tool descriptions and runtime message templates |
+| `roles/catalog.yml`, `roles/*.yml`, `styles.yml` | YAML-owned persona guidance, task approaches and independent tones |
+| `answer.yml` | How to explain findings and select ready data in the shared answer standard |
 
-The configured execution prefix is `base.yml` -> `interpret.yml` -> execution
-profile. Runtime persona guidance and selected manual profiles follow; `answer.yml`
-is appended once. Runtime identity, language, conversation context and messages
-follow the stable instructions.
+## Composition and declarations
 
-Understanding is part of the same call that answers or plans tool use. There is no
-separate classifier, `RequestUnderstanding` transport schema, routing prompt,
-interpretation history, semantic interpretation cache or cache validation job.
-The model does not output classification metadata or a reasoning transcript.
-It receives all registered, configured tools immediately and chooses tools directly.
-There is no preliminary `request_tools` capability call. Tool registration and
-source switches remain authoritative; a role or tone never grants permission.
+Configuration selects the ordered stable layers: base, interpretation and
+execution profile. The query interface guide and concise answer schema are
+appended by configuration loading. The schema guide is derived from
+`standards/interface.yml`, which also drives answer normalization and rendering.
+It is not a copy of the complete YAML standard. Persona guidance and selected
+manual profiles follow, then `answer.yml`. Request-local language, execution
+metadata and conversation context follow the stable instructions. Their headings
+and behavioral guidance come from `e0_contract.yml.runtime_messages`; Python
+supplies the factual values as JSON.
 
-Stanza deterministic actions and retained-result continuations still bypass the
-main model when applicable. The active executor uses the configured E0 candidate
-list and ordered provider failover. E1/E2 candidate lists and prompts remain
-configured; internal analysis depth does not switch the model automatically.
+Tool descriptions are transmitted through tool definitions. A full tool argument
+schema is not repeated in prose. Telegram templates, labels and layout stay in
+`presentation/` and are not included in model prompts. Configurable defaults,
+limits and source ordering stay in `config.yml`.
 
-`/persona` keeps its conversation-scoped saved role and style independently. Auto
-axes are selected by the main model from the current objective and relevant
-context. Manual selections are defaults, and a direct current instruction takes
-priority. Quoted or translated role instructions do not change preferences.
+Every final model answer uses AnswerDraft. Ordinary dialogue contains prose
+without data attachments. Infrastructure answers select exact ready result_refs;
+filters, limits, calculations and combining selections first run through
+`query_infrastructure`. Plain provider fallback text is normalized into the same
+structure without an extra model call solely for JSON wrapping. If the model input budget
+reduces a tool preview, execution, coverage, freshness and retained result_ref
+remain available independently; delivery reduction grants no additional tool.
 
-## Context, languages and outputs
+Understanding occurs inside the main execution call; there is no separate
+classification response or reasoning transcript. Roles and tones do not grant
+capabilities. Only registered tools and source adapters are usable. Deterministic
+Stanza actions share the infrastructure service; retained-result delivery may
+bypass the model.
 
-A self-contained task does not inherit unrelated earlier filters or roles. A
-contextual continuation uses the relevant dialogue and actual earlier selection.
-Preserve exact references, comparisons, units, requested fields, output language
-and uncertainty. History explains references; tools establish current state.
-English instructions include examples in English, Russian, Hebrew, Spanish and
-Portuguese. Tone and requested reply length are independent of analysis depth.
+Execution models, provider fallback and budgets belong to runtime configuration.
+The active runtime currently selects E0 and its configured primary-to-reserve
+pipeline. E1/E2 descriptions and model declarations are retained, but automatic
+level escalation is not implemented. A request for more careful analysis does not
+itself switch models or grant access to a source. Registered SSH/SNMP/NETCONF
+collectors require eligible configured queries and bounded resolved targets.
 
-Plain text is accepted for ordinary answers. Structured infrastructure presentation
-selects retained `result_refs` explicitly, preserving the 1.0.64 delivery policy.
-Invalid explicit JSON still follows bounded repair; ordinary prose needs no JSON
-wrapping call.
+## Earlier files
 
-Layer rendering is deterministic. Different user messages reuse the same static
-prefix for a given model/persona/tool configuration. Provider prompt caching,
-request-local tool reuse, resident topology and conversation memory remain; only
-the classifier's semantic cache is removed. Existing Redis records are not erased.
+`topology.yml`, `livestatus.yml` and `finish_answer.yml`
+remain for legacy consumers during migration. The existence of these files does
+not register the former standalone model tools. The current model-facing data
+interface is `query_infrastructure` plus optional `search_web`.
 
-Validation exercises the real model/tool loop with scripted models, prompt order,
-one-call dialogue, immediate tool visibility, saved persona choices and stable
-prefixes across contextual turns. It does not establish live model accuracy,
-provider cache hit rates or deployed latency.
+## Diagnostics
+
+Inspect the assembled prompt and generated tool schemas when reviewing changes.
+Tests verify YAML loading, explicit composition, schema reuse and runtime behavior.
+They do not establish live-model quality, provider caching or deployed latency.

@@ -1,0 +1,85 @@
+# Model-facing text and tool declarations only. Shared data schemas and answer
+# forms are in standards/interface.yml; deployment defaults belong to config.yml.
+prompt:
+  title: Infrastructure query interface
+  sections:
+    - heading: Extended LQL
+      bullets:
+        - "Send one multiline GET request through query_infrastructure. Use Columns, Filter, And, Or, Negate, Stats, StatsGroupBy, OrderBy and Limit as appropriate. Use GET schema <collection> or GET schema <type> when a field or operation is uncertain; GET schema problems describes monitoring problem fields. Source order and available adapters are runtime configuration."
+        - "Freshness: auto allows eligible configured sources; snapshot restricts acquisition to resident data; live requests a live source. The tool reports freshness separately from successful execution and coverage."
+        - "Use GET problems with optional Severity, Actionable and Host for current monitoring problems. It filters at the monitoring source and includes monitoring-only objects; common Columns, Filter, Stats, OrderBy and Limit headers then apply to the complete problem selection. General problems include WARN, CRIT and UNKNOWN; exclude acknowledged or downtime problems only when requested."
+        - "Use GET result with ResultRef to filter, sort, group or calculate on complete retained data. Combine: inner <other_ref> with On: left_key = right_key joins ready selections before the common LQL headers run. All transformations belong to the tool. Never count, intersect or aggregate preview rows to make a full-scope claim."
+    - heading: Reading a result
+      bullets:
+        - Read execution_status, coverage, freshness and preview independently. A bounded preview is not the whole selection; result_ref points to the complete retained result available for the current request.
+        - Inspect observations, source_attempts and issues when assessing evidence. Successful execution does not imply fresh values or complete object and field coverage. An empty selection supports absence only in its verified scope; missing or failed sources leave a specific gap.
+        - Keep provenance and contradictory observations. A storage layer such as memory or Redis is not the original observation source. Do not replace a failed source with invented values or infer that an unqueried capability does not exist.
+tools:
+  query_infrastructure:
+    description: >-
+      Query logical infrastructure data with one read-only extended multiline LQL
+      GET request. The tool resolves object identity, selects eligible configured
+      sources, collects and joins observations, applies filters and computations,
+      and reports independent execution_status, coverage, freshness and preview.
+      GET schema <collection-or-type> discovers fields and supported operations;
+      GET schema problems describes the focused monitoring selection. GET result
+      with ResultRef transforms complete retained selections without recollection;
+      Combine and On join ready selections. GET problems supports standard
+      projection, filters and aggregates over current monitoring problems. Freshness:
+      auto|snapshot|live controls source eligibility. Results include result_ref,
+      bounded rows, full row counts, observations, source_attempts and issues.
+      The renderer consumes ready result_refs; request every required data
+      transformation here before preparing the final AnswerDraft.
+    arguments:
+      query:
+        description: One extended, multiline read-only LQL GET request.
+  search_web:
+    description: >-
+      Search the public web for documentation, vendor advisories, CVEs, release
+      notes and general information. Environment-specific hosts and services
+      require query_infrastructure. Choose advanced depth when basic search
+      cannot resolve the public-information question adequately.
+    arguments:
+      query:
+        description: Public information to find.
+      max_results:
+        description: Maximum returned web results; the configured limit applies.
+      search_depth:
+        description: Search depth; omit for the configured default.
+      topic:
+        description: Public search topic; omit for the configured default.
+      include_answer:
+        description: Include the search provider's short answer.
+runtime_messages:
+  conversation_context: |-
+    [Dynamic conversation state]
+    {data}
+    The guiding_question_allowed metadata indicates whether a guiding question is
+    preferred in this reply. When false, prefer answering without one. Ask at most
+    one guiding question, and only when missing information materially blocks a
+    useful answer.
+
+  runtime_identity: |-
+    # Current runtime identity
+    {data}
+  runtime_capabilities: >-
+    Read infrastructure observations through the supplied query tool and use
+    public web search when registered. Explain findings, help with code,
+    professional writing and translation. Only the current registered tools
+    establish executable capabilities; infrastructure queries are read-only.
+  execution_level: "CURRENT EXECUTION LEVEL: {level}"
+  persona_settings: |-
+    CURRENT PERSONA SETTINGS
+    {data}
+  previous_selection: |-
+    PREVIOUS FINAL SELECTION (historical observations; not a fresh check)
+    {data}
+  previous_execution_provenance: |-
+    PREVIOUS EXECUTION PROVENANCE (runtime metadata; not infrastructure evidence)
+    {data}
+  response_language: "RESPONSE LANGUAGE: {language}. Answer in this language unless the current user explicitly requests another."
+  answer_repair: >-
+    Return AnswerDraft JSON using the supplied answer standard. Preserve useful
+    evidence, prose and specific gaps. Select only ready returned result_refs and
+    existing column keys. Do not include an executable presentation query or
+    construct a complete infrastructure table from a partial preview.

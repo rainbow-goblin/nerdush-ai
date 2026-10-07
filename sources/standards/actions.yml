@@ -1,0 +1,163 @@
+# Deterministic NLP routes share the model's extended LQL service. These are
+# semantic projections and translated messages, not independent collectors.
+version: 1
+host_selection:
+  single: 'Host: {host}'
+  filter: 'Filter: name = {name}'
+  or: 'Or: {count}'
+fragments:
+  resource_columns: >-
+    name AS host, hardware.memory.usable_bytes AS ram_bytes,
+    hardware.cpu.model AS cpu_model,
+    hardware.cpu.sockets * hardware.cpu.cores_per_socket AS cpu_cores,
+    hardware.cpu.sockets * hardware.cpu.cores_per_socket * hardware.cpu.threads_per_core AS cpu_threads,
+    hardware.cpu.vcpus AS vcpus, len(hardware.disks) AS inventoried_disks,
+    len(storage.zfs) AS inventoried_zfs_pools, len(hardware.gpus) AS inventoried_gpus
+combined_presentation:
+  purpose: overview
+commands:
+  live_crit:
+    query: |
+      GET problems
+      Severity: critical
+      Actionable: true
+      {host_header}
+      Freshness: live
+    presentation:
+      kind: table
+      purpose: diagnosis
+actions:
+  monitoring_summary:
+    host_slots: [host]
+    query: |
+      GET problems
+      Severity: all
+      Actionable: false
+      {host_header}
+    presentation:
+      purpose: overview
+  host_status:
+    host_slots: [host]
+    required_host_slots: [host]
+    query: |
+      GET hosts
+      Columns: name state last_state_change plugin_output
+      {host_header}
+      Freshness: live
+    presentation:
+      purpose: overview
+  host_logs_today:
+    host_slots: [host]
+    required_host_slots: [host]
+    query: |
+      GET syslog
+      Columns: timestamp, host.name AS host, message
+      {host_header}
+      TimeRange: today
+      Freshness: live
+    presentation:
+      purpose: details
+  compare_hosts:
+    host_slots: [host_a, host_b]
+    required_host_slots: [host_a, host_b]
+    query: |
+      GET hosts
+      Columns: {resource_columns}, state, last_state_change, plugin_output
+      {host_filters}
+      OrderBy: name
+    presentation:
+      kind: table
+      purpose: comparison
+      include_rows: true
+      preserve_columns: true
+  fleet_resources:
+    host_slots: [host]
+    query: |
+      GET hosts
+      Columns: {resource_columns}
+      {host_header}
+      OrderBy: name
+    presentation:
+      purpose: list
+  host_group_report:
+    host_slots: [host]
+    selector_slot: selector
+    selectors:
+      monitoring.host_state: |
+        GET hosts
+        Columns: name state last_state_change plugin_output
+        {host_header}
+        Freshness: live
+      monitoring.service_state: |
+        GET services
+        Columns: host_name description state last_state_change plugin_output
+        {host_header}
+        Freshness: live
+      monitoring.problem_service: |
+        GET problems
+        Severity: all
+        Actionable: false
+        {host_header}
+      monitoring.acknowledged: |
+        GET services
+        Columns: host_name description state last_state_change plugin_output
+        {host_header}
+        Filter: acknowledged = 1
+        Freshness: live
+      monitoring.downtime: |
+        GET services
+        Columns: host_name description state last_state_change plugin_output
+        {host_header}
+        Filter: scheduled_downtime_depth > 0
+        Freshness: live
+    presentation:
+      purpose: list
+labels:
+  unsupported_action:
+    en: 'No query is declared for action: {action}.'
+    ru: 'Не объявлен запрос для действия: {action}.'
+    he: 'לא הוגדרה שאילתה לפעולה: {action}.'
+    es: 'No hay una consulta declarada para la acción: {action}.'
+    pt: 'Não há consulta declarada para a ação: {action}.'
+  unsupported_selector:
+    en: 'No query is declared for selector: {selector}.'
+    ru: 'Не объявлен запрос для признака: {selector}.'
+    he: 'לא הוגדרה שאילתה לבורר: {selector}.'
+    es: 'No hay una consulta declarada para el selector: {selector}.'
+    pt: 'Não há consulta declarada para o seletor: {selector}.'
+  missing_host_slot:
+    en: 'The requested host is unspecified: {slot}.'
+    ru: 'Не указан запрошенный хост: {slot}.'
+    he: 'המארח המבוקש לא צוין: {slot}.'
+    es: 'No se especificó el host solicitado: {slot}.'
+    pt: 'O host solicitado não foi especificado: {slot}.'
+  invalid_host_name:
+    en: 'The resolved host name contains an invalid line break: {host}.'
+    ru: 'Разрешённое имя хоста содержит недопустимый перенос строки: {host}.'
+    he: 'שם המארח שנמצא מכיל מעבר שורה לא תקין: {host}.'
+    es: 'El nombre del host resuelto contiene un salto de línea inválido: {host}.'
+    pt: 'O nome resolvido do host contém uma quebra de linha inválida: {host}.'
+  ambiguous_identity:
+    en: 'Host reference {host} is ambiguous. Alternatives: {alternatives}.'
+    ru: 'Хост {host} указан неоднозначно. Варианты: {alternatives}.'
+    he: 'הפניית המארח {host} אינה חד משמעית. אפשרויות: {alternatives}.'
+    es: 'La referencia al host {host} es ambigua. Alternativas: {alternatives}.'
+    pt: 'A referência ao host {host} é ambígua. Alternativas: {alternatives}.'
+  unresolved_identity:
+    en: 'Could not resolve host reference {host}: {reason}.'
+    ru: 'Не удалось разрешить имя хоста {host}: {reason}.'
+    he: 'לא ניתן לזהות את הפניית המארח {host}: {reason}.'
+    es: 'No se pudo resolver la referencia al host {host}: {reason}.'
+    pt: 'Não foi possível resolver a referência ao host {host}: {reason}.'
+  source_issue:
+    en: '{source}: {message}'
+    ru: '{source}: {message}'
+    he: '{source}: {message}'
+    es: '{source}: {message}'
+    pt: '{source}: {message}'
+  incomplete_coverage:
+    en: 'Some requested objects or fields were not checked; the result has partial coverage.'
+    ru: 'Часть запрошенных объектов или полей не проверена; покрытие результата неполное.'
+    he: 'חלק מהאובייקטים או השדות המבוקשים לא נבדקו; כיסוי התוצאה חלקי.'
+    es: 'No se comprobaron algunos objetos o campos solicitados; la cobertura del resultado es parcial.'
+    pt: 'Alguns objetos ou campos solicitados não foram verificados; a cobertura do resultado é parcial.'

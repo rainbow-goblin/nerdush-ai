@@ -18,6 +18,11 @@ from pydantic import (
     model_validator,
 )
 
+from nerdush.infrastructure_query.declaration import (
+    InfrastructureDeclaration,
+    configure_declaration,
+    load_declaration,
+)
 from nerdush.linguistic_models import (
     STANZA_LANGUAGE_PACKAGES,
     STANZA_LANGUAGE_PROCESSORS,
@@ -32,6 +37,7 @@ from nerdush.message_formats import (
 from nerdush.observations.records import ObservationSettings
 from nerdush.persona import PersonaSettings, load_persona_settings
 from nerdush.prompts import compose_prompt_files, load_prompt_file
+from nerdush.standards import load_standard
 
 ConnectionDriver = Literal["openai", "fireworks", "google", "ollama"]
 ModelCapability = Literal["chat", "embedding"]
@@ -266,6 +272,8 @@ class TavilySettings(BaseModel):
     default_max_results: int = Field(default=5, ge=1, le=20)
     max_results_limit: int = Field(default=20, ge=1, le=20)
     default_search_depth: Literal["basic", "advanced"] = "basic"
+    default_topic: str | None = None
+    default_include_answer: bool | None = None
     # Search results are not infrastructure evidence with the same
     # staleness guarantees as a live Check_MK poll; a short cache just
     # avoids re-billing an identical query repeated within one session.
@@ -1411,6 +1419,7 @@ class LivestatusQuerySettings(BaseModel):
 
 class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
+    quantity_default_display_unit: str | None = None
     message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
     quantity_max_decimal_places: int = Field(default=6, ge=0, le=12)
@@ -1424,11 +1433,33 @@ class E0Settings(BaseModel):
     """Shared answer repair/presentation settings for the bounded executor."""
     model_config = {"extra": "forbid"}
     max_draft_repairs: int = Field(default=1, ge=0, le=3)
-    finish_answer_file: str = "prompts/finish_answer.yml"
     presentation: PresentationSettings = Field(default_factory=PresentationSettings)
 
 
+class InfrastructureQuerySettings(BaseModel):
+    """Configured execution policy; the YAML standards declare protocol structure."""
+
+    model_config = ConfigDict(extra="forbid")
+    protocol_file: str
+    action_catalog_file: str
+    collector_catalog_file: str
+    timezone: str
+    max_source_reads: int = Field(ge=1)
+    max_targeted_hosts: int = Field(ge=1)
+    log_window_minutes: int = Field(ge=1)
+    log_max_events: int = Field(ge=1)
+    protocol: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
+    collector_catalog: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
+
+
 class AgentSettings(BaseModel):
+    e0_contract_file: str | None = None
+    interface_standard_file: str | None = None
+    interface_defaults: dict[str, Any] = Field(default_factory=dict)
+    interface_standard: Any = Field(default=None, exclude=True, repr=False)
+    action_catalog: Any = Field(default=None, exclude=True, repr=False)
+    infrastructure_query: InfrastructureQuerySettings | None = None
+    e0_declaration: InfrastructureDeclaration | None = Field(default=None, exclude=True, repr=False)
     observations: ObservationSettings = Field(default_factory=ObservationSettings)
     persona: PersonaSettings = Field(default_factory=PersonaSettings)
     e0: E0Settings = Field(default_factory=E0Settings)
@@ -1528,6 +1559,13 @@ class Settings(BaseModel):
     # Reject broken cross-references before any runtime clients are constructed.
     @model_validator(mode="after")
     def llm_references_are_valid(self) -> Settings:
+        declared_purposes = set(self.agent.e0_declaration.forms.presentation.purposes)
+        display_purposes = set(self.agent.e0.presentation.message_formats.table_rendering.preserve_columns_purposes)
+        if not display_purposes <= declared_purposes:
+            raise ValueError("Telegram presentation purposes must be declared in the E0 contract")
+        depth = self.agent.interface_standard.choices("web_search_depth")
+        if self.web_search.default_search_depth not in depth:
+            raise ValueError("Web search default depth must be declared in the E0 contract")
         if self.feedback.turn_receipt.redis_db != self.redis.session_db:
             raise ValueError(
                 "feedback.turn_receipt.redis_db must equal redis.session_db so "
@@ -1876,6 +1914,40 @@ def load_settings(path: str | Path | None = None) -> Settings:
         )
 
     agent = data.setdefault("agent", {})
+    standard_path = config_path.parent / agent["interface_standard_file"]
+    standard = load_standard(standard_path, {
+        **agent["interface_defaults"], "web_search": data["web_search"],
+    })
+    agent["interface_standard"] = standard
+    declaration_path = Path(agent["e0_contract_file"])
+    if not declaration_path.is_absolute():
+        declaration_path = config_path.parent / declaration_path
+    declaration = load_declaration(declaration_path, standard=standard)
+    configure_declaration(declaration)
+    agent["e0_declaration"] = declaration
+    contract_prompt = load_prompt_file(declaration_path)
+    interface_prompt = contract_prompt + "\n\n" + standard.answer_guide()
+    defaults["system_prompt"] += "\n\n" + interface_prompt
+    for policy in defaults.get("execution_levels", {}).values():
+        policy["system_prompt"] += "\n\n" + interface_prompt
+    query_settings = agent["infrastructure_query"]
+    for path_key, destination in (("protocol_file", "protocol"),
+                                  ("collector_catalog_file", "collector_catalog")):
+        with (config_path.parent / query_settings[path_key]).open(encoding="utf-8") as stream:
+            query_settings[destination] = yaml.safe_load(stream)
+    protocol = query_settings["protocol"]
+    for key, enum in protocol.get("enum_refs", {}).items():
+        protocol.setdefault("enums", {})[key] = standard.choices(enum)
+    problem_defaults = standard.defaults["problems"]
+    if (problem_defaults["severity"] not in protocol["enums"]["severity"]
+            or not isinstance(problem_defaults["actionable"], bool)):
+        raise ValueError("Configured monitoring problem defaults violate the query standard")
+    from nerdush.infrastructure_query.actions import ActionCatalog
+    agent["action_catalog"] = ActionCatalog.load(
+        config_path.parent / query_settings["action_catalog_file"], standard=standard,
+    )
+    # Compatibility settings receive prose from the configured prompt catalogue.
+    agent["response_language"]["context_template"] = declaration.runtime_messages["response_language"]
     livestatus = agent.setdefault("livestatus_query", {})
     if livestatus.get("enabled", True):
         livestatus["language_description"] = _read_prompt_file(
@@ -1888,6 +1960,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
             presentation.update(yaml.safe_load(stream))
     if telegram.get("message_formats") is not None:
         presentation["message_formats"] = telegram["message_formats"]
+    from nerdush.presentation.answer import validate_renderer_capabilities
+    validate_renderer_capabilities(declaration)
     context_broker = agent.setdefault("context_broker", {})
     semantic_config = context_broker.setdefault("semantic_catalog", {})
     # The namespace follows topology2 declarations, never the old field catalogue.

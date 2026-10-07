@@ -1,4 +1,4 @@
-"""The request nodes for the topology2 E0 conversation graph."""
+"""Request nodes for the E0 conversation and infrastructure tool cycle."""
 
 from __future__ import annotations
 
@@ -22,19 +22,12 @@ from nerdush.observability import (
     record_final_response,
     record_route_decision,
 )
-from nerdush.tool_runtime import tool_call_origin
+from nerdush.presentation.answer import render_answer
 
 from .context import ConversationContext
 from .model_pipeline import selected_model_candidate
-from .presentation import (
-    AnswerContent,
-    AnswerDraft,
-    parse_draft,
-    render_answer,
-)
 from .progress import progress_operation
 from .runtime_context import AgentRuntimeContext
-from .topology2_actions import Topology2Actions
 from .topology2_tool import graph_scope
 
 logger = logging.getLogger(__name__)
@@ -64,7 +57,7 @@ def canonical_transcript(messages: list) -> list:
 
 
 class E0Nodes:
-    """A single graph source, a model/tool cycle, and deterministic presentation."""
+    """A unified data service, a model/tool cycle, and deterministic presentation."""
 
     async def initialize(self) -> None:
         if self.checkpointer is not None:
@@ -124,14 +117,7 @@ class E0Nodes:
         plans = observation.get("route_plan", [])
         if observation.get("destination") == "execution_provenance":
             observation["request_kind"] = "execution_provenance"
-        supported = {
-            "monitoring_summary",
-            "host_status",
-            "host_logs_today",
-            "compare_hosts",
-            "host_group_report",
-            "fleet_resources",
-        }
+        supported = set(self.settings.action_catalog.document["actions"])
         deterministic = (
             observation.get("decision_status") == "selected"
             and bool(plans)
@@ -215,19 +201,19 @@ class E0Nodes:
                 None,
                 [
                     self._response_language_block(state),
-                    "CURRENT EXECUTION LEVEL: " + level,
-                    ("CURRENT PERSONA SETTINGS\n" + json.dumps(self.settings.persona.resolve(
-                        state.get("persona_preferences", {})))
+                    self.settings.e0_declaration.runtime_messages["execution_level"].format(level=level),
+                    (self.settings.e0_declaration.runtime_messages["persona_settings"].format(data=json.dumps(
+                        self.settings.persona.resolve(state.get("persona_preferences", {}))))
                      if self.settings.persona.enabled else ""),
-                    ConversationContext.from_dict(state["context"]).prompt_context(),
-                    ("PREVIOUS FINAL SELECTION (historical observations, not a fresh check)\n" +
-                     json.dumps(self.query_service.previous_context(graph_scope()), ensure_ascii=False)
+                    self.settings.e0_declaration.runtime_messages["conversation_context"].format(
+                        data=json.dumps(ConversationContext.from_dict(state["context"]).prompt_values(), ensure_ascii=False)
+                    ),
+                    (self.settings.e0_declaration.runtime_messages["previous_selection"].format(data=
+                     json.dumps(self.query_service.previous_context(graph_scope()), ensure_ascii=False))
                      if self.query_service.inherited_results.get(graph_scope()) else ""),
                     (
-                        "PREVIOUS EXECUTION PROVENANCE (runtime metadata; never current infrastructure evidence)\n"
-                        + json.dumps(
-                            state["context"].get("last_execution_manifest", {}),
-                            ensure_ascii=False,
+                        self.settings.e0_declaration.runtime_messages["previous_execution_provenance"].format(
+                            data=json.dumps(state["context"].get("last_execution_manifest", {}), ensure_ascii=False)
                         )
                         if state.get("route_decision", {}).get("request_kind")
                         == "execution_provenance"
@@ -294,7 +280,8 @@ class E0Nodes:
             ).hexdigest(),
             message_count=len(messages) + 1,
         )
-        draft, selected, rendered = None, None, ""
+        standard = self.settings.e0_declaration.standard
+        draft, selected = None, None
         from .output_sanitization import sanitize_model_output
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
@@ -305,20 +292,14 @@ class E0Nodes:
             )
             selected = selected_model_candidate(result["messages"])
             last = result["messages"][-1]
-            # Tool failures are execution metadata, never ordinary model prose.
+            # Infrastructure failures are execution metadata, never model prose.
             text = "" if isinstance(last, ToolMessage) and last.status == "error" else sanitize_model_output(content_text(last.content))
             try:
                 with progress_operation("answer_check", attempt=repair + 1):
-                    try:
-                        draft = parse_draft(text)
-                    except ValueError:
-                        if not text.strip() or text.lstrip().startswith("{"):
-                            raise
-                        draft = AnswerDraft(content=AnswerContent(paragraphs=[text]))
-                    # Only explicitly selected results belong in the answer.
-                    # Tool calls can include broad intermediate evidence; adding
-                    # every result here duplicated complete model answers and
-                    # produced unrelated, unbounded Telegram output.
+                    # The same YAML model represents prose, structured answers,
+                    # and deterministic actions. Normalization retains usable
+                    # content and reports unsupported declarations separately.
+                    draft = standard.normalize_answer(text)
                     if (
                         not any(p.strip() for p in draft.content.paragraphs)
                         and not draft.content.caveats
@@ -327,71 +308,36 @@ class E0Nodes:
                         and not draft.presentation.result_refs
                     ):
                         raise ValueError("empty_answer_draft")
-                    if draft.presentation.query or (draft.presentation.purpose == "comparison"
-                                                     and len(draft.presentation.result_refs) > 1):
-                        try:
-                            previous_refs = list(draft.presentation.result_refs)
-                            queried = bool(draft.presentation.query)
-                            reference = await self.query_service.final_view(
-                                draft.presentation.result_refs, scope=graph_scope(),
-                                query=draft.presentation.query,
-                                merge=draft.presentation.purpose == "comparison",
-                                protected_refs=tuple(fact.result_ref for fact in draft.content.facts
-                                    if not (queried and len(previous_refs) == 1
-                                            and fact.result_ref == previous_refs[0])))
-                            if reference:
-                                if queried and len(previous_refs) == 1:
-                                    for fact in draft.content.facts:
-                                        if fact.result_ref == previous_refs[0]:
-                                            fact.result_ref = reference
-                                draft.presentation.result_refs = [reference]
-                                draft.presentation.query = None
-                        except ValueError:
-                            draft.content.caveats.append(self.settings.e0.presentation.message_formats.label(
-                                "observations.view_not_applied", state.get("detected_language", "en")))
-                    self._apply_presentation_policy(draft, state)
-                    # Validate every reference and projected column before accepting a declaration.
-                    rendered = render_answer(draft, self.query_service, scope=graph_scope(),
-                                  settings=self.settings.e0.presentation,
-                                  language=state.get("detected_language", "en"))
+                    for diagnostic in draft.diagnostics:
+                        logger.info("ANSWER_NORMALIZED code=%s path=%s", diagnostic.code, diagnostic.path)
                 break
             except (ValueError, TypeError) as exc:
                 logger.warning(
                     "E0_OUTPUT_REPAIR request_id=%s attempt=%s error_type=%s",
-                    current_request_id(),
-                    repair + 1,
-                    type(exc).__name__,
+                    current_request_id(), repair + 1, type(exc).__name__,
                 )
                 if repair == self.settings.e0.max_draft_repairs:
-                    logger.warning(
-                        "E0 output contract failed error=%s", type(exc).__name__
-                    )
-                    draft = AnswerDraft(
-                        content=AnswerContent(
-                            caveats=[
-                                {
-                                    "ru": "Не удалось сформировать ответ. Попробуйте уточнить запрос.",
-                                    "he": "לא ניתן היה ליצור תשובה. נסו לחדד את הבקשה.",
-                                }.get(
-                                    state.get("detected_language"),
-                                    "Could not construct the answer. Please refine the request.",
-                                )
-                            ]
-                        )
-                    )
+                    # Exhausted structural repair has no authority to discard a
+                    # successfully normalized explanation or bound evidence.
+                    if draft is None or not (
+                        draft.content.paragraphs or draft.content.blocks
+                        or draft.content.facts or draft.presentation.result_refs
+                    ):
+                        draft = standard.normalize_answer({"content": {"caveats": [
+                            self.settings.e0.presentation.message_formats.label(
+                                "observations.answer_unavailable", state.get("detected_language", "en")
+                            )
+                        ]}})
                 else:
                     with progress_operation("retry_wait", reason="answer_structure", attempt=repair + 2,
                                             delay_seconds=0):
                         pass
                     messages = [
                         *result["messages"],
-                        HumanMessage(
-                            content="Return valid AnswerDraft JSON only. Preserve tool evidence and use only valid returned result_refs and column keys. No markup."
-                        ),
+                        HumanMessage(content=self.settings.e0_declaration.runtime_messages["answer_repair"]),
                     ]
         return {
             "draft": draft.model_dump(),
-            "rendered_answer": rendered,
             "response_plan": {
                 "selected_model": list(selected) if selected else [],
                 "execution_level": level,
@@ -399,31 +345,17 @@ class E0Nodes:
         }
 
     async def _execute_action_node(self, state: dict) -> dict:
-        async def query(request: dict) -> dict:
-            with tool_call_origin("action"):
-                payload = await self.tools[0].ainvoke({"request": request})
-            return json.loads(payload)
+        """Execute compiled routes through the model's shared query service."""
+        from nerdush.infrastructure_query.actions import InfrastructureActions
+        from nerdush.tool_runtime import tool_call_origin
 
-        async def problems(**arguments):
-            """Use the filtered source tool for compiled monitoring problem routes."""
-            with tool_call_origin("action"):
-                payload = await self._tools_by_name["query_monitoring_problems"].ainvoke(arguments)
-            return json.loads(payload)
-
-        async def live(query: str):
-            """Execute deterministic live actions through the same bounded source tool."""
-            with tool_call_origin("action"):
-                payload = await self._tools_by_name["query_livestatus"].ainvoke({"query": query})
-            return json.loads(payload)
-
-        draft = await Topology2Actions(self.topology2, query,
-            problems=problems if "query_monitoring_problems" in self._tools_by_name else None,
-            live=live if "query_livestatus" in self._tools_by_name else None).execute(
-            state["route_plan"], language=state.get("detected_language", "en")
-        )
+        with tool_call_origin("action"):
+            draft = await InfrastructureActions(
+                self.infrastructure_service, self.settings.action_catalog
+            ).execute(state["route_plan"], language=state.get("detected_language", "en"), scope=graph_scope())
         return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}
 
-    def _apply_presentation_policy(self, draft: AnswerDraft, state: dict) -> None:
+    def _apply_presentation_policy(self, draft, state: dict) -> None:
         """Use the original request and YAML preferences for model and NLP answers."""
         from nerdush.presentation.intent import authorize_delivery, request_matches
 
@@ -435,11 +367,16 @@ class E0Nodes:
             draft.presentation.kind = "table"
 
     async def _present_answer_node(self, state: dict) -> dict:
-        draft = AnswerDraft.model_validate(state["draft"])
+        draft = self.settings.e0_declaration.standard.normalize_answer(state["draft"])
+        # Compatible legacy views execute through the same infrastructure
+        # service as every other data operation. The renderer
+        # receives a reader of retained projections and cannot contact sources.
+        draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
         self._apply_presentation_policy(draft, state)
-        answer = state.get("rendered_answer") or render_answer(draft, self.query_service, scope=graph_scope(),
+        answer = render_answer(draft, self.query_service, scope=graph_scope(),
                                settings=self.settings.e0.presentation,
-                               language=state.get("detected_language", "en"))
+                               language=state.get("detected_language", "en"),
+                               declaration=self.settings.e0_declaration)
         selected = state.get("response_plan", {}).get("selected_model", [])
         metadata = {
             "model": selected[1] if selected else "deterministic",
@@ -452,6 +389,7 @@ class E0Nodes:
         )
         return {
             "answer": answer,
+            "draft": draft.model_dump(),
             "messages": self._checkpoint_turn_update(
                 state,
                 answer,

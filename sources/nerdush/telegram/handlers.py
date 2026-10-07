@@ -640,7 +640,7 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 # Handle the Telegram /live_crit command.
 async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Read filtered services/hosts directly; fixed commands need no graph scan."""
+    """Read a filtered live report through the shared infrastructure query service."""
     formats = _message_formats(_container(context))
     from time import perf_counter
     container = _container(context)
@@ -652,18 +652,34 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             if not container.settings.agent.context_broker.collector_sources.checkmk:
                 await _send_reply_page(update, formats.render('commands.live_crit.check_mk_source_is_disabled'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
-            from nerdush.agent.presentation import render_problem_report
-            from nerdush.config import PresentationSettings
-            from nerdush.topology2.problems import read_monitoring_problems
-            result = await read_monitoring_problems(container.topology2, severity="critical",
-                actionable=True, host=selector or None)
-            from nerdush.observations.adapters import normalize_result
-            result = normalize_result(result, getattr(container.settings.agent, "observations", None))
-            settings = getattr(getattr(container.settings.agent, "e0", None), "presentation", PresentationSettings())
+            from nerdush.agent.topology2_tool import graph_scope
+            from nerdush.presentation.answer import render_problem_report
+            from nerdush.tool_runtime import tool_request_scope
+
+            agent_settings = container.settings.agent
+            declaration = agent_settings.action_catalog.document["commands"]["live_crit"]
+            host_header = (
+                agent_settings.action_catalog.document["host_selection"]["single"].format(host=selector)
+                if selector else ""
+            )
+            query = declaration["query"].format(host_header=host_header)
             language = (getattr(update.effective_user, "language_code", None) or "en").split("-")[0]
-            await _deliver_reply(update, context=context, container=container,
-                text=render_problem_report(result, settings=settings, language=language))
-            logger.info("LIVE_CRIT completed duration_ms=%.3f source_requests=2", (perf_counter() - started) * 1000)
+            with tool_request_scope(f"live_crit:{update.update_id}", interface_standard=agent_settings.interface_standard):
+                scope = graph_scope()
+                retained = container.agent.query_service
+                retained.begin_scope(scope)
+                try:
+                    result = await container.agent.infrastructure_service.query(query, scope=scope)
+                    if result.get("result_ref"):
+                        result = retained.result(result["result_ref"], scope=scope)
+                    await _deliver_reply(update, context=context, container=container,
+                        text=render_problem_report(result,
+                            settings=agent_settings.e0.presentation,
+                            declaration=agent_settings.e0_declaration,
+                            presentation=declaration["presentation"], language=language))
+                finally:
+                    retained.release(scope)
+            logger.info("LIVE_CRIT completed duration_ms=%.3f", (perf_counter() - started) * 1000)
         except Exception as exc:
             await _reply_live_error(update, "live_crit", exc, formats=formats)
 
@@ -1908,3 +1924,4 @@ async def set_commands(application) -> None:
     await application.bot.set_my_commands(
         commands, scope=BotCommandScopeAllGroupChats()
     )
+

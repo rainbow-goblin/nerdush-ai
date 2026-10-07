@@ -93,6 +93,7 @@ class ToolRequestState:
     evidence_part_tokens: int = 4096
     chars_per_token: float = 3.0
     enabled_collector_sources: frozenset[str] | None = None
+    interface_standard: Any = None
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -199,6 +200,7 @@ def tool_request_scope(
     evidence_part_tokens: int = 4096,
     chars_per_token: float = 3.0,
     enabled_collector_sources: frozenset[str] | None = None,
+    interface_standard: Any = None,
 ) -> Iterator[ToolRequestState]:
     state = ToolRequestState(
         request_id=request_id,
@@ -212,6 +214,7 @@ def tool_request_scope(
         evidence_part_tokens=max(128, int(evidence_part_tokens)),
         chars_per_token=max(1.0, float(chars_per_token)),
         enabled_collector_sources=enabled_collector_sources,
+        interface_standard=interface_standard,
     )
     token = _current_state.set(state)
     try:
@@ -798,3 +801,4 @@ def loggable_arguments(
         else:
             result[key] = "<redacted>"
     return result
+

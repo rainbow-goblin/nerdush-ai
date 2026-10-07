@@ -7,13 +7,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nerdush.agent import AgentService
-from nerdush.agent.livestatus_tool import register_livestatus_tools
-from nerdush.agent.infrastructure_query_v2_tool import register_infrastructure_query_v2_tool
-from nerdush.infrastructure_query import InfrastructureQueryService
-from nerdush.tool_runtime import collector_source_enabled
-from nerdush.agent.topology2_tool import register_topology2_tools
-from nerdush.agent.web_search_tool import register_web_search_tools
+from nerdush.agent.infrastructure_tool import register_infrastructure_tool
+from nerdush.agent.web_tool import register_web_tools
 from nerdush.config import Settings
+from nerdush.infrastructure_query import InfrastructureQueryService
+from nerdush.infrastructure_query.collectors import build_collectors
 from nerdush.lql import LivestatusQueryService
 from nerdush.memory import (
     ConversationSegmentManager,
@@ -31,6 +29,7 @@ from nerdush.memory import (
 from nerdush.models import EmbeddingRegistry, ModelRegistry
 from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
+from nerdush.tool_runtime import collector_source_enabled
 from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository, build_repository
 from nerdush.websearch import TavilySearchService
@@ -134,24 +133,17 @@ def build_container(settings: Settings) -> Container:
         reclaim_idle_seconds=settings.agent.persistence.reclaim_idle_seconds,
         max_attempts=settings.agent.persistence.max_attempts,
     )
-    tools = register_topology2_tools(
-        topology2,
-        limits=settings.agent.topology2_query,
-        tool_logging=settings.logging.tools,
-        tool_result_encoding=settings.agent.tool_result_encoding,
-        service=query_service,
-    )
+    tools = []
     live_service = None
     if settings.agent.livestatus_query.enabled:
         live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
-        tools.extend(register_livestatus_tools(
-            live_service,
-            query_service, settings=settings.agent.livestatus_query,
-            tool_logging=settings.logging.tools, tool_result_encoding=settings.agent.tool_result_encoding))
     web_search = TavilySearchService(settings.web_search) if settings.web_search.enabled else None
     if web_search is not None:
-        tools.extend(register_web_search_tools(web_search, tool_logging=settings.logging.tools,
-                      tool_result_encoding=settings.agent.tool_result_encoding, tool_cache=settings.agent.tool_cache))
+        tools.extend(register_web_tools(web_search, tool_logging=settings.logging.tools,
+                      tool_result_encoding=settings.agent.tool_result_encoding,
+                      tool_cache=settings.agent.tool_cache,
+                      standard=settings.agent.interface_standard,
+                      declaration=settings.agent.e0_declaration))
     infrastructure_service = InfrastructureQueryService(
         query_service, live_service, topology2,
         priority=settings.agent.context_broker.evidence_source_priority,
@@ -160,11 +152,21 @@ def build_container(settings: Settings) -> Container:
                 and collector_source_enabled("cache"))
             or (name == "checkmk" and settings.agent.context_broker.collector_sources.checkmk
                 and live_service is not None and collector_source_enabled("checkmk"))
+            or (name in {"ssh", "snmp_netconf"}
+                and getattr(settings.agent.context_broker.collector_sources, name)
+                and collector_source_enabled(name))
         ),
+        standard=settings.agent.interface_standard,
+        settings=settings.agent.infrastructure_query,
+        declaration=settings.agent.e0_declaration,
+        adapters=build_collectors(settings, topology2, redis.runtime,
+                                 settings.agent.infrastructure_query.collector_catalog),
     )
-    tools.append(register_infrastructure_query_v2_tool(
+    tools.append(register_infrastructure_tool(
         infrastructure_service, tool_logging=settings.logging.tools,
-        tool_result_encoding=settings.agent.tool_result_encoding))
+        tool_result_encoding=settings.agent.tool_result_encoding,
+        standard=settings.agent.interface_standard,
+        declaration=settings.agent.e0_declaration))
     profiler = ProfilerService(
         enabled=settings.profiling.enabled,
         output_dir=settings.profiling.output_dir,
@@ -183,6 +185,7 @@ def build_container(settings: Settings) -> Container:
         tools=tools,
         topology2=topology2,
         query_service=query_service,
+        infrastructure_service=infrastructure_service,
         request_timings=request_timings,
         segment_manager=segment_manager,
         persistence_outbox=(

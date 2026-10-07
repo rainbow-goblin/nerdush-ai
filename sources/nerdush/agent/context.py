@@ -15,7 +15,7 @@ class ConversationContext:
 
     # Produce from dict for the agent's evidence workflow.
     @classmethod
-    def from_dict(cls, value: dict) -> "ConversationContext":
+    def from_dict(cls, value: dict) -> ConversationContext:
         fields = cls.__dataclass_fields__
         return cls(**{key: item for key, item in value.items() if key in fields})
 
@@ -36,14 +36,23 @@ class ConversationContext:
     def as_dict(self) -> dict:
         return asdict(self)
 
+    def prompt_values(self) -> dict:
+        """Expose conversational metadata; model-facing wording belongs to YAML."""
+        return {
+            "active_topic": self.active_topic,
+            "context_scope": self.context_scope,
+            "paused_topics": [
+                item["topic"] for item in self.open_threads
+                if item.get("status") == "paused" and item.get("topic")
+            ],
+            "guiding_question_allowed": self.turns_since_guiding_question >= 3
+            and not self.guiding_question_in_last_reply,
+        }
+
     # Produce prompt context for the agent's evidence workflow.
     def prompt_context(self) -> str:
-        may_ask = self.turns_since_guiding_question >= 3 and not self.guiding_question_in_last_reply
-        paused = [
-            item["topic"]
-            for item in self.open_threads
-            if item.get("status") == "paused" and item.get("topic")
-        ]
+        values = self.prompt_values()
+        may_ask, paused = values["guiding_question_allowed"], values["paused_topics"]
         return (
             "[Dynamic conversation state]\n"
             f"Active topic hint: {self.active_topic}\n"
@@ -52,3 +61,4 @@ class ConversationContext:
             f"A guiding question is {'allowed' if may_ask else 'not preferred'} in this reply. "
             "Never ask more than one, and ask only when missing information materially blocks a useful answer."
         )
+

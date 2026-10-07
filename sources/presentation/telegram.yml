@@ -426,6 +426,30 @@ labels:
     he: התוצאה שנבחרה פגה או אינה זמינה; ההסבר נשמר.
     es: El resultado seleccionado caducó o no está disponible; se conserva la explicación.
     pt: O resultado selecionado expirou ou está indisponível; a explicação foi preservada.
+  observations.answer_unavailable:
+    en: A usable answer could not be recovered from the model response.
+    ru: Из ответа модели не удалось восстановить пригодный ответ.
+    he: לא ניתן היה לשחזר תשובה שימושית מתגובת המודל.
+    es: No se pudo recuperar una respuesta útil de la respuesta del modelo.
+    pt: Não foi possível recuperar uma resposta útil da resposta do modelo.
+  observations.result_reference_unavailable:
+    en: 'Selected result {reference} has expired or is unavailable; the explanation is preserved.'
+    ru: 'Выбранный результат {reference} истёк или недоступен; пояснение сохранено.'
+    he: 'התוצאה שנבחרה {reference} פגה או אינה זמינה; ההסבר נשמר.'
+    es: 'El resultado seleccionado {reference} caducó o no está disponible; se conserva la explicación.'
+    pt: 'O resultado selecionado {reference} expirou ou está indisponível; a explicação foi preservada.'
+  observations.fact_unavailable:
+    en: 'The value for {label} could not be read from {reference}, field {key}; other evidence is preserved.'
+    ru: 'Значение для {label} не удалось прочитать из {reference}, поле {key}; остальные данные сохранены.'
+    he: 'לא ניתן היה לקרוא את הערך עבור {label} מתוך {reference}, בשדה {key}; הנתונים האחרים נשמרו.'
+    es: 'No se pudo leer el valor de {label} de {reference}, campo {key}; se conservan los demás datos.'
+    pt: 'Não foi possível ler o valor de {label} de {reference}, campo {key}; os demais dados foram preservados.'
+  observations.invalid_display_unit:
+    en: 'The value for {label} could not be converted to the requested display unit; its original value is shown.'
+    ru: 'Значение для {label} не удалось перевести в запрошенную единицу отображения; показано исходное значение.'
+    he: 'לא ניתן היה להמיר את הערך עבור {label} ליחידת התצוגה המבוקשת; הערך המקורי מוצג.'
+    es: 'No se pudo convertir el valor de {label} a la unidad de visualización solicitada; se muestra el valor original.'
+    pt: 'Não foi possível converter o valor de {label} para a unidade de exibição solicitada; o valor original é mostrado.'
   observations.missing_columns:
     en: Some requested columns were not returned; available fields are shown.
     ru: Часть запрошенных колонок не получена; показаны доступные поля.
@@ -854,3 +878,4 @@ command_menu:
 
 observation_display:
   show_unknown_age: true
+

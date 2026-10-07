@@ -94,6 +94,7 @@ class AgentService(E0Nodes):
         tools,
         topology2,
         query_service,
+        infrastructure_service=None,
         request_timings=None,
         segment_manager=None,
         persistence_outbox=None,
@@ -101,22 +102,24 @@ class AgentService(E0Nodes):
         checkpointer=None,
     ):
         tool_names = [tool.name for tool in tools]
-        if (not {"query_topology", "query_infrastructure"} <= set(tool_names)
+        if ("query_infrastructure" not in tool_names
                 or len(tool_names) != len(set(tool_names))
                 or set(tool_names) - {"query_topology", "query_monitoring_problems", "query_livestatus",
                                       "query_infrastructure", "search_web"}):
-            raise ValueError("Executor requires query_topology and query_infrastructure")
+            raise ValueError("Executor requires query_infrastructure and distinct registered tools")
         self.settings, self.models, self.sessions, self.tools = (
             settings,
             models,
             sessions,
             tools,
         )
-        # Deterministic compiled actions retain their existing internal adapters.
-        # The model sees one infrastructure query interface and optional web search.
+        # Legacy registrations may remain for isolated compatibility consumers;
+        # every active model and action uses the shared infrastructure boundary.
         self.model_tools = [tool for tool in tools if tool.name in {"query_infrastructure", "search_web"}]
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
+        self.infrastructure_service = infrastructure_service
+        self.standard = settings.interface_standard
         from nerdush.memory.selections import SelectionArchive
         self.selection_archive = SelectionArchive(settings.topology2_query, getattr(sessions, "redis", None))
         self.schema_hash = hashlib.sha256(
@@ -133,10 +136,14 @@ class AgentService(E0Nodes):
         self.resilience = settings.resilience
         self.context_broker = settings.context_broker
         self.conversation_segments = settings.conversation_segments
+        registered_sources = (
+            infrastructure_service.adapters if infrastructure_service is not None else {}
+        )
         self.enabled_collector_sources = frozenset(
-            name
-            for name in ("cache", "checkmk", "web_search")
-            if getattr(self.context_broker.collector_sources, name)
+            name for name in registered_sources if infrastructure_service.enabled(name)
+        ) | (
+            frozenset({"web_search"}) if "search_web" in tool_names
+            and self.context_broker.collector_sources.web_search else frozenset()
         )
         self.evidence_part_tokens = min(
             self.context_broker.evidence_part_tokens,
@@ -636,13 +643,13 @@ class AgentService(E0Nodes):
         from nerdush import __version__
         # This prefix is rebuilt for each failover candidate, so self-identification
         # describes the actual responding model, never the configured primary.
-        content += "\n\n# Current runtime identity\n" + json.dumps({
+        content += "\n\n" + self.settings.e0_declaration.runtime_messages["runtime_identity"].format(data=json.dumps({
             "assistant": "Nerdush AI", "version": __version__,
             "current_model": self.models.model(candidate.model_name).model,
             "available_tools": [tool.name for tool in self.model_tools],
             "enabled_infrastructure_sources": sorted(self.enabled_collector_sources),
-            "capabilities": "Read current monitoring and inventory; explain, code, write and translate. No infrastructure mutation tool is available.",
-        }, ensure_ascii=False)
+            "capabilities": self.settings.e0_declaration.runtime_messages["runtime_capabilities"],
+        }, ensure_ascii=False))
         if connection.driver == "openai":
             # GPT-5.6+ explicit prompt caching: cache exactly the stable combined
             # behavioral prompt. Conversation state and user content follow in
@@ -912,6 +919,7 @@ class AgentService(E0Nodes):
             evidence_part_tokens=self.evidence_part_tokens,
             chars_per_token=self.conversation_segments.chars_per_token,
             enabled_collector_sources=self.enabled_collector_sources,
+            interface_standard=self.standard,
         ):
             logger.info(
                 "COLLECTOR_SOURCE_POLICY request_id=%s enabled=%s disabled=%s",

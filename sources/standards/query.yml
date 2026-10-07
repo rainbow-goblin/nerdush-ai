@@ -1,0 +1,74 @@
+# Read-only extended LQL framing. Semantic expression parsing remains in the
+# shared typed LQL compiler; operational defaults are supplied by config.yml.
+version: nerdush-query-language/v1
+command: GET
+special_paths: [schema, result, problems]
+enum_refs: {requested_freshness: requested_freshness}
+collections:
+  hosts: {identity_fields: [name], population: union}
+  services: {identity_fields: [host_name, description], population: authoritative}
+  zfs_pools: {identity_fields: [host.name, name], population: union}
+  zfs_datasets: {identity_fields: [host.name, name], population: union}
+  snmp_interfaces: {identity_fields: [host.name, name], population: union}
+  physical_components: {identity_fields: [host.name, key], population: union}
+graph_collections: {identity_fields: [host.name, key], population: union}
+other_collections: {identity_fields: [], population: authoritative}
+problem_fields:
+  host_name: {type: str}
+  service: {type: str}
+  state: {type: str}
+  age_seconds: {type: int}
+  output: {type: str}
+  last_state_change: {type: float}
+  last_check: {type: float}
+  kind: {type: str}
+logical_collections:
+  hosts: {source: checkmk, field_kinds: [HostLive]}
+  services: {source: checkmk, field_kinds: [ServiceLive]}
+type_aliases: {text: str, iso8601: str}
+enums:
+  combination: [union, intersection, inner, left, anti]
+  severity: [all, warning, critical]
+  boolean: ['true', 'false']
+headers:
+  Columns: {native: true, repeat: false}
+  Filter: {native: true, repeat: true}
+  And: {native: true, repeat: true}
+  Or: {native: true, repeat: true}
+  Negate: {native: true, repeat: true}
+  Stats: {native: true, repeat: true}
+  StatsAnd: {native: true, repeat: true}
+  StatsOr: {native: true, repeat: true}
+  StatsNegate: {native: true, repeat: true}
+  StatsGroupBy: {native: true, repeat: false}
+  OrderBy: {native: true, repeat: false}
+  Limit: {native: true, repeat: false}
+  Freshness: {attribute: freshness, enum: requested_freshness, repeat: false}
+  Host: {attribute: host, repeat: false}
+  TimeRange: {attribute: time_range, repeat: false}
+  ResultRef: {attribute: result_ref, repeat: false}
+  Combine: {attribute: combine, repeat: false}
+  'On': {attribute: 'on', repeat: false}
+  Severity: {attribute: option, enum: severity, repeat: false, paths: [problems]}
+  Actionable: {attribute: option, enum: boolean, repeat: false, paths: [problems]}
+source_capabilities:
+  checkmk:
+    collection_pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
+    excluded_collections: [schema, result, problems, syslog, host_logs]
+    column_types:
+      string: str
+      str: str
+      integer: int
+      int: int
+      double: float
+      float: float
+      bool: bool
+      list: 'list[str]'
+      time: float
+    identity:
+      hosts: {name: name}
+      services: {name: host_name}
+    observation_fields: {hosts: last_check, services: last_check}
+    native_headers: [Columns, Filter, And, Or, Negate, Stats, StatsAnd, StatsOr, StatsNegate, OrderBy]
+    native_operators: ['=', '!=', '<', '<=', '>', '>=', '~', '~~', '!~', '!~~', '=~', '!=~']
+    native_statistics: [sum, min, max, avg, std, suminv, avginv]

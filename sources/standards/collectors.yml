@@ -1,0 +1,154 @@
+# Logical data capabilities of existing fixed read-only collectors. These
+# declarations map source responses; they never contain commands supplied by a model.
+version: nerdush-collectors/v1
+sources:
+  ssh:
+    operations:
+      system: {backend: linux, operation: system, platforms: [linux]}
+      hardware: {backend: linux, operation: hardware, platforms: [linux]}
+      memory: {backend: linux, operation: memory, platforms: [linux]}
+      network: {backend: linux, operation: network, platforms: [linux]}
+      zfs_summary:
+        backend: linux
+        operation: zfs
+        platforms: [linux]
+        selector: {view: summary}
+      zfs_datasets:
+        backend: linux
+        operation: zfs
+        platforms: [linux]
+        selector: {view: datasets}
+      log_events:
+        backend: linux
+        operation: log_anomalies
+        platforms: [linux]
+        selector: {include_all: true}
+        time_window: true
+    collections:
+      hosts:
+        identity: host
+        fields:
+          name: {type: str, identity: canonical_name}
+          asset: {type: str, identity: asset_id}
+          os.kernel: {type: str, operation: system, from: data.kernel_release}
+          hardware.server.vendor: {type: str, operation: hardware, from: data.dmi.sys_vendor}
+          hardware.server.model: {type: str, operation: hardware, from: data.dmi.product_name}
+          hardware.server.version: {type: str, operation: hardware, from: data.dmi.product_version}
+          hardware.server.serial: {type: str, operation: hardware, from: data.dmi.product_serial}
+          hardware.server.product_uuid: {type: str, operation: hardware, from: data.dmi.product_uuid}
+          hardware.server.board.vendor: {type: str, operation: hardware, from: data.dmi.board_vendor}
+          hardware.server.board.model: {type: str, operation: hardware, from: data.dmi.board_name}
+          hardware.server.bios.vendor: {type: str, operation: hardware, from: data.dmi.bios_vendor}
+          hardware.server.bios.version: {type: str, operation: hardware, from: data.dmi.bios_version}
+          hardware.cpu.model: {type: str, operation: hardware, from: data.cpu_model}
+          hardware.cpu.vcpus: {type: int, operation: hardware, from: data.logical_cpu_count}
+          hardware.memory.usable_bytes:
+            type: int
+            unit: bytes
+            operation: memory
+            from: data.meminfo_bytes.MemTotal
+            description: RAM usable by the operating system; not installed RAM capacity.
+      zfs_pools:
+        aliases: [hosts.storage.zfs]
+        identity: child
+        operation: zfs_summary
+        rows_from: data.pools
+        key: name
+        fields:
+          host.name: {type: str, identity: canonical_name}
+          host.asset: {type: str, identity: asset_id}
+          name: {type: str, from: name}
+          key: {type: str, from: name}
+          size_bytes: {type: int, unit: bytes, from: size_bytes}
+          allocated_bytes: {type: int, unit: bytes, from: allocated_bytes}
+          free_bytes: {type: int, unit: bytes, from: free_bytes}
+          capacity: {type: int, unit: percent, from: capacity}
+          health: {type: str, from: health}
+          fragmentation: {type: int, unit: percent, from: fragmentation}
+          dedup_ratio: {type: str, from: dedup_ratio}
+      zfs_datasets:
+        identity: child
+        operation: zfs_datasets
+        rows_from: data.datasets
+        key: name
+        limit_setting: zfs_tool_max_dataset_records
+        fields:
+          host.name: {type: str, identity: canonical_name}
+          host.asset: {type: str, identity: asset_id}
+          name: {type: str, from: name}
+          key: {type: str, from: name}
+          type: {type: str, from: type}
+          used_bytes: {type: int, unit: bytes, from: used_bytes}
+          available_bytes: {type: int, unit: bytes, from: available_bytes}
+          referenced_bytes: {type: int, unit: bytes, from: referenced_bytes}
+          logical_used_bytes: {type: int, unit: bytes, from: logical_used_bytes}
+          used_by_snapshots_bytes: {type: int, unit: bytes, from: used_by_snapshots_bytes}
+          mountpoint: {type: str, from: mountpoint}
+      syslog:
+        aliases: [host_logs]
+        identity: child
+        operation: log_events
+        rows_from: data.events
+        bounded: true
+        fields:
+          host.name: {type: str, identity: canonical_name}
+          host.asset: {type: str, identity: asset_id}
+          timestamp: {type: str, from: timestamp}
+          severity: {type: str, from: severity}
+          category: {type: str, from: category}
+          signal: {type: str, from: signal}
+          source: {type: str, from: source}
+          message: {type: str, from: message}
+          occurrences: {type: int, from: occurrences}
+  snmp_netconf:
+    operations:
+      snmp_system: {backend: snmp_standard, operation: system}
+      snmp_inventory: {backend: snmp_inventory, operation: inventory}
+      snmp_interfaces: {backend: snmp_interfaces, operation: interfaces}
+      netconf_system: {backend: netconf, operation: system, platforms: [junos]}
+    collections:
+      hosts:
+        identity: host
+        fields:
+          name: {type: str, identity: canonical_name}
+          asset: {type: str, identity: asset_id}
+          os.description: {type: str, operation: snmp_system, from: data.description}
+          os.product: {type: str, operation: netconf_system, from: data.system-information.os-name}
+          os.version: {type: str, operation: netconf_system, from: data.system-information.junos-version}
+      snmp_interfaces:
+        identity: child
+        operation: snmp_interfaces
+        rows_from: interfaces
+        key: name
+        fields:
+          host.name: {type: str, identity: canonical_name}
+          host.asset: {type: str, identity: asset_id}
+          name: {type: str, from: name}
+          key: {type: str, from: name}
+          index: {type: int, from: index}
+          speed_mbps: {type: int, from: speed_mbps}
+          in_octets: {type: int, unit: bytes, from: in_octets}
+          out_octets: {type: int, unit: bytes, from: out_octets}
+          admin_status: {type: int, from: admin_status}
+          oper_status: {type: int, from: oper_status}
+          in_discards: {type: int, from: in_discards}
+          out_discards: {type: int, from: out_discards}
+          in_errors: {type: int, from: in_errors}
+          out_errors: {type: int, from: out_errors}
+      physical_components:
+        identity: child
+        operation: snmp_inventory
+        rows_from: components
+        key: index
+        fields:
+          host.name: {type: str, identity: canonical_name}
+          host.asset: {type: str, identity: asset_id}
+          index: {type: str, from: index}
+          name: {type: str, from: name}
+          model: {type: str, from: model}
+          vendor: {type: str, from: manufacturer}
+          serial: {type: str, from: serial_number}
+          hardware_revision: {type: str, from: hardware_revision}
+          firmware_revision: {type: str, from: firmware_revision}
+          software_revision: {type: str, from: software_revision}
+          description: {type: str, from: description}

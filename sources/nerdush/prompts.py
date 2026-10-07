@@ -7,7 +7,12 @@ import yaml
 
 
 def load_prompt_file(path: Path, *, _stack: tuple[Path, ...] = ()) -> str:
-    """Render a YAML layer and its ordered includes without injecting dynamic context."""
+    """Render only explicit YAML prompt text and ordered includes.
+
+    Other mappings in a prompt file may declare tool schemas or runtime messages.
+    They are deliberately not appended: their consumers select the relevant
+    declaration, avoiding repeated schemas and accidental YAML injection.
+    """
     path = path.resolve()
     if path in _stack:
         raise ValueError(f"Cyclic prompt include: {path}")
@@ -101,3 +106,4 @@ def render_prompt(spec: Any) -> str:
     if not rendered:
         raise ValueError("Rendered prompt is empty")
     return rendered
+

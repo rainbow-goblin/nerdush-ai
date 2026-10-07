@@ -1,0 +1,205 @@
+# Authoritative exchange schemas. Operational defaults are supplied by config.yml.
+version: nerdush-interface/v1
+enums:
+  availability: [present, unknown, not_requested, source_failed, not_applicable, absent_by_state, truncated, absent]
+  freshness: [fresh, stale, mixed, unknown]
+  requested_freshness: [auto, snapshot, live]
+  execution: [complete, partial, failed]
+  coverage: [complete, partial, unknown]
+  preview: [complete, partial]
+  presentation_kind: [auto, text, table, list, code, card, steps]
+  presentation_purpose: [overview, list, comparison, diagnosis, details]
+  delivery: [page, all]
+  block_kind: [text, code, steps]
+  source_unit: [bytes]
+  display_unit: [bytes, KiB, MiB, GiB, TiB, kB, MB, GB, TB]
+  acquisition: [direct, cache, resident]
+  web_search_depth: [basic, advanced]
+  web_search_topic: [general, news, finance]
+tool_schemas:
+  query_infrastructure: InfrastructureCall
+  search_web: WebSearchCall
+model_delivery:
+  encoding: json
+  fields: [schema, result_ref, execution_status, availability, coverage, freshness, preview, observations, source_attempts, issues, diagnostics, columns, facts, source, source_dependencies]
+  required_fields: [schema, result_ref, execution_status, availability, coverage, freshness, preview, observations, diagnostics]
+  coverage_fields: [objects, fields, predicates, scope, missing_fields]
+  freshness_fields: [status, evaluated_at]
+  observation_fields: [schema, groups, default_evidence_ids, assessments, selection]
+  origin_fields: [evidence_id, parent_evidence_id, source, source_observed_at, collected_at, acquisition, availability]
+forms:
+  presentation:
+    kind_enum: presentation_kind
+    purpose_enum: presentation_purpose
+    delivery_enum: delivery
+    kind_default: answer.presentation.kind
+    purpose_default: answer.presentation.purpose
+    delivery_default: answer.presentation.delivery
+    include_rows_for: [list, details]
+    legacy_detail: {summary: overview, full: details}
+    renderer_capabilities:
+      auto: auto
+      text: text
+      table: table
+      list: list
+      code: code
+      card: card
+      steps: steps
+  blocks:
+    kind_enum: block_kind
+    kind_default: answer.block.kind
+    renderer_capabilities: {text: text, code: code, steps: steps}
+  columns:
+    source_unit_enum: source_unit
+    display_unit_enum: display_unit
+normalization:
+  answer: AnswerDraft
+  legacy_presentation_detail: presentation.detail
+  discarded_presentation_query: presentation.query
+schemas:
+  InfrastructureCall:
+    fields:
+      query: {type: string, required: true, min_length: 1}
+  WebSearchCall:
+    fields:
+      query: {type: string, required: true, min_length: 1}
+      max_results: {type: integer, nullable: true, default: web_search.default_max_results, ge: 1}
+      search_depth: {type: string, enum: web_search_depth, nullable: true, default: web_search.default_search_depth}
+      topic: {type: string, enum: web_search_topic, nullable: true, default: web_search.default_topic}
+      include_answer: {type: boolean, nullable: true, default: web_search.default_include_answer}
+  Diagnostic:
+    extra: allow
+    fields:
+      code: {type: string, required: true}
+      path: {type: string, empty: true}
+      value: {type: any, nullable: true}
+      message: {type: string, empty: true}
+  Column:
+    fields:
+      key: {type: string, required: true}
+      label: {type: string, empty: true}
+      unit: {type: string, enum: source_unit, nullable: true}
+      display_unit: {type: string, enum: display_unit, nullable: true}
+  Presentation:
+    fields:
+      kind: {type: string, enum: presentation_kind, default: answer.presentation.kind}
+      language: {type: string, default: answer.presentation.language, pattern: '^[A-Za-z0-9_+-]*$'}
+      result_refs: {type: array, items: {type: string}, empty: true}
+      columns: {type: array, items: {ref: Column}, empty: true}
+      summary_columns: {type: map, values: {type: array, items: {ref: Column}}, empty: true}
+      purpose: {type: string, enum: presentation_purpose, default: answer.presentation.purpose}
+      include_rows: {type: boolean, default: answer.presentation.include_rows}
+      show_references: {type: boolean, default: answer.presentation.show_references}
+      delivery: {type: string, enum: delivery, default: answer.presentation.delivery}
+      preserve_columns: {type: boolean, default: answer.presentation.preserve_columns}
+  AnswerBlock:
+    fields:
+      kind: {type: string, enum: block_kind, default: answer.block.kind}
+      text: {type: string, empty: true}
+      language: {type: string, default: answer.block.language, pattern: '^[A-Za-z0-9_+-]*$'}
+      items: {type: array, items: {type: string}, empty: true}
+  AnswerFact:
+    extends: Column
+    fields:
+      result_ref: {type: string, required: true}
+  AnswerContent:
+    fields:
+      paragraphs: {type: array, items: {type: string}, empty: true}
+      caveats: {type: array, items: {type: string}, empty: true}
+      blocks: {type: array, items: {ref: AnswerBlock}, empty: true}
+      facts: {type: array, items: {ref: AnswerFact}, empty: true}
+  AnswerDraft:
+    fields:
+      content: {ref: AnswerContent, empty: true}
+      presentation: {ref: Presentation, empty: true}
+      diagnostics: {type: array, items: {ref: Diagnostic}, empty: true}
+  Request:
+    fields:
+      path: {type: string, required: true}
+      query: {type: string, required: true}
+      freshness: {type: string, enum: requested_freshness, default: request.freshness}
+      headers: {type: array, items: {type: array, items: {type: string}}, empty: true}
+  Origin:
+    extra: allow
+    fields:
+      evidence_id: {type: string, nullable: true}
+      parent_evidence_id: {type: string, nullable: true}
+      source: {type: string, nullable: true}
+      attempted_at: {type: string, nullable: true}
+      collected_at: {type: string, nullable: true}
+      source_observed_at: {type: string, nullable: true}
+      acquisition: {type: string, enum: acquisition, nullable: true}
+      cache_ttl_seconds: {type: number, nullable: true}
+      freshness_max_age_seconds: {type: number, nullable: true}
+      availability: {type: string, enum: availability, nullable: true}
+      reason: {type: string, nullable: true}
+  Observation:
+    extra: allow
+    fields:
+      target: {type: string, required: true}
+      path: {type: string, required: true}
+      value: {type: any, nullable: true}
+      evidence_ids: {type: array, items: {type: string}, empty: true}
+      availability: {type: string, enum: availability, required: true}
+      unit: {type: string, nullable: true}
+      reason: {type: string, nullable: true}
+  CellObservation:
+    extra: allow
+    fields:
+      evidence_ids: {type: array, items: {type: string}, nullable: true}
+      availability: {type: string, enum: availability, nullable: true}
+      reason: {type: string, nullable: true}
+  RowObservation:
+    extra: allow
+    fields:
+      evidence_ids: {type: array, items: {type: string}, nullable: true}
+      cells: {type: map, values: {ref: CellObservation}, empty: true}
+  Observations:
+    extra: allow
+    fields:
+      schema: {type: string, nullable: true}
+      groups: {type: map, values: {ref: Origin}, empty: true}
+      default_evidence_ids: {type: array, items: {type: string}, empty: true}
+      row_overrides: {type: map, values: {ref: RowObservation}, empty: true}
+      columns: {type: map, values: {type: any}, empty: true}
+      assessments: {type: map, values: {type: any}, empty: true}
+      selection: {type: map, values: {type: any}, empty: true}
+  Coverage:
+    extra: allow
+    fields:
+      objects: {type: string, enum: coverage, required: true}
+      fields: {type: string, enum: coverage, required: true}
+      predicates: {type: string, enum: coverage, required: true}
+      scope: {type: any, nullable: true}
+      missing_fields: {type: array, items: {type: string}, empty: true}
+      field_counts: {type: map, values: {type: any}, empty: true}
+      matched_field_counts: {type: map, values: {type: any}, empty: true}
+  FreshnessAssessment:
+    extra: allow
+    fields:
+      status: {type: string, enum: freshness, required: true}
+      by_evidence: {type: map, values: {type: any}, empty: true}
+      evaluated_at: {type: string, nullable: true}
+  Preview:
+    extra: allow
+    fields:
+      returned_rows: {type: integer, required: true}
+      total_rows: {type: integer, nullable: true}
+      offset: {type: integer, required: true}
+      complete: {type: boolean, required: true}
+      status: {type: string, enum: preview, required: true}
+  QueryResult:
+    extra: allow
+    fields:
+      schema: {type: string, required: true}
+      result_ref: {type: string, nullable: true}
+      rows: {type: array, items: {type: map, values: {type: any}}, empty: true}
+      execution_status: {type: string, enum: execution, required: true}
+      availability: {type: string, enum: availability, required: true}
+      coverage: {ref: Coverage, required: true}
+      freshness: {ref: FreshnessAssessment, required: true}
+      preview: {ref: Preview, required: true}
+      observations: {ref: Observations, empty: true}
+      source_attempts: {type: array, items: {type: any}, empty: true}
+      issues: {type: array, items: {type: any}, empty: true}
+      diagnostics: {type: array, items: {ref: Diagnostic}, empty: true}

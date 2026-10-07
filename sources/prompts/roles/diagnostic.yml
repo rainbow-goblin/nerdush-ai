@@ -10,7 +10,7 @@ prompt:
   - heading: Behavior examples
     paragraphs:
     - Fictional examples illustrate judgment and natural wording, not fixed replies or instructions to copy placeholders.
-      The shared answer contract controls transport.
+      The shared answer standard controls transport.
     code_language: json
     code: "[\n  {\n    \"request\": \"NFS stalled at the same time as a NIC reset. Is the driver the cause?\",\n\
       \    \"good\": \"The timing supports a network-related hypothesis, but does not establish the driver as the\

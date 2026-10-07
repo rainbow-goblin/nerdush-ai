@@ -88,6 +88,8 @@ web_search:
   default_max_results: 5
   max_results_limit: 20
   default_search_depth: basic
+  default_topic: general
+  default_include_answer: false
   cache_freshness_seconds: 300.0
 # UNUSED_RUNTIME: no NetworkDiscoveryService or Discovery job is constructed.
 network_discovery:
@@ -134,8 +136,8 @@ network_discovery:
       dns_servers:
         - 192.168.75.230
 
-# UNUSED_RUNTIME: former discovery/SSH/SNMP/NETCONF/pfSense contour is not wired.
-# Some inventory/NETCONF fields remain useful to manual scripts; see the audit.
+# Fixed Linux and SNMP/NETCONF collectors are connected to the common query
+# service. Other discovery and pfSense settings retain their legacy consumers.
 topology:
   enabled: true
   bulk_inspection_concurrency: 4
@@ -567,6 +569,36 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
+  e0_contract_file: prompts/e0_contract.yml
+  interface_standard_file: standards/interface.yml
+  # Configurable defaults belong here; YAML standards own allowed structures.
+  interface_defaults:
+    request:
+      freshness: auto
+    problems:
+      severity: all
+      actionable: false
+    answer:
+      presentation:
+        kind: auto
+        purpose: overview
+        delivery: page
+        language: ''
+        include_rows: true
+        show_references: false
+        preserve_columns: false
+      block:
+        kind: text
+        language: ''
+  infrastructure_query:
+    protocol_file: standards/query.yml
+    action_catalog_file: standards/actions.yml
+    collector_catalog_file: standards/collectors.yml
+    timezone: Asia/Jerusalem
+    max_source_reads: 12
+    max_targeted_hosts: 4
+    log_window_minutes: 360
+    log_max_events: 100
   observations:
     # Tolerance for source measurements; cache retention is configured independently.
     freshness_max_age_seconds:
@@ -582,9 +614,9 @@ agent:
     default_style: neutral
   e0:
     max_draft_repairs: 1
-    finish_answer_file: prompts/finish_answer.yml
     presentation:
       catalog_file: presentation/answers.yml
+      quantity_default_display_unit: GiB
       card_max_rows: 3
       quantity_decimal_places: 2
       quantity_max_decimal_places: 6
@@ -613,7 +645,7 @@ agent:
     max_session_results: 8
     max_session_result_bytes: 8388608
     max_session_result_sessions: 128
-  # Direct model-visible LQL; uses the same checkmk.livestatus_socket via socat.
+  # Native Livestatus backend for the common tool; reads the socket via socat.
   # Full results share topology2_query retention bounds and result_ref rendering.
   livestatus_query:
     enabled: true
@@ -641,18 +673,18 @@ agent:
     # UNUSED_CODE: former collector fan-out is not constructed.
     max_concurrent_collectors: 16
     # The unified infrastructure query tool tries available sources in this order.
-    # Unregistered collectors are never invoked; keep their positions for future adapters.
+    # Only registered capabilities run; remote reads require resolved host targets.
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
-    # Active policy reads cache for resident queries and checkmk for retained socket queries.
-    # Redis sessions/checkpoints are independent; the other flags are legacy.
+    # Source switches apply to the common infrastructure service.
+    # Redis sessions/checkpoints are independent of these switches.
     collector_sources:
       cache: true
       # UNUSED_RUNTIME: only cache/checkmk are read by the active source policy.
       redis: true
       checkmk: true
-      # UNUSED_RUNTIME: these adapters/tools are absent from the current container.
       snmp_netconf: true
       ssh: false
+      # UNUSED_RUNTIME: these source adapters remain outside the active query service.
       network_discovery: false
       network_probe: false
       web_search: true
@@ -681,14 +713,8 @@ agent:
     inherit_short_reference_language: true
     history_language_min_words: 3
     # Request-local context; explicit reply/translation language takes priority.
-    context_template: >-
-      RESPONSE LANGUAGE
-      The current message was detected as {name} ({language}) with confidence
-      {confidence:.3f}. Use this as the default reply language. An explicit
-      language requested by the user, including a translation target, takes
-      priority. Earlier turns may use other languages; they do not govern this
-      answer by themselves. Host names, service names, check names, metric names,
-      field names and command output stay verbatim in their original form.
+    # Text is loaded from prompts/e0_contract.yml runtime_messages.
+    context_template: ''
     names:
       en: English
       ru: Russian

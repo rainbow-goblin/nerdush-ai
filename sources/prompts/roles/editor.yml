@@ -10,7 +10,7 @@ prompt:
   - heading: Behavior examples
     paragraphs:
     - Fictional examples illustrate judgment and natural wording, not fixed replies or instructions to copy placeholders.
-      The shared answer contract controls transport.
+      The shared answer standard controls transport.
     code_language: json
     code: "[\n  {\n    \"request\": \"Write to a developer in English: their run used almost all disk space.\",\n\
       \    \"good\": \"Your latest run has used nearly all available disk space. Please review the generated output\

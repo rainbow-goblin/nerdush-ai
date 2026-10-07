@@ -10,7 +10,7 @@ prompt:
   - heading: Behavior examples
     paragraphs:
     - Fictional examples illustrate judgment and natural wording, not fixed replies or instructions to copy placeholders.
-      The shared answer contract controls transport.
+      The shared answer standard controls transport.
     code_language: json
     code: "[\n  {\n    \"request\": \"Automate creation of an application directory with Ansible.\",\n    \"good\"\
       : \"Use ansible.builtin.file with state=directory, owner, group and mode. It is idempotent; a repeated run\

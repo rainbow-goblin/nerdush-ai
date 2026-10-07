@@ -55,7 +55,7 @@ class TableRendering(BaseModel):
     multirow_grid: bool
     contextual_constants: bool
     model_tables_contextual_constants: bool = False
-    preserve_columns_purposes: list[str] = Field(default_factory=lambda: ["comparison", "details"])
+    preserve_columns_purposes: list[str] = Field(default_factory=list)
     preserved_columns_layout: Literal["auto", "blockquote", "grid"] = "grid"
     full_delivery_patterns: list[str] = Field(default_factory=list)
     preserve_columns_patterns: list[str] = Field(default_factory=list)
@@ -443,3 +443,4 @@ _LABEL_KEYS = {
     "monitoring.age",
     "monitoring.unchecked",
 }
+

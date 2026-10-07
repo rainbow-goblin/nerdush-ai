@@ -8,16 +8,16 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from nerdush.agent.infrastructure_tool import register_infrastructure_tool
 from nerdush.agent.presentation import (
     AnswerContent,
     AnswerDraft,
     Presentation,
 )
 from nerdush.agent.service import AgentService
-from nerdush.agent.infrastructure_query_v2_tool import register_infrastructure_query_v2_tool
-from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.agent.topology2_tool import register_topology2_tools
-from nerdush.config import AgentSettings, ToolLoggingSettings, Topology2QuerySettings
+from nerdush.config import ToolLoggingSettings, Topology2QuerySettings, load_settings
+from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.models import ResolvedChatCandidate
 from nerdush.prompts import compose_prompt_files
 from nerdush.tool_runtime import remember_entry, tool_request_scope
@@ -60,9 +60,11 @@ class ScriptedModel(BaseChatModel):
             message = AIMessage(content="<b>not the requested contract</b>")
         elif self.query:
             payload = json.loads(next(m.content for m in reversed(messages) if isinstance(m, ToolMessage)))
-            message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["SQL values." ]),
-                presentation=Presentation(**{"kind": "table", "result_refs": [payload["result_ref"]],
-                    **(self.answer_presentation or {})})).model_dump_json())
+            message = AIMessage(content=json.dumps({
+                "content": {"paragraphs": ["SQL values."]},
+                "presentation": {"kind": "table", "result_refs": [payload["result_ref"]],
+                    **(self.answer_presentation or {})},
+            }))
         else:
             message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["Привет."])).model_dump_json())
         return ChatResult(generations=[ChatGeneration(message=message)])
@@ -88,7 +90,12 @@ class Models:
 
 
 @pytest.fixture
-def runtime():
+def runtime(monkeypatch):
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
+    settings = load_settings(Path(__file__).parents[1] / "config.yml").agent
+    settings.conversation_segments.context_length = 196608
+    settings.conversation_segments.model_call_context_cap_tokens = 196608
+    settings.resilience.retries.enabled = False
     repository = Topology2Repository(build_reader("/unused", default_catalogue(), timeout_seconds=2))
     hosts = {f"asset:sha256:{i:064x}": Host(asset=f"asset:sha256:{i:064x}", name=name,
         identity_anchor="serial", platform="linux", machine_type="physical", criticality="normal",
@@ -98,17 +105,17 @@ def runtime():
     service = GraphQueryService(repository, Topology2QuerySettings(page_size=1))
     tools = register_topology2_tools(repository, limits=service.limits, service=service,
         tool_logging=ToolLoggingSettings(enabled=False), tool_result_encoding="json")
-    tools.append(register_infrastructure_query_v2_tool(
-        InfrastructureQueryService(service, None, repository, priority=["cache"],
-            enabled=lambda name: name == "cache"),
+    infrastructure = InfrastructureQueryService(service, None, repository, priority=["cache"],
+        enabled=lambda name: name == "cache", standard=settings.interface_standard,
+        settings=settings.infrastructure_query, declaration=settings.e0_declaration)
+    tools.append(register_infrastructure_tool(
+        infrastructure, standard=settings.interface_standard, declaration=settings.e0_declaration,
         tool_logging=ToolLoggingSettings(enabled=False), tool_result_encoding="json"))
     sessions = SimpleNamespace(load=AsyncMock(return_value=[]), load_context=AsyncMock(return_value={}),
         metadata=AsyncMock(return_value={}), append_turn=AsyncMock(), save_context=AsyncMock(), clear=AsyncMock())
-    settings = AgentSettings(conversation_segments={"context_length": 196608, "model_call_context_cap": 196608},
-        resilience={"retries": {"enabled": False}})
     model = ScriptedModel()
     agent = AgentService(settings=settings, models=Models(model), sessions=sessions, tools=tools,
-        topology2=repository, query_service=service)
+        topology2=repository, query_service=service, infrastructure_service=infrastructure)
     return agent, model, sessions, service
 
 
@@ -144,7 +151,7 @@ async def test_e0_production_call_shape_finishes_without_repair_or_pagination(ru
 @pytest.mark.parametrize("purpose", ["overview", "diagnosis"])
 async def test_e0_network_failure_beyond_preview_is_preserved(runtime, purpose):
     from nerdush.topology2.records import Interface, NetworkSection
-    agent, model, _, service = runtime
+    agent, model, _, _ = runtime
     host = next(iter(agent.topology2.snapshot.hosts.values()))
     host.network = NetworkSection(interfaces={
         f"eth{i}": Interface(name=f"eth{i}", oper_status=["up", "unknown", None, "down"][i]) for i in range(4)})
@@ -153,14 +160,16 @@ async def test_e0_network_failure_beyond_preview_is_preserved(runtime, purpose):
     model.answer_presentation = {"purpose": purpose, "include_rows": False}
     answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок")
     payload = json.loads(next(m.content for m in model._seen[-1] if isinstance(m, ToolMessage)))
-    assert payload["row_count"] == 4 and len(payload["rows"]) == 1
-    assert payload["coverage"]["fields"]["oper_status"]["unknown"] == 1
+    assert payload["preview"]["total_rows"] == 4 and len(payload["rows"]) == 1
+    assert payload["preview"]["complete"] is False
+    assert payload["coverage"]["fields"] == "partial"
+    assert payload["coverage"]["details"]["fields"]["oper_status"]["unknown"] == 1
     assert all(f"eth{i}" in answer for i in range(4)) and "down" in answer
     assert len(model._seen) == 2
 
 
 async def test_conversation_persists_only_rendered_final_text(runtime):
-    agent, model, sessions, service = runtime
+    agent, model, _, service = runtime
     answer = await agent.respond("telegram:1:2:session", "привет")
     assert answer == "Привет."
     assert len(model._seen) == 1
@@ -175,7 +184,8 @@ async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runt
             "decision_status": "selected", "destination": "execute_action", "route_plan": [
                 {"action_id": "host_logs_today", "slots": {"host": "alpha"}}]})))
     answer = await agent.respond("telegram:1:2:s", "логи alpha")
-    assert "отсутствуют в topology" in answer
+    assert "отсутствуют в topology" not in answer
+    assert "syslog" in answer
     assert not model._seen
 
 
@@ -219,7 +229,7 @@ async def test_model_cannot_start_preparatory_evidence_cascades(runtime, operati
 
 
 async def test_graph_refs_are_never_checkpointed_as_live_evidence(runtime):
-    agent, model, sessions, _ = runtime
+    agent, model, _, _ = runtime
     model.query = True
     from langgraph.checkpoint.memory import InMemorySaver
     # Compile exactly the production graph with a local durable checkpoint.
@@ -315,8 +325,8 @@ async def test_unavailable_result_preserves_explanation_with_explicit_gap(runtim
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Intro"]),
         presentation=Presentation(result_refs=["unknown-result"])).model_dump_json()
     answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
-    assert "Intro" in answer and "unknown-result" not in answer
-    assert "expired or is unavailable" in answer
+    assert "Intro" in answer and "unknown-result" in answer
+    assert "unavailable" in answer
     assert len(model._seen) == 1
 
 
@@ -328,7 +338,7 @@ async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
 
 
 async def test_complete_model_table_does_not_attach_intermediate_tool_rows(runtime):
-    agent, model, _, service = runtime
+    agent, model, _, _ = runtime
     model.query = True
     model.plain_reply = "| Host | RAM |\n|---|---|\n| alpha | 512 |"
     answer = await agent.respond("t", "Show only alpha")
@@ -339,7 +349,7 @@ async def test_complete_model_table_does_not_attach_intermediate_tool_rows(runti
 
 
 async def test_structured_explanation_without_selected_refs_is_not_expanded(runtime):
-    agent, model, _, service = runtime
+    agent, model, _, _ = runtime
     model.query = True
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Three hosts were examined."]),
         presentation=Presentation(result_refs=[])).model_dump_json()
@@ -347,3 +357,125 @@ async def test_structured_explanation_without_selected_refs_is_not_expanded(runt
     assert answer == "Three hosts were examined."
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
 
+
+
+async def test_unknown_answer_form_preserves_text_refs_and_bound_fact(runtime):
+    """A form typo normalizes locally without erasing the selected evidence."""
+    agent, model, _, _ = runtime
+    model.query = True
+    model.answer_presentation = {"kind": "unsupported_form"}
+    answer = await agent.respond("t", "RAM inventory")
+    assert "SQL values." in answer
+    assert all(host in answer for host in ("alpha", "beta", "gamma"))
+    assert len(model._seen) == 2
+
+
+async def test_presentation_only_reads_retained_results(runtime):
+    """Legacy queries execute in the tool service; rendering cannot run them."""
+    from nerdush.presentation.answer import render_answer
+
+    agent, _, _, service = runtime
+    service.begin_scope("read-only")
+    payload = await service.query({"query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram"}, scope="read-only")
+    draft = agent.settings.interface_standard.normalize_answer({
+        "content": {"paragraphs": ["Retained evidence."],
+            "blocks": [{"kind": "unknown_list", "items": ["Preserved block item."]}], "facts": [{
+            "result_ref": payload["result_ref"], "key": "rows.0.ram", "label": "Observed RAM"}]},
+        "presentation": {"result_refs": [payload["result_ref"]]}})
+
+    class ReadOnlyResults:
+        def __init__(self):
+            self.calls = []
+
+        def result(self, reference, *, scope):
+            self.calls.append((reference, scope))
+            return service.result(reference, scope=scope)
+
+    reader = ReadOnlyResults()
+    before = service.result(payload["result_ref"], scope="read-only")
+    rendered = render_answer(draft, reader, scope="read-only",
+        settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
+    assert "Observed RAM" in rendered and ": 512" in rendered
+    assert "Preserved block item." in rendered
+    assert all(host in rendered for host in ("alpha", "beta", "gamma"))
+    assert all(reference == payload["result_ref"] and scope == "read-only" for reference, scope in reader.calls)
+    assert service.result(payload["result_ref"], scope="read-only") == before
+    service.release("read-only")
+
+
+async def test_invalid_fact_path_and_display_unit_preserve_other_evidence(runtime):
+    from nerdush.presentation.answer import render_answer
+
+    agent, _, _, service = runtime
+    service.begin_scope("display-gap")
+    payload = await service.query({"query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram"}, scope="display-gap")
+    draft = agent.settings.interface_standard.normalize_answer({"content": {
+        "paragraphs": ["Explanation remains available."],
+        "facts": [{"result_ref": payload["result_ref"], "key": "rows.0.missing", "label": "Missing scalar"}]},
+        "presentation": {"result_refs": [payload["result_ref"]], "columns": [
+            {"key": "host", "label": "Host", "unit": "bytes"}, {"key": "ram", "label": "RAM"}]}})
+    rendered = render_answer(draft, service, scope="display-gap",
+        settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
+    assert "Explanation remains available." in rendered
+    assert "Missing scalar" in rendered and "rows.0.missing" in rendered
+    assert all(host in rendered for host in ("alpha", "beta", "gamma"))
+    assert "512" in rendered and "256" in rendered
+    service.release("display-gap")
+
+
+async def test_live_crit_uses_shared_engine_and_full_retained_projection(runtime, monkeypatch):
+    """The fixed command uses the same sources and output standard as model calls."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import MagicMock
+
+    from nerdush.telegram import handlers
+
+    agent, _, _, _ = runtime
+    engine = SimpleNamespace(query=AsyncMock(return_value={
+        "result_ref": "command-result", "rows": [{"host": "preview-only"}]}))
+    retained = SimpleNamespace(begin_scope=MagicMock(), release=MagicMock(),
+        result=MagicMock(return_value={"result_ref": "command-result", "rows": [{
+            "host": "alpha", "service": "CPU", "state": "CRIT", "plugin_output": "critical"}],
+            "source": "livestatus", "query_language": "lql", "query_complete": True,
+            "counts": {"services": 1, "hosts": 0}, "filters": {"actionable": True}}))
+    container = SimpleNamespace(settings=SimpleNamespace(agent=agent.settings),
+        agent=SimpleNamespace(infrastructure_service=engine, query_service=retained))
+
+    @asynccontextmanager
+    async def conversation_lock(conversation):
+        yield
+
+    runtime_state = SimpleNamespace(conversation_lock=conversation_lock, clear_reply=MagicMock())
+    delivery, failure = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(handlers, "_container", lambda context: container)
+    monkeypatch.setattr(handlers, "_runtime", lambda context: runtime_state)
+    monkeypatch.setattr(handlers, "_conversation_id", lambda update: "telegram:command")
+    monkeypatch.setattr(handlers, "_deliver_reply", delivery)
+    monkeypatch.setattr(handlers, "_reply_live_error", failure)
+    update = SimpleNamespace(update_id=123, effective_user=SimpleNamespace(language_code="en"))
+    await handlers.live_crit_command(update, SimpleNamespace(args=["alpha"]))
+    failure.assert_not_awaited()
+    query = engine.query.await_args.args[0]
+    assert "GET problems" in query and "Severity: critical" in query and "Actionable: true" in query
+    assert "Host: alpha" in query and "Freshness: live" in query
+    rendered = delivery.await_args.kwargs["text"]
+    assert "alpha" in rendered and "preview-only" not in rendered
+    assert "CRIT" in rendered or "🔴" in rendered
+    retained.result.assert_called_once_with("command-result", scope=engine.query.await_args.kwargs["scope"])
+    retained.release.assert_called_once_with(engine.query.await_args.kwargs["scope"])
+
+
+async def test_problem_report_preserves_partial_source_errors(runtime):
+    """A healthy monitoring table must survive failure of the other source table."""
+    from nerdush.presentation.answer import render_problem_report
+
+    agent, _, _, _ = runtime
+    rendered = render_problem_report({"source": "livestatus", "query_complete": False,
+        "execution_status": "partial", "coverage": {"objects": "partial", "fields": "complete", "predicates": "complete"},
+        "rows": [{"host": "alpha", "service": "CPU", "state": "CRIT", "plugin_output": "hot"}],
+        "counts": {"services": 1, "hosts": None}, "filters": {"actionable": True},
+        "issues": [{"source": "livestatus:hosts", "code": "source_failed", "error": "Socket read deadline for hosts"}]},
+        settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration,
+        language="en", presentation=agent.settings.action_catalog.document["commands"]["live_crit"]["presentation"])
+    assert "alpha" in rendered and "hot" in rendered
+    assert "Socket read deadline for hosts" in rendered

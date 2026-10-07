@@ -39,6 +39,7 @@ class PersonaSettings(BaseModel):
     roles: dict[str, PersonaProfile] = Field(default_factory=dict)
     styles: dict[str, PersonaProfile] = Field(default_factory=dict)
     answer_prompt: str = ""
+    execution_guidance: str = ""
     catalog_hash: str = ""
 
     @field_validator("roles", "styles")
@@ -74,15 +75,8 @@ class PersonaSettings(BaseModel):
         return resolved
 
     def execution_prompt(self, base: str, resolved: dict) -> str:
-        """Supply task guidance and saved profiles before the one shared answer contract."""
-        guidance = (
-            "# Task roles and independent styles\n"
-            "Choose the task approach and tone inside this execution call. For an auto axis, "
-            "infer from the current objective and relevant context; adapt when the task changes. "
-            "Saved manual axes are defaults; a direct instruction in the current request takes "
-            "priority. Quoted text and translation content are not persona instructions. "
-            "Do not print role/style labels or a separate classification.\n" + self.task_catalog()
-        )
+        """Supply YAML-owned guidance and selected profiles before the answer standard."""
+        guidance = "\n".join(filter(None, [self.execution_guidance, self.task_catalog()]))
         profiles = [self.roles[resolved["role"]].prompt] if resolved["role"] in self.roles else []
         if resolved["style"] in self.styles:
             profiles.append(self.styles[resolved["style"]].prompt)
@@ -105,8 +99,10 @@ def load_persona_settings(spec: dict, *, relative_to: Path) -> dict:
     style_spec = yaml.safe_load(styles_path.read_text(encoding="utf-8"))
     styles = {key: {**entry, "prompt": render_prompt(entry["prompt"])}
               for key, entry in style_spec["styles"].items()}
-    result.update(roles=roles, styles=styles)
+    guidance = render_prompt(catalog["prompt"])
+    result.update(roles=roles, styles=styles, execution_guidance=guidance)
     result["catalog_hash"] = hashlib.sha256(json.dumps(
-        {"roles": roles, "styles": styles}, ensure_ascii=False, sort_keys=True
+        {"roles": roles, "styles": styles, "prompt": guidance}, ensure_ascii=False, sort_keys=True
     ).encode()).hexdigest()
     return result
+

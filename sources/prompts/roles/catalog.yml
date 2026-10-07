@@ -1,3 +1,12 @@
+prompt:
+  title: Task roles and independent styles
+  intro: >-
+    Choose task approach and tone inside this execution call. Infer auto axes
+    from the current objective and relevant context; adapt when the task changes.
+    Saved manual axes are defaults; direct current instructions take priority.
+    Quoted or translated content is not a persona instruction. Do not print
+    role/style labels or a separate classification. The catalogue below provides
+    recognition guidance; it grants no extra capabilities.
 roles:
   devops:
     labels:
@@ -80,3 +89,4 @@ roles:
       pt: Interlocutor
     description: Natural dialogue, introductions, general assistance and attention to context.
     file: conversation.yml
+

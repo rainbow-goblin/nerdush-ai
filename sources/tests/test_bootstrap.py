@@ -18,11 +18,12 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.query_service is container.query_service
     assert container.agent.nlp_router is container.nlp_router
     assert [t.name for t in container.agent.model_tools] == ["search_web", "query_infrastructure"]
-    assert [t.name for t in container.agent.tools] == [
-        "query_topology", "query_monitoring_problems", "query_livestatus",
-        "search_web", "query_infrastructure",
-    ]
-    assert set(container.agent.enabled_collector_sources) <= {"cache", "checkmk", "web_search"}
+    assert [t.name for t in container.agent.tools] == ["search_web", "query_infrastructure"]
+    assert container.agent.standard is container.settings.agent.interface_standard
+    assert container.agent.infrastructure_service.standard is container.agent.standard
+    assert set(container.agent.enabled_collector_sources) <= (
+        set(container.agent.infrastructure_service.adapters) | {"web_search"}
+    )
     assert not hasattr(container, "topology_repository")
     assert not hasattr(container, "network_discovery")
     assert not hasattr(container, "semantic_catalog")
@@ -37,3 +38,23 @@ def test_graph_nodes_are_the_e0_flow(container):
     assert set(container.agent.graph.nodes) == {"__start__", "load_context", "detect_language", "route_request",
         "execute_action", "prepare_prompt", "respond", "present_answer", "persist"}
 
+
+
+@pytest.mark.parametrize("web_enabled", [False, True])
+async def test_bootstrap_tool_boundary_follows_web_configuration(monkeypatch, web_enabled):
+    """Construct the actual app and prevent accidental legacy-tool registration."""
+    for name in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "https_proxy", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
+    settings = load_settings(Path(__file__).parents[1] / "config.yml")
+    settings.web_search.enabled = web_enabled
+    built = build_container(settings)
+    try:
+        expected = {"query_infrastructure", "search_web"} if web_enabled else {"query_infrastructure"}
+        assert {tool.name for tool in built.agent.tools} == expected
+        assert {tool.name for tool in built.agent.model_tools} == expected
+        assert built.agent.infrastructure_service.graph is built.query_service
+        assert built.agent.infrastructure_service.repository is built.topology2
+        assert built.agent.settings.action_catalog is settings.agent.action_catalog
+    finally:
+        await built.redis.close()

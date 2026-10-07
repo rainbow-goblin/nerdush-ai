@@ -1,18 +1,9 @@
-"""Shared tool-execution machinery: caching, logging, evidence tracking.
+"""Shared tool execution: budgets, cache, logs and retained evidence.
 
-Extracted from agent/tools.py as a prerequisite for splitting
-build_agent_tools (2645 lines) into modules grouped by collector family (see
-tests/test_agent_tool_visibility.py for the safety net that split must keep
-passing). Every tool -- Junos, Linux, Check_MK, and the aggregators the model
-sees directly -- calls _execute_tool to get caching, single-flight,
-evidence-ledger recording and structured logging uniformly; none of that
-behavior is specific to any one collector family, so it moves out before any
-single cluster does, exactly as host_locator.py did for the shared host
-locator. Without this move first, a cluster module and agent/tools.py would
-need to import from each other, which Python cannot resolve.
-
-Nothing here changes what any tool does: every function below is a verbatim
-move, not a rewrite.
+Legacy collector helpers retain their existing behavior. Active infrastructure
+calls also normalize framework failures through the shared result standard and
+use a bounded standard preview instead of requiring a removed evidence-parts
+tool. The authoritative serialized result remains complete in the ledger.
 """
 
 from __future__ import annotations
@@ -92,6 +83,11 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     if estimate_tokens(payload, chars_per_token=ratio) + 32 <= available:
         entry.model_result_complete = True
         return payload
+
+    if entry.name == "query_infrastructure":
+        from .infrastructure_delivery import retained_result_delivery
+
+        return retained_result_delivery(payload, entry, state, available_tokens=max(0, available - 32))
 
     parts = split_evidence_payload(payload, state.evidence_part_tokens, ratio)
     reference = entry.evidence_ref
@@ -274,6 +270,7 @@ async def execute_tool(
     cache_enabled: bool = True,
     cache_freshness_seconds: float | None = None,
     force_refresh: bool = False,
+    result_normalizer: Callable[[object], object] | None = None,
 ) -> str:
     start = time.monotonic()
     origin = current_origin()
@@ -444,8 +441,12 @@ async def execute_tool(
             "error": "tool_execution_failed",
             "tool": name,
             "error_type": type(exc).__name__,
+            "message": str(exc),
             "retryable": disposition.retryable,
         }
+
+    if result_normalizer is not None:
+        result = result_normalizer(result)
 
     serialized = serialize_tool_result(
         result,
@@ -614,3 +615,4 @@ async def invoke_internal_tool(
             "error": "source_execution_failed",
             "error_type": type(exc).__name__,
         }
+
