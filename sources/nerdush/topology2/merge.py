@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import is_dataclass, replace
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
@@ -248,6 +249,12 @@ def reindex(snapshot: Snapshot) -> None:
     for asset, host in snapshot.hosts.items():
         add(snapshot.by_name, host.name, asset)
         add(snapshot.by_ip, host.checkmk_address, asset)
+        connection_address = snapshot.connection_targets.get(asset, {}).get("address")
+        if connection_address:
+            try:
+                add(snapshot.by_ip, str(ip_address(connection_address)), asset)
+            except ValueError:
+                add(snapshot.by_name, connection_address, asset)
         for alias in host.aliases:
             add(snapshot.by_name, alias, asset)
         for port in host.hardware.ports.values():
@@ -281,3 +288,4 @@ def _branch_paths(node: Any, prefix: str = "", depth: int = 0):
         path = f"{prefix}.{key}".lstrip(".")
         yield path
         yield from _branch_paths(value, path, depth + 1)
+

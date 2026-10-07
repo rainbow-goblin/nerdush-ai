@@ -54,6 +54,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
         "source_failures": snapshot.source_failures,
         "skipped_hosts": snapshot.skipped_hosts,
         "components": asdict(snapshot.component_report),
+        "enrichment": snapshot.inventory_report,
         "quality": {
             "missing_fields": [
                 {"host": snapshot.hosts[run.asset].name, "path": run.path,
@@ -178,3 +179,4 @@ def write_graph2_dump(
     output.flush()
     output.seek(0)
     return manifest
+

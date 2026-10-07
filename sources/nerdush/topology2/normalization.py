@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 OPERATIONS = frozenset({
     "interface_name", "basename", "iso_date", "uuid", "map", "scale", "ratio",
     "positive_int", "nonnegative_int", "reject_prefix", "lower", "mac",
+    "parse_int", "multiply_by", "last_text", "remote_mount_path",
 })
 _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 _MISSING = object()
@@ -168,6 +169,27 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
     """Run one allow-listed operation, with exact numeric conversion by default."""
 
     operation = spec["op"]
+    if operation == "parse_int":
+        if type(value) is int:
+            return value
+        if not isinstance(value, str) or not re.fullmatch(r"[+-]?\d+", value.strip()):
+            raise ValueError("expected integer text")
+        return int(value)
+    if operation == "last_text":
+        if not isinstance(value, list):
+            raise ValueError("expected text list")
+        texts = [clean(item) for item in value if isinstance(item, str)
+                 and clean(item) and not clean(item).isdigit()]
+        if not texts:
+            raise ValueError("no text observation")
+        return texts[-1]
+    if operation == "multiply_by":
+        factor = _get(row, spec["by"])
+        if isinstance(factor, str) and re.fullmatch(r"\d+", factor.strip()):
+            factor = int(factor)
+        if type(value) is not int or type(factor) is not int or value < 0 or factor <= 0:
+            raise ValueError("expected exact nonnegative integer and positive factor")
+        return value * factor
     if operation == "interface_name":
         text = clean(value).split("@", 1)[0]
         if not re.fullmatch(rules.get("interface_name_pattern", r"^[A-Za-z][\w./+-]*$"), text):
@@ -178,6 +200,18 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
         if not text:
             raise ValueError("empty device path")
         return PurePosixPath(text).name
+    if operation == "remote_mount_path":
+        text = clean(value)
+        if text.startswith("//"):
+            host, separator, path = text[2:].partition("/")
+        elif text.startswith("["):
+            host, separator, path = text.partition("]:")
+        else:
+            host, separator, path = text.partition(":")
+        if not host or not separator or not path:
+            raise ValueError("not a reported remote mount source")
+        path = "/" + path.lstrip("/")
+        return path
     if operation == "iso_date":
         if type(value) in (int, float) and math.isfinite(value):
             return datetime.fromtimestamp(value, UTC).date().isoformat()
@@ -305,3 +339,4 @@ def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], 
         except ValueError:
             return value
     return value
+

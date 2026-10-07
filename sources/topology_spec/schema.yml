@@ -1,4 +1,4 @@
-version: 8
+version: 9
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -116,6 +116,167 @@ normalization:
         model: {from: [product], reject_placeholder: true}
         serial: {from: [serial], reject_placeholder: true}
         size_bytes: {from: [size], steps: [{op: nonnegative_int}]}
+    ansible.server:
+      kinds: [Server]
+      fields:
+        vendor: {from: [ansible_system_vendor], reject_placeholder: true}
+        model: {from: [ansible_product_name], reject_placeholder: true}
+        serial: {from: [ansible_product_serial], reject_placeholder: true}
+        version: {from: [ansible_product_version], reject_placeholder: true}
+        form_factor: {from: [ansible_form_factor], reject_placeholder: true}
+        product_uuid: {from: [ansible_product_uuid], steps: [{op: uuid}]}
+    ansible.board:
+      kinds: [Board]
+      fields:
+        vendor: {from: [ansible_board_vendor], reject_placeholder: true}
+        model: {from: [ansible_board_name], reject_placeholder: true}
+        serial: {from: [ansible_board_serial], reject_placeholder: true}
+    ansible.bios:
+      kinds: [Bios]
+      fields:
+        vendor: {from: [ansible_bios_vendor], reject_placeholder: true}
+        version: {from: [ansible_bios_version], reject_placeholder: true}
+        date: {from: [ansible_bios_date], steps: [{op: iso_date}]}
+    ansible.cpu:
+      kinds: [Cpu]
+      fields:
+        model: {from: [ansible_processor], steps: [{op: last_text}]}
+        sockets: {from: [ansible_processor_count], steps: [{op: positive_int}]}
+        cores_per_socket: {from: [ansible_processor_cores], steps: [{op: positive_int}]}
+        threads_per_core: {from: [ansible_processor_threads_per_core], steps: [{op: positive_int}]}
+        vcpus: {from: [ansible_processor_vcpus], steps: [{op: positive_int}]}
+    ansible.memory:
+      kinds: [Memory]
+      fields:
+        usable_bytes: {from: [ansible_memtotal_mb], steps: [{op: scale, multiplier: 1048576}, {op: nonnegative_int}]}
+    ansible.os:
+      kinds: [Os]
+      fields:
+        product: {from: [ansible_distribution, ansible_system], reject_placeholder: true}
+        version: {from: [ansible_distribution_version], reject_placeholder: true}
+        codename: {from: [ansible_distribution_release], reject_placeholder: true}
+        kernel: {from: [ansible_kernel], reject_placeholder: true}
+    ansible.disk:
+      kinds: [Disk]
+      fields:
+        model: {from: [model], reject_placeholder: true}
+        vendor: {from: [vendor], reject_placeholder: true}
+        serial: {from: [serial], reject_placeholder: true}
+        wwn: {from: [wwn], reject_placeholder: true}
+        size_bytes: {from: [sectors], steps: [{op: parse_int}, {op: multiply_by, by: sectorsize}]}
+    ansible.interface:
+      kinds: [Port, Interface]
+      key: {from: [name], steps: [{op: interface_name}]}
+      fields:
+        mac: {from: [macaddress], steps: [{op: mac}]}
+        reported_mac: {from: [macaddress]}
+        mtu: {from: [mtu], steps: [{op: positive_int}]}
+        speed_mbps: {from: [speed], steps: [{op: nonnegative_int}]}
+        driver: {from: [module], reject_placeholder: true}
+        pci_address: {from: [pciid], reject_placeholder: true}
+        addresses: {default: {}}
+      classification:
+        field: kind
+        rules:
+          - {key_pattern: '^(bond|ae|lagg|team)\d+$', value: aggregate}
+          - {key_pattern: '\.|^vlan\d+$', value: vlan}
+          - {key_pattern: '^(br|virbr|vmbr)', value: bridge}
+          - {key_pattern: '^(lo\d*$|docker|veth|cali|lxc|vnet|tap|tun|vxlan|cilium)', value: virtual}
+          - {source_field: physical_evidence, values: [true], value: physical}
+        default: virtual
+    netconf.chassis:
+      kinds: [Chassis]
+      fields:
+        model: {from: [ansible_net_model], reject_placeholder: true}
+        serial: {from: [ansible_net_serialnum], reject_placeholder: true}
+    netconf.os:
+      kinds: [Os]
+      fields:
+        product: {from: [ansible_net_system], reject_placeholder: true}
+        version: {from: [ansible_net_version], reject_placeholder: true}
+    netconf.module:
+      kinds: [Module]
+      fields:
+        model: {from: [description, model_number], reject_placeholder: true}
+        model_number: {from: [model_number], reject_placeholder: true}
+        part_number: {from: [part_number], reject_placeholder: true}
+        serial: {from: [serial_number], reject_placeholder: true}
+        version: {from: [version], reject_placeholder: true}
+    netconf.interface:
+      kinds: [Port, Interface]
+      key: {from: [name], steps: [{op: interface_name}]}
+      fields:
+        mac: {from: [macaddress], steps: [{op: mac}]}
+        reported_mac: {from: [macaddress]}
+        mtu: {from: [mtu], steps: [{op: positive_int}]}
+        description: {from: [description], reject_placeholder: true}
+        admin_status: {from: [admin_status]}
+        oper_status: {from: [oper_status]}
+        parent: {from: [parent]}
+        addresses: {default: {}}
+      classification:
+        field: kind
+        rules:
+          - {key_pattern: '\.|^vlan\d+$', value: vlan}
+          - {key_pattern: '^ae\d+$', value: aggregate}
+          - {key_pattern: '^(fxp0|me0|em0)$', value: physical}
+          - {key_pattern: '^(em|me|fxp|cbp)\d+$|^(lo|irb|vme|jsrv|bme|lsi|gr-|pfe|dsc|esi|mtun|pimd|pime)', value: virtual}
+        default: physical
+    snmp.chassis:
+      kinds: [Chassis]
+      fields:
+        vendor: {from: [manufacturer], reject_placeholder: true}
+        model: {from: [model], reject_placeholder: true}
+        serial: {from: [serial_number], reject_placeholder: true}
+        description: {from: [description]}
+    snmp.module:
+      kinds: [Module]
+      fields:
+        model: {from: [model, description], reject_placeholder: true}
+        serial: {from: [serial_number], reject_placeholder: true}
+        version: {from: [hardware_revision], reject_placeholder: true}
+    snmp.interface:
+      kinds: [Port, Interface]
+      key: {from: [name], steps: [{op: interface_name}]}
+      fields:
+        mac: {from: [mac], steps: [{op: mac}]}
+        reported_mac: {from: [mac]}
+        snmp_index: {from: [index], steps: [{op: positive_int}]}
+        speed_mbps: {from: [speed_mbps], steps: [{op: nonnegative_int}]}
+        admin_status: {from: [admin_status], steps: [{op: map, values: {1: up, 2: down, 3: testing}}]}
+        oper_status: {from: [oper_status], steps: [{op: map, values: {1: up, 2: down, 3: testing, 4: unknown, 5: dormant, 6: not_present, 7: lower_layer_down}}]}
+        addresses: {default: {}}
+      classification:
+        field: kind
+        rules:
+          - {key_pattern: '\.|^vlan\d+$', value: vlan}
+          - {key_pattern: '^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation', value: aggregate}
+          - {key_pattern: '^(br|virbr|vmbr)', value: bridge}
+          - {key_pattern: '^(lo|docker|veth|tap|tun|irb|vme|jsrv|bme|pfe|dsc|esi|NULL)', value: virtual}
+          - {source_field: interface_type, values: [6], value: physical}
+        default: virtual
+    inventory.lldp:
+      kinds: [LldpNeighbor]
+      fields:
+        reported_system: {from: [remote_system]}
+        system: {from: [remote_system]}
+        reported_chassis_id: {from: [remote_chassis_id, remote_chassis]}
+        chassis_id: {from: [remote_chassis_id, remote_chassis], steps: [{op: mac}]}
+        port: {from: [remote_port_id, remote_port]}
+        port_label: {from: [remote_port_description, remote_description]}
+    inventory.root_mount:
+      kinds: [SystemDisk]
+      fields:
+        mount: {from: [mount]}
+        device: {from: [device]}
+        filesystem: {from: [fstype]}
+        size_bytes: {from: [size_total], steps: [{op: nonnegative_int}]}
+    ansible.mount:
+      kinds: [Mount]
+      fields:
+        kind: {from: [fstype], steps: [{op: map, values: {nfs: nfs, nfs4: nfs, cifs: cifs, smbfs: cifs}}]}
+        source: {from: [device]}
+        source_path: {from: [device], steps: [{op: remote_mount_path}]}
 
 # MAC is a fallback after a valid UUID/serial. Interface order is evidence,
 # while a MAC's numerical value and monitoring state never define "first".
@@ -1946,3 +2107,4 @@ kinds:
     description: Unordered set of candidate asset keys; queried/serialized as a deterministic list of strings. Iterate
       it as a collection, retaining all candidates.
     fields: {}
+

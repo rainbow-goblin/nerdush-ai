@@ -313,11 +313,36 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
+class GraphEnrichmentSettings(BaseModel):
+    """Operator policy for static graph enrichment; values come from config.yml."""
+
+    enabled: bool
+    standard_file: str
+    source_priority: list[Literal["checkmk", "ansible_facts", "netconf", "snmp"]]
+    sources: dict[Literal["ansible_facts", "netconf", "snmp"], bool]
+    include_inventory_hosts: bool
+    concurrency: int = Field(ge=1, le=64)
+    host_timeout_seconds: float = Field(ge=1, le=7200)
+    inventory_timeout_seconds: float = Field(ge=1, le=300)
+
+    @model_validator(mode="after")
+    def valid_priority(self) -> GraphEnrichmentSettings:
+        """Require every acquisition source exactly once in the priority list."""
+        if len(self.source_priority) != len(set(self.source_priority)) or set(self.source_priority) != {
+            "checkmk", "ansible_facts", "netconf", "snmp",
+        }:
+            raise ValueError("graph enrichment source_priority must contain each source once")
+        if set(self.sources) != {"ansible_facts", "netconf", "snmp"}:
+            raise ValueError("graph enrichment needs explicit switches for all sources")
+        return self
+
+
 class TopologySettings(BaseModel):
     """Canonical topology and generated Ansible inventory settings."""
 
     bulk_inspection_concurrency: int = Field(default=4, ge=1, le=32)
     enabled: bool = True
+    enrichment: GraphEnrichmentSettings | None = None
     redis_prefix: str = "nerdush:topology:v1"
     # Shared TTL retained for source collectors, including pfSense snapshots.
     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
@@ -1853,6 +1878,9 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if not isinstance(data, dict):
         raise TypeError(f"Configuration must be a mapping: {config_path}")
     _resolve_runtime_paths(data)
+    enrichment = data.get("topology", {}).get("enrichment")
+    if enrichment:
+        enrichment["standard_file"] = str((config_path.parent / enrichment["standard_file"]).resolve())
 
     telegram = data.get("telegram", {})
     if telegram.get("formats_catalog_file"):

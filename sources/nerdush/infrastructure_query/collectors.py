@@ -13,6 +13,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
+from copy import copy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -320,6 +321,16 @@ class FixedCollectorAdapter:
             return {"error": "collector_backend_unavailable"}
         locators = identity.get("locators") or {}
         canonical = identity["canonical_name"]
+        if backend in {"linux", "netconf"} and locators.get("inventory_path"):
+            # Keep the retained service's Redis state and concurrency controls,
+            # while resolving connections against this graph's immutable file.
+            service = copy(service)
+            settings = service.settings
+            if hasattr(settings, "model_copy"):
+                service.settings = settings.model_copy(update={"runtime_inventory_path": locators["inventory_path"]})
+            else:
+                service.settings = copy(settings)
+                service.settings.runtime_inventory_path = locators["inventory_path"]
         try:
             if backend == "linux":
                 inventory = locators.get("inventory_host")

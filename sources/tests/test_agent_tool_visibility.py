@@ -24,7 +24,6 @@ def test_model_visible_tools_are_the_configured_query_tools():
 def test_no_hidden_collector_or_delegation_tools_are_wired_to_e0():
     agent = _container().agent
     assert set(agent._tools_by_name) == {
-        "query_topology", "query_monitoring_problems", "query_livestatus",
         "query_infrastructure", "search_web",
     }
     assert not hasattr(agent, "topology_repository")

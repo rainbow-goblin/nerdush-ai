@@ -160,7 +160,7 @@ class Declaration:
                         op = step["op"]
                         if op == "map" and not isinstance(step.get("values"), dict):
                             raise ValueError(f"{name}: map needs values")
-                        if op == "ratio" and not isinstance(step.get("by"), str):
+                        if op in {"ratio", "multiply_by"} and not isinstance(step.get("by"), str):
                             raise ValueError(f"{name}: ratio needs a source divisor")
                         if op == "reject_prefix" and not isinstance(step.get("prefixes"), list):
                             raise ValueError(f"{name}: reject_prefix needs prefixes")
@@ -366,3 +366,4 @@ def load_declaration(path: str | Path) -> Declaration:
     if not isinstance(document, dict):
         raise SchemaError("schema.yml is not a mapping")
     return Declaration(document)
+

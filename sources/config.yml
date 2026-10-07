@@ -144,6 +144,15 @@ topology:
   redis_prefix: nerdush:topology:v1
   generation_ttl_seconds: 1209600
   ansible_inventory_baseline: bot/recipes/hosts
+  enrichment:
+    enabled: true
+    standard_file: topology_spec/enrichment.yml
+    source_priority: [checkmk, ansible_facts, netconf, snmp]
+    sources: {ansible_facts: true, netconf: true, snmp: true}
+    include_inventory_hosts: true
+    concurrency: 4
+    host_timeout_seconds: 120
+    inventory_timeout_seconds: 30
   runtime_inventory_path: ansible-hosts
   inventory_lock_path: .ansible-hosts.lock
   ansible_inventory_binary: ansible-inventory
@@ -605,6 +614,9 @@ agent:
       topology: 86400
       livestatus: 300
       ssh: 300
+      ansible_facts: 86400
+      netconf: 86400
+      snmp: 86400
   persona:
     enabled: true
     catalog_file: prompts/roles/catalog.yml

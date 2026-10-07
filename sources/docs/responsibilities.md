@@ -78,6 +78,16 @@ capability. Unsupported, disabled or failed sources remain explicit gaps. A new
 adapter needs declared fields and operations, identity mapping, provenance,
 freshness and coverage behavior, and a bounded read implementation.
 
+Static graph enrichment has its own acquisition phase at startup and explicit
+refresh. It first forms and validates an Ansible connection inventory from
+Checkmk and the operator baseline, then collects fixed setup facts, NETCONF and
+SNMP observations. `topology_spec/enrichment.yml` references the canonical forms
+and conversion profiles in `topology_spec/schema.yml`; source order and bounds
+are set by `topology.enrichment` in `config.yml`. These declarations are backend
+configuration, not model prompts. Enrichment adds observations to existing graph
+branches and reuses existing LLDP binding. Queries perform no implicit graph
+refresh and retain the inventory belonging to their captured generation.
+
 ## Prompt composition
 
 All prompt texts remain in `sources/prompts/`. The configured base, interpretation

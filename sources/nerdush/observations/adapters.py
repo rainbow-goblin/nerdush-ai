@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .lineage import cell_evidence, expression_paths
 from .records import ObservationSettings, Origin, ValueObservation, timestamp
 
 SCHEMA = "nerdush-observations/v1"
@@ -251,6 +251,7 @@ def compose_observations(
     result: dict, inputs: list[dict], lineage: list[list[tuple[int, int]]]
 ) -> dict:
     """Carry source check times through local filters, aliases, joins and aggregates."""
+    dependencies = result.pop("_column_dependencies", {})
     sources = [normalize_result(original)["observations"] for original in inputs]
     groups = {
         key: value for contract in sources for key, value in contract["groups"].items()
@@ -279,34 +280,27 @@ def compose_observations(
             for key, value in row.items()
             if value is None
         }
-        for key, path in result.get("column_paths", {}).items():
-            sides = set(re.findall(r"\b(left|right)\.", path))
-            if len(inputs) == 2 and sides:
-                cell_refs = [
-                    ref
-                    for side in sides
-                    for ref in by_input.get(
-                        0 if side == "left" else 1,
-                        sources[0 if side == "left" else 1]["default_evidence_ids"],
-                    )
-                ]
-                missing.setdefault(key, {})["evidence_ids"] = list(
-                    dict.fromkeys(cell_refs)
-                )
-            elif len(inputs) == 1:
-                # A local result query may project a nested branch or rename a
-                # field filled from a second source in its retained input.
-                # Preserve that cell's origin instead of assigning the entire
-                # merged row's mixed-source evidence to every output value.
-                cell_refs = []
-                root = path.split(".", 1)[0]
+        projected_paths = result.get("column_paths") or {key: key for key in row}
+        for key, path in projected_paths.items():
+            # Compiled operands preserve arithmetic, aggregate and conditional
+            # dependencies. Prefix inheritance also handles a fetched container
+            # that was expanded into individual leaves by a source merge.
+            paths = dependencies.get(key, expression_paths(path))
+            cell_refs = []
+            for operand in paths:
+                side, separator, local_path = operand.partition(".")
+                sided = len(inputs) == 2 and separator and side in {"left", "right"}
                 for source_index, source_row in members:
-                    source_override = sources[source_index]["row_overrides"].get(str(source_row), {})
-                    cell = source_override.get("cells", {}).get(path) or source_override.get("cells", {}).get(root)
-                    if cell:
-                        cell_refs.extend(cell.get("evidence_ids", []))
-                if cell_refs:
-                    missing.setdefault(key, {})["evidence_ids"] = list(dict.fromkeys(cell_refs))
+                    if sided and source_index != (0 if side == "left" else 1):
+                        continue
+                    references = cell_evidence(sources[source_index], source_row,
+                                               local_path if sided else operand)
+                    if references:
+                        cell_refs.extend(references)
+                    elif sided:
+                        cell_refs.extend(by_input.get(source_index, sources[source_index]["default_evidence_ids"]))
+            if cell_refs:
+                missing.setdefault(key, {})["evidence_ids"] = list(dict.fromkeys(cell_refs))
         if missing:
             override["cells"] = missing
         overrides[str(index)] = override

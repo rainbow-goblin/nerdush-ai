@@ -37,6 +37,7 @@ class ResidentGraph:
     snapshot: Snapshot
     generation: str
     collected_at: str
+    inventory_path: str | None = None
 
 
 class Topology2Repository:
@@ -48,12 +49,14 @@ class Topology2Repository:
     """
 
     def __init__(self, reader: LivestatusReader, query_limits: Topology2QuerySettings | None = None,
-                 *, live_enabled: bool = True) -> None:
+                 *, live_enabled: bool = True, enricher=None) -> None:
         self.reader = reader
         self.query_limits = query_limits
         self.live_enabled = live_enabled
+        self.enricher = enricher
         self._resident: ResidentGraph | None = None
         self._lock = asyncio.Lock()
+        self._inventory_paths: set[str] = set()
 
     @property
     def ready(self) -> bool:
@@ -116,14 +119,20 @@ class Topology2Repository:
                     "error": "host_identity_ambiguous" if assets else "host_identity_not_found",
                     "asset_ids": assets}
         host = resident.snapshot.hosts[assets[0]]
+        connection = resident.snapshot.connection_targets.get(host.asset, {})
+        locators = {"inventory_host": connection.get("inventory_host", host.name),
+                    "address": connection.get("address") or host.checkmk_address or host.reported_checkmk_address or ""}
+        if resident.inventory_path:
+            locators["inventory_path"] = resident.inventory_path
+        if connection.get("monitored", True):
+            locators["checkmk_host"] = host.name
         return {"status": "verified", "canonical_name": host.name,
                 "platform_family": host.platform, "asset_id": host.asset,
                 "identity": {"aliases": list(host.aliases),
                              "product_uuid": host.hardware.server.product_uuid if host.hardware.server else "",
                              "ipv4": sorted(ip for ip, members in resident.snapshot.by_ip.items()
                                             if host.asset in members and ":" not in ip)},
-                "locators": {"inventory_host": host.name, "checkmk_host": host.name,
-                             "address": host.checkmk_address or host.reported_checkmk_address or ""},
+                "locators": locators,
                 "generation": resident.generation}
 
     async def is_known_host_reference(self, selector: str) -> bool:
@@ -166,6 +175,7 @@ class Topology2Repository:
         """Collect, build off the event loop, validate, and atomically publish one graph."""
         started = perf_counter()
         previous = self._resident
+        enrichment = None
         logger.info(
             "TOPOLOGY2 resident collection started previous_generation=%s",
             previous.generation if previous else "none",
@@ -175,12 +185,30 @@ class Topology2Repository:
             failed = [name for name in raw.required_queries if name in raw.failures]
             if failed:
                 raise Topology2Unavailable(f"required topology2 sources failed: {', '.join(failed)}")
-            snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue)
+            generation = f"topology2-{uuid4().hex}"
+            enrichment = await self.enricher.acquire(raw, previous.snapshot if previous else None,
+                generation=generation) if self.enricher is not None else None
+            if enrichment is not None:
+                failed_inventory = [key for key in ("inventory:baseline", "inventory:runtime")
+                                    if key in enrichment.failures]
+                if failed_inventory:
+                    raise Topology2Unavailable("connection inventory preparation failed: " + ", ".join(failed_inventory))
+            snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue, enrichment=enrichment)
             if not snapshot.hosts and not snapshot.monitoring_targets:
                 raise Topology2Unavailable("topology2 collection returned no monitoring objects")
-            generation = f"topology2-{uuid4().hex}"
+            if enrichment is not None:
+                await self.enricher.publish_inventory(enrichment, generation)
             collected_at = datetime.now(UTC).isoformat()
-            resident = ResidentGraph(snapshot, generation, collected_at)
+            inventory_path = enrichment.plan.inventory_path if enrichment is not None else None
+            if enrichment is not None and not inventory_path:
+                raise Topology2Unavailable("validated staged connection inventory is unavailable")
+            resident = ResidentGraph(snapshot, generation, collected_at, inventory_path)
+            if inventory_path:
+                from .connection_inventory import promote_staged
+                # No await separates the short public-file commit and reference
+                # swap. Existing callers keep their immutable generation file.
+                promote_staged(inventory_path, self.enricher.settings)
+                self._inventory_paths.add(inventory_path)
             self._resident = resident
             logger.info(
                 "TOPOLOGY2 resident ready generation=%s collected_at=%s hosts=%s monitoring_targets=%s "
@@ -192,6 +220,11 @@ class Topology2Repository:
             )
             return resident
         except BaseException:
+            if self.enricher is not None:
+                try:
+                    await self.enricher.rollback_inventory(enrichment)
+                except Exception:
+                    logger.exception("TOPOLOGY2 inventory rollback failed")
             logger.exception(
                 "TOPOLOGY2 resident collection failed retained_generation=%s elapsed_s=%.3f",
                 previous.generation if previous else "none", perf_counter() - started,
@@ -208,14 +241,23 @@ class Topology2Repository:
         return await snapshot.request(self.reader, consumer, *args, **kwargs)
 
     def close(self) -> None:
-        """The resident Python graph owns no native database resources."""
+        """Remove private generations after application callers have stopped."""
+        from .connection_inventory import discard_staged
+        for path in self._inventory_paths:
+            discard_staged(path)
+        self._inventory_paths.clear()
 
 
 def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySettings | None = None,
-                     *, live_enabled: bool = True) -> Topology2Repository:
+                     *, live_enabled: bool = True, topology_settings=None) -> Topology2Repository:
     """Load declarations once and reuse the existing socket, timeout and concurrency settings."""
     catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "topology_spec/queries.yml")
+    enricher = None
+    if topology_settings is not None and topology_settings.enrichment is not None and topology_settings.enrichment.enabled:
+        from .enrichment import GraphEnricher
+        enricher = GraphEnricher(topology_settings, catalogue.declaration)
     return Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,
-    ), query_limits, live_enabled=live_enabled)
+    ), query_limits, live_enabled=live_enabled, enricher=enricher)
+

@@ -53,7 +53,8 @@ def irows(tree: Any, path: str) -> list[dict[str, Any]]:
 
 # Produce the stable key of a host from hardware identity evidence only.
 def asset_of(inventory: Any, ports: dict[str, Any], *, platform: str = "",
-             declaration: Declaration | None = None) -> tuple[str, str] | None:
+             declaration: Declaration | None = None, system: dict | None = None,
+             chassis: dict | None = None) -> tuple[str, str] | None:
     """Return (anchor, asset) or None when nothing identifies the machine.
 
     A name is never an anchor: it changes without the machine changing, and a
@@ -62,8 +63,9 @@ def asset_of(inventory: Any, ports: dict[str, Any], *, platform: str = "",
     with a platform-specific preference for Junos management interfaces.
     """
 
-    system = ipairs(inventory, "hardware/system")
-    uuid = system.get("uuid")
+    canonical = system is not None
+    system = system if canonical else ipairs(inventory, "hardware/system")
+    uuid = system.get("product_uuid" if canonical else "uuid")
     if usable(uuid):
         try:
             parsed = UUID(uuid.strip())
@@ -71,7 +73,8 @@ def asset_of(inventory: Any, ports: dict[str, Any], *, platform: str = "",
                 return "product_uuid", _digest(f"uuid={parsed}")
         except ValueError:
             pass
-    for serial in (system.get("serial"), ipairs(inventory, "hardware/chassis").get("serial")):
+    chassis = chassis if chassis is not None else ipairs(inventory, "hardware/chassis")
+    for serial in (system.get("serial"), chassis.get("serial")):
         if usable(serial):
             return "serial", _digest(f"serial={serial.strip()}")
     selected = select_identity_port(ports, platform=platform, declaration=declaration)
@@ -123,7 +126,8 @@ def host_ports(
 # Produce all LLDP neighbours and retain unresolved local-port observations.
 def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: str = "",
               *, declaration: Declaration | None = None, platform: str = "",
-              interfaces: dict[str, Any] | None = None) -> Fragment:
+              interfaces: dict[str, Any] | None = None,
+              rows: list[dict[str, Any]] | None = None) -> Fragment:
     """Resolve names, indexes and unique MACs without choosing ambiguous matches.
 
     Logical Junos unit indexes may identify their physical parent. MAC matches
@@ -132,7 +136,7 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
     branch; multiple remote neighbors never invalidate a local interface.
     """
 
-    if inode(inventory, "networking/lldp_cache/neighbors") is None:
+    if rows is None and inode(inventory, "networking/lldp_cache/neighbors") is None:
         return Fragment(asset=asset, path="network", state="absent",
                         function="host_lldp", observed_at=observed_at,
                         reason="LLDP inventory subtree is absent")
@@ -163,7 +167,7 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
     unresolved = []
     diagnostics: list[str] = []
     rejected = 0
-    for index, row in enumerate(irows(inventory, "networking/lldp_cache/neighbors")):
+    for index, row in enumerate(rows if rows is not None else irows(inventory, "networking/lldp_cache/neighbors")):
         if not isinstance(row, dict):
             rejected += 1
             diagnostics.append(f"LLDP[row={index}]: expected a record")
@@ -238,3 +242,4 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
         value={"interfaces": interfaces, "lldp_unresolved": unresolved}, rejected=rejected,
         reason="; ".join(dict.fromkeys(diagnostics)),
     )
+

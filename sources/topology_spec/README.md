@@ -1,25 +1,61 @@
 # Topology2 normalization
 
-Topology2 owns its runtime code in `nerdush/topology2/` and its declarative contract
+Topology2 owns its runtime code in `nerdush/topology2/` and its declarative standard
 in `topology_spec/`. The latter is a specification directory, not another resident
 graph: `schema.yml` defines types and meanings, while `queries.yml` defines collection
 bindings. `prompts/topology.yml` defines the direct-object query language.
 Cross-domain response rules belong in YAML prompts/configuration; Python
 contains generic execution and rendering algorithms, not hardware- or device-specific
 answer templates.
-It does not import the old topology or read Redis. Collectors choose observations
+The graph does not read the legacy topology or Redis. Static enrichment reuses
+the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.61
+## Current runtime: 1.0.72
 
-The resident topology object is the inventory query source. `query_topology` reads
-its declared paths directly using GET, Columns, Filter, OrderBy, Stats and
-StatsGroupBy; it performs no SQL or implicit Live reads. See
-[the current architecture](../docs/architecture.md) and
-[release 1.0.61](../docs/releases/1.0.61.md) for the full runtime contract.
-`query_livestatus` and `query_monitoring_problems` read current monitoring directly
-through socat. There is no database projection or background Live-table refresh.
-Schema and collection definitions below continue to describe the same Python graph.
+The resident topology object supplies inventory to `query_infrastructure`.
+Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
+StatsGroupBy. Native Livestatus and configured fixed collectors supply other
+sources through the same service. See [responsibilities](../docs/responsibilities.md),
+[the query standard](../docs/infrastructure-query.md) and
+[release 1.0.72](../docs/releases/1.0.72.md).
+
+## Static enrichment
+
+`enrichment.yml` declares source projections, fixed acquisition requests, access
+classification and inventory groups. It references canonical forms and scalar
+conversion profiles in `schema.yml`. `config.yml.topology.enrichment` controls
+source priority, switches, inclusion of declared unmonitored hosts and bounds.
+Prompts stay in `prompts/`; these acquisition declarations are not injected into
+the model prompt.
+
+On startup and explicit refresh, the connection candidate list is formed before
+hardware registration. Checkmk candidates are joined to the operator's Ansible
+baseline by a unique name/address. Disabled and zero-address records are excluded;
+ambiguous mappings are reported. Ansible resolves inherited variables and groups.
+Bounded existing probes classify access. A private, validated inventory is then
+used for fixed setup facts, NETCONF RPCs and SNMP inventory. Only successful graph
+construction publishes the final inventory and resident generation. Failed
+baseline resolution or inventory validation preserves the previous generation.
+Queries retain their generation's immutable inventory while refresh is running.
+
+Sources project to the existing hardware, OS, network and storage branches;
+configured priority fills missing fields before each branch's single merge.
+Contradictory hardware identities quarantine the competing source. Added UUIDs
+do not rename an established MAC-anchored asset. A confirmed replacement cannot
+inherit the former machine's observations. Partial/failed sources preserve
+earlier values, classification and actual observation times; complete source
+collections may remove their own vanished items.
+
+LLDP keeps the existing `host_lldp` binding by local name, index or unique MAC.
+No SNMP LLDP local-port number is assumed to be an interface index. Incomplete
+neighbor collections retain missing earlier rows and their capture times.
+Physical-port and network-interface views share the same bound neighbors.
+
+Source observations, origins, connection locators and reconciliation diagnostics
+are side tables. The serialized graph retains its hosts/monitoring_targets/subnets
+shape. Query results carry original source times through traversal, calculations
+and statistics; dump diagnostics include acquisition and source conflicts.
 
 ## Schema applicability and incomplete observations
 
@@ -663,3 +699,4 @@ OrderBy: host.name
 Paths and types are generated from this declaration; missing attributes remain
 null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
 Native Livestatus queries are separate and use the socket, not virtual SQL tables.
+

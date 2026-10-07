@@ -1,0 +1,182 @@
+"""Project acquired facts into existing graph types using YAML profiles.
+
+This module assembles containers, addresses and source rows. Field selection,
+unit conversions and record validation remain in the graph's shared schema.
+No credentials or unselected raw payloads enter the resident graph.
+"""
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass, field
+from typing import Any
+
+from .normalization import normalize
+from .observations import distinct_keys
+from .schema import Declaration
+
+
+@dataclass(slots=True)
+class BranchObservation:
+    """One normalized source branch, with its original observation time."""
+
+    source: str
+    path: str
+    value: dict
+    observed_at: str | None
+    attempted_at: str
+    complete: bool
+    issues: list[str] = field(default_factory=list)
+    state: str = "ok"
+    origins: dict = field(default_factory=dict)
+
+
+def get_path(value: Any, path: str, default=None):
+    """Read declared paths without treating false or zero as absent."""
+    for part in path.split(".") if path else ():
+        if not isinstance(value, dict) or part not in value:
+            return default
+        value = value[part]
+    return value
+
+
+def put_path(value: dict, path: str, item: Any) -> None:
+    """Assemble a canonical container using a schema-declared destination."""
+    parts = path.split(".")
+    for part in parts[:-1]:
+        value = value.setdefault(part, {})
+    value[parts[-1]] = item
+
+
+def _addresses(row: dict) -> tuple[dict, list[str]]:
+    """Normalize actual IP/prefix evidence; never invent a missing netmask."""
+    candidates = []
+    ipv4 = row.get("ipv4")
+    if isinstance(ipv4, dict):
+        candidates.append(ipv4)
+    for name in ("ipv4_secondaries", "ipv6", "addresses"):
+        items = row.get(name, [])
+        if isinstance(items, list):
+            candidates.extend(items)
+    result, issues = {}, []
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        try:
+            ip = ipaddress.ip_address(item["address"])
+            prefix = item.get("prefix_length", item.get("prefix"))
+            if prefix is None and "netmask" in item:
+                prefix = ipaddress.IPv4Network(f"0.0.0.0/{item['netmask']}").prefixlen
+            if type(prefix) is not int:
+                raise ValueError("missing integer prefix")
+            ipaddress.ip_network(f"{ip}/{prefix}", strict=False)
+            result[str(ip)] = {"prefix": prefix, "dns_names": []}
+        except (KeyError, ValueError, TypeError):
+            issues.append("interface address has invalid or missing IP/prefix evidence")
+    return result, issues
+
+
+def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]]:
+    """Select source rows by the declared container shape and stable row key."""
+    mode = spec.get("mode", "record")
+    value = get_path(payload, spec.get("from", ""))
+    if mode == "record":
+        return [("", value)] if isinstance(value, dict) else []
+    if mode == "map":
+        return [(str(key), row) for key, row in (value or {}).items() if isinstance(row, dict)] \
+            if isinstance(value, dict) else []
+    if mode == "interfaces":
+        result = []
+        for name in payload.get("ansible_interfaces", []):
+            row = payload.get("ansible_" + str(name).replace("-", "_"))
+            if isinstance(row, dict):
+                row = {**row, "name": str(name), "physical_evidence": bool(row.get("pciid"))}
+                result.append((str(name), row))
+        return result
+    if mode in {"rows", "modules", "chassis", "root_mount", "lldp"}:
+        rows = [row for row in value or [] if isinstance(row, dict)] if isinstance(value, list) else []
+        selection = spec.get("select")
+        if selection:
+            rows = [row for row in rows if get_path(row, selection["field"]) in selection["values"]]
+        if mode in {"modules", "chassis"}:
+            classes = source_spec["entity"]["module_classes" if mode == "modules" else "chassis_classes"]
+            rows = [row for row in rows if str(row.get("class")) in classes]
+        if mode == "chassis":
+            # Multiple chassis in a stack are not one invented host serial.
+            return [("", rows[0])] if len(rows) == 1 else []
+        if mode == "root_mount":
+            rows = [row for row in rows if row.get("mount") == "/"]
+            return [("", rows[0])] if len(rows) == 1 else []
+        names = [str(row.get(spec.get("key", "name")) or "") for row in rows]
+        keys = distinct_keys(names, rows)
+        return [(key, row) for key, row in zip(keys, rows, strict=True) if key]
+    raise ValueError(f"unsupported projection mode {mode}")
+
+
+def project(source: str, payload: dict, standard: dict, declaration: Declaration,
+            *, platform: str, observed_at: str, complete: bool = True) -> list[BranchObservation]:
+    """Build source branches without borrowing values from another source."""
+    source_spec = standard["sources"][source]
+    branches, branch_issues = {}, {}
+    for path, spec in source_spec["projections"].items():
+        mode = spec.get("mode", "record")
+        if mode == "lldp":
+            continue
+        root = "network" if path.startswith("network.") else path
+        if path.startswith("hardware.server."):
+            root = "hardware.server"
+        issues = branch_issues.setdefault(root, [])
+        selected = {}
+        for key, row in _rows(payload, spec, source_spec):
+            normalized = normalize(row, spec["kind"], declaration, source=spec["profile"], platform=platform)
+            issues.extend(issue for issue in normalized.issues if issue not in normalized.excluded)
+            value = normalized.value
+            if spec["kind"] == "Interface":
+                key = normalized.key or key
+                if not key:
+                    continue
+                addresses, address_issues = _addresses(row)
+                issues.extend(address_issues)
+                value = {**value, "name": key, "addresses": addresses}
+                if value.get("kind") == "physical":
+                    port = normalize(row, "Port", declaration, source=spec["profile"], platform=platform).value
+                    port["name"] = key
+                    selected_port = branches.setdefault("hardware.ports", {})
+                    selected_port[key] = port
+                    branch_issues.setdefault("hardware.ports", []).extend(normalized.issues)
+            if not value or declaration.check_record(spec["kind"], value, platform=platform):
+                if value:
+                    issues.append(f"{path}: source row does not satisfy {spec['kind']}")
+                continue
+            if mode in {"record", "chassis", "root_mount"}:
+                selected = value
+            else:
+                selected[key] = value
+        supplied_empty = mode == "map" and isinstance(get_path(payload, spec.get("from", "")), dict)
+        supplied_empty = supplied_empty or (mode == "interfaces" and "ansible_interfaces" in payload)
+        supplied_empty = supplied_empty or (mode == "rows" and isinstance(get_path(payload, spec.get("from", "")), list))
+        if spec["kind"] == "Interface" and (selected or supplied_empty):
+            branches.setdefault("hardware.ports", {})
+        if selected or supplied_empty:
+            # Compose nested records into their existing writable owner branch.
+            if root != path:
+                put_path(branches.setdefault(root, {}), path.removeprefix(root + "."), selected)
+            else:
+                branches[root] = {**branches.get(root, {}), **selected}
+    result = []
+    for path, value in branches.items():
+        issues = list(dict.fromkeys(branch_issues.get(path, [])))
+        covered = payload.get("_branch_complete", {}).get(path, complete)
+        result.append(BranchObservation(source, path, value, observed_at, observed_at,
+            covered and not issues, issues, "partial" if issues or not covered else "ok"))
+    return result
+
+
+def lldp_rows(source: str, payload: dict, standard: dict) -> list[dict] | None:
+    """Adapt source names to the existing host_lldp input; do no matching here."""
+    for spec in standard["sources"][source]["projections"].values():
+        if spec.get("mode") == "lldp":
+            rows = get_path(payload, spec["from"])
+            if isinstance(rows, list):
+                return [{destination: row.get(field) for destination, field in spec["fields"].items()}
+                        for row in rows if isinstance(row, dict)]
+    return None

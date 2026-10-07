@@ -44,7 +44,7 @@ def split_top(text, delimiter=",", *, spans=False):
 def expressions(text, *, whitespace_columns=True):
     """Parse AS only outside expressions; preserve legacy simple whitespace columns."""
     parts = split_top(text)
-    if whitespace_columns and len(parts) == 1 and re.fullmatch(r"[A-Za-z_][\w.]*(?:\s+[A-Za-z_][\w.]*)+", text.strip()) and not re.search(r"\sAS\s", text, re.I):
+    if whitespace_columns and len(parts) == 1 and re.fullmatch(r"[A-Za-z_][\w.]*(?:\s+[A-Za-z_][\w.]*)+", text.strip()) and not re.search(r"\sAS\s", text, re.IGNORECASE):
         parts = text.split()
     result = []
     for part in parts:
@@ -101,6 +101,65 @@ class Expression:
             raise QueryError("expression_node_limit")
         self.value_type = self._validate(self.tree, schema, kind)
         self.cache_key = (kind, tuple(schema.ancestors), schema.key_type, ast.dump(self.tree))
+
+    @property
+    def observation_paths(self):
+        """Expose resolved operands; function names and literals are not data paths."""
+        paths = set()
+
+        def collection_owners(node):
+            """Rebase child predicates that read measured siblings through owner aliases."""
+            if id(node) not in self.calls:
+                return
+            from .query_schema import collection_type
+
+            path, predicate, field = self.calls[id(node)]
+            kinds = list(self.schema.ancestors)
+            prefixes = [".".join(["parent"] * (len(kinds) - index)) for index in range(len(kinds))]
+            current, prefix = self.kind, ""
+            for segment in path:
+                kinds.append(current)
+                prefixes.append(prefix)
+                declared = self.schema.kinds[current]["fields"][segment]["type"].removesuffix("?")
+                collection = collection_type(declared)
+                current = collection[1] if collection else declared
+                prefix = f"{prefix}.{segment}".strip(".")
+            dependencies = set(getattr(predicate, "observation_paths", ()))
+            dependencies.update(field.observation_paths if field else ())
+            for dependency in dependencies:
+                parts = dependency.split(".")
+                if parts[0] == "host":
+                    paths.add(dependency)
+                    continue
+                if parts[0] == "parent":
+                    depth = 0
+                    while parts and parts[0] == "parent":
+                        parts.pop(0)
+                        depth += 1
+                    base = prefixes[-depth]
+                elif parts[0] in {kind.lower() for kind in kinds if kind != "Snapshot"}:
+                    alias = parts.pop(0)
+                    base = prefixes[next(index for index in reversed(range(len(kinds))) if kinds[index].lower() == alias)]
+                else:
+                    # Local child fields already belong to the measured parent
+                    # collection, whose operand is retained as a whole branch.
+                    continue
+                paths.add(".".join([base, *parts]).strip("."))
+
+        def visit(node):
+            """Read the compiled tree so arithmetic aliases keep their source fields."""
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                paths.add(".".join(path_parts(node)))
+            elif isinstance(node, ast.Call):
+                for argument in node.args:
+                    visit(argument)
+                collection_owners(node)
+            else:
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+
+        visit(self.tree)
+        return tuple(sorted(paths))
 
     def _expand_aliases(self, node, aliases, stack):
         """Expand scalar alias operands while leaving declared attribute-path owners intact."""
@@ -204,11 +263,16 @@ class Expression:
                         return len(value)
                     return metric_value(value, node.args[1].value)
                 path, predicate, field = self.calls[id(node)]
-                value, owner = record, context
+                from .query_schema import collection_type
+
+                value, owner, current_kind = record, context, self.kind
                 for index, segment in enumerate(path):
                     child = member(value, segment)
+                    declared = self.schema.kinds[current_kind]["fields"][segment]["type"].removesuffix("?")
+                    collection = collection_type(declared)
+                    current_kind = collection[1] if collection else declared
                     if index < len(path) - 1:
-                        owner = owner.child(child, None)
+                        owner = owner.child(child, None, kind=current_kind)
                     value = child
                 if value is None:
                     return None
@@ -219,7 +283,7 @@ class Expression:
                 for key, child in children:
                     if self.budget:
                         self.budget.check()
-                    child_context = owner.child(child, key)
+                    child_context = owner.child(child, key, kind=current_kind)
                     outcome = predicate(child, child_context)
                     outcomes.append(outcome)
                     unknown |= outcome is None
@@ -341,7 +405,11 @@ def condition(text, schema, kind, budget=None):
     if op in {"exists", "!exists"}:
         if literal:
             raise QueryError("exists_has_no_value")
-        return lambda record, owner: (expression.value(record, owner) is not None) == (op == "exists")
+        def predicate(record, owner):
+            """Keep an existence check's measured operand available to provenance."""
+            return (expression.value(record, owner) is not None) == (op == "exists")
+        predicate.observation_paths = expression.observation_paths
+        return predicate
     bit_operator = expression.value_type == "int" and op in {"~", "~~", "!~", "!~~", "=~", "!=~"}
     if expression.value_type in {"float", "decimal", "bool"} and op in {"~", "~~", "!~", "!~~", "=~", "!=~"}:
         raise QueryError("operator_unavailable_for_numeric_type")
@@ -409,4 +477,6 @@ def condition(text, schema, kind, budget=None):
         except TypeError as exc:
             raise QueryError("filter_value_type_mismatch") from exc
 
+    compare.observation_paths = expression.observation_paths
     return compare
+

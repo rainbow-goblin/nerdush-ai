@@ -282,7 +282,12 @@ class GraphQueryService:
                 "ttl_seconds": self.limits.static_ttl_seconds,
                 "stale": None if age is None else bool(self.limits.static_ttl_seconds and age >= self.limits.static_ttl_seconds),
             }
-            result = with_selection_facts(normalize_result(result, self.observation_policy))
+            inventory_cells = result.pop("_inventory_cells", {})
+            result = normalize_result(result, self.observation_policy)
+            if inventory_cells:
+                from .enrichment_provenance import attach
+                result = attach(result, self.observation_policy, inventory_cells)
+            result = with_selection_facts(result)
             encoded = json.dumps(
                 result, ensure_ascii=False, separators=(",", ":"), allow_nan=False
             )
@@ -449,3 +454,4 @@ class GraphQueryService:
         start = sum(len(page.get("rows", [])) for page in pages[:index]) + len({
             page["row_fragment"]["row"] for page in pages[:index] if "row_fragment" in page})
         return preview_observations(result, start, len(result.get("rows", [])))
+

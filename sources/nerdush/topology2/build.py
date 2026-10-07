@@ -111,6 +111,7 @@ def _default_paths() -> dict[str, Any]:
 def build(
     raw: RawData, declaration: Declaration | None = None,
     *, paths: dict[str, Any] | None = None, catalogue: Catalogue | None = None,
+    enrichment=None,
 ) -> Snapshot:
     """Log both completed passes and fatal failures, preserving the traceback."""
 
@@ -121,7 +122,9 @@ def build(
     logger.info("TOPOLOGY2 build started source_hosts=%s inventories=%s source_failures=%s",
                 len(raw.hosts), len(raw.inventory), len(raw.failures))
     try:
-        snapshot = _build(raw, declaration, paths=paths)
+        snapshot = _build(raw, declaration, paths=paths, enrichment=enrichment)
+        if enrichment is not None:
+            enrichment.finish(snapshot)
         snapshot.component_report = project_components(snapshot, catalogue or default_catalogue())
         reindex(snapshot)
     except Exception:
@@ -147,7 +150,7 @@ def build(
 
 def _build(
     raw: RawData, declaration: Declaration | None = None,
-    *, paths: dict[str, Any] | None = None,
+    *, paths: dict[str, Any] | None = None, enrichment=None,
 ) -> Snapshot:
     """Project one collection pass into nested typed objects and build indexes once."""
 
@@ -155,14 +158,44 @@ def _build(
     paths = _default_paths() if paths is None else paths
     snapshot = Snapshot(source_failures=dict(raw.failures))
     attempted_at = _now()
-    for name, row in sorted(raw.hosts.items()):
+    candidate_rows = enrichment.candidate_rows(raw) if enrichment is not None else raw.hosts
+    for name, row in sorted(candidate_rows.items()):
         labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
         inventory = raw.inventory.get(name)
         criticality = clean(labels.get("cmk/criticality")) or "unknown"
         platform, device, machine = classify(inventory, labels)
+        if enrichment is not None:
+            extra_platform, extra_machine = enrichment.classifications.get(name, ("unknown", "unknown"))
+            target = enrichment.selected.get(name)
+            if platform == "unknown":
+                platform = extra_platform if extra_platform != "unknown" else target.platform if target else "unknown"
+            if machine == "unknown":
+                machine = extra_machine
+            if row.get("_inventory_only"):
+                criticality = target.criticality if target else "unmonitored"
         with observation(host=name, path="hardware.ports"):
             ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
-        anchor = asset_of(inventory, ports_fragment.value or {}, platform=platform, declaration=declaration)
+        previous_host = None
+        if enrichment is not None:
+            anchor, ports_fragment, previous_host = enrichment.registration(
+                name, inventory, ports_fragment, platform, declaration, attempted_at)
+            # Registration can quarantine a conflicting acquisition source.
+            platform, device, machine = classify(inventory, labels)
+            extra_platform, extra_machine = enrichment.classifications.get(name, ("unknown", "unknown"))
+            if platform == "unknown":
+                platform = extra_platform if extra_platform != "unknown" else target.platform if target else "unknown"
+            if machine == "unknown":
+                machine = extra_machine
+            if previous_host is not None and name not in enrichment.replaced_hosts:
+                if platform == "unknown":
+                    platform = previous_host.platform
+                if machine == "unknown":
+                    machine = previous_host.machine_type
+                device = device or previous_host.device_type
+                if criticality == "unknown":
+                    criticality = previous_host.criticality
+        else:
+            anchor = asset_of(inventory, ports_fragment.value or {}, platform=platform, declaration=declaration)
         logger.debug("TOPOLOGY2 host classified host=%s platform=%s machine_type=%s "
                      "inventory_present=%s physical_ports=%s ports_state=%s rejected=%s",
                      name, platform, machine, inventory is not None,
@@ -179,7 +212,8 @@ def _build(
                 reason = "no hardware identity in Check_MK inventory"
             snapshot.skipped_hosts[name] = reason
             logger.debug("TOPOLOGY2 host skipped host=%s reason=%s", name, reason)
-            _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
+            if not row.get("_inventory_only"):
+                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
         anchor_kind, asset = anchor
         if asset in snapshot.hosts:
@@ -187,7 +221,8 @@ def _build(
                 f"hardware identity duplicates {snapshot.hosts[asset].name}; not merged"
             )
             logger.warning("TOPOLOGY2 host skipped host=%s reason=%s", name, snapshot.skipped_hosts[name])
-            _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
+            if not row.get("_inventory_only"):
+                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
         header: dict[str, Any] = {
             "name": name, "identity_anchor": anchor_kind, "platform": platform,
@@ -200,9 +235,11 @@ def _build(
                 header.update(identity_interface=selected.name, identity_mac=selected.mac)
                 logger.info("TOPOLOGY2 MAC identity host=%s asset=%s interface=%s mac=%s index=%s",
                             name, asset, selected.name, selected.mac, selected.index)
+            if previous_host is not None and previous_host.asset == asset:
+                header.update(identity_interface=previous_host.identity_interface, identity_mac=previous_host.identity_mac)
         if device:
             header["device_type"] = device
-        address = clean(row.get("address"))
+        address = clean(row.get("address")) if not row.get("_inventory_only") else ""
         if address:
             try:
                 ip = ipaddress.IPv4Address(address)
@@ -217,6 +254,13 @@ def _build(
             clean(ipairs(inventory, subtree).get(field))
             for subtree, field in (("networking", "hostname"), ("software/configuration/snmp_info", "name"))
         } - {"", name}
+        if enrichment is not None:
+            aliases.update(enrichment.aliases.get(name, ()))
+            target = enrichment.selected.get(name)
+            if target and target.inventory_name != name:
+                aliases.add(target.inventory_name)
+            if previous_host is not None:
+                aliases.update(previous_host.aliases)
         if aliases:
             header["aliases"] = sorted(aliases)
         try:
@@ -226,7 +270,8 @@ def _build(
         except MergeRejected as exc:
             snapshot.skipped_hosts[name] = str(exc)
             logger.warning("TOPOLOGY2 host registration rejected host=%s reason=%s", name, exc)
-            _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
+            if not row.get("_inventory_only"):
+                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
 
         logger.debug("TOPOLOGY2 host registered host=%s anchor=%s asset=%s", name, anchor_kind, asset)
@@ -266,8 +311,18 @@ def _build(
                     asset=asset, path=path, state="failed", function=function or path,
                     observed_at=attempted_at, reason="unsupported query or collector in queries.yml",
                 )
+            if enrichment is not None and path != "hardware.ports":
+                fragment = enrichment.compose(name, fragment)
             _merge_branch(snapshot, fragment, declaration)
-        if any(spec.get("extract") == "lldp" for spec in paths.values()):
+        if enrichment is not None:
+            for path in enrichment.extra_paths(name, paths):
+                if not declaration.path_applies(path, platform):
+                    continue
+                fragment = enrichment.compose(name, Fragment(asset=asset, path=path, state="absent",
+                    function="enrichment:" + path, observed_at=attempted_at))
+                _merge_branch(snapshot, fragment, declaration)
+            enrichment.apply_lldp(snapshot, name, asset, inventory, attempted_at, declaration, platform)
+        elif any(spec.get("extract") == "lldp" for spec in paths.values()):
             host = snapshot.hosts[asset]
             interfaces = {key: to_mapping(value, declaration) for key, value in host.network.interfaces.items()}
             physical = {key: to_mapping(value, declaration) for key, value in host.hardware.ports.items()}
@@ -385,3 +440,4 @@ def _merge_branch(snapshot: Snapshot, fragment: Fragment, declaration: Declarati
         host = snapshot.hosts.get(fragment.asset)
         logger.warning("TOPOLOGY2 fragment rejected host=%s asset=%s path=%s reason=%s",
                        host.name if host else "unknown", fragment.asset, fragment.path, exc)
+

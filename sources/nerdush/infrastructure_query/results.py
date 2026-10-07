@@ -11,6 +11,7 @@ from collections import Counter
 from copy import deepcopy
 
 from nerdush.observations.adapters import compose_observations, normalize_result
+from nerdush.observations.lineage import inherited_evidence
 
 
 def nest_fields(row: dict) -> dict:
@@ -62,11 +63,7 @@ def set_path(row: dict, path: str, value) -> None:
 
 def evidence_for(result: dict, row: int, path: str) -> list[str]:
     """Resolve per-cell provenance with the compact row/default inheritance."""
-    observations = result.get("observations", {})
-    override = observations.get("row_overrides", {}).get(str(row), {})
-    cells = override.get("cells", {})
-    cell = cells.get(path) or cells.get(path.split(".", 1)[0]) or {}
-    return cell.get("evidence_ids") or override.get("evidence_ids") or observations.get("default_evidence_ids", [])
+    return inherited_evidence(result.get("observations", {}), row, path)
 
 
 def cell_freshness(result: dict, row: int, path: str) -> str:

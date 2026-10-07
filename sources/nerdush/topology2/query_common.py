@@ -34,17 +34,18 @@ class OwnerContext:
     key: Any = None
     parent: Any = None
     record: Any = None
+    kind: str | None = None
 
-    def child(self, value, key):
+    def child(self, value, key, *, kind=None):
         """Build an immutable child context without accessing Live properties."""
-        host = value if type(value).__name__ in {"Host", "MonitoringTarget"} else self.host
-        return OwnerContext(host, key, self, value)
+        host = value if (kind or type(value).__name__) in {"Host", "MonitoringTarget"} else self.host
+        return OwnerContext(host, key, self, value, kind)
 
     def ancestor(self, alias):
         """Select the nearest enclosing record with the requested type name."""
         owner = self.parent
         while owner is not None:
-            if type(owner.record).__name__.lower() == alias:
+            if (owner.kind or type(owner.record).__name__).lower() == alias:
                 return owner
             owner = owner.parent
         return None
@@ -111,6 +112,8 @@ def combine(group, conjunction):
         values = [f(record, owner) for f in group]
         decisive = not conjunction
         return decisive if decisive in values else None if None in values else not decisive
+    predicate.observation_paths = tuple(sorted({path for item in group
+                                               for path in getattr(item, "observation_paths", ())}))
     return predicate
 
 
@@ -120,6 +123,7 @@ def negate(previous):
         """Evaluate the original predicate only once."""
         value = previous(record, owner)
         return None if value is None else not value
+    predicate.observation_paths = getattr(previous, "observation_paths", ())
     return predicate
 
 
@@ -132,3 +136,4 @@ def group_count(text, size):
     if not 1 <= count <= size:
         raise QueryError("invalid_filter_group")
     return count
+

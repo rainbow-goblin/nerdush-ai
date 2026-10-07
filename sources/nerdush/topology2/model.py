@@ -64,6 +64,13 @@ class Snapshot:
     by_mac: dict[str, set[str]] = field(default_factory=dict)
     by_serial: dict[str, set[str]] = field(default_factory=dict)
     by_branch: dict[str, set[str]] = field(default_factory=dict)
+    # Source evidence and connection locators are side tables. They do not add
+    # fields to Host/Hardware/Network records or change graph2.json's structure.
+    inventory_observations: dict = field(default_factory=dict)
+    inventory_lldp: dict = field(default_factory=dict)
+    inventory_origins: dict = field(default_factory=dict)
+    inventory_report: dict = field(default_factory=dict)
+    connection_targets: dict[str, dict] = field(default_factory=dict)
 
     async def request(self, reader, consumer, *args, **kwargs):
         """Evaluate a function with ordinary static and request-local live properties."""
@@ -72,3 +79,4 @@ class Snapshot:
 
     def host_names(self) -> dict[str, str]:
         return {host.name: asset for asset, host in self.hosts.items() if host.name}
+

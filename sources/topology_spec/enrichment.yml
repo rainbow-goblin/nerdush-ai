@@ -1,0 +1,96 @@
+# Fixed acquisition and projection declarations. Canonical types, units and
+# field mappings are defined once in schema.yml; this file references them.
+version: 1
+identity_fields: [hardware.server.product_uuid, hardware.server.serial, hardware.chassis.serial]
+aliases: [ansible_hostname, ansible_fqdn, ansible_net_hostname]
+inventory:
+  permission_group: managed
+  default_criticality: unmonitored
+  connection_variables: [ansible_host, ansible_port, ansible_user, ansible_connection, ansible_network_os, ansible_private_key_file, ansible_python_interpreter, ansible_ssh_common_args, ansible_become, ansible_become_method, ansible_become_user, nerdush_platform]
+  excluded_addresses: ['', '0.0.0.0', '::', '0:0:0:0:0:0:0:0']
+  method_parents: {linux: null, freebsd: null, windows: null, junos: null, snmp: null, pfsense: freebsd, truenas: freebsd}
+  platform_by_method: {linux: linux, freebsd: freebsd, truenas: freebsd, windows: windows, junos: junos, pfsense: pfsense}
+  dedicated_groups: [juniper_netconf, pfsense]
+  connection_overrides:
+    - name_pattern: '^worker[0-9]+-prod$'
+      variables: {ansible_user: core, ansible_become: 'true', ansible_become_method: sudo, ansible_become_user: root}
+  access_rules:
+    - {fields: [variables.nerdush_platform], match: contains, values: {pfsense: pfsense, truenas: truenas, junos: junos, freebsd: freebsd, windows: windows, linux: linux}}
+    - {fields: [labels.cmk/os_family, labels.cmk/os_type, labels.cmk/os_platform, labels.cmk/os_name, labels.cmk/agent_os], match: equals, values: {linux: linux, freebsd: freebsd, windows: windows, darwin: linux}}
+    - {fields: [inventory_platform], match: equals, values: {linux: linux, freebsd: freebsd, windows: windows, junos: junos, comware: snmp, supermicro: snmp, pfsense: pfsense}}
+    - {fields: [probes.checkmk_agent.agent_os], match: contains, values: {pfsense: pfsense, truenas: truenas, junos: junos, freebsd: freebsd, windows: windows, linux: linux}}
+    - {fields: [probes.snmp.sys_object_id], match: oid_prefix, values: {'1.3.6.1.4.1.2636': junos, '1.3.6.1.4.1.12356': snmp, '1.3.6.1.4.1.11': snmp, '1.3.6.1.4.1.25506': snmp, '1.3.6.1.4.1.10876': snmp}}
+    - {fields: [probes.snmp.sys_description], match: contains, values: {pfsense: pfsense, truenas: truenas, junos: junos, freebsd: freebsd, windows: windows, linux: linux}}
+    - {fields: [labels.cmk/device_type], match: equals, values: {switch: snmp}}
+classification:
+  platform_fields: [ansible_system, ansible_net_system]
+  platforms: {Linux: linux, FreeBSD: freebsd, Junos: junos}
+  virtualization_field: ansible_virtualization_role
+  virtual_values: [guest]
+sources:
+  ansible_facts:
+    groups: [linux, freebsd]
+    platforms: [linux, freebsd]
+    playbook:
+      - name: Collect static infrastructure facts
+        hosts: 'linux:freebsd:&managed:!pfsense'
+        gather_facts: false
+        check_mode: true
+        tasks:
+          - name: Gather fixed read-only facts
+            ansible.builtin.setup: {}
+    projections:
+      hardware.server: {kind: Server, profile: ansible.server}
+      hardware.server.board: {kind: Board, profile: ansible.board}
+      hardware.server.bios: {kind: Bios, profile: ansible.bios}
+      hardware.cpu: {kind: Cpu, profile: ansible.cpu}
+      hardware.memory: {kind: Memory, profile: ansible.memory}
+      os: {kind: Os, profile: ansible.os}
+      hardware.disks: {kind: Disk, profile: ansible.disk, mode: map, from: ansible_devices}
+      network.interfaces: {kind: Interface, profile: ansible.interface, mode: interfaces}
+      storage.system_disk: {kind: SystemDisk, profile: inventory.root_mount, mode: root_mount, from: ansible_mounts}
+      storage.mounts: {kind: Mount, profile: ansible.mount, mode: rows, from: ansible_mounts, key: mount, select: {field: fstype, values: [nfs, nfs4, cifs, smbfs]}}
+  netconf:
+    groups: [juniper_netconf, junos, juniper]
+    platforms: [junos]
+    requests:
+      - {message_id: nerdush-system-information, body: '<get-system-information/>'}
+      - {message_id: nerdush-chassis-inventory, body: '<get-chassis-inventory/>'}
+      - {message_id: nerdush-interface-information, body: '<get-interface-information><terse/></get-interface-information>'}
+      - {message_id: nerdush-lldp-neighbors, body: '<get-lldp-neighbors-information/>'}
+    projections:
+      hardware.chassis: {kind: Chassis, profile: netconf.chassis}
+      os: {kind: Os, profile: netconf.os}
+      hardware.modules: {kind: Module, profile: netconf.module, mode: rows, from: ansible_net_chassis_inventory, key: path}
+      network.interfaces: {kind: Interface, profile: netconf.interface, mode: interfaces}
+      network.interfaces.*.lldp_neighbors:
+        kind: LldpNeighbor
+        profile: inventory.lldp
+        mode: lldp
+        from: ansible_net_neighbors
+        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis_id, neighbor_port: remote_port_id}
+  snmp:
+    groups: [snmp, junos, juniper, comware, supermicro]
+    platforms: [junos, comware, supermicro]
+    interface_columns:
+      mac: '1.3.6.1.2.1.2.2.1.6'
+      interface_type: '1.3.6.1.2.1.2.2.1.3'
+    entity:
+      root: '1.3.6.1.2.1.47.1.1.1.1.2'
+      fields: {contained_in: '4', class: '5', name: '7', hardware_revision: '8', serial_number: '11', manufacturer: '12', model: '13'}
+      chassis_classes: ['3']
+      module_classes: ['9']
+    lldp_local:
+      id: '1.0.8802.1.1.2.1.3.7.1.3'
+      subtype: '1.0.8802.1.1.2.1.3.7.1.2'
+      interface_name_subtype: '5'
+    projections:
+      hardware.chassis: {kind: Chassis, profile: snmp.chassis, mode: chassis, from: components}
+      hardware.modules: {kind: Module, profile: snmp.module, mode: modules, from: components, key: index}
+      network.interfaces: {kind: Interface, profile: snmp.interface, mode: rows, from: interfaces, key: name}
+      network.interfaces.*.lldp_neighbors:
+        kind: LldpNeighbor
+        profile: inventory.lldp
+        mode: lldp
+        from: neighbors
+        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis, neighbor_port: remote_port}

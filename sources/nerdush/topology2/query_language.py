@@ -163,7 +163,7 @@ def aggregate(fn, values):
     return reciprocal_sum if fn == "suminv" else reciprocal_sum / len(values)
 
 
-def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_lineage=False):
+def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_lineage=False, lineage_key=None):
     """Evaluate a full scope, sort resulting aggregates and apply only an explicit output limit."""
     columns, filters, stats, groups, order, limit = plan or compile_plan(lines, schema, kind, budget)
     matching, unknown_filters = [], 0
@@ -210,7 +210,7 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_l
                 detail["unknown"] += unknown
             rows.append(row)
             if include_lineage:
-                lineage[id(row)] = [owner.key for _, owner in items]
+                lineage[id(row)] = [lineage_key(owner) if lineage_key else owner.key for _, owner in items]
             if len(rows) > budget.limits.max_rows:
                 raise QueryError("result_row_limit")
         rows = sorted_items(rows, order, lambda row, key: row[key], budget)
@@ -231,7 +231,8 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_l
     if len(rows) > budget.limits.max_rows:
         raise QueryError("result_row_limit")
     selected_lineage = ([lineage[id(row)] for row in rows] if stats else
-                        [[item[1].key] for item in matching[:len(rows)]]) if include_lineage else None
+                        [[lineage_key(item[1]) if lineage_key else item[1].key]
+                         for item in matching[:len(rows)]]) if include_lineage else None
     result = {"rows": [plain(row, guard=budget.check, max_depth=budget.limits.max_depth) for row in rows],
             "query_language": "topology-lql", "selection_limited": limited, "coverage": coverage,
             "columns": names, "summaries": {}, "matched_row_count": matched_rows,
@@ -244,6 +245,16 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_l
                             {label: "bytes" if expr.text.endswith("_bytes") else None for expr, label in columns}}
     if include_lineage:
         result["_row_lineage"] = selected_lineage
+        if stats:
+            selection_paths = {path for predicate in filters
+                               for path in getattr(predicate, "observation_paths", ())}
+            result["_column_dependencies"] = (
+                {label: list(expr.observation_paths) for expr, label in groups} |
+                {label: sorted(selection_paths | set(expr.observation_paths if expr else ()) |
+                               set(getattr(predicate, "observation_paths", ())))
+                 for _, expr, predicate, label in stats})
+        else:
+            result["_column_dependencies"] = {label: list(expr.observation_paths) for expr, label in columns}
     return result
 
 
@@ -266,6 +277,7 @@ def execute(snapshot, query, schema, limits):
     kind, scoped = schema.traversal(segments)
     plan = compile_plan(lines[1:], scoped, kind, budget)
     candidates = [(snapshot, OwnerContext(None, record=snapshot))]
+    context_paths = {id(candidates[0][1]): ""}
     for segment in segments:
         children = []
         for record, owner in candidates:
@@ -275,10 +287,35 @@ def execute(snapshot, query, schema, limits):
             for key, child in items:
                 budget.check()
                 if child is not None:
-                    children.append((child, owner.child(child, key)))
+                    child_owner = owner.child(child, key)
+                    parent_path = context_paths[id(owner)]
+                    child_path = (f"{parent_path}.{segment}".strip(".") if owner.host is not None else "")
+                    if owner.host is not None and key is not None:
+                        child_path += "." + str(key)
+                    context_paths[id(child_owner)] = child_path
+                    children.append((child, child_owner))
         candidates = children
-    result = select_rows(candidates, lines[1:], scoped, kind, budget, plan=plan)
+    def lineage_key(owner):
+        """Keep host and typed owner locations through sorting and aggregation."""
+        ancestors = {}
+        parents = []
+        current = owner
+        while current is not None:
+            if current is not owner:
+                ancestors.setdefault(type(current.record).__name__.lower(), context_paths.get(id(current), ""))
+                parents.append(context_paths.get(id(current), ""))
+            current = current.parent
+        return {"host": owner.host.name if owner.host is not None else "",
+                "path": context_paths.get(id(owner), ""), "ancestors": ancestors, "parents": parents}
+
+    include_origins = bool(getattr(snapshot, "inventory_origins", {}))
+    result = select_rows(candidates, lines[1:], scoped, kind, budget, plan=plan,
+                         include_lineage=include_origins, lineage_key=lineage_key)
+    if include_origins:
+        from .enrichment_provenance import source_cells
+        result["_inventory_cells"] = source_cells(snapshot, result, result.pop("_row_lineage"), budget=budget)
     result.update(query_complete=not snapshot.source_failures, source="topology",
                   issues=[{"source": key, "error": value} for key, value in snapshot.source_failures.items()])
     return result
+
 
