@@ -8,6 +8,9 @@ from dataclasses import dataclass
 
 from nerdush.agent import AgentService
 from nerdush.agent.livestatus_tool import register_livestatus_tools
+from nerdush.agent.infrastructure_query_v2_tool import register_infrastructure_query_v2_tool
+from nerdush.infrastructure_query import InfrastructureQueryService
+from nerdush.tool_runtime import collector_source_enabled
 from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.agent.web_search_tool import register_web_search_tools
 from nerdush.config import Settings
@@ -138,15 +141,30 @@ def build_container(settings: Settings) -> Container:
         tool_result_encoding=settings.agent.tool_result_encoding,
         service=query_service,
     )
+    live_service = None
     if settings.agent.livestatus_query.enabled:
+        live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
         tools.extend(register_livestatus_tools(
-            LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query),
+            live_service,
             query_service, settings=settings.agent.livestatus_query,
             tool_logging=settings.logging.tools, tool_result_encoding=settings.agent.tool_result_encoding))
     web_search = TavilySearchService(settings.web_search) if settings.web_search.enabled else None
     if web_search is not None:
         tools.extend(register_web_search_tools(web_search, tool_logging=settings.logging.tools,
-                     tool_result_encoding=settings.agent.tool_result_encoding, tool_cache=settings.agent.tool_cache))
+                      tool_result_encoding=settings.agent.tool_result_encoding, tool_cache=settings.agent.tool_cache))
+    infrastructure_service = InfrastructureQueryService(
+        query_service, live_service, topology2,
+        priority=settings.agent.context_broker.evidence_source_priority,
+        enabled=lambda name: bool(
+            (name == "cache" and settings.agent.context_broker.collector_sources.cache
+                and collector_source_enabled("cache"))
+            or (name == "checkmk" and settings.agent.context_broker.collector_sources.checkmk
+                and live_service is not None and collector_source_enabled("checkmk"))
+        ),
+    )
+    tools.append(register_infrastructure_query_v2_tool(
+        infrastructure_service, tool_logging=settings.logging.tools,
+        tool_result_encoding=settings.agent.tool_result_encoding))
     profiler = ProfilerService(
         enabled=settings.profiling.enabled,
         output_dir=settings.profiling.output_dir,
@@ -194,4 +212,3 @@ def build_container(settings: Settings) -> Container:
         web_search=web_search,
         agent=agent,
     )
-

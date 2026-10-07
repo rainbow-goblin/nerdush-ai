@@ -1,4 +1,4 @@
-"""The active executor exposes graph, focused reports and direct read-only LQL."""
+"""The active executor exposes one data tool and optional public search."""
 from __future__ import annotations
 
 import os
@@ -18,29 +18,34 @@ def _container():
 
 def test_model_visible_tools_are_the_configured_query_tools():
     agent = _container().agent
-    assert [tool.name for tool in agent.tools] == ["query_topology", "query_monitoring_problems", "query_livestatus", "search_web"]
+    assert [tool.name for tool in agent.model_tools] == ["search_web", "query_infrastructure"]
 
 
 def test_no_hidden_collector_or_delegation_tools_are_wired_to_e0():
     agent = _container().agent
-    assert set(agent._tools_by_name) == {"query_topology", "query_monitoring_problems", "query_livestatus", "search_web"}
+    assert set(agent._tools_by_name) == {
+        "query_topology", "query_monitoring_problems", "query_livestatus",
+        "query_infrastructure", "search_web",
+    }
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
 
 
 def test_cli_reports_the_same_active_tool_surface():
     catalog = describe_tools(_container().agent)
-    assert len(catalog) == 4
-    assert {item["name"] for item in catalog} == {"query_topology", "query_monitoring_problems", "query_livestatus", "search_web"}
-    assert all(item["llm_visible"] for item in catalog)
+    assert {item["name"] for item in catalog if item["llm_visible"]} == {
+        "query_infrastructure", "search_web",
+    }
+    assert all(not item["llm_visible"] for item in catalog if item["name"] in {
+        "query_topology", "query_monitoring_problems", "query_livestatus",
+    })
 
 
 def test_graph_tool_uses_the_shared_request_result_service():
     container = _container()
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service.repository is container.topology2
-    description = container.agent.tools[0].description
-    assert "topology object directly" in description and "result_ref" in description
+    description = container.agent.model_tools[-1].description
+    assert "result_ref" in description and "LQL" in description
     # Paging uses retained presentation; it is not another LLM tool operation.
-    assert "operation" not in container.agent.tools[0].args_schema.model_json_schema().get("properties", {})
-    assert "query_livestatus" in description
+    assert "operation" not in container.agent.model_tools[-1].args_schema.model_json_schema().get("properties", {})

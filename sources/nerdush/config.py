@@ -1322,7 +1322,7 @@ class ContextBrokerSettings(BaseModel):
     collector_sources: CollectorSourcesSettings = Field(
         default_factory=CollectorSourcesSettings
     )
-    evidence_source_priority: list[Literal["redis", "checkmk", "snmp_netconf", "ssh"]] = Field(
+    evidence_source_priority: list[str] = Field(
         default_factory=lambda: ["redis", "checkmk", "snmp_netconf", "ssh"]
     )
     semantic_catalog: SemanticCatalogSettings = Field(
@@ -1345,13 +1345,11 @@ class ContextBrokerSettings(BaseModel):
     # Produce context profiles are valid for operator settings validation.
     @model_validator(mode="after")
     def context_profiles_are_valid(self) -> ContextBrokerSettings:
-        if len(self.evidence_source_priority) != 4 or set(self.evidence_source_priority) != {
-            "redis", "checkmk", "snmp_netconf", "ssh"
-        }:
-            raise ValueError(
-                "agent.context_broker.evidence_source_priority must contain each of "
-                "redis, checkmk, snmp_netconf, ssh exactly once"
-            )
+        if (not self.evidence_source_priority
+                or len(self.evidence_source_priority) != len(set(self.evidence_source_priority))
+                or any(not re.fullmatch(r"[a-z][a-z0-9_]*", source)
+                       for source in self.evidence_source_priority)):
+            raise ValueError("agent.context_broker.evidence_source_priority must list unique source identifiers")
         if self.deep_min_context_tokens < self.investigation_min_context_tokens:
             raise ValueError(
                 "agent.context_broker.deep_min_context_tokens cannot be smaller "

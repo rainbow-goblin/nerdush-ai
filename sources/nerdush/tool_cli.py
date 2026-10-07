@@ -51,7 +51,7 @@ def _tool_map(agent: object) -> dict[str, object]:
 def describe_tools(agent: object) -> list[dict[str, Any]]:
     """Return registry metadata using the exact descriptions supplied to the LLM."""
 
-    llm_visible = {str(getattr(tool, "name", "")) for tool in getattr(agent, "tools", [])}
+    llm_visible = {str(getattr(tool, "name", "")) for tool in getattr(agent, "model_tools", [])}
     result: list[dict[str, Any]] = []
     for name, tool in sorted(_tool_map(agent).items()):
         internal = name not in llm_visible

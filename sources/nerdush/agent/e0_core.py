@@ -189,7 +189,7 @@ class E0Nodes:
 
     def _response_tools(self, state: dict) -> list:
         """Budget the same available schemas the primary model receives."""
-        return list(self.tools)
+        return list(self.model_tools)
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
         level, candidates, system_prompt = self._execution_policy(state)
@@ -304,10 +304,7 @@ class E0Nodes:
                 context=await self._runtime_context(state["thread_id"]),
             )
             selected = selected_model_candidate(result["messages"])
-            terminal = next((message for message in reversed(result["messages"])
-                             if isinstance(message, ToolMessage) and message.name == "finish_answer"
-                             and message.status != "error"), None)
-            last = terminal or result["messages"][-1]
+            last = result["messages"][-1]
             # Tool failures are execution metadata, never ordinary model prose.
             text = "" if isinstance(last, ToolMessage) and last.status == "error" else sanitize_model_output(content_text(last.content))
             try:

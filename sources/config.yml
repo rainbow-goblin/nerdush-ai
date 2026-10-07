@@ -640,7 +640,8 @@ agent:
     min_expensive_host_interval_seconds: 60
     # UNUSED_CODE: former collector fan-out is not constructed.
     max_concurrent_collectors: 16
-    # UNUSED_RUNTIME: only the manual semantic_catalog CLI consumes this order.
+    # The unified infrastructure query tool tries available sources in this order.
+    # Unregistered collectors are never invoked; keep their positions for future adapters.
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
     # Active policy reads cache for resident queries and checkmk for retained socket queries.
     # Redis sessions/checkpoints are independent; the other flags are legacy.

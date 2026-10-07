@@ -101,17 +101,20 @@ class AgentService(E0Nodes):
         checkpointer=None,
     ):
         tool_names = [tool.name for tool in tools]
-        if ("query_topology" not in tool_names or len(tool_names) != len(set(tool_names))
-                or set(tool_names) - {"query_topology", "query_monitoring_problems", "query_livestatus", "search_web"}):
-            raise ValueError("Executor requires query_topology; optional tools are query_monitoring_problems, query_livestatus and search_web")
+        if (not {"query_topology", "query_infrastructure"} <= set(tool_names)
+                or len(tool_names) != len(set(tool_names))
+                or set(tool_names) - {"query_topology", "query_monitoring_problems", "query_livestatus",
+                                      "query_infrastructure", "search_web"}):
+            raise ValueError("Executor requires query_topology and query_infrastructure")
         self.settings, self.models, self.sessions, self.tools = (
             settings,
             models,
             sessions,
             tools,
         )
-        from .finish_answer_tool import register_finish_answer_tool
-        self.tools = [*tools, register_finish_answer_tool(settings.e0.finish_answer_file)]
+        # Deterministic compiled actions retain their existing internal adapters.
+        # The model sees one infrastructure query interface and optional web search.
+        self.model_tools = [tool for tool in tools if tool.name in {"query_infrastructure", "search_web"}]
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
         from nerdush.memory.selections import SelectionArchive
@@ -411,7 +414,7 @@ class AgentService(E0Nodes):
         tools: list | None = None,
         system_prompt: str | None = None,
     ):
-        active_tools = list(self.tools) if tools is None else tools
+        active_tools = list(self.model_tools) if tools is None else tools
         pipeline: list[ModelCallCandidate] = []
         options_by_candidate: dict[str, dict] = {}
         for candidate in candidates:
@@ -636,7 +639,7 @@ class AgentService(E0Nodes):
         content += "\n\n# Current runtime identity\n" + json.dumps({
             "assistant": "Nerdush AI", "version": __version__,
             "current_model": self.models.model(candidate.model_name).model,
-            "available_tools": [tool.name for tool in self.tools],
+            "available_tools": [tool.name for tool in self.model_tools],
             "enabled_infrastructure_sources": sorted(self.enabled_collector_sources),
             "capabilities": "Read current monitoring and inventory; explain, code, write and translate. No infrastructure mutation tool is available.",
         }, ensure_ascii=False)

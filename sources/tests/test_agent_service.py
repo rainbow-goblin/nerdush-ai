@@ -14,6 +14,8 @@ from nerdush.agent.presentation import (
     Presentation,
 )
 from nerdush.agent.service import AgentService
+from nerdush.agent.infrastructure_query_v2_tool import register_infrastructure_query_v2_tool
+from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.agent.topology2_tool import register_topology2_tools
 from nerdush.config import AgentSettings, ToolLoggingSettings, Topology2QuerySettings
 from nerdush.models import ResolvedChatCandidate
@@ -50,10 +52,8 @@ class ScriptedModel(BaseChatModel):
         if self.query and not any(isinstance(m, ToolMessage) for m in messages):
             plan = dict(self.query_plan) if self.query_plan is not None else {
                 "query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram\nOrderBy: name"}
-            if self.preview_size is not None:
-                plan["page_size"] = self.preview_size
-            arguments = plan if self.flat_arguments else {"request": plan}
-            message = AIMessage(content="", tool_calls=[{"name": "query_topology", "id": "q1", "args": arguments}])
+            arguments = {"query": plan["query"]}
+            message = AIMessage(content="", tool_calls=[{"name": "query_infrastructure", "id": "q1", "args": arguments}])
         elif self.plain_reply:
             message = AIMessage(content=self.plain_reply)
         elif self.malformed:
@@ -98,6 +98,10 @@ def runtime():
     service = GraphQueryService(repository, Topology2QuerySettings(page_size=1))
     tools = register_topology2_tools(repository, limits=service.limits, service=service,
         tool_logging=ToolLoggingSettings(enabled=False), tool_result_encoding="json")
+    tools.append(register_infrastructure_query_v2_tool(
+        InfrastructureQueryService(service, None, repository, priority=["cache"],
+            enabled=lambda name: name == "cache"),
+        tool_logging=ToolLoggingSettings(enabled=False), tool_result_encoding="json"))
     sessions = SimpleNamespace(load=AsyncMock(return_value=[]), load_context=AsyncMock(return_value={}),
         metadata=AsyncMock(return_value={}), append_turn=AsyncMock(), save_context=AsyncMock(), clear=AsyncMock())
     settings = AgentSettings(conversation_segments={"context_length": 196608, "model_call_context_cap": 196608},
@@ -118,7 +122,7 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert sessions.append_turn.await_args.args[2] == answer
     assert not service.results and not service.cursors and not service.active_scopes
     assert len(model._seen) == 2  # one tool plan and final answer
-    assert [tool.name for tool in agent.tools] == ["query_topology", "query_monitoring_problems", "finish_answer"]
+    assert [tool.name for tool in agent.model_tools] == ["query_infrastructure"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
 
