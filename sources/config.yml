@@ -869,10 +869,10 @@ logging:
     row_values: true
     max_value_chars: 256
   llm:
-    enabled: true
-    content: true
+    enabled: false
+    content: false
     max_content_chars: 4000
   tools:
-    enabled: true
-    content: true
+    enabled: false
+    content: false
     max_content_chars: 20000
