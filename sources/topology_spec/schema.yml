@@ -1,4 +1,4 @@
-version: 9
+version: 10
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -14,6 +14,86 @@ normalization:
     cidr: {strip: true, canonical: true}
     ip: {strip: true, canonical: true}
     ip_network: {strip: true, canonical: true}
+  classifications:
+    network_interface:
+      field: kind
+      rules:
+      - platforms:
+        - junos
+        key_pattern: ^(esi$|gr-\d+/\d+/\d+$|pf[eh]-\d+/\d+/\d+$)
+        value: virtual
+      - key_pattern: ^NULL\d+$
+        value: virtual
+      - source_field: port_type
+        values:
+        - 24
+        value: virtual
+      - key_pattern: ^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation\d+$
+        value: aggregate
+      - key_pattern: \.|^vlan(?:\d+)?$|^Vlan-interface\d+$
+        value: vlan
+      - key_pattern: ^(vbr|vmbr|br|virbr|fwbr)|^sbr\d+$
+        value: bridge
+      - platforms:
+        - junos
+        key_pattern: ^(fxp0|me0|em0)$
+        value: physical
+      - platforms:
+        - junos
+        key_pattern: ^(em|me|fxp|cbp)\d+$
+        value: virtual
+      - platforms: [freebsd, pfsense]
+        key_pattern: '^(bge|ix)\d+$'
+        value: physical
+      - key_pattern: ^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|vnet|tap|tun|fwpr|fwln|cilium|vxlan|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)
+        value: virtual
+      - source_field: physical_evidence
+        values:
+        - true
+        value: physical
+      - source_field: interface_type
+        values:
+        - 6
+        value: physical
+      default: unknown
+    disk_device:
+      field: kind
+      default: physical
+      rules:
+      - key_pattern: ^loop\d+$
+        value: loop
+      - key_pattern: ^dm-\d+$
+        value: mapper
+      - key_pattern: ^md\d+(?:p\d+)?$
+        value: raid
+      - key_pattern: ^zd\d+(?:p\d+)?$
+        value: volume
+      - key_pattern: ^sr\d+$
+        value: optical
+      - key_pattern: ^(?:vd|xvd)[a-z]+\d*$
+        value: virtual
+      - source_field: type
+        values: [virtual]
+        value: virtual
+      - source_field: type
+        values: [optical]
+        value: optical
+  reconciliation:
+    identity_fields:
+    - mac
+    - serial
+    - product_uuid
+    - wwn
+    fallback_values:
+      kind:
+      - unknown
+    equivalence:
+    - field: reported_mac
+      op: casefold
+    - field: usable_bytes
+      op: quantized
+      resolution: 1048576
+      coarser_source: ansible_facts
   profiles:
     checkmk.interface:
       kinds: [Port, Interface]
@@ -32,19 +112,7 @@ normalization:
         admin_status: {from: [admin_status], steps: [{op: map, values: {1: up, 2: down, 3: testing, 5: unknown}}]}
         oper_status: {from: [oper_status], steps: [{op: map, values: {1: up, 2: down, 3: testing, 4: unknown, 5: dormant, 6: not_present, 7: lower_layer_down}}]}
         addresses: {default: {}}
-      classification:
-        field: kind
-        rules:
-          - {platforms: [junos], key_pattern: "^(esi$|gr-\\d+/\\d+/\\d+$|pf[eh]-\\d+/\\d+/\\d+$)", value: virtual}
-          - {key_pattern: "^NULL\\d+$", value: virtual}
-          - {source_field: port_type, values: [24], value: virtual}
-          - {key_pattern: '^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation\d+$', value: aggregate}
-          - {key_pattern: '\.|^vlan(?:\d+)?$|^Vlan-interface\d+$', value: vlan}
-          - {key_pattern: '^(vbr|vmbr|br|virbr|fwbr)|^sbr\d+$', value: bridge}
-          - {platforms: [junos], key_pattern: '^(fxp0|me0|em0)$', value: physical}
-          - {platforms: [junos], key_pattern: '^(em|me|fxp|cbp)\d+$', value: virtual}
-          - {key_pattern: '^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|vnet|tap|tun|fwpr|fwln|cilium|vxlan|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)', value: virtual}
-        default: physical
+      classification: {use: network_interface, default: physical}
     checkmk.server:
       kinds: [Server]
       fields:
@@ -116,6 +184,7 @@ normalization:
         model: {from: [product], reject_placeholder: true}
         serial: {from: [serial], reject_placeholder: true}
         size_bytes: {from: [size], steps: [{op: nonnegative_int}]}
+      classification: {use: disk_device}
     ansible.server:
       kinds: [Server]
       fields:
@@ -164,6 +233,8 @@ normalization:
         serial: {from: [serial], reject_placeholder: true}
         wwn: {from: [wwn], reject_placeholder: true}
         size_bytes: {from: [sectors], steps: [{op: parse_int}, {op: multiply_by, by: sectorsize}]}
+      classification: {use: disk_device}
+      key: {from: [name], steps: [{op: basename}]}
     ansible.interface:
       kinds: [Port, Interface]
       key: {from: [name], steps: [{op: interface_name}]}
@@ -175,15 +246,7 @@ normalization:
         driver: {from: [module], reject_placeholder: true}
         pci_address: {from: [pciid], reject_placeholder: true}
         addresses: {default: {}}
-      classification:
-        field: kind
-        rules:
-          - {key_pattern: '^(bond|ae|lagg|team)\d+$', value: aggregate}
-          - {key_pattern: '\.|^vlan\d+$', value: vlan}
-          - {key_pattern: '^(br|virbr|vmbr)', value: bridge}
-          - {key_pattern: '^(lo\d*$|docker|veth|cali|lxc|vnet|tap|tun|vxlan|cilium)', value: virtual}
-          - {source_field: physical_evidence, values: [true], value: physical}
-        default: virtual
+      classification: {use: network_interface, default: unknown}
     netconf.chassis:
       kinds: [Chassis]
       fields:
@@ -214,14 +277,7 @@ normalization:
         oper_status: {from: [oper_status]}
         parent: {from: [parent]}
         addresses: {default: {}}
-      classification:
-        field: kind
-        rules:
-          - {key_pattern: '\.|^vlan\d+$', value: vlan}
-          - {key_pattern: '^ae\d+$', value: aggregate}
-          - {key_pattern: '^(fxp0|me0|em0)$', value: physical}
-          - {key_pattern: '^(em|me|fxp|cbp)\d+$|^(lo|irb|vme|jsrv|bme|lsi|gr-|pfe|dsc|esi|mtun|pimd|pime)', value: virtual}
-        default: physical
+      classification: {use: network_interface, default: physical}
     snmp.chassis:
       kinds: [Chassis]
       fields:
@@ -246,15 +302,7 @@ normalization:
         admin_status: {from: [admin_status], steps: [{op: map, values: {1: up, 2: down, 3: testing}}]}
         oper_status: {from: [oper_status], steps: [{op: map, values: {1: up, 2: down, 3: testing, 4: unknown, 5: dormant, 6: not_present, 7: lower_layer_down}}]}
         addresses: {default: {}}
-      classification:
-        field: kind
-        rules:
-          - {key_pattern: '\.|^vlan\d+$', value: vlan}
-          - {key_pattern: '^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation', value: aggregate}
-          - {key_pattern: '^(br|virbr|vmbr)', value: bridge}
-          - {key_pattern: '^(lo|docker|veth|tap|tun|irb|vme|jsrv|bme|pfe|dsc|esi|NULL)', value: virtual}
-          - {source_field: interface_type, values: [6], value: physical}
-        default: virtual
+      classification: {use: network_interface, default: unknown}
     inventory.lldp:
       kinds: [LldpNeighbor]
       fields:
@@ -278,9 +326,88 @@ normalization:
         source: {from: [device]}
         source_path: {from: [device], steps: [{op: remote_mount_path}]}
 
+host_classification:
+  product_rules:
+  - contains: pfSense
+    platform: pfsense
+    device_type: firewall
+  - contains: Juniper
+    platform: junos
+    device_type: switch
+  - contains: HPE Comware
+    platform: comware
+    device_type: switch
+  - contains: Supermicro Switch
+    platform: supermicro
+    device_type: switch
+  - contains: TrueNAS
+    platform: freebsd
+    device_type: storage
+  - contains: FreeBSD
+    platform: freebsd
+  platform_values:
+  - linux
+  - freebsd
+  - windows
+  - junos
+  - comware
+  - supermicro
+  - pfsense
+  device_values:
+  - server
+  - vm
+  - switch
+  - firewall
+  - storage
+  virtual_manufacturers:
+  - QEMU
+  - VMware, Inc.
+  - Xen
+  - innotek GmbH
+  virtual_device_values:
+  - vm
+  physical_device_values:
+  - switch
+  - firewall
+  rack_family: Server
+  rack_chassis: Rack Mount Chassis
+
 # MAC is a fallback after a valid UUID/serial. Interface order is evidence,
 # while a MAC's numerical value and monitoring state never define "first".
 identity:
+  persistence:
+    version: 1
+    retained_paths:
+    - asset
+    - name
+    - aliases
+    - identity_anchor
+    - identity_interface
+    - identity_mac
+    - platform
+    - machine_type
+    - device_type
+    - criticality
+    - hardware.server.product_uuid
+    - hardware.server.serial
+    - hardware.chassis.serial
+    - hardware.ports
+    - network.interfaces
+    - hardware.disks
+    collection_fields:
+      hardware.ports:
+      - name
+      - mac
+      - kind
+      network.interfaces:
+      - name
+      - mac
+      - kind
+      - addresses
+      hardware.disks:
+      - kind
+      - serial
+      - wwn
   mac_anchor:
     order: [snmp_index, natural_name]
     preferred_interfaces:
@@ -483,6 +610,7 @@ kinds:
     description: "Physical/logical inventory disk identity, including optical devices; separate optical drives from storage capacity summaries. Current disk activity is read through Live."
     platforms: [linux, freebsd, windows]
     fields:
+      kind:         {type: enum, values: [physical, virtual, loop, mapper, raid, volume, optical, unknown], description: "Device layer classification; capacity sums must select physical devices explicitly to avoid counting logical layers twice."}
       type:         {type: enum, values: [hdd, ssd, nvme, virtual, optical], description: "Normalized disk medium/device category."}
       size_bytes:   {type: int, unit: byte, description: "Reported capacity in bytes; static inventory, not current usage. Unit: byte."}
       bus:          {type: enum, values: [sata, sas, nvme, virtio, raid, scsi, storage], description: "Reported disk connection/controller bus classification."}
@@ -501,7 +629,7 @@ kinds:
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
       lldp_neighbors:    {type: 'list[LldpNeighbor]', description: "Every attached LLDP neighbor observation; multiple entries and source ambiguity are preserved."}
       mac:               {type: mac, repair: none, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
-      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual], description: "Normalized object/service role within this graph branch."}
+      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, unknown], description: "Normalized object/service role within this graph branch."}
       parent:            {type: str, description: "Reported parent interface name."}
       members:           {type: 'list[str]', description: "Reported member interface/device names; resolve explicitly against the appropriate branch."}
       snmp_index:        {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
@@ -649,7 +777,7 @@ kinds:
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
       lldp_neighbors:    {type: 'list[LldpNeighbor]', description: "Every attached LLDP neighbor observation; multiple entries and source ambiguity are preserved."}
       mac:               {type: mac, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
-      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual], description: "Normalized object/service role within this graph branch."}
+      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, unknown], description: "Normalized object/service role within this graph branch."}
       snmp_index:        {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
       snmp_description:  {type: str, description: "Reported SNMP interface description (ifDescr)."}
       description:       {type: str, description: "Source-provided descriptive text for this inventory object."}

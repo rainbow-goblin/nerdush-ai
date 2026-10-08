@@ -162,6 +162,7 @@ class Controller:
 
 @record
 class Disk(ComponentLiveProperties):
+    kind: str | None = None
     type: str | None = None
     size_bytes: int | None = None
     bus: str | None = None
@@ -648,3 +649,4 @@ def to_mapping(value: Any, declaration: Declaration | None = None) -> Any:
     if isinstance(value, (list, tuple)):
         return [to_mapping(item, declaration) for item in value]
     return value
+

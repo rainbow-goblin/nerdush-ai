@@ -49,11 +49,12 @@ class Topology2Repository:
     """
 
     def __init__(self, reader: LivestatusReader, query_limits: Topology2QuerySettings | None = None,
-                 *, live_enabled: bool = True, enricher=None) -> None:
+                 *, live_enabled: bool = True, enricher=None, identity_store=None) -> None:
         self.reader = reader
         self.query_limits = query_limits
         self.live_enabled = live_enabled
         self.enricher = enricher
+        self.identity_store = identity_store
         self._resident: ResidentGraph | None = None
         self._lock = asyncio.Lock()
         self._inventory_paths: set[str] = set()
@@ -176,17 +177,25 @@ class Topology2Repository:
         started = perf_counter()
         previous = self._resident
         enrichment = None
+        checkpoint, committed = None, None
         logger.info(
             "TOPOLOGY2 resident collection started previous_generation=%s",
             previous.generation if previous else "none",
         )
         try:
+            checkpoint = await self.identity_store.load() if self.identity_store is not None else None
+            previous_snapshot = previous.snapshot if previous else checkpoint.snapshot if checkpoint else None
+            if previous and checkpoint:
+                # Include anchors of hosts temporarily absent from the resident generation.
+                from copy import copy
+                previous_snapshot = copy(previous.snapshot)
+                previous_snapshot.hosts = {**checkpoint.snapshot.hosts, **previous.snapshot.hosts}
             raw = await collect(self.reader)
             failed = [name for name in raw.required_queries if name in raw.failures]
             if failed:
                 raise Topology2Unavailable(f"required topology2 sources failed: {', '.join(failed)}")
             generation = f"topology2-{uuid4().hex}"
-            enrichment = await self.enricher.acquire(raw, previous.snapshot if previous else None,
+            enrichment = await self.enricher.acquire(raw, previous_snapshot,
                 generation=generation) if self.enricher is not None else None
             if enrichment is not None:
                 failed_inventory = [key for key in ("inventory:baseline", "inventory:runtime")
@@ -203,6 +212,8 @@ class Topology2Repository:
             if enrichment is not None and not inventory_path:
                 raise Topology2Unavailable("validated staged connection inventory is unavailable")
             resident = ResidentGraph(snapshot, generation, collected_at, inventory_path)
+            if self.identity_store is not None:
+                committed = await self.identity_store.commit(checkpoint, snapshot, generation)
             if inventory_path:
                 from .connection_inventory import promote_staged
                 # No await separates the short public-file commit and reference
@@ -220,6 +231,11 @@ class Topology2Repository:
             )
             return resident
         except BaseException:
+            if committed is not None:
+                try:
+                    await self.identity_store.rollback(checkpoint, committed)
+                except Exception:
+                    logger.exception("TOPOLOGY2 identity checkpoint rollback failed")
             if self.enricher is not None:
                 try:
                     await self.enricher.rollback_inventory(enrichment)
@@ -249,15 +265,22 @@ class Topology2Repository:
 
 
 def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySettings | None = None,
-                     *, live_enabled: bool = True, topology_settings=None) -> Topology2Repository:
+                     *, live_enabled: bool = True, topology_settings=None, identity_redis=None) -> Topology2Repository:
     """Load declarations once and reuse the existing socket, timeout and concurrency settings."""
     catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "topology_spec/queries.yml")
     enricher = None
     if topology_settings is not None and topology_settings.enrichment is not None and topology_settings.enrichment.enabled:
         from .enrichment import GraphEnricher
         enricher = GraphEnricher(topology_settings, catalogue.declaration)
+    identity_store = None
+    if enricher is not None and topology_settings.enrichment.identity_store_key:
+        if identity_redis is None:
+            raise ValueError("persistent graph identity requires runtime Redis")
+        from .identity_store import RedisIdentityStore
+        identity_store = RedisIdentityStore(identity_redis, topology_settings.enrichment.identity_store_key,
+                                           catalogue.declaration)
     return Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,
-    ), query_limits, live_enabled=live_enabled, enricher=enricher)
+    ), query_limits, live_enabled=live_enabled, enricher=enricher, identity_store=identity_store)
 

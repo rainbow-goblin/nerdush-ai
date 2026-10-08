@@ -106,7 +106,7 @@ def normalize(
                 mapped[name] = selected
         classification = profile.get("classification")
         if classification:
-            mapped[classification["field"]] = _classify(value, key, classification, platform)
+            mapped[classification["field"]] = classify_record(value, key, classification, platform)
         value = mapped
     result = _record(value, kind, declaration, issues, path or kind)
     if profile and isinstance(result, dict):
@@ -269,8 +269,8 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
     raise ValueError(f"unsupported normalization operation {operation}")
 
 
-def _classify(row: dict, key: str | None, spec: dict, platform: str) -> str:
-    """Classify an interface from declared evidence without relying on MAC uniqueness."""
+def classify_record(row: dict, key: str | None, spec: dict, platform: str) -> str:
+    """Classify equipment from shared declared rules and source evidence."""
 
     for rule in spec["rules"]:
         if rule.get("platforms") and platform not in rule["platforms"]:

@@ -48,10 +48,13 @@ def stamp(observation: BranchObservation) -> None:
             "state": observation.state} for path, _ in leaves(observation.value)}
 
 
-def supplement(primary, secondary, conflicts, path="", *, current_origins=None, other_origins=None):
+def supplement(primary, secondary, conflicts, path="", *, current_origins=None, other_origins=None, policy=None):
     """Fill missing leaves; never combine two differently identified devices."""
+    if policy is None:
+        from .merge import default_declaration
+        policy = default_declaration().normalization["reconciliation"]
     if isinstance(primary, dict) and isinstance(secondary, dict):
-        identities = {"mac", "serial", "product_uuid", "wwn"}
+        identities = policy["identity_fields"]
         if any(key in primary and key in secondary and primary[key] != secondary[key]
                for key in identities):
             conflicts.append({"path": path, "reason": "component identity differs",
@@ -68,8 +71,29 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
                             current_origins[name] = deepcopy(origin)
             else:
                 result[key] = supplement(result[key], value, conflicts, child,
-                    current_origins=current_origins, other_origins=other_origins)
+                    current_origins=current_origins, other_origins=other_origins, policy=policy)
         return result
+    field = path.rsplit(".", 1)[-1]
+    fallback = policy.get("fallback_values", {}).get(field, [])
+    if secondary in fallback:
+        return deepcopy(primary)
+    if primary in fallback and secondary is not None:
+        if current_origins is not None and path in (other_origins or {}):
+            current_origins[path] = deepcopy(other_origins[path])
+        return deepcopy(secondary)
+    for comparison in policy.get("equivalence", []):
+        if field != comparison["field"]:
+            continue
+        if (comparison["op"] == "casefold" and isinstance(primary, str) and isinstance(secondary, str)
+                and primary.casefold() == secondary.casefold()):
+            return deepcopy(primary)
+        if comparison["op"] == "quantized" and type(primary) is int and type(secondary) is int:
+            resolution = comparison["resolution"]
+            coarse = comparison["coarser_source"]
+            left = (current_origins or {}).get(path, {}).get("source") == coarse
+            right = (other_origins or {}).get(path, {}).get("source") == coarse
+            if ((left and primary % resolution == 0) or (right and secondary % resolution == 0)) and primary // resolution == secondary // resolution:
+                return deepcopy(primary)
     if primary == secondary:
         return deepcopy(primary)
     if isinstance(primary, list) and isinstance(secondary, list) and path.endswith("lldp_neighbors"):
@@ -89,8 +113,10 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
 class EnrichmentPass:
     """One staged acquisition pass, independent of the currently published graph."""
 
-    def __init__(self, standard, policy, plan=None, previous=None):
+    def __init__(self, standard, policy, plan=None, previous=None, *, declaration=None):
         """Keep only normalized retained observations and connection locators."""
+        from .merge import default_declaration
+        self.declaration = declaration or default_declaration()
         self.standard, self.policy, self.plan, self.previous = standard, policy, plan, previous
         self.observations = {}
         self.previous_observations = deepcopy(previous.inventory_observations) if previous else {}
@@ -112,6 +138,7 @@ class EnrichmentPass:
 
     def add(self, name, source, payload, declaration, observed_at, *, complete=True):
         """Project acquired data and keep raw credentials/payloads out of state."""
+        self.declaration = declaration
         classification = self.standard["classification"]
         platform = next((classification["platforms"].get(payload.get(field))
                          for field in classification["platform_fields"]
@@ -148,6 +175,13 @@ class EnrichmentPass:
         if fragment.value is not None and fragment.state in {"ok", "partial"}:
             observation = BranchObservation("checkmk", fragment.path, deepcopy(fragment.value), None,
                 fragment.observed_at, fragment.state == "ok", [fragment.reason] if fragment.reason else [], fragment.state)
+            from .records import BRANCH_TYPES
+            target = BRANCH_TYPES.get(fragment.path)
+            if target and fragment.missing_fields:
+                gap = f"{target.__name__}: fields absent: {', '.join(fragment.missing_fields)}"
+                observation.coverage_only = fragment.reason == gap
+                if observation.coverage_only:
+                    observation.issues = []
             stamp(observation)
             self.observations[(name, "checkmk", fragment.path)] = observation
 
@@ -161,7 +195,8 @@ class EnrichmentPass:
             if current is not None:
                 current = deepcopy(current)
                 current.value = supplement(current.value, retained.value, [],
-                    current_origins=current.origins, other_origins=retained.origins)
+                    current_origins=current.origins, other_origins=retained.origins,
+                    policy=self.declaration.normalization["reconciliation"])
                 return current
             # This is a retained observation, not a new measurement.
             retained.state = "partial"
@@ -185,28 +220,33 @@ class EnrichmentPass:
             else:
                 disagreements = []
                 value = supplement(value, observation.value, disagreements,
-                                   current_origins=origins, other_origins=observation.origins)
+                                   current_origins=origins, other_origins=observation.origins,
+                                   policy=self.declaration.normalization["reconciliation"])
                 self.conflicts.extend({"host": name, "branch": fragment.path, "source": source, **item}
                                       for item in disagreements)
                 if disagreements:
                     issues.append("source conflict; preferred value retained")
             issues.extend(observation.issues)
-            if not observation.complete:
+            if not observation.complete and not observation.coverage_only:
                 issues.append(f"{source}: branch observation is incomplete")
         if not found:
             return fragment
         self.origins[(name, fragment.path)] = origins
-        return replace(fragment, value=value, state="partial" if issues else "ok",
-                       reason="; ".join(dict.fromkeys(issues)))
+        from .quality import missing_fields, resolved_coverage_reason
+        missing = missing_fields(fragment.path, value, self.declaration)
+        reason = resolved_coverage_reason(fragment.path, "; ".join(dict.fromkeys(issues)),
+                                          fragment.missing_fields, missing)
+        return replace(fragment, value=value, state="partial" if reason or missing else "ok",
+                       reason=reason, missing_fields=missing)
 
     def registration(self, name, inventory, ports, platform, declaration, attempted_at):
         """Use canonical hardware evidence while preserving an established anchor."""
         from .inventory import chassis, server
+        self.declaration = declaration
         for path, collector in (("hardware.server", server), ("hardware.chassis", chassis)):
             result = collector(inventory, "hardware/system", declaration, platform)
             self.remember(name, Fragment(asset="", path=path, state=result.state, function="registration",
                 observed_at=attempted_at, value=result.value, reason=result.reason))
-        acquired = {key: deepcopy(value) for key, value in self.observations.items() if key[0] == name}
         # Quarantine a lower-priority source if it describes another machine.
         primary = {}
         for source in self.policy.source_priority:
@@ -232,9 +272,18 @@ class EnrichmentPass:
                 self.source_states[(name, source)] = {"state": "failed", "reason": "hardware identity conflict"}
             else:
                 primary.update({path: item for path, item in identity.items() if path not in primary})
+        acquired = {key: deepcopy(value) for key, value in self.observations.items() if key[0] == name}
         previous_host = None
         if self.previous:
             matches = [host for host in self.previous.hosts.values() if name == host.name or name in host.aliases]
+            if len(matches) != 1 and primary:
+                # Renaming a host does not reset its established hardware anchor.
+                matches = []
+                for host in self.previous.hosts.values():
+                    old = to_mapping(host, declaration)
+                    shared = [path for path in primary if get_path(old, path)]
+                    if shared and all(get_path(old, path) == primary[path] for path in shared):
+                        matches.append(host)
             if len(matches) == 1:
                 previous_host = matches[0]
                 previous_value = to_mapping(previous_host, declaration)
@@ -249,6 +298,14 @@ class EnrichmentPass:
             function="registration", observed_at=attempted_at))
         ports = self.compose(name, ports)
         canonical_server, canonical_chassis = server_fragment.value or {}, chassis_fragment.value or {}
+        if previous_host is None and self.previous and name not in self.replaced_hosts:
+            current_macs = {port.get("mac") for port in (ports.value or {}).values() if port.get("mac")}
+            matches = [host for host in self.previous.hosts.values()
+                       if host.identity_anchor == "base_mac" and host.identity_mac in current_macs
+                       and not any(get_path(to_mapping(host, declaration), path)
+                           and get_path(to_mapping(host, declaration), path) != value for path, value in primary.items())]
+            if len(matches) == 1:
+                previous_host = matches[0]
         # Reuse the current registration algorithm through its canonical inputs.
         anchor = asset_of(None, ports.value or {}, platform=platform, declaration=declaration,
                           system=canonical_server, chassis=canonical_chassis)
@@ -380,8 +437,16 @@ class EnrichmentPass:
         """Attach non-secret side tables without changing serialized graph records."""
         snapshot.inventory_observations = deepcopy(self.observations)
         snapshot.inventory_lldp = deepcopy(self.lldp)
-        snapshot.inventory_origins = deepcopy(self.origins)
-        snapshot.inventory_report = {"conflicts": self.conflicts,
+        from .merge import read_path
+        for (name, branch), origins in self.origins.items():
+            host = next((host for host in snapshot.hosts.values() if host.name == name), None)
+            if host is not None:
+                existing = {path for path, _ in leaves(to_mapping(read_path(snapshot, host.asset, branch)))}
+                snapshot.inventory_origins[(name, branch)] = {
+                    path: deepcopy(origin) for path, origin in origins.items() if path in existing}
+        import json
+        unique = {json.dumps(item, sort_keys=True): item for item in self.conflicts}
+        snapshot.inventory_report = {"conflicts": list(unique.values()),
             "sources": [{"host": name, "source": source, **status}
                         for (name, source), status in sorted(self.source_states.items())]}
         snapshot.source_failures.update(self.failures)
@@ -416,7 +481,7 @@ class GraphEnricher:
                 if target.platform == "unknown" and len(matches) == 1:
                     target.platform = matches[0].platform
         await connections.probe_targets(plan, settings, self.standard)
-        result = EnrichmentPass(self.standard, policy, plan, previous)
+        result = EnrichmentPass(self.standard, policy, plan, previous, declaration=self.declaration)
         result.failures.update(plan.failures)
         try:
             content = connections.render(plan, settings, self.standard)

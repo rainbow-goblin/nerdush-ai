@@ -28,6 +28,7 @@ class BranchObservation:
     issues: list[str] = field(default_factory=list)
     state: str = "ok"
     origins: dict = field(default_factory=dict)
+    coverage_only: bool = False
 
 
 def get_path(value: Any, path: str, default=None):
@@ -82,7 +83,7 @@ def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]
     if mode == "record":
         return [("", value)] if isinstance(value, dict) else []
     if mode == "map":
-        return [(str(key), row) for key, row in (value or {}).items() if isinstance(row, dict)] \
+        return [(str(key), {**row, "name": str(key)}) for key, row in (value or {}).items() if isinstance(row, dict)] \
             if isinstance(value, dict) else []
     if mode == "interfaces":
         result = []

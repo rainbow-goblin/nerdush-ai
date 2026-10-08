@@ -116,6 +116,21 @@ class Declaration:
                     raise SchemaError(f"{name}: invalid quality relation")
         self.normalization = deepcopy(document.get("normalization") or {})
         self._check_normalization()
+        self.host_classification = deepcopy(document.get("host_classification") or {})
+        if self.host_classification:
+            policy = self.host_classification
+            expected = {"product_rules", "platform_values", "device_values", "virtual_manufacturers",
+                        "virtual_device_values", "physical_device_values", "rack_family", "rack_chassis"}
+            if set(policy) != expected:
+                raise SchemaError("invalid host classification standard")
+            platforms = self.kinds["Host"]["fields"]["platform"]["values"]
+            devices = self.kinds["Host"]["fields"]["device_type"]["values"]
+            if (set(policy["platform_values"]) - set(platforms)
+                    or set(policy["device_values"]) - set(devices)
+                    or any(not isinstance(rule.get("contains"), str) or rule.get("platform") not in platforms
+                           or ("device_type" in rule and rule["device_type"] not in devices)
+                           for rule in policy["product_rules"])):
+                raise SchemaError("unknown host classification value")
         self.identity = deepcopy(document.get("identity") or {})
         self._check_identity()
 
@@ -136,6 +151,18 @@ class Declaration:
                     raise ValueError(f"unknown scalar policy {scalar}")
                 if set(policy) - {"strip", "canonical"} or any(type(x) is not bool for x in policy.values()):
                     raise ValueError(f"invalid scalar policy {scalar}")
+            reconciliation = rules.get("reconciliation", {})
+            if (set(reconciliation) - {"identity_fields", "fallback_values", "equivalence"}
+                    or not isinstance(reconciliation.get("identity_fields", []), list)
+                    or not isinstance(reconciliation.get("fallback_values", {}), dict)):
+                raise ValueError("invalid reconciliation policy")
+            for policy in reconciliation.get("equivalence", []):
+                if (not isinstance(policy.get("field"), str)
+                        or policy.get("op") not in {"casefold", "quantized"}
+                        or (policy["op"] == "quantized" and
+                            (type(policy.get("resolution")) is not int or policy["resolution"] <= 0
+                             or not isinstance(policy.get("coarser_source"), str)))):
+                    raise ValueError("invalid equivalence policy")
             for name, profile in rules.get("profiles", {}).items():
                 kinds = profile.get("kinds")
                 if not isinstance(kinds, list) or not kinds or set(kinds) - set(self.kinds):
@@ -180,6 +207,12 @@ class Declaration:
                                     raise ValueError(f"{name}.{field_name}: unit disagrees with destination")
                 classification = profile.get("classification")
                 if classification:
+                    if "use" in classification:
+                        shared = rules.get("classifications", {}).get(classification["use"])
+                        if not isinstance(shared, dict) or set(classification) - {"use", "default"}:
+                            raise ValueError(f"{name}: unknown shared classification")
+                        classification = {**deepcopy(shared), **{k: v for k, v in classification.items() if k != "use"}}
+                        profile["classification"] = classification
                     field = classification["field"]
                     for kind in kinds:
                         spec = self.kinds[kind]["fields"].get(field, {})
@@ -195,12 +228,35 @@ class Declaration:
         except (ValueError, TypeError, KeyError, AttributeError, re.error) as exc:
             raise SchemaError(f"normalization: {exc}") from exc
 
+    def _path_spec(self, path: str) -> dict:
+        """Resolve declared host fields for persistence without executable paths."""
+        kind = "Host"
+        for part in path.split("."):
+            spec = self.kinds.get(kind, {}).get("fields", {}).get(part)
+            if not spec:
+                raise ValueError(f"unknown retained path {path}")
+            kind = spec["type"]
+        return spec
+
     def _check_identity(self) -> None:
         """Reject unsupported MAC selection policies before registration starts."""
 
         try:
-            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor"}:
+            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor", "persistence"}:
                 raise ValueError("identity must declare only mac_anchor")
+            persistence = self.identity.get("persistence", {})
+            if persistence:
+                if (set(persistence) != {"version", "retained_paths", "collection_fields"}
+                        or persistence["version"] != 1 or not isinstance(persistence["retained_paths"], list)
+                        or not isinstance(persistence["collection_fields"], dict)):
+                    raise ValueError("invalid identity persistence standard")
+                for path in persistence["retained_paths"]:
+                    self._path_spec(path)
+                for path, names in persistence["collection_fields"].items():
+                    spec = self._path_spec(path)
+                    target = re.fullmatch(r"map\[str -> (\w+)\]", spec["type"])
+                    if not target or any(name not in self.kinds[target[1]]["fields"] for name in names):
+                        raise ValueError("invalid retained collection fields")
             policy = self.identity.get("mac_anchor", {})
             if not isinstance(policy, dict) or set(policy) - {"order", "preferred_interfaces"}:
                 raise ValueError("invalid MAC anchor policy")

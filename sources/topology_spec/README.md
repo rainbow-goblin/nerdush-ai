@@ -7,18 +7,56 @@ bindings. `prompts/topology.yml` defines the direct-object query language.
 Cross-domain response rules belong in YAML prompts/configuration; Python
 contains generic execution and rendering algorithms, not hardware- or device-specific
 answer templates.
-The graph does not read the legacy topology or Redis. Static enrichment reuses
+The graph does not read the legacy topology. A dedicated Redis checkpoint stores
+selected hardware anchors and classifications across restarts; measurements
+remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.72
+## Current runtime: 1.0.73
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
 StatsGroupBy. Native Livestatus and configured fixed collectors supply other
 sources through the same service. See [responsibilities](../docs/responsibilities.md),
 [the query standard](../docs/infrastructure-query.md) and
-[release 1.0.72](../docs/releases/1.0.72.md).
+[release 1.0.73](../docs/releases/1.0.73.md).
+
+## Shared equipment classification and persistent identity
+
+`schema.yml.normalization.classifications` owns common interface and disk-layer
+rules; all four source profiles reference these rules. The earlier Checkmk
+interface rule order remains authoritative. `host_classification` preserves
+previous platform, machine and device classification rules as YAML data.
+Insufficient Ansible/SNMP evidence produces `unknown`; known lower-priority or
+previous classifications may fill this gap. Logical name rules precede generic
+Ethernet/PCI evidence. Final network and hardware views share one decision,
+while removed source items are not recreated from the checkpoint.
+
+Disk records remain in `hardware.disks`. The optional `kind` distinguishes
+physical, virtual, loop, mapper, RAID, volume and optical layers. `type` still
+means medium/technology; it is not replaced. Capacity queries must select the
+wanted layer and host scope explicitly; summing every disk includes overlapping
+logical capacity and may include guest-presented storage.
+
+`identity.persistence` declares the retained paths and collection fields.
+`config.yml.topology.enrichment.identity_store_key` selects a permanent runtime
+Redis key with no TTL. The checkpoint retains chosen IDs, hardware identifiers,
+aliases and classifications, including temporarily missing hosts; it contains
+no measurement history, raw acquisition payloads or credentials. UUID/serial
+contradictions indicate replacement. Renames match unique hardware evidence.
+Redis failures preserve the previous resident generation instead of silently
+starting with new IDs. Publication uses compare-and-set; failed inventory
+promotion rolls back this pass's checkpoint conditionally.
+
+For the first upgrade, import the current dump before starting 1.0.73; earlier
+versions had no durable anchor checkpoint. See the one-time command in the
+release notes. The importer refuses to overwrite an existing checkpoint.
+
+Quality coverage is recalculated after source reconciliation, LLDP and component
+projection. Acquisition failures and incomplete walks stay visible separately.
+Equal MAC text with different case and RAM at its declared source resolution
+do not create false conflicts; genuinely different values remain conflicts.
 
 ## Static enrichment
 

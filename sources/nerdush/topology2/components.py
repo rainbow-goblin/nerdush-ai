@@ -201,11 +201,17 @@ def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentRep
                 parent, attribute = _parent(host, target["path"])
                 collection = getattr(parent, attribute)
                 for item, _ in selected:
-                    if target["keyed"] and item in collection or not target["keyed"] and collection is not None:
+                    if target["keyed"] and item in collection:
                         continue
                     values = {k: item if v == "$item" else
                               sorted({s.checkmk_description for _, s in selected}) if v == "$services" else v
                               for k, v in target.get("identity", {}).items()}
+                    existing = collection if not target["keyed"] else None
+                    if existing is not None:
+                        # Inventory fields and monitoring descriptors share one
+                        # record; creating hardware evidence must not erase its binding.
+                        current = records.to_mapping(existing, catalogue.declaration)
+                        values = {**values, **current}
                     violations = catalogue.declaration.check_record(target["kind"], values)
                     if violations:
                         raise ValueError(f"invalid component identity {target['path']}: {violations}")
@@ -215,7 +221,7 @@ def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentRep
                     else:
                         setattr(parent, attribute, record)
                         collection = record
-                    report.created += 1
+                    report.created += int(existing is None)
     logger.info("TOPOLOGY2 component identities projected created=%s selected=%s matched=%s unmatched=%s",
                 report.created, sum(c.selected for c in report.coverage.values()),
                 sum(c.matched for c in report.coverage.values()), len(report.gaps))
@@ -339,3 +345,4 @@ def observe_component(catalogue: Catalogue, name: str, sources: tuple[LiveSource
     logger.debug("TOPOLOGY2 component observed binding=%s sources=%s fields=%s issues=%s",
                  name, len(sources), sorted(values), issues)
     return result
+

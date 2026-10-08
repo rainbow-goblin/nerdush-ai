@@ -147,6 +147,7 @@ topology:
   enrichment:
     enabled: true
     standard_file: topology_spec/enrichment.yml
+    identity_store_key: nerdush:topology:v2:identity
     source_priority: [checkmk, ansible_facts, netconf, snmp]
     sources: {ansible_facts: true, netconf: true, snmp: true}
     include_inventory_hosts: true

@@ -318,6 +318,7 @@ class GraphEnrichmentSettings(BaseModel):
 
     enabled: bool
     standard_file: str
+    identity_store_key: str | None = None
     source_priority: list[Literal["checkmk", "ansible_facts", "netconf", "snmp"]]
     sources: dict[Literal["ansible_facts", "netconf", "snmp"], bool]
     include_inventory_hosts: bool
@@ -332,6 +333,8 @@ class GraphEnrichmentSettings(BaseModel):
             "checkmk", "ansible_facts", "netconf", "snmp",
         }:
             raise ValueError("graph enrichment source_priority must contain each source once")
+        if self.identity_store_key is not None and not self.identity_store_key.strip():
+            raise ValueError("graph enrichment identity_store_key cannot be empty")
         if set(self.sources) != {"ansible_facts", "netconf", "snmp"}:
             raise ValueError("graph enrichment needs explicit switches for all sources")
         return self

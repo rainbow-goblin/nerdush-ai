@@ -1,8 +1,8 @@
 """Build an independent in-memory topology from named Livestatus queries.
 
 queries.yml chooses the collector for each branch. Only allow-listed inventory
-fields and monitoring descriptors enter the graph; Redis and the old graph
-are not data sources. A missing branch is reported without losing its host.
+fields and monitoring descriptors enter the graph. Redis only restores selected
+identity/classification metadata; hardware measurements never come from the old graph. A missing branch is reported without losing its host.
 """
 
 from __future__ import annotations
@@ -30,16 +30,6 @@ from .sources import RawData, read_all
 
 logger = logging.getLogger(__name__)
 
-_PLATFORM_BY_PRODUCT = (
-    ("pfSense", "pfsense", "firewall"),
-    ("Juniper", "junos", "switch"),
-    ("HPE Comware", "comware", "switch"),
-    ("Supermicro Switch", "supermicro", "switch"),
-    ("TrueNAS", "freebsd", "storage"),
-    ("FreeBSD", "freebsd", None),
-)
-_VIRTUAL_MANUFACTURERS = {"QEMU", "VMware, Inc.", "Xen", "innotek GmbH"}
-
 
 def _now() -> str:
     """Timestamp this collection/build attempt, not the age of stored inventory."""
@@ -62,32 +52,33 @@ def _skip_category(reason: str) -> str:
     return "registration_rejected"
 
 
-def classify(inventory: Any, labels: Any) -> tuple[str, str | None, str]:
+def classify(inventory: Any, labels: Any, declaration: Declaration | None = None) -> tuple[str, str | None, str]:
     """Use inventory and labels for platform/role; preserve unknown classifications."""
 
+    policy = (declaration or default_declaration()).host_classification
     system = ipairs(inventory, "hardware/system")
     product = str(system.get("product") or "")
     labels = labels if isinstance(labels, dict) else {}
     platform, device = "unknown", None
-    for marker, candidate, role in _PLATFORM_BY_PRODUCT:
-        if marker in product:
-            platform, device = candidate, role
+    for rule in policy["product_rules"]:
+        if rule["contains"] in product:
+            platform, device = rule["platform"], rule.get("device_type")
             break
     if platform == "unknown":
         family = clean(labels.get("cmk/os_family")) or clean(ipairs(inventory, "software/os").get("type"))
         family = family.lower()
-        if family in {"linux", "freebsd", "windows", "junos", "comware", "supermicro", "pfsense"}:
+        if family in policy["platform_values"]:
             platform = family
-    if labels.get("cmk/device_type") in {"server", "vm", "switch", "firewall", "storage"}:
+    if labels.get("cmk/device_type") in policy["device_values"]:
         device = labels["cmk/device_type"]
     manufacturer = system.get("manufacturer")
     rack_server = bool(
-        manufacturer and system.get("family") == "Server"
-        and ipairs(inventory, "hardware/chassis").get("type") == "Rack Mount Chassis"
+        manufacturer and system.get("family") == policy["rack_family"]
+        and ipairs(inventory, "hardware/chassis").get("type") == policy["rack_chassis"]
     )
-    if manufacturer in _VIRTUAL_MANUFACTURERS or device == "vm":
+    if manufacturer in policy["virtual_manufacturers"] or device in policy["virtual_device_values"]:
         machine = "virtual"
-    elif device in {"switch", "firewall"} or rack_server:
+    elif device in policy["physical_device_values"] or rack_server:
         machine = "physical"
     else:
         machine = "unknown"
@@ -126,6 +117,8 @@ def build(
         if enrichment is not None:
             enrichment.finish(snapshot)
         snapshot.component_report = project_components(snapshot, catalogue or default_catalogue())
+        from .quality import finalize_diagnostics
+        finalize_diagnostics(snapshot, declaration or (catalogue or default_catalogue()).declaration)
         reindex(snapshot)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
@@ -163,7 +156,7 @@ def _build(
         labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
         inventory = raw.inventory.get(name)
         criticality = clean(labels.get("cmk/criticality")) or "unknown"
-        platform, device, machine = classify(inventory, labels)
+        platform, device, machine = classify(inventory, labels, declaration)
         if enrichment is not None:
             extra_platform, extra_machine = enrichment.classifications.get(name, ("unknown", "unknown"))
             target = enrichment.selected.get(name)
@@ -180,7 +173,7 @@ def _build(
             anchor, ports_fragment, previous_host = enrichment.registration(
                 name, inventory, ports_fragment, platform, declaration, attempted_at)
             # Registration can quarantine a conflicting acquisition source.
-            platform, device, machine = classify(inventory, labels)
+            platform, device, machine = classify(inventory, labels, declaration)
             extra_platform, extra_machine = enrichment.classifications.get(name, ("unknown", "unknown"))
             if platform == "unknown":
                 platform = extra_platform if extra_platform != "unknown" else target.platform if target else "unknown"
@@ -261,6 +254,8 @@ def _build(
                 aliases.add(target.inventory_name)
             if previous_host is not None:
                 aliases.update(previous_host.aliases)
+                if previous_host.name != name:
+                    aliases.add(previous_host.name)
         if aliases:
             header["aliases"] = sorted(aliases)
         try:
@@ -321,6 +316,8 @@ def _build(
                 fragment = enrichment.compose(name, Fragment(asset=asset, path=path, state="absent",
                     function="enrichment:" + path, observed_at=attempted_at))
                 _merge_branch(snapshot, fragment, declaration)
+            from .classification import reconcile_host
+            reconcile_host(snapshot, asset, declaration, previous_host, enrichment.origins)
             enrichment.apply_lldp(snapshot, name, asset, inventory, attempted_at, declaration, platform)
         elif any(spec.get("extract") == "lldp" for spec in paths.values()):
             host = snapshot.hosts[asset]
