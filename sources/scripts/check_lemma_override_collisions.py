@@ -17,7 +17,7 @@ matched. Two ways this silently breaks something that used to work:
      anchor requirement too.
 
 This script checks both directions against every .yml under
-YAML/routing/nlp/datasets/ and YAML/routing/nlp/actions/, plus config.yml's existing
+routing/nlp/datasets/ and routing/nlp/actions/, plus config.yml's existing
 lemma_overrides for other languages (in case the same override key is ever
 reused cross-language by mistake), and prints a pass/fail per candidate.
 
@@ -47,8 +47,8 @@ CANDIDATE_OVERRIDES = [
 ]
 
 DATASET_ROOTS = [
-    "YAML/routing/nlp/datasets",
-    "YAML/routing/nlp/actions",
+    "routing/nlp/datasets",
+    "routing/nlp/actions",
 ]
 CONFIG_FILE = "config.yml"
 

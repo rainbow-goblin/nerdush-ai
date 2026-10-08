@@ -26,7 +26,7 @@ loosened to make a malformed tree pass.
 ## Source layout
 
 ~~~text
-YAML/routing/nlp/
+routing/nlp/
 ├── actions/<action_id>.yml
 ├── datasets/en/<action_id>.yml
 ├── datasets/ru/<action_id>.yml
@@ -47,7 +47,7 @@ output is runtime data, not source code:
 
 ## Define an action and its order
 
-Create YAML/routing/nlp/actions/host_status.yml:
+Create routing/nlp/actions/host_status.yml:
 
 ~~~yaml
 schema: nerdush-action/v2

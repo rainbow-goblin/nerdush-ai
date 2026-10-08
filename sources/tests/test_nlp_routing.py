@@ -994,10 +994,10 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     )
     compiled_file = tmp_path / "actions.v5.yml"
     compile_action_catalog(
-        source_root / "YAML/routing/nlp/datasets",
-        source_root / "YAML/routing/nlp/actions",
+        source_root / "routing/nlp/datasets",
+        source_root / "routing/nlp/actions",
         compiled_file,
-        tool_catalog_file=source_root / "YAML/routing/nlp/tool-catalog.v1.yml",
+        tool_catalog_file=source_root / "routing/nlp/tool-catalog.v1.yml",
         settings=settings,
     )
 
@@ -1050,7 +1050,7 @@ def test_production_russian_catalog_routes_regression_matrix(tmp_path: Path) -> 
     dataset = yaml.safe_load(
         (
             source_root
-            / "YAML/routing/nlp/datasets/ru/host_status.yml"
+            / "routing/nlp/datasets/ru/host_status.yml"
         ).read_text(encoding="utf-8")
     )
     production_host_requests = tuple(
@@ -1177,10 +1177,10 @@ def test_v5_english_host_report_recall_precision_and_latency(tmp_path: Path) -> 
     )
     compiled_file = tmp_path / "actions.v5.yml"
     compile_action_catalog(
-        source_root / "YAML/routing/nlp/datasets",
-        source_root / "YAML/routing/nlp/actions",
+        source_root / "routing/nlp/datasets",
+        source_root / "routing/nlp/actions",
         compiled_file,
-        tool_catalog_file=source_root / "YAML/routing/nlp/tool-catalog.v1.yml",
+        tool_catalog_file=source_root / "routing/nlp/tool-catalog.v1.yml",
         settings=settings,
     )
 

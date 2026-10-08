@@ -49,10 +49,10 @@ async def measure(language: str) -> tuple[str, int, float, float, float]:
     )
     compiled_file = Path(f"/tmp/actions_{language}.v5.yml")
     compile_action_catalog(
-        SOURCE_ROOT / "YAML/routing/nlp/datasets",
-        SOURCE_ROOT / "YAML/routing/nlp/actions",
+        SOURCE_ROOT / "routing/nlp/datasets",
+        SOURCE_ROOT / "routing/nlp/actions",
         compiled_file,
-        tool_catalog_file=SOURCE_ROOT / "YAML/routing/nlp/tool-catalog.v1.yml",
+        tool_catalog_file=SOURCE_ROOT / "routing/nlp/tool-catalog.v1.yml",
         settings=settings,
     )
     router = NlpRouter(
@@ -62,7 +62,7 @@ async def measure(language: str) -> tuple[str, int, float, float, float]:
         asset_reference_resolver=known_asset_references,
     )
     dataset = yaml.safe_load(
-        (SOURCE_ROOT / f"YAML/routing/nlp/datasets/{language}/host_status.yml").read_text(
+        (SOURCE_ROOT / f"routing/nlp/datasets/{language}/host_status.yml").read_text(
             encoding="utf-8"
         )
     )

@@ -756,10 +756,10 @@ class NlpRoutingSettings(BaseModel):
 
     enabled: bool = True
     rules_version: str = "v2"
-    compiled_rules_file_v5: str = "YAML/routing/nlp/compiled/actions.v5.yml"
-    actions_dir: str = "YAML/routing/nlp/actions"
-    datasets_dir: str = "YAML/routing/nlp/datasets"
-    tool_catalog_file: str = "YAML/routing/nlp/tool-catalog.v1.yml"
+    compiled_rules_file_v5: str = "/opt/nerdush/nlp/compiled/actions.v5.yml"
+    actions_dir: str = "routing/nlp/actions"
+    datasets_dir: str = "routing/nlp/datasets"
+    tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
     compilation_report_file_v5: str = (
         "/opt/nerdush/nlp/compiled/compilation-report.v5.json"
     )
@@ -1740,6 +1740,9 @@ _RUNTIME_PATH_DEFAULTS: dict[tuple[str, ...], str] = {
         "bot/recipes/ssh_keys/pfsense_known_hosts"
     ),
     ("profiling", "output_dir"): "profiles",
+    ("agent", "nlp_routing", "compiled_rules_file_v5"): (
+        "nlp/compiled/actions.v5.yml"
+    ),
     ("agent", "nlp_routing", "compilation_report_file_v5"): (
         "nlp/compiled/compilation-report.v5.json"
     ),
@@ -1783,7 +1786,7 @@ def _resolve_under_runtime_base(value: object, *, base_dir: Path, field: str) ->
     return str(resolved)
 
 
-def _resolve_runtime_paths(data: dict[str, Any], *, source_dir: Path | None = None) -> None:
+def _resolve_runtime_paths(data: dict[str, Any]) -> None:
     """Resolve only deployment-runtime paths against one configured root.
 
     Source-tree paths remain relative to config.yml, while external mounts such
@@ -1799,15 +1802,6 @@ def _resolve_runtime_paths(data: dict[str, Any], *, source_dir: Path | None = No
     if base_dir == Path(base_dir.anchor):
         raise ValueError("paths.base_dir cannot be a filesystem root")
     path_config["base_dir"] = str(base_dir)
-
-    # Compiled YAML belongs beside its source catalogues; JSON reports and
-    # linguistic model weights continue to use deployment-runtime storage.
-    nlp = _config_mapping(data, ("agent", "nlp_routing"))
-    compiled = Path(nlp.get("compiled_rules_file_v5", "YAML/routing/nlp/compiled/actions.v5.yml"))
-    nlp["compiled_rules_file_v5"] = str(
-        compiled.resolve() if compiled.is_absolute()
-        else ((source_dir or Path(__file__).resolve().parents[1]) / compiled).resolve()
-    )
 
     for path, default in _RUNTIME_PATH_DEFAULTS.items():
         section = _config_mapping(data, path[:-1])
@@ -1837,7 +1831,7 @@ def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
         data = yaml.safe_load(stream) or {}
     if not isinstance(data, dict):
         raise TypeError(f"Configuration must be a mapping: {config_path}")
-    _resolve_runtime_paths(data, source_dir=config_path.parent)
+    _resolve_runtime_paths(data)
     agent = data.get("agent", {})
     if not isinstance(agent, dict):
         raise TypeError("agent configuration must be a mapping")
@@ -1860,7 +1854,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
         data = yaml.safe_load(stream) or {}
     if not isinstance(data, dict):
         raise TypeError(f"Configuration must be a mapping: {config_path}")
-    _resolve_runtime_paths(data, source_dir=config_path.parent)
+    _resolve_runtime_paths(data)
     enrichment = data.get("topology", {}).get("enrichment")
     if enrichment:
         enrichment["standard_file"] = str((config_path.parent / enrichment["standard_file"]).resolve())

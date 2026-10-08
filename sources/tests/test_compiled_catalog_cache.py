@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from nerdush.config import load_nlp_routing_settings
 from nerdush.routing.compiled_catalog import ensure_compiled_catalog
 
 
@@ -98,6 +99,46 @@ def _compiler(calls: list[int]):
         return payload
 
     return compile_catalog
+
+
+# Regression case: compiled catalog is reused when every input matches.
+@pytest.mark.parametrize("use_shipped_settings", [True, False])
+def test_configured_compilation_starts_and_reuses_runtime_artifacts(
+    tmp_path: Path, monkeypatch, use_shipped_settings: bool
+) -> None:
+    """Exercise the compiler with resolved configuration, including its defaults."""
+    monkeypatch.setattr(
+        "nerdush.routing.compiled_catalog.importlib.metadata.version",
+        lambda _package: "1.14.0",
+    )
+    paths = _inputs(tmp_path)
+    source_root = Path(__file__).resolve().parents[1]
+    shipped = yaml.safe_load((source_root / "config.yml").read_text())
+    config = {"paths": {"base_dir": str(tmp_path / "runtime")}}
+    if use_shipped_settings:
+        config["agent"] = {"nlp_routing": shipped["agent"]["nlp_routing"]}
+    config_file = tmp_path / "config.yml"
+    config_file.write_text(yaml.safe_dump(config))
+    settings = load_nlp_routing_settings(config_file)
+    paths.update(
+        source_dir=source_root / settings.datasets_dir,
+        actions_dir=source_root / settings.actions_dir,
+        tool_catalog_file=source_root / settings.tool_catalog_file,
+        output_file=Path(settings.selected_compiled_rules_file),
+        report_file=Path(settings.selected_compilation_report_file),
+        manifest_file=Path(settings.selected_compilation_manifest_file),
+    )
+    calls: list[int] = []
+    compiler = _compiler(calls)
+    first = ensure_compiled_catalog(**paths, settings=settings, compiler=compiler)
+    second = ensure_compiled_catalog(**paths, settings=settings, compiler=compiler)
+
+    assert first.refreshed is True
+    assert second.refreshed is False
+    assert calls == [1]
+    for field in ("output_file", "report_file", "manifest_file"):
+        assert paths[field].parent == tmp_path / "runtime/nlp/compiled"
+        assert paths[field].is_file()
 
 
 # Regression case: compiled catalog is reused when every input matches.

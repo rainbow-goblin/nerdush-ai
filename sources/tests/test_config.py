@@ -193,7 +193,7 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
         },
         "agent": {
             "nlp_routing": {
-                "actions_dir": "YAML/routing/nlp/actions",
+                "actions_dir": "routing/nlp/actions",
             }
         },
     }
@@ -211,7 +211,7 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
         "/run/secrets/vars.yml"
     )
     assert data["agent"]["nlp_routing"]["actions_dir"] == (
-        "YAML/routing/nlp/actions"
+        "routing/nlp/actions"
     )
     assert data["agent"]["nlp_routing"]["stanza_model_dir"] == (
         "/srv/nerdush/nlp/stanza"
@@ -321,14 +321,14 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.rules_version == "v2"
     assert settings.agent.nlp_routing.compile_on_startup is True
     assert settings.agent.nlp_routing.matcher_mode == "grammar_v5"
-    assert settings.agent.nlp_routing.actions_dir == "YAML/routing/nlp/actions"
-    assert settings.agent.nlp_routing.datasets_dir == "YAML/routing/nlp/datasets"
+    assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
+    assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
     assert (
         settings.agent.nlp_routing.tool_catalog_file
-        == "YAML/routing/nlp/tool-catalog.v1.yml"
+        == "routing/nlp/tool-catalog.v1.yml"
     )
     assert settings.agent.nlp_routing.selected_compiled_rules_file == (
-        str(_config_path().parent / "YAML/routing/nlp/compiled/actions.v5.yml")
+        "/opt/nerdush/nlp/compiled/actions.v5.yml"
     )
     assert settings.agent.nlp_routing.selected_compilation_report_file == (
         "/opt/nerdush/nlp/compiled/compilation-report.v5.json"

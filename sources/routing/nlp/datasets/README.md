@@ -1,18 +1,18 @@
 # Deterministic multilingual Action DSL routing
 
 NLP datasets describe how users express an action. The language-neutral files
-in `sources/YAML/routing/nlp/actions/` describe exactly how that action is executed. Runtime routing
+in `sources/routing/nlp/actions/` describe exactly how that action is executed. Runtime routing
 never invents tool names or arguments for a matched deterministic action.
 
 Every action must have the same filename in all configured language folders:
 
 ```text
-YAML/routing/nlp/actions/host_status.yml
-YAML/routing/nlp/datasets/en/host_status.yml
-YAML/routing/nlp/datasets/ru/host_status.yml
-YAML/routing/nlp/datasets/he/host_status.yml
-YAML/routing/nlp/datasets/pt/host_status.yml
-YAML/routing/nlp/datasets/es/host_status.yml
+routing/nlp/actions/host_status.yml
+routing/nlp/datasets/en/host_status.yml
+routing/nlp/datasets/ru/host_status.yml
+routing/nlp/datasets/he/host_status.yml
+routing/nlp/datasets/pt/host_status.yml
+routing/nlp/datasets/es/host_status.yml
 ```
 
 A dataset contains phrases and typed placeholders declared by the action:
@@ -45,7 +45,7 @@ base prevents startup instead of silently activating stale routing.
 The generated files are:
 
 ```text
-YAML/routing/nlp/compiled/actions.v5.yml
+/opt/nerdush/nlp/compiled/actions.v5.yml
 /opt/nerdush/nlp/compiled/compilation-report.v5.json
 /opt/nerdush/nlp/compiled/compilation-manifest.v5.json
 ```

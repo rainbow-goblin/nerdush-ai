@@ -688,10 +688,10 @@ agent:
   nlp_routing:
     enabled: true
     rules_version: v2
-    compiled_rules_file_v5: YAML/routing/nlp/compiled/actions.v5.yml
-    actions_dir: YAML/routing/nlp/actions
-    datasets_dir: YAML/routing/nlp/datasets
-    tool_catalog_file: YAML/routing/nlp/tool-catalog.v1.yml
+    compiled_rules_file_v5: nlp/compiled/actions.v5.yml
+    actions_dir: routing/nlp/actions
+    datasets_dir: routing/nlp/datasets
+    tool_catalog_file: routing/nlp/tool-catalog.v1.yml
     compilation_report_file_v5: nlp/compiled/compilation-report.v5.json
     compilation_manifest_file_v5: nlp/compiled/compilation-manifest.v5.json
     compile_on_startup: true

@@ -25,7 +25,7 @@ ssh root@monitoring 'cd /opt/nerdush/bot/code && git status --short'
 
 Generated NLP files must not make this checkout dirty. They belong to
 `/opt/nerdush/nlp/compiled/` inside the container. If an older installation still
-modifies `sources/YAML/routing/nlp/compiled/`, inspect it before changing or deleting
+modifies `sources/routing/nlp/compiled/`, inspect it before changing or deleting
 anything; deploy the runtime-artifact configuration instead of using a destructive
 Git command.
 
