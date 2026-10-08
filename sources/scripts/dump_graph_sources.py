@@ -4,13 +4,17 @@
 On the Docker host:
     python3 dump_graph_sources.py --container nerdush-ai --output /opt/nerdush
 
-Creates four nerdush-raw-{check_mk,ansible_facts,snmp,netconf}-TIMESTAMP.zip files.
+Creates exactly four nerdush-{check_mk,ansible_facts,snmp,netconf}-TIMESTAMP.json files.
 Use --in-container for direct collection. --config and --bot-dir are container
 paths. --request-timeout overrides per-request timeouts without editing config.
 
-No graph is built: no schema projection, asset registration, Redis reuse,
-software exclusion, graph publication, active inventory replacement or deploy.
-Raw facts/results and XML/OID evidence remain available for unidentified hosts.
+Each file starts at root.hosts[asset:sha256:...], with the same host keys in all
+four files. A single shared locator registry assigns stable IDs by canonical
+host name, independently of hardware identity, success or source. These are
+diagnostic export IDs, not a rewrite/import of the resident topology graph.
+Hardware, storage, network, OS and monitoring branches contain source data.
+Unknown fields, original files, XML, binary OIDs and partial responses are also
+embedded without truncation. No ZIPs or sidecar files are produced.
 Checkmk exports all advertised columns of current topology/monitoring tables.
 It reads the inventory already stored by Checkmk; it does not trigger inventory.
 Ansible runs complete setup facts (including configured Windows targets).
@@ -21,7 +25,7 @@ Unsupported RPCs and failed protocols are reported, never replaced with defaults
 Protocols use the bot's settings, auth selection, framing and existing transports.
 Timeouts and target credentials still determine the available coverage.
 Connection secrets are not printed or exported from the Ansible inventory.
-Source replies, including device configuration, are kept in private ZIP files.
+Source replies, including device configuration, are kept in private JSON files.
 Exit 1 indicates failures/partial coverage; successfully obtained data is retained.
 """
 
@@ -30,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import importlib
 import ipaddress
 import json
@@ -47,7 +52,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
 
 SOURCES = ("checkmk", "ansible_facts", "snmp", "netconf")
 TABLES = ("hosts", "services", "hostgroups", "servicegroups", "contactgroups",
@@ -77,9 +81,9 @@ def now() -> str:
 
 
 def dump_name(source: str, run_id: str) -> str:
-    """Name raw archives distinctly from normalized graph2 snapshots."""
+    """Name the four standalone source JSON documents for the same run."""
     label = "check_mk" if source == "checkmk" else source
-    return f"nerdush-raw-{label}-{run_id}.zip"
+    return f"nerdush-{label}-{run_id}.json"
 
 
 def bot_modules(bot_dir: Path | None):
@@ -101,21 +105,6 @@ def write_json(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as stream:
         json.dump(payload, stream, ensure_ascii=False, indent=2)
-
-
-def pack(root: Path, output: Path, report: dict) -> None:
-    """Publish one private archive atomically after preserving every source file."""
-    write_json(root / "index.json", report)
-    descriptor, staged = tempfile.mkstemp(prefix=".raw-dump-", dir=output.parent)
-    os.close(descriptor)
-    try:
-        with ZipFile(staged, "w", ZIP_DEFLATED) as archive:
-            for path in sorted(root.rglob("*")):
-                if path.is_file():
-                    archive.write(path, path.relative_to(root).as_posix())
-        os.replace(staged, output)
-    finally:
-        Path(staged).unlink(missing_ok=True)
 
 
 async def live_wire(reader, lines: list[str], directory: Path):
@@ -271,6 +260,23 @@ def prepare_targets(raw, resolved, topology, standard) -> list[Target]:
     baseline = set(effective) | set(members) | set(overrides)
     targets = []
     excluded = set(standard["inventory"]["excluded_addresses"])
+    baseline_addresses = {}
+    checkmk_addresses = {}
+    for name in baseline:
+        variables = {**effective.get(name, {}), **overrides.get(name, {})}
+        address = str(variables.get("ansible_host") or raw.hosts.get(name, {}).get("address") or name).strip()
+        baseline_addresses.setdefault(address, []).append(name)
+    for name, row in raw.hosts.items():
+        checkmk_addresses.setdefault(str(row.get("address") or "").strip(), []).append(name)
+    matched = {}
+    for name in baseline:
+        exact = [host for host in raw.hosts if host.casefold() == name.casefold()]
+        address = next(key for key, names in baseline_addresses.items() if name in names)
+        # An address links aliases only when both inventories have one owner.
+        # Shared/NAT addresses never merge distinct hosts or suppress a locator.
+        matched[name] = exact or (checkmk_addresses.get(address, [])
+            if len(baseline_addresses[address]) == 1 and len(checkmk_addresses.get(address, [])) == 1 else [])
+    covered = {host for names in matched.values() for host in names}
     for name in sorted(baseline | set(raw.hosts)):
         if name.casefold() in disabled:
             continue
@@ -279,12 +285,9 @@ def prepare_targets(raw, resolved, topology, standard) -> list[Target]:
         address = str(variables.get("ansible_host") or row.get("address") or name).strip()
         if address in excluded:
             continue
-        # Preserve all baseline aliases; suppress only a duplicate Checkmk-only
-        # locator when an existing declaration already covers the same address.
-        if name not in baseline and any(target.address == address for target in targets):
+        if name not in baseline and name in covered:
             continue
-        names = [host for host, data in raw.hosts.items()
-                 if host.casefold() == name.casefold() or str(data.get("address") or "") == address]
+        names = matched.get(name, [name] if name in raw.hosts else [])
         if not row and len(names) == 1:
             row = raw.hosts[names[0]]
         groups = set(members.get(name, ())) | set(declared.get(name, ()))
@@ -299,6 +302,287 @@ def prepare_targets(raw, resolved, topology, standard) -> list[Target]:
     for index, target in enumerate(targets):
         target.folder = f"hosts/{index:06d}"
     return targets
+
+
+class AssetCatalog:
+    """Assign export IDs once, reusing explicit/unique locator alias matches."""
+
+    def __init__(self, raw, targets, reports):
+        """Include failed/unqueried hosts and never depend on UUID/MAC availability."""
+        groups = []
+        for target in targets:
+            groups.append(set([target.name, *target.checkmk_names]))
+        groups.extend({name} for name in raw.hosts)
+        groups.extend({item["name"]} for report in reports.values()
+                      for item in report.get("hosts", []) if item.get("name"))
+        components = []
+        for names in groups:
+            tokens = {name.casefold() for name in names}
+            overlaps = [part for part in components if tokens & {name.casefold() for name in part}]
+            for part in overlaps:
+                names |= part
+                components.remove(part)
+            components.append(names)
+        self.by_name = {}
+        self.hosts = {}
+        for names in sorted(components, key=lambda part: sorted(part)[0]):
+            checkmk = sorted(names & set(raw.hosts))
+            canonical = (checkmk or sorted(names))[0]
+            asset = "asset:sha256:" + hashlib.sha256(
+                ("nerdush-source-dump:v1:" + canonical.casefold()).encode("utf-8")).hexdigest()
+            addresses = {str(raw.hosts[name].get("address") or "") for name in checkmk}
+            addresses.update(target.address for target in targets if target.name in names)
+            self.hosts[asset] = {"name": canonical, "aliases": sorted(names - {canonical}),
+                                 "addresses": sorted(addresses - {""})}
+            for name in names:
+                self.by_name[name.casefold()] = asset
+
+    def asset(self, name):
+        """Resolve a known locator without fuzzy matching or address guessing."""
+        return self.by_name[name.casefold()]
+
+
+def read_json(path: Path, default=None):
+    """Read a staged response; the original bytes are retained separately."""
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else default
+
+
+def branch(host: dict, path: str) -> dict:
+    """Create a nested destination without flattening source leaf values."""
+    value = host
+    for key in path.split("."):
+        value = value.setdefault(key, {})
+    return value
+
+
+def capture_file(path: Path) -> dict:
+    """Embed exact bytes as UTF-8 or base64, with a hash for lossless recovery."""
+    data = path.read_bytes()
+    result = {"size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    try:
+        result.update(encoding="utf-8", text=data.decode("utf-8"))
+    except UnicodeDecodeError:
+        result.update(encoding="base64", base64=base64.b64encode(data).decode("ascii"))
+    return result
+
+
+def xml_tree(element: ET.Element) -> dict:
+    """Preserve namespaced tags, attributes, mixed text and repeated-child order."""
+    result = {"tag": element.tag, "attributes": dict(element.attrib),
+              "text": element.text, "tail": element.tail, "children": {}}
+    order = []
+    for child in element:
+        children = result["children"].setdefault(child.tag, [])
+        order.append({"tag": child.tag, "index": len(children)})
+        children.append(xml_tree(child))
+    result["child_order"] = order
+    return result
+
+
+def inventory_tree(value):
+    """Turn Checkmk Nodes into natural branches, retaining every other property."""
+    if isinstance(value, list):
+        return [inventory_tree(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    # Keep ordinary dictionaries untouched in shape; unfold only inventory Nodes.
+    result = {key: inventory_tree(item) for key, item in value.items() if key != "Nodes"}
+    nodes = value.get("Nodes")
+    if isinstance(nodes, dict):
+        for key, item in nodes.items():
+            if key in result:
+                result.setdefault("_nodes", {})[key] = inventory_tree(item)
+            else:
+                result[key] = inventory_tree(item)
+    elif "Nodes" in value:
+        result["Nodes"] = inventory_tree(nodes)
+    return result
+
+
+def place_inventory(host, inventory):
+    """Expose complete Checkmk subtrees, including unsupported source branches."""
+    for key, value in inventory_tree(inventory).items():
+        destination = key if key in {"hardware", "storage", "network", "os"} else "extensions.checkmk.inventory"
+        if destination == key:
+            branch(host, destination)["inventory"] = value
+        else:
+            branch(host, destination)[key] = value
+
+
+def fact_path(name, value):
+    """Group complete Ansible values by topic; unknown names remain available."""
+    key = name.removeprefix("ansible_")
+    if isinstance(value, dict) and any(field in value for field in ("macaddress", "ipv4", "ipv6", "device")):
+        if "type" in value or "macaddress" in value:
+            return f"network.interfaces.{key}"
+    if key.startswith(("processor", "architecture", "machine")):
+        return "hardware.cpu.facts"
+    if key.startswith(("mem", "swap")):
+        return "hardware.memory.facts"
+    if key in {"devices", "device_links"}:
+        return "hardware.disks.facts"
+    if key.startswith(("bios", "board", "chassis", "product", "system_vendor", "form_factor")):
+        return "hardware.server.facts"
+    if key.startswith(("mount", "lvm", "zfs", "iscsi", "fibre_channel")):
+        return "storage.facts"
+    if key.startswith(("interface", "default_ipv", "all_ipv", "dns", "hostname", "fqdn", "domain", "nodename")):
+        return "network.facts"
+    if key.startswith(("distribution", "os_family", "kernel", "pkg_mgr", "service_mgr", "python", "selinux", "apparmor", "lsb")):
+        return "os.facts"
+    if key.startswith("virtualization"):
+        return "virtualization.facts"
+    return "extensions.ansible_facts.facts"
+
+
+def place_facts(host, facts):
+    """Retain original fact names and values with no schema whitelist or cap."""
+    for key, value in facts.items():
+        branch(host, fact_path(key, value))[key] = value
+
+
+def oid_path(oid):
+    """Route familiar MIB families; retain the full OID in every leaf record."""
+    families = (
+        ("1.3.6.1.2.1.31", "network.interfaces.if_mib"),
+        ("1.3.6.1.2.1.2", "network.interfaces.if_mib"),
+        ("1.0.8802.1.1.2", "network.lldp"),
+        ("1.3.6.1.2.1.17", "network.bridges"),
+        ("1.3.6.1.2.1.4", "network.ip"),
+        ("1.3.6.1.2.1.47", "hardware.entity"),
+        ("1.3.6.1.2.1.99", "hardware.sensors"),
+        ("1.3.6.1.2.1.25.2", "storage.host_resources"),
+        ("1.3.6.1.2.1.25.3", "hardware.host_resources"),
+        ("1.3.6.1.2.1.25", "os.host_resources"),
+        ("1.3.6.1.2.1.1", "os.system"),
+        ("1.3.6.1.4.1", "extensions.snmp.enterprises"),
+    )
+    for prefix, path in families:
+        if oid == prefix or oid.startswith(prefix + "."):
+            return path
+    return "extensions.snmp.other"
+
+
+def place_oids(host, path):
+    """Nest all OID components; keep duplicate observations instead of overwriting."""
+    if not path.is_file():
+        return
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                host["collection"].setdefault("packing_issues", []).append("invalid OID line retained in evidence.files")
+                continue
+            value = branch(host, oid_path(row["oid"])).setdefault("oids", {})
+            for component in row["oid"].split("."):
+                value = value.setdefault(component, {})
+            value.setdefault("observations", []).append(row)
+
+
+def operation_path(name):
+    """Place full NETCONF replies by topic without reducing their XML fields."""
+    if name.startswith("interfaces") or name.startswith("interface_optics"):
+        return "network.interfaces.operations"
+    if name.startswith("lldp"):
+        return "network.lldp.operations"
+    if name in {"chassis", "fpc", "virtual_chassis", "environment", "alarms"}:
+        return "hardware.operations"
+    if name == "storage":
+        return "storage.operations"
+    if name in {"system", "uptime", "routing_engine"}:
+        return "os.operations"
+    if name in {"running_config", "committed_config"}:
+        return "configuration.operations"
+    if name in {"get"} or name.startswith("extra_"):
+        return "extensions.netconf.operations"
+    return "network.operations"
+
+
+def place_netconf(host, directory, item):
+    """Include each RPC status and complete structured reply plus original wire files."""
+    for name, status in item.get("operations", {}).items():
+        operation = {"collection": status}
+        request = read_json(directory / name / "request.json")
+        if request is not None:
+            operation["request"] = request
+        for kind in ("reply", "hello"):
+            path = directory / name / f"{kind}.xml"
+            if path.is_file():
+                try:
+                    operation[kind] = xml_tree(ET.parse(path).getroot())
+                except (ET.ParseError, RecursionError):
+                    operation.setdefault("packing_issues", []).append(f"{kind} XML retained in evidence.files")
+        branch(host, operation_path(name))[name] = operation
+
+
+def source_tree(directory, report, catalog):
+    """Build a standalone topology-style document with a common host key set."""
+    hosts = {asset: {**identity, "hardware": {}, "storage": {}, "network": {},
+                     "os": {}, "services": {}, "extensions": {},
+                     "collection": {"state": "not_collected"}, "evidence": {"files": {}}}
+             for asset, identity in catalog.hosts.items()}
+    root = {"hosts": hosts, "collection": report, "source_evidence": {"files": {}}}
+    folder_owners = {}
+    source = report["source"]
+    for item in report.get("hosts", []):
+        if not item.get("name"):
+            continue
+        host = hosts[catalog.asset(item["name"])]
+        host["collection"].setdefault("attempts", []).append(item)
+        host["collection"]["state"] = item.get("state", item.get("inventory_state", "ok"))
+        if item.get("path"):
+            folder_owners[item["path"]] = host
+            path = directory / item["path"]
+            if source == "ansible_facts":
+                place_facts(host, read_json(path / "facts.json", {}))
+            elif source == "snmp":
+                place_oids(host, path / "oids.jsonl")
+            elif source == "netconf":
+                place_netconf(host, path, item)
+    if source == "checkmk":
+        for row in read_json(directory / "tables/hosts.json", []):
+            if not row.get("name"):
+                continue
+            host = hosts[catalog.asset(row["name"])]
+            branch(host, "monitoring").setdefault("hosts", []).append(row)
+            host["collection"]["state"] = "ok"
+            inventory = row.get("mk_inventory")
+            try:
+                inventory = json.loads(inventory) if isinstance(inventory, str) else inventory
+                if isinstance(inventory, dict):
+                    place_inventory(host, inventory)
+            except ValueError:
+                host["collection"]["inventory_state"] = "invalid_json"
+        for row in read_json(directory / "tables/services.json", []):
+            name = row.get("host_name")
+            if name and name.casefold() in catalog.by_name:
+                host = hosts[catalog.asset(name)]
+                host["services"].setdefault(str(row.get("description", "")), []).append(row)
+        root["monitoring"] = {path.stem: read_json(path) for path in sorted((directory / "tables").glob("*.json"))
+                              if path.stem not in {"hosts", "services"}}
+    # Every staging file is embedded exactly once, even files from failed/unknown
+    # requests; nothing relies on a surviving temporary directory or sidecar.
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(directory).as_posix()
+        owner = next((host for folder, host in folder_owners.items()
+                      if relative.startswith(folder + "/")), None)
+        files = owner["evidence"]["files"] if owner is not None else root["source_evidence"]["files"]
+        files[relative] = capture_file(path)
+    return {"root": root}
+
+
+def pack(directory, output, report, catalog):
+    """Atomically publish one private JSON; all metadata and bytes are inside it."""
+    payload = source_tree(directory, report, catalog)
+    descriptor, staged = tempfile.mkstemp(prefix=".source-json-", dir=output.parent)
+    os.close(descriptor)
+    try:
+        write_json(Path(staged), payload)
+        os.replace(staged, output)
+    finally:
+        Path(staged).unlink(missing_ok=True)
 
 
 def facts_inventory(targets: list[Target], directory: Path) -> Path:
@@ -582,7 +866,7 @@ async def collect_netconf(topology, targets, root: Path, report: dict, request_t
 
 
 async def collect_all(args) -> int:
-    """Collect four archives sequentially; source failures retain their evidence."""
+    """Collect four sources, then publish four JSONs using one shared ID registry."""
     config = bot_modules(args.bot_dir)
     settings = config.load_settings(args.config)
     import yaml
@@ -600,13 +884,17 @@ async def collect_all(args) -> int:
     targets = []
     target_error = None
     failed = False
+    reports = {}
     with tempfile.TemporaryDirectory(prefix="nerdush-raw-sources-") as temporary:
         for source in SOURCES:
             print(f"Collecting raw {source} ...", flush=True)
             root = Path(temporary) / source
             root.mkdir()
-            report = {"format": "nerdush-raw-source-v1", "version": __version__, "source": source,
-                      "started_at": now(), "normalized": False, "state": "ok"}
+            report = {"format": "nerdush-source-tree-v2", "version": __version__, "source": source,
+                      "run_id": args.run_id, "started_at": now(), "state": "ok",
+                      "identity_policy": "shared canonical locator name; export IDs independent of hardware identity",
+                      "schema_note": "lossless diagnostic tree in topology2 style; not a resident graph import"}
+            reports[source] = report
             try:
                 if source == "checkmk":
                     bootstrap = await collect_checkmk(settings, root, report, args.request_timeout)
@@ -617,7 +905,13 @@ async def collect_all(args) -> int:
                         except Exception as exc:  # noqa: BLE001 - still try Checkmk-only locators
                             resolved = {}
                             target_error = type(exc).__name__
-                        targets = prepare_targets(bootstrap, resolved, topology, standard)
+                        try:
+                            targets = prepare_targets(bootstrap, resolved, topology, standard)
+                        except Exception as exc:  # noqa: BLE001 - retain Checkmk endpoints on baseline failure
+                            target_error = type(exc).__name__
+                            targets = [Target(name, str(row.get("address") or name), {}, "unclassified",
+                                       checkmk_names=[name], folder=f"hosts/{index:06d}")
+                                       for index, (name, row) in enumerate(sorted(bootstrap.hosts.items()))]
                     if target_error:
                         report["baseline_resolution_error"] = target_error
                     if source == "ansible_facts":
@@ -635,18 +929,37 @@ async def collect_all(args) -> int:
                     report["state"] = "partial"
                 if not report.get("hosts") and source != "checkmk":
                     report["state"] = "no_targets"
-            except Exception as exc:  # noqa: BLE001 - archive partial files and continue
+            except Exception as exc:  # noqa: BLE001 - retain partial files and continue
                 report.update(state="partial" if any(root.rglob("*")) else "failed", error_type=type(exc).__name__)
+            if source == "checkmk":
+                # A later table can fail after the hosts response was saved.
+                # Recover those actual locators instead of losing the bootstrap.
+                for row in read_json(root / "tables/hosts.json", []):
+                    if row.get("name"):
+                        bootstrap.hosts[row["name"]] = row
+                for row in read_json(root / "tables/services.json", []):
+                    if row.get("host_name"):
+                        bootstrap.hosts.setdefault(row["host_name"], {"name": row["host_name"]})
+                for name, row in bootstrap.hosts.items():
+                    try:
+                        inventory = row.get("mk_inventory")
+                        inventory = json.loads(inventory) if isinstance(inventory, str) else inventory
+                        if isinstance(inventory, dict):
+                            bootstrap.inventory[name] = inventory
+                    except ValueError:
+                        pass  # Invalid originals remain in the saved host response.
             report["finished_at"] = now()
-            output = args.output / dump_name(source, args.run_id)
-            pack(root, output, report)
-            print(f"Saved {source}: {report['state']}; {output}", flush=True)
             failed |= report["state"] != "ok"
+        catalog = AssetCatalog(bootstrap, targets, reports)
+        for source in SOURCES:
+            output = args.output / dump_name(source, args.run_id)
+            pack(Path(temporary) / source, output, reports[source], catalog)
+            print(f"Saved {source}: {reports[source]['state']}; {len(catalog.hosts)} assets; {output}", flush=True)
     return int(failed)
 
 
 def through_container(args) -> int:
-    """Run this file via stdin and atomically copy the four archives to the host."""
+    """Run via docker exec; validate and atomically copy four JSONs to the host."""
     args.output.mkdir(parents=True, exist_ok=True)
     remote = f"/tmp/nerdush-raw-sources-{args.run_id}"
     command = ["docker", "exec", "-i", args.container, "python3", "-",
@@ -660,6 +973,7 @@ def through_container(args) -> int:
     completed = subprocess.run(command, input=Path(__file__).read_bytes(), check=False)
     failed = completed.returncode != 0
     copied = 0
+    common_assets = None
     for source in SOURCES:
         name = dump_name(source, args.run_id)
         descriptor, staged = tempfile.mkstemp(prefix=".raw-dump-", dir=args.output)
@@ -669,6 +983,14 @@ def through_container(args) -> int:
             if result.returncode:
                 failed = True
                 continue
+            document = read_json(Path(staged))
+            tree = document["root"]
+            if tree["collection"]["source"] != source or tree["collection"]["run_id"] != args.run_id:
+                raise ValueError("copied source/run does not match requested export")
+            assets = set(tree["hosts"])
+            if common_assets is not None and assets != common_assets:
+                raise ValueError("source JSONs do not share the same asset registry")
+            common_assets = assets
             os.chmod(staged, 0o600)
             os.replace(staged, args.output / name)
             copied += 1
@@ -679,7 +1001,7 @@ def through_container(args) -> int:
         subprocess.run(["docker", "exec", args.container, "python3", "-c",
                         "import shutil,sys; shutil.rmtree(sys.argv[1])", remote], check=False)
     else:
-        print(f"Copied {copied}/4 archives; remaining files are at {args.container}:{remote}", file=sys.stderr)
+        print(f"Copied {copied}/4 JSON files; remaining files are at {args.container}:{remote}", file=sys.stderr)
     return int(failed)
 
 
@@ -705,7 +1027,7 @@ def main(argv=None) -> int:
     try:
         return asyncio.run(collect_all(args)) if args.in_container else through_container(args)
     except (OSError, RuntimeError, ValueError, TypeError, ImportError) as exc:
-        print(f"Raw collection failed: {type(exc).__name__}; check container, bot path and configuration", file=sys.stderr)
+        print(f"Source collection failed: {type(exc).__name__}; check container, bot path and configuration", file=sys.stderr)
         return 1
 
 
