@@ -13,14 +13,14 @@ remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.74
+## Current runtime: 1.0.77
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
 StatsGroupBy. Native Livestatus and configured fixed collectors supply other
 sources through the same service. See [responsibilities](../docs/responsibilities.md),
 [the query standard](../docs/infrastructure-query.md) and
-[release 1.0.74](../docs/releases/1.0.74.md).
+[release 1.0.77](../docs/releases/1.0.77.md).
 
 ## Shared equipment classification and persistent identity
 
@@ -100,6 +100,22 @@ Compiled reference patterns are reused for NLP spans.
 DEBUG query logs report access mode, scope size, predicate evaluations and used
 fields. Counts do not serialize indexed values. See release 1.0.74 for measured
 performance and memory overhead on the supplied dump.
+
+## Complete source preservation
+
+From 1.0.77, `Host.extensions` retains every supported source object and value
+without object-count, field-count, nesting-depth or string-length quotas.
+Source and nested-object traversal use explicit stacks rather than Python
+recursion. Source types, timestamps, field-name escaping and deterministic order
+are retained. Sensitive/unsupported evidence and genuinely partial acquisition
+still produce explicit coverage issues according to the YAML standard.
+
+LQL no longer counts visited objects or aborts after a numeric object quota.
+Its shared deadline, expression/regex validation and result framing remain
+independent settings. Deep extension requests therefore traverse the full
+resident scope while preserving complete input/matched coverage and an explicit
+output Limit. Previously discarded source values require a fresh collection;
+removing a quota cannot reconstruct them from a partial dump.
 
 ## Static enrichment
 

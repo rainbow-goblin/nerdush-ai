@@ -142,7 +142,7 @@ class EnrichmentPass:
         self.declaration = declaration
         from .extensions import capture
         self.extension_captures[(name, source)] = capture(source, payload, declaration,
-            observed_at, complete=complete, standard=self.standard, limits=getattr(self.policy, "extension_limits", None))
+            observed_at, complete=complete, standard=self.standard)
         classification = self.standard["classification"]
         platform = next((classification["platforms"].get(payload.get(field))
                          for field in classification["platform_fields"]

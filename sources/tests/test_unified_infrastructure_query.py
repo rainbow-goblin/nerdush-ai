@@ -3,9 +3,8 @@
 from types import SimpleNamespace
 
 import pytest
-
-from nerdush.infrastructure_query.service import InfrastructureQueryService, parse
 from nerdush.infrastructure_query.problems import read_problems
+from nerdush.infrastructure_query.service import InfrastructureQueryService, parse
 from nerdush.topology2.query_results import execute_result
 
 
@@ -157,7 +156,7 @@ def test_local_projection_preserves_each_merged_cell_origin():
     live_row = {"source": "livestatus", "rows": [{"name": "node2", "state": 2}],
                 "query_complete": True}
     merged = InfrastructureQueryService._combine([graph_row, live_row], issues=[])
-    limits = SimpleNamespace(max_expression_nodes=256, max_graph_objects=200000, max_depth=32,
+    limits = SimpleNamespace(max_expression_nodes=256, max_depth=32,
                              max_rows=10000, regex_timeout_seconds=.05, max_query_bytes=65536,
                              timeout_seconds=45)
     result = execute_result(

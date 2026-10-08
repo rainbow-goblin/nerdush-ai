@@ -1,4 +1,4 @@
-"""Bounded, typed preservation of unmapped inventory evidence, never raw secrets.
+"""Typed preservation of unmapped inventory evidence, never raw secrets.
 
 Extension keys are source object paths, with JSON-pointer leaf paths. Sources
 never overwrite one another, and omissions always make coverage explicit.
@@ -9,46 +9,35 @@ import math
 import re
 from copy import deepcopy
 
-def _limits(limits=None):
-    """Resolve operational safety bounds from the single runtime config."""
-    if limits is not None:
-        return limits.model_dump() if hasattr(limits, "model_dump") else limits
-    import os
-    from pathlib import Path
-    import yaml
-    path = Path(os.environ.get("NERDUSH_CONFIG") or Path(__file__).resolve().parents[2] / "config.yml")
-    values = yaml.safe_load(path.read_text())["topology"]["enrichment"]["extension_limits"]
-    if set(values) != {"objects", "fields", "depth", "text"} or any(type(value) is not int or value <= 0 for value in values.values()):
-        raise ValueError("invalid inventory extension bounds")
-    return values
-
 
 def _pointer(parts):
+    """Escape source field names, retaining the established root marker."""
     return "/" + "/".join(str(part).replace("~", "~0").replace("/", "~1") for part in parts)
 
 
-def _object(path, value, observed_at="", *, policy, limits):
-    sensitive = re.compile(policy["sensitive_field_pattern"], re.I)
+def _object(path, value, observed_at="", *, policy):
+    """Preserve every supported leaf iteratively, with exact source types."""
+    sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     fields, issues = {}, []
-    def visit(item, parts, depth):
+    pending = [(value, ())]
+    while pending:
+        item, parts = pending.pop()
         pointer = _pointer(parts)
         if any(sensitive.search(str(part)) for part in parts):
             issues.append(f"sensitive field excluded at {pointer}")
-            return
-        if len(fields) >= limits["fields"] or depth > limits["depth"]:
-            issues.append("inventory object safety limit reached")
-            return
+            continue
         if isinstance(item, dict):
             fields[pointer] = {"value_type": "map", "size": len(item)}
+            children = []
             for key, child in item.items():
                 if not isinstance(key, str):
                     issues.append(f"non-string key excluded at {pointer}")
                     continue
-                visit(child, (*parts, key), depth + 1)
+                children.append((child, (*parts, key)))
+            pending.extend(reversed(children))
         elif isinstance(item, (list, tuple)):
             fields[pointer] = {"value_type": "list", "size": len(item)}
-            for index, child in enumerate(item):
-                visit(child, (*parts, index), depth + 1)
+            pending.extend((item[index], (*parts, index)) for index in range(len(item) - 1, -1, -1))
         elif item is None:
             fields[pointer] = {"value_type": "null"}
         elif type(item) is bool:
@@ -58,38 +47,32 @@ def _object(path, value, observed_at="", *, policy, limits):
         elif type(item) is float and math.isfinite(item):
             fields[pointer] = {"value_type": "float", "number": item}
         elif isinstance(item, str):
-            if len(item) > limits["text"]:
-                issues.append(f"oversized string excluded at {pointer}")
-            elif re.search(policy["sensitive_value_pattern"], item, re.I):
+            if re.search(policy["sensitive_value_pattern"], item, re.IGNORECASE):
                 issues.append(f"credential-like text excluded at {pointer}")
             else:
                 fields[pointer] = {"value_type": "str", "text": item}
         else:
             issues.append(f"unsupported value type at {pointer}")
-    visit(value, (), 0)
     for item in fields.values():
         item["observed_at"] = observed_at
     return {"source_path": path, "fields": fields, "complete": not issues,
             "issues": list(dict.fromkeys(issues))}
 
 
-def capture(source, payload, declaration, observed_at, *, complete=True, standard=None, limits=None):
+def capture(source, payload, declaration, observed_at, *, complete=True, standard=None):
     """Preserve safe inventory objects; report all unadapted or unsafe roots."""
-    limits = _limits(limits)
     policy = declaration.inventory_extensions
-    sensitive = re.compile(policy["sensitive_field_pattern"], re.I)
+    sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     safe_fact = re.compile(policy["safe_fact_pattern"])
     objects, issues = {}, []
     def add(path, value):
-        if len(objects) >= limits["objects"]:
-            issues.append("source object safety limit reached")
-            return
+        """Attach the complete supported source object without numeric quotas."""
         if sensitive.search(path):
             issues.append(f"sensitive object excluded: {path}")
             return
         # Capture exact safe source evidence before reconciliation. Equality to
         # a source projection does not prove the final canonical winner keeps it.
-        record = _object(path, value, None if source == "checkmk" else observed_at, policy=policy, limits=limits)
+        record = _object(path, value, None if source == "checkmk" else observed_at, policy=policy)
         record["complete"] = record["complete"] and complete
         if len(record["fields"]) > 1 or record["issues"] or not isinstance(value, dict) or not value:
             objects[path] = record
@@ -97,18 +80,22 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
         issues.append("source payload is not an inventory object")
     elif source == "checkmk":
         def walk(node, parts):
-            if not isinstance(node, dict):
-                return
-            path = "/".join(parts)
-            pairs = (node.get("Attributes") or {}).get("Pairs")
-            if isinstance(pairs, dict):
-                add(path + "/attributes", pairs)
-            rows = (node.get("Table") or {}).get("Rows")
-            if isinstance(rows, list):
-                for index, row in enumerate(rows):
-                    add(f"{path}/rows/{index}", row)
-            for name, child in (node.get("Nodes") or {}).items():
-                walk(child, (*parts, name))
+            """Traverse the source tree without a depth cap or recursive calls."""
+            pending = [(node, parts)]
+            while pending:
+                current, location = pending.pop()
+                if not isinstance(current, dict):
+                    continue
+                path = "/".join(location)
+                pairs = (current.get("Attributes") or {}).get("Pairs")
+                if isinstance(pairs, dict):
+                    add(path + "/attributes", pairs)
+                rows = (current.get("Table") or {}).get("Rows")
+                if isinstance(rows, list):
+                    for index, row in enumerate(rows):
+                        add(f"{path}/rows/{index}", row)
+                children = list((current.get("Nodes") or {}).items())
+                pending.extend((child, (*location, name)) for name, child in reversed(children))
         for root, node in (payload.get("Nodes") or {}).items():
             if root in policy["checkmk_roots"]:
                 walk(node, (root,))
@@ -151,7 +138,7 @@ def retain(current, previous, declaration=None):
     retained = False
     for key, obj in previous.get("objects", {}).items():
         if key not in result["objects"]:
-            if not current.get("capture_complete", False) or "source object safety limit reached" in current["issues"]:
+            if not current.get("capture_complete", False):
                 result["objects"][key] = deepcopy(obj)
                 retained = True
         else:

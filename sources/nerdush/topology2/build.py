@@ -326,7 +326,7 @@ def _build(
         from .extensions import retain as retain_extensions
         from .records import ExtensionSource
         extension = capture_extensions("checkmk", inventory, declaration, attempted_at,
-            complete=inventory is not None, limits=getattr(enrichment.policy, "extension_limits", None) if enrichment else None) if inventory is not None else None
+            complete=inventory is not None) if inventory is not None else None
         old_extension = to_mapping(previous_host.extensions.get("checkmk"), declaration) if previous_host and "checkmk" in previous_host.extensions else None
         extension = retain_extensions(extension, old_extension, declaration)
         if extension:

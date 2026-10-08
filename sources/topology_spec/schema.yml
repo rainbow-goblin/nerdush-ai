@@ -734,7 +734,7 @@ kinds:
     fields:
       source_path: {type: str, required: true, description: "Source object identity/path; never a guessed canonical identity."}
       fields: {type: 'map[str -> ExtensionValue]', required: true, description: "Typed values keyed by escaped source-relative paths."}
-      complete: {type: bool, required: true, description: "False when sensitive data, unsupported values or safety limits prevent complete preservation."}
+      complete: {type: bool, required: true, description: "False when excluded sensitive data, unsupported values or incomplete acquisition prevent complete preservation."}
       issues: {type: 'list[str]', description: "Explicit preservation gaps without excluded values."}
 
   ExtensionSource:

@@ -172,7 +172,7 @@ def enrichment_pass(previous=None):
     from nerdush.topology2.enrichment_collectors import load_standard
 
     standard = Path(__file__).parents[1] / "topology_spec" / "enrichment.yml"
-    policy = SimpleNamespace(source_priority=["checkmk", "ansible_facts", "netconf", "snmp"], extension_limits=None)
+    policy = SimpleNamespace(source_priority=["checkmk", "ansible_facts", "netconf", "snmp"])
     return EnrichmentPass(load_standard(standard, default_declaration()), policy, previous=previous)
 
 
@@ -346,6 +346,7 @@ def test_board_product_never_matches_server_model_rules():
 
 def test_board_corroboration_uses_declared_form_factor_vocabulary():
     from copy import deepcopy
+
     from nerdush.topology2.records import Board
 
     declaration = deepcopy(default_declaration())

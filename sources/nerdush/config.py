@@ -313,20 +313,12 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
-class InventoryExtensionLimits(BaseModel):
-    objects: int = Field(ge=1)
-    fields: int = Field(ge=1)
-    depth: int = Field(ge=1)
-    text: int = Field(ge=1)
-
-
 class GraphEnrichmentSettings(BaseModel):
     """Operator policy for static graph enrichment; values come from config.yml."""
 
     enabled: bool
     standard_file: str
     identity_store_key: str | None = None
-    extension_limits: InventoryExtensionLimits | None = None
     source_priority: list[Literal["checkmk", "ansible_facts", "netconf", "snmp"]]
     sources: dict[Literal["ansible_facts", "netconf", "snmp"], bool]
     include_inventory_hosts: bool
@@ -1415,7 +1407,6 @@ class Topology2QuerySettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_query_bytes: int = Field(default=65_536, ge=256, le=1_048_576)
-    max_graph_objects: int = Field(default=200_000, ge=100, le=10_000_000)
     max_expression_nodes: int = Field(default=256, ge=8, le=4096)
     regex_timeout_seconds: float = Field(default=0.05, gt=0, le=5)
     max_rows: int = Field(default=10_000, ge=1, le=1_000_000)

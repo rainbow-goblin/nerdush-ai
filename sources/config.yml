@@ -148,7 +148,6 @@ topology:
     enabled: true
     standard_file: topology_spec/enrichment.yml
     identity_store_key: nerdush:topology:v2:identity
-    extension_limits: {objects: 256, fields: 2048, depth: 12, text: 16384}
     source_priority: [checkmk, ansible_facts, netconf, snmp]
     sources: {ansible_facts: true, netconf: true, snmp: true}
     include_inventory_hosts: true
@@ -640,7 +639,6 @@ agent:
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
     max_query_bytes: 65536
-    max_graph_objects: 200000
     max_expression_nodes: 256
     regex_timeout_seconds: 0.05
     max_rows: 10000

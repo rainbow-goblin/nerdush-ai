@@ -1,9 +1,8 @@
-"""Queryable, bounded preservation is distinct from canonical normalization."""
+"""Queryable, typed preservation is distinct from canonical normalization."""
 from copy import copy, deepcopy
 
 import pytest
-
-from nerdush.topology2.extensions import _limits, capture, retain
+from nerdush.topology2.extensions import capture, retain
 from nerdush.topology2.merge import default_declaration, reindex
 from nerdush.topology2.model import Snapshot
 from nerdush.topology2.records import ExtensionSource, Host, from_mapping, to_mapping
@@ -29,8 +28,8 @@ def test_unmapped_device_leaf_keeps_original_type_and_value(value, kind, field):
     assert to_mapping(record)["objects"]["ansible_devices"]["fields"]["/sda/new_vendor_field"] == leaf
 
 
-def test_sensitive_unadapted_and_oversized_values_are_explicit_gaps_without_values():
-    result = source({"ansible_devices": {"sda": {"password": "never-save-me", "label": "x" * (_limits()["text"] + 1)}},
+def test_sensitive_and_unadapted_values_are_explicit_gaps_without_values():
+    result = source({"ansible_devices": {"sda": {"password": "never-save-me", "label": "x" * 20000}},
                      "ansible_env": {"SOME_SECRET": "never-save-me"}, "future_inventory_root": {"x": 1}})
     assert not result["complete"] and result["state"] == "partial"
     assert "never-save-me" not in str(result)
@@ -222,3 +221,79 @@ def test_existing_fields_query_still_reads_newly_supported_source_roots():
     result = execute(snapshot, query, QuerySchema(default_catalogue()), Topology2QuerySettings())
     assert result == execute(fallback, query, QuerySchema(default_catalogue()), Topology2QuerySettings())
     assert len(result["rows"]) == 1
+
+
+def test_checkmk_preserves_every_source_row_above_former_object_quota():
+    """Retain later objects rather than silently stopping after 256 rows."""
+    rows = [{"index": index, "label": f"device-{index}"} for index in range(600)]
+    payload = {"Nodes": {"hardware": {"Nodes": {"devices": {"Table": {"Rows": rows}}}}}}
+    result = capture("checkmk", payload, default_declaration(), NEW)
+    assert result["complete"] and result["state"] == "ok"
+    assert len(result["objects"]) == len(rows)
+    assert result["objects"]["hardware/devices/rows/599"]["fields"]["/label"]["text"] == "device-599"
+
+
+def test_preservation_keeps_large_objects_and_long_text_in_full():
+    """Fields and strings past the former thresholds retain their exact values."""
+    label = "original inventory label " * 1000
+    devices = {f"disk{i}": {"index": i, "label": label if i == 1999 else f"disk{i}"} for i in range(2000)}
+    result = source({"ansible_devices": devices})
+    fields = result["objects"]["ansible_devices"]["fields"]
+    assert result["complete"]
+    assert len(fields) == 6001
+    assert fields["/disk1999/label"]["text"] == label
+    assert fields["/disk1999/index"]["integer"] == 1999
+
+
+def test_source_and_checkmk_trees_are_not_limited_by_python_recursion():
+    """Traverse source nesting beyond both the removed cap and recursion depth."""
+    depth = 1100
+    value = 7
+    for _ in range(depth):
+        value = {"layer": value}
+    result = source({"ansible_devices": value})
+    fields = result["objects"]["ansible_devices"]["fields"]
+    assert result["complete"]
+    assert fields["/" + "/".join(["layer"] * depth)]["integer"] == 7
+    tree = {"Attributes": {"Pairs": {"extra": "deep leaf"}}}
+    for _ in range(depth):
+        tree = {"Nodes": {"layer": tree}}
+    result = capture("checkmk", {"Nodes": {"hardware": tree}}, default_declaration(), NEW)
+    assert result["complete"]
+    key = "hardware/" + "/".join(["layer"] * depth) + "/attributes"
+    assert result["objects"][key]["fields"]["/extra"]["text"] == "deep leaf"
+
+
+def test_large_extensions_query_keeps_full_scope_coverage_with_explicit_limit():
+    """An addressed query may visit more than the former object-work quota."""
+    from nerdush.config import Topology2QuerySettings
+    from nerdush.topology2.catalogue import default_catalogue
+    from nerdush.topology2.query_language import execute
+    from nerdush.topology2.query_schema import QuerySchema
+    evidence = source({"ansible_devices": {f"disk{i}": {"sectors": i, "sector_size": 512} for i in range(6000)}})
+    assert evidence["complete"]
+    host = Host(asset="asset:sha256:" + "d" * 64, name="node", identity_anchor="serial",
+                platform="linux", machine_type="unknown", criticality="test",
+                extensions={"ansible_facts": from_mapping(ExtensionSource, evidence)})
+    snapshot = Snapshot(hosts={host.asset: host})
+    reindex(snapshot)
+    query = "GET hosts.extensions.objects.fields\nColumns: host.name key value_type integer\nFilter: host.name = node\nLimit: 2"
+    result = execute(snapshot, query, QuerySchema(default_catalogue()), Topology2QuerySettings())
+    assert len(result["rows"]) == 2
+    assert result["selection_limited"]
+    assert result["coverage"]["inputs"] == result["coverage"]["matched"] == 18001
+    assert result["coverage"]["fields"]["integer"] == {"known": 12000, "unknown": 6001}
+
+
+def test_query_budget_still_observes_its_deadline_without_a_visit_counter(monkeypatch):
+    """Time bounds remain independent of the removed object-work quota."""
+    from types import SimpleNamespace
+
+    from nerdush.topology2.query_common import QueryError, WorkBudget
+    monkeypatch.setattr("nerdush.topology2.query_common.time.monotonic", lambda: 0)
+    budget = WorkBudget(SimpleNamespace(timeout_seconds=1))
+    for _ in range(210000):
+        budget.check()
+    monkeypatch.setattr("nerdush.topology2.query_common.time.monotonic", lambda: 2)
+    with pytest.raises(QueryError, match="query_timeout"):
+        budget.check()

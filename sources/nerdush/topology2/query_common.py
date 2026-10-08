@@ -12,17 +12,14 @@ class QueryError(ValueError):
 
 
 class WorkBudget:
-    """Bound traversal, expressions, regex and joins within one query."""
+    """Share the deadline, expression settings and memoized values within a query."""
 
     def __init__(self, limits):
         """Take all configurable limits from the application's query settings."""
-        self.limits, self.started, self.visits, self.cache = limits, time.monotonic(), 0, {}
+        self.limits, self.started, self.cache = limits, time.monotonic(), {}
 
     def check(self):
-        """Charge work in inner loops and stop after the shared deadline."""
-        self.visits += 1
-        if self.visits > self.limits.max_graph_objects:
-            raise QueryError("graph_object_limit")
+        """Check the shared deadline without imposing a visited-object quota."""
         if time.monotonic() - self.started > self.limits.timeout_seconds:
             raise QueryError("query_timeout")
 

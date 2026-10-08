@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-
 from nerdush.infrastructure_query.adapters import GraphAdapter, LiveAdapter
 from nerdush.infrastructure_query.planning import (
     capability_paths,
@@ -28,7 +27,7 @@ def protocol():
 def limits():
     """Supply explicit work settings for small deterministic source examples."""
     return SimpleNamespace(max_query_bytes=65536, max_depth=32, max_expression_nodes=256,
-                           max_graph_objects=200000, max_rows=10000, timeout_seconds=45,
+                           max_rows=10000, timeout_seconds=45,
                            regex_timeout_seconds=.05)
 
 
