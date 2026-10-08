@@ -129,8 +129,6 @@ class Declaration:
             for key in ("checkmk_roots", "identity_fields"):
                 if not isinstance(extension.get(key), list) or any(not isinstance(value, str) for value in extension[key]):
                     raise SchemaError(f"inventory_extensions.{key}: expected string list")
-            if not isinstance(extension.get("checkmk_profiles"), dict) or any(value not in self.normalization["profiles"] for value in extension["checkmk_profiles"].values()):
-                raise SchemaError("inventory_extensions.checkmk_profiles: unknown normalization profile")
             if not isinstance(extension.get("additional_source_roots"), dict) or any(not isinstance(value, list) or any(not isinstance(item, str) for item in value) for value in extension["additional_source_roots"].values()):
                 raise SchemaError("inventory_extensions.additional_source_roots: expected string lists")
         self.host_classification = deepcopy(document.get("host_classification") or {})

@@ -110,6 +110,11 @@ def _hardware_evidence(branch, value, declaration):
     fields["form_factor"] = str(value.get("type") or value.get("form_factor") or "").strip().casefold()
     fields["text"] = f"{fields['vendor']} {fields['model']}"
     for rule in policy["rules"]:
+        # Board identity can corroborate a declared chassis/form factor only;
+        # it must never match server-product or vendor-only rules by itself.
+        if branch == "hardware.server.board" and (not rule.get("known_vendor")
+                or "form_factor" not in rule["match"]):
+            continue
         if rule.get("known_vendor") and not re.search(policy["physical_vendors"], fields["vendor"], re.IGNORECASE):
             continue
         matched = True
@@ -170,6 +175,15 @@ def finalize_host_classification(snapshot, declaration):
         if any(combined.values()):
             candidates.append(("hardware", combined, "merged"))
         candidates.extend(by_host.get(host.name, ()))
+        # Motherboard packaging is a fallback, not a competing system-product
+        # role. Keep all direct-source candidates so real conflicts still show.
+        direct_role = any(_hardware_evidence(branch, value, declaration)[1]
+                          for branch, value, _ in candidates if branch != "virtualization")
+        board = server.get("board") or {}
+        if not direct_role and board.get("vendor") and combined["form_factor"]:
+            candidates.append(("hardware.server.board", {
+                "vendor": board["vendor"], "family": server.get("family"),
+                "form_factor": combined["form_factor"]}, "merged"))
         header_origins = snapshot.inventory_origins.get((host.name, ""), {})
         retained_machine = header_origins.get("machine_type", {}).get("source") == "previous_classification"
         retained_role = header_origins.get("device_type", {}).get("source") == "previous_classification"

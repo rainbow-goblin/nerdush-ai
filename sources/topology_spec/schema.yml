@@ -635,14 +635,19 @@ inventory_extensions:
   - software
   - network
   - networking
-  checkmk_profiles:
-    hardware/system: checkmk.server
-    hardware/chassis: checkmk.chassis
-    hardware/cpu: checkmk.cpu
-    software/os: checkmk.os
-    software/bios: checkmk.bios
   additional_source_roots:
+    # Ordinary inventory acquired by the fixed collectors, not auth/env/custom facts.
+    ansible_facts:
+    - ansible_iscsi_iqn
+    - ansible_hostnqn
+    - ansible_fibre_channel_wwn
+    - ansible_pkg_mgr
+    - ansible_userspace_bits
+    - ansible_userspace_architecture
+    - ansible_lsb
+    - ansible_lvm
     snmp:
+    - system
     - sys_description
     - sys_object_id
     - system_name

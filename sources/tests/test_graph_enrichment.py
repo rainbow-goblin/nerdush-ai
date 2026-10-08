@@ -431,3 +431,21 @@ def test_classification_respects_source_priority_and_quarantine(standard, settin
     rejected.add("srv", "ansible_facts", facts("b632bd36-550c-4e88-9b63-9d5720dd3c53"), declaration, CAPTURED)
     host = next(iter(build(data, enrichment=rejected).hosts.values()))
     assert host.platform == "unknown"
+
+
+def test_lower_priority_original_values_survive_final_canonical_winner(standard, settings):
+    settings.enrichment.source_priority = ["ansible_facts", "checkmk", "netconf", "snmp"]
+    enrichment = pass_for(standard, settings)
+    values = facts(UUID)
+    values.update(ansible_system_vendor="Preferred vendor", ansible_product_name="Preferred model")
+    declaration = default_catalogue().declaration
+    enrichment.add("srv", "ansible_facts", values, declaration, CAPTURED)
+    inventory = tree(system={"uuid": UUID, "manufacturer": "Original vendor", "model": "Original model"})
+    snapshot = build(raw(inventory), enrichment=enrichment)
+    host = next(iter(snapshot.hosts.values()))
+    assert host.hardware.server.vendor == "Preferred vendor"
+    assert host.hardware.server.model == "Preferred model"
+    extension = host.extensions["checkmk"].objects["hardware/system/attributes"]
+    assert extension.fields["/manufacturer"].text == "Original vendor"
+    assert extension.fields["/model"].text == "Original model"
+    assert extension.fields["/manufacturer"].observed_at is None

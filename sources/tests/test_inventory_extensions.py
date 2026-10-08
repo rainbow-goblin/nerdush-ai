@@ -154,3 +154,71 @@ def test_partial_checkmk_reordered_rows_do_not_mix_interface_evidence():
     obj = result["objects"]["networking/interfaces/rows/0"]
     assert "/extra" not in obj["fields"]
     assert any("changed object type or identity" in issue for issue in obj["issues"])
+
+
+@pytest.mark.parametrize("name,value,pointer,field,expected", [
+    ("ansible_iscsi_iqn", "iqn.2026-01.example:node", "/", "text", "iqn.2026-01.example:node"),
+    ("ansible_hostnqn", "nqn.2014-08.org.nvmexpress:node", "/", "text", "nqn.2014-08.org.nvmexpress:node"),
+    ("ansible_fibre_channel_wwn", ["00001234"], "/0", "text", "00001234"),
+    ("ansible_pkg_mgr", "apt", "/", "text", "apt"),
+    ("ansible_userspace_bits", "64", "/", "text", "64"),
+    ("ansible_userspace_architecture", "x86_64", "/", "text", "x86_64"),
+    ("ansible_lsb", {"id": "Debian", "release": "13"}, "/release", "text", "13"),
+    ("ansible_lvm", {"vgs": {"vg0": {"free_g": "0.00"}}}, "/vgs/vg0/free_g", "text", "0.00"),
+])
+def test_supported_ordinary_ansible_roots_keep_exact_values(name, value, pointer, field, expected):
+    result = source({name: value})
+    assert result["complete"]
+    assert result["objects"][name]["fields"][pointer][field] == expected
+    assert result["objects"][name]["fields"][pointer]["observed_at"] == NEW
+    assert not default_declaration().check_record("ExtensionSource", to_mapping(from_mapping(ExtensionSource, result)))
+
+
+def test_snmp_system_keeps_original_fields_without_inventing_chassis():
+    payload = {"system": {"sys_description": "Switch OS", "sys_object_id": "1.3.6.1.4.1.1", "uptime": 0}}
+    result = capture("snmp", payload, default_declaration(), NEW)
+    assert result["complete"]
+    fields = result["objects"]["system"]["fields"]
+    assert fields["/sys_description"]["text"] == "Switch OS"
+    assert fields["/uptime"]["integer"] == 0
+    assert not any("model" in path or "chassis" in path for path in fields)
+
+
+def test_checkmk_source_fields_are_not_dropped_by_premerge_normalization():
+    payload = {"Nodes": {"hardware": {"Nodes": {"system": {"Attributes": {"Pairs": {
+        "manufacturer": "Source vendor", "model": "Source model", "serial": "Source serial"}}}}}}}
+    result = capture("checkmk", payload, default_declaration(), NEW)
+    fields = result["objects"]["hardware/system/attributes"]["fields"]
+    assert fields["/manufacturer"]["text"] == "Source vendor"
+    assert fields["/model"]["text"] == "Source model"
+    assert fields["/serial"]["text"] == "Source serial"
+    assert all(field["observed_at"] is None for field in fields.values())
+
+
+def test_new_root_coverage_does_not_allow_auth_env_or_custom_fact_values():
+    private = "do-not-retain-this-value"
+    result = source({"ansible_env": {"arbitrary": private}, "ansible_local": {"script": private},
+                     "ansible_lvm": {"vgs": {}, "password": private}})
+    assert private not in str(result)
+    assert not result["complete"]
+    assert result["objects"]["ansible_lvm"]["fields"]["/vgs"]["size"] == 0
+    assert "unsupported inventory root: ansible_local" in result["issues"]
+
+
+def test_existing_fields_query_still_reads_newly_supported_source_roots():
+    from nerdush.config import Topology2QuerySettings
+    from nerdush.topology2.catalogue import default_catalogue
+    from nerdush.topology2.query_language import execute
+    from nerdush.topology2.query_schema import QuerySchema
+    evidence = source({"ansible_pkg_mgr": "apt"})
+    host = Host(asset="asset:sha256:" + "c" * 64, name="node", identity_anchor="serial",
+                platform="linux", machine_type="unknown", criticality="test",
+                extensions={"ansible_facts": from_mapping(ExtensionSource, evidence)})
+    snapshot = Snapshot(hosts={host.asset: host})
+    reindex(snapshot)
+    query = "GET hosts.extensions.objects.fields\nColumns: host.name key value_type text observed_at\nFilter: text = apt"
+    fallback = copy(snapshot)
+    fallback.indexes = None
+    result = execute(snapshot, query, QuerySchema(default_catalogue()), Topology2QuerySettings())
+    assert result == execute(fallback, query, QuerySchema(default_catalogue()), Topology2QuerySettings())
+    assert len(result["rows"]) == 1

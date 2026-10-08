@@ -27,7 +27,7 @@ def _pointer(parts):
     return "/" + "/".join(str(part).replace("~", "~0").replace("/", "~1") for part in parts)
 
 
-def _object(path, value, consumed=(), observed_at="", *, policy, limits):
+def _object(path, value, observed_at="", *, policy, limits):
     sensitive = re.compile(policy["sensitive_field_pattern"], re.I)
     fields, issues = {}, []
     def visit(item, parts, depth):
@@ -41,8 +41,6 @@ def _object(path, value, consumed=(), observed_at="", *, policy, limits):
         if isinstance(item, dict):
             fields[pointer] = {"value_type": "map", "size": len(item)}
             for key, child in item.items():
-                if not parts and key in consumed:
-                    continue
                 if not isinstance(key, str):
                     issues.append(f"non-string key excluded at {pointer}")
                     continue
@@ -82,41 +80,29 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
     sensitive = re.compile(policy["sensitive_field_pattern"], re.I)
     safe_fact = re.compile(policy["safe_fact_pattern"])
     objects, issues = {}, []
-    profiles = declaration.normalization.get("profiles", {})
-    def add(path, value, profile=None):
+    def add(path, value):
         if len(objects) >= limits["objects"]:
             issues.append("source object safety limit reached")
             return
         if sensitive.search(path):
             issues.append(f"sensitive object excluded: {path}")
             return
-        # Preserve source values even when canonical conversion rejected them.
-        # Only omit successfully mapped scalar fields with an identical value.
-        consumed = set()
-        if profile:
-            from .normalization import normalize
-            spec = profiles.get(profile, {})
-            kind = next(iter(spec.get("kinds", [])), None)
-            mapped = normalize(value, kind, declaration, source=profile).value if kind and isinstance(value, dict) else {}
-            for field, rule in spec.get("fields", {}).items():
-                for name in rule.get("from", []):
-                    if "." not in name and name in value and field in mapped and type(value[name]) is type(mapped[field]) and value[name] == mapped[field]:
-                        consumed.add(name)
-        record = _object(path, value, consumed, None if source == "checkmk" else observed_at, policy=policy, limits=limits)
+        # Capture exact safe source evidence before reconciliation. Equality to
+        # a source projection does not prove the final canonical winner keeps it.
+        record = _object(path, value, None if source == "checkmk" else observed_at, policy=policy, limits=limits)
         record["complete"] = record["complete"] and complete
         if len(record["fields"]) > 1 or record["issues"] or not isinstance(value, dict) or not value:
             objects[path] = record
     if not isinstance(payload, dict):
         issues.append("source payload is not an inventory object")
     elif source == "checkmk":
-        known = policy["checkmk_profiles"]
         def walk(node, parts):
             if not isinstance(node, dict):
                 return
             path = "/".join(parts)
             pairs = (node.get("Attributes") or {}).get("Pairs")
             if isinstance(pairs, dict):
-                add(path + "/attributes", pairs, known.get(path))
+                add(path + "/attributes", pairs)
             rows = (node.get("Table") or {}).get("Rows")
             if isinstance(rows, list):
                 for index, row in enumerate(rows):
