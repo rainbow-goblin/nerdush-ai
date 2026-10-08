@@ -110,6 +110,14 @@ recursion. Source types, timestamps, field-name escaping and deterministic order
 are retained. Sensitive/unsupported evidence and genuinely partial acquisition
 still produce explicit coverage issues according to the YAML standard.
 
+From 1.0.78, raw software inventory is deliberately outside the graph contract.
+`inventory_extensions.excluded_source_roots` excludes the entire Checkmk
+`software` tree and Ansible software/package roots from capture and retention,
+including failed or partial refreshes of older snapshots. These omissions are
+not collection errors. Normalized OS, BIOS, storage and network records continue
+to use the selected source facts they require. Restart and rebuild the resident
+graph to apply the exclusion; archived dumps remain historical evidence.
+
 LQL no longer counts visited objects or aborts after a numeric object quota.
 Its shared deadline, expression/regex validation and result framing remain
 independent settings. Deep extension requests therefore traverse the full
@@ -796,4 +804,5 @@ OrderBy: host.name
 Paths and types are generated from this declaration; missing attributes remain
 null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
 Native Livestatus queries are separate and use the socket, not virtual SQL tables.
+
 

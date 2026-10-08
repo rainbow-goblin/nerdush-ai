@@ -159,7 +159,6 @@ def test_partial_checkmk_reordered_rows_do_not_mix_interface_evidence():
     ("ansible_iscsi_iqn", "iqn.2026-01.example:node", "/", "text", "iqn.2026-01.example:node"),
     ("ansible_hostnqn", "nqn.2014-08.org.nvmexpress:node", "/", "text", "nqn.2014-08.org.nvmexpress:node"),
     ("ansible_fibre_channel_wwn", ["00001234"], "/0", "text", "00001234"),
-    ("ansible_pkg_mgr", "apt", "/", "text", "apt"),
     ("ansible_userspace_bits", "64", "/", "text", "64"),
     ("ansible_userspace_architecture", "x86_64", "/", "text", "x86_64"),
     ("ansible_lsb", {"id": "Debian", "release": "13"}, "/release", "text", "13"),
@@ -209,13 +208,13 @@ def test_existing_fields_query_still_reads_newly_supported_source_roots():
     from nerdush.topology2.catalogue import default_catalogue
     from nerdush.topology2.query_language import execute
     from nerdush.topology2.query_schema import QuerySchema
-    evidence = source({"ansible_pkg_mgr": "apt"})
+    evidence = source({"ansible_iscsi_iqn": "iqn.2026-01.example:node"})
     host = Host(asset="asset:sha256:" + "c" * 64, name="node", identity_anchor="serial",
                 platform="linux", machine_type="unknown", criticality="test",
                 extensions={"ansible_facts": from_mapping(ExtensionSource, evidence)})
     snapshot = Snapshot(hosts={host.asset: host})
     reindex(snapshot)
-    query = "GET hosts.extensions.objects.fields\nColumns: host.name key value_type text observed_at\nFilter: text = apt"
+    query = "GET hosts.extensions.objects.fields\nColumns: host.name key value_type text observed_at\nFilter: text = iqn.2026-01.example:node"
     fallback = copy(snapshot)
     fallback.indexes = None
     result = execute(snapshot, query, QuerySchema(default_catalogue()), Topology2QuerySettings())
@@ -297,3 +296,86 @@ def test_query_budget_still_observes_its_deadline_without_a_visit_counter(monkey
     monkeypatch.setattr("nerdush.topology2.query_common.time.monotonic", lambda: 2)
     with pytest.raises(QueryError, match="query_timeout"):
         budget.check()
+
+
+def test_checkmk_software_subtree_is_intentionally_omitted_without_a_gap():
+    """Exclude software before traversing rows while retaining hardware evidence."""
+    tree = {"Nodes": {
+        "software": {"Nodes": {"packages": {"Table": {"Rows": [
+            {"name": "unneeded-package", "version": "1"}]}}}},
+        "hardware": {"Attributes": {"Pairs": {"serial": "device-serial"}}},
+    }}
+    original = deepcopy(tree)
+    result = capture("checkmk", tree, default_declaration(), NEW)
+    assert result["complete"] and not result["issues"]
+    assert set(result["objects"]) == {"hardware/attributes"}
+    assert "unneeded-package" not in str(result)
+    assert tree == original
+
+
+@pytest.mark.parametrize("name", ["software", "ansible_pkg_mgr", "ansible_packages"])
+def test_ansible_software_roots_are_omitted_without_affecting_device_facts(name):
+    """Package/software capture is outside scope even when its source succeeds."""
+    result = source({name: {"unneeded-package": "1"}, "ansible_devices": {"sda": {"serial": "disk"}}})
+    assert result["complete"] and not result["issues"]
+    assert set(result["objects"]) == {"ansible_devices"}
+    assert "unneeded-package" not in str(result)
+
+
+@pytest.mark.parametrize("current_state", ["failed", "partial", "complete"])
+def test_retired_software_objects_cannot_return_from_previous_snapshot(current_state):
+    """Remove old captures on every refresh outcome without altering the old snapshot."""
+    declaration = default_declaration()
+    tree = {"Nodes": {"hardware": {"Attributes": {"Pairs": {"serial": "keep"}}}}}
+    old = capture("checkmk", tree, declaration, OLD)
+    software = deepcopy(old["objects"]["hardware/attributes"])
+    software["source_path"] = "software/packages/rows/0"
+    software["fields"] = {"/name": {"value_type": "str", "text": "unneeded-package", "observed_at": None}}
+    old["objects"][software["source_path"]] = software
+    original = deepcopy(old)
+    current = None if current_state == "failed" else capture(
+        "checkmk", tree, declaration, NEW, complete=current_state == "complete")
+    result = retain(current, old, declaration)
+    assert set(result["objects"]) == {"hardware/attributes"}
+    assert "unneeded-package" not in str(result)
+    assert old == original
+    assert result["objects"]["hardware/attributes"]["fields"]["/serial"]["text"] == "keep"
+
+
+def test_failed_ansible_refresh_drops_previous_package_capture_and_keeps_storage():
+    """Source failure must not restore a package object excluded by the current contract."""
+    old = source({"ansible_devices": {"sda": {"serial": "disk"}}}, now=OLD)
+    package = {"source_path": "ansible_pkg_mgr", "fields": {
+        "/": {"value_type": "str", "text": "apt", "observed_at": OLD}}, "complete": True, "issues": []}
+    old["objects"]["ansible_pkg_mgr"] = package
+    result = retain(None, old)
+    assert set(result["objects"]) == {"ansible_devices"}
+    assert result["observed_at"] == OLD
+    assert result["objects"]["ansible_devices"] == old["objects"]["ansible_devices"]
+    assert "ansible_pkg_mgr" in old["objects"]
+
+
+def test_real_graph_build_and_dump_exclude_raw_software_but_keep_normalized_os():
+    """Exercise the actual collection/build/serialization path with Checkmk inventory."""
+    from nerdush.topology2.build import build
+    from nerdush.topology2.dump import as_tree
+    from nerdush.topology2.sources import RawData
+
+    tree = {"Nodes": {
+        "hardware": {"Nodes": {"system": {"Attributes": {"Pairs": {
+            "uuid": "dba42892-7fe6-4fbe-8f26-24c5a8a2d966", "manufacturer": "Vendor", "model": "Server"}}}}},
+        "software": {"Nodes": {
+            "os": {"Attributes": {"Pairs": {"name": "Debian", "version": "13", "kernel_version": "6.12"}}},
+            "packages": {"Table": {"Rows": [{"name": "unneeded-package"}]}},
+        }},
+    }}
+    snapshot = build(RawData(hosts={"node": {"name": "node", "labels": {"cmk/os_family": "linux"}}},
+                             inventory={"node": tree}))
+    assert len(snapshot.hosts) == 1
+    host = next(iter(as_tree(snapshot)["root"]["hosts"].values()))
+    assert host["os"]["product"] == "Debian"
+    assert host["os"]["version"] == "13"
+    assert not any(path == "software" or path.startswith("software/")
+                   for path in host["extensions"]["checkmk"]["objects"])
+    assert "unneeded-package" not in str(host)
+

@@ -10,6 +10,24 @@ import re
 from copy import deepcopy
 
 
+def _excluded(source, path, policy):
+    """Match intentionally omitted source roots and all their descendants."""
+    return any(path == root or path.startswith(root + "/")
+               for root in policy.get("excluded_source_roots", {}).get(source, []))
+
+
+def _without_excluded(capture, policy):
+    """Remove retired source objects before any previous-generation fallback."""
+    if capture is None:
+        return None
+    result = dict(capture)
+    source = result["source"]
+    result["objects"] = {key: obj for key, obj in result.get("objects", {}).items()
+                         if not _excluded(source, key, policy)
+                         and not _excluded(source, obj["source_path"], policy)}
+    return result
+
+
 def _pointer(parts):
     """Escape source field names, retaining the established root marker."""
     return "/" + "/".join(str(part).replace("~", "~0").replace("/", "~1") for part in parts)
@@ -60,13 +78,15 @@ def _object(path, value, observed_at="", *, policy):
 
 
 def capture(source, payload, declaration, observed_at, *, complete=True, standard=None):
-    """Preserve safe inventory objects; report all unadapted or unsafe roots."""
+    """Preserve selected evidence; intentional omissions are not coverage gaps."""
     policy = declaration.inventory_extensions
     sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     safe_fact = re.compile(policy["safe_fact_pattern"])
     objects, issues = {}, []
     def add(path, value):
         """Attach the complete supported source object without numeric quotas."""
+        if _excluded(source, path, policy):
+            return
         if sensitive.search(path):
             issues.append(f"sensitive object excluded: {path}")
             return
@@ -97,6 +117,8 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
                 children = list((current.get("Nodes") or {}).items())
                 pending.extend((child, (*location, name)) for name, child in reversed(children))
         for root, node in (payload.get("Nodes") or {}).items():
+            if _excluded(source, root, policy):
+                continue
             if root in policy["checkmk_roots"]:
                 walk(node, (root,))
             else:
@@ -106,7 +128,7 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
         source_spec = (standard or {}).get("sources", {}).get(source, {})
         roots = {spec.get("from", "").split(".")[0] for spec in source_spec.get("projections", {}).values()}
         for name, value in payload.items():
-            if name.startswith("_"):
+            if name.startswith("_") or _excluded(source, name, policy):
                 continue
             if sensitive.search(name):
                 issues.append(f"sensitive inventory root excluded: {name}")
@@ -126,7 +148,10 @@ def retain(current, previous, declaration=None):
     if declaration is None:
         from .merge import default_declaration
         declaration = default_declaration()
-    identities = declaration.inventory_extensions["identity_fields"]
+    policy = declaration.inventory_extensions
+    current = _without_excluded(current, policy)
+    previous = _without_excluded(previous, policy)
+    identities = policy["identity_fields"]
     if current is None:
         result = deepcopy(previous)
         if result:
@@ -176,3 +201,4 @@ def retain(current, previous, declaration=None):
         result["observed_at"] = previous.get("observed_at")
         result["issues"] = [*result["issues"], "partial capture retains earlier source evidence"]
     return result
+

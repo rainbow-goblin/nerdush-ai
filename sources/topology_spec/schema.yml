@@ -632,16 +632,18 @@ inventory_extensions:
   sensitive_value_pattern: '-----BEGIN .*PRIVATE KEY-----|(?:password|token|community)\s*[=:]|[a-z][a-z0-9+.-]*://[^/\s@:]+:[^/\s@]+@'
   checkmk_roots:
   - hardware
-  - software
   - network
   - networking
+  # Software inventory is outside the graph contract, including retained captures.
+  excluded_source_roots:
+    checkmk: [software]
+    ansible_facts: [software, ansible_pkg_mgr, ansible_packages]
   additional_source_roots:
     # Ordinary inventory acquired by the fixed collectors, not auth/env/custom facts.
     ansible_facts:
     - ansible_iscsi_iqn
     - ansible_hostnqn
     - ansible_fibre_channel_wwn
-    - ansible_pkg_mgr
     - ansible_userspace_bits
     - ansible_userspace_architecture
     - ansible_lsb

@@ -131,6 +131,12 @@ class Declaration:
                     raise SchemaError(f"inventory_extensions.{key}: expected string list")
             if not isinstance(extension.get("additional_source_roots"), dict) or any(not isinstance(value, list) or any(not isinstance(item, str) for item in value) for value in extension["additional_source_roots"].values()):
                 raise SchemaError("inventory_extensions.additional_source_roots: expected string lists")
+            excluded = extension.get("excluded_source_roots", {})
+            if (not isinstance(excluded, dict)
+                    or any(not isinstance(source, str) or not isinstance(roots, list)
+                           or any(not isinstance(root, str) or not root for root in roots)
+                           for source, roots in excluded.items())):
+                raise SchemaError("inventory_extensions.excluded_source_roots: expected non-empty string lists")
         self.host_classification = deepcopy(document.get("host_classification") or {})
         if self.host_classification:
             policy = self.host_classification
@@ -525,3 +531,4 @@ def load_declaration(path: str | Path) -> Declaration:
     if not isinstance(document, dict):
         raise SchemaError("schema.yml is not a mapping")
     return Declaration(document)
+
