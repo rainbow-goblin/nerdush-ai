@@ -119,7 +119,7 @@ def build(
         snapshot.component_report = project_components(snapshot, catalogue or default_catalogue())
         from .quality import finalize_diagnostics
         finalize_diagnostics(snapshot, declaration or (catalogue or default_catalogue()).declaration)
-        reindex(snapshot)
+        reindex(snapshot, declaration or (catalogue or default_catalogue()).declaration)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
         raise
@@ -339,7 +339,6 @@ def _build(
                                                        lldp_neighbor=neighbors[0] if len(neighbors) == 1 else None)
         _subnets(snapshot, asset)
 
-    reindex(snapshot)
     return snapshot
 
 

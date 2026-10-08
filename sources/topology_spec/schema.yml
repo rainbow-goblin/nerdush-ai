@@ -1,4 +1,4 @@
-version: 10
+version: 11
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -412,6 +412,103 @@ identity:
     order: [snmp_index, natural_name]
     preferred_interfaces:
       junos: ['^fxp0$', '^me0$', '^em0$']
+
+indexing:
+  version: 1
+  scalar_types:
+  - str
+  - text
+  - int
+  - float
+  - decimal
+  - bool
+  - mac
+  - ipv4
+  - ipv6
+  - cidr
+  - ip
+  - ip_network
+  - path
+  - url
+  - iso8601
+  - enum
+  scopes:
+  - hosts
+  - hosts.services
+  - hosts.hardware.disks
+  - hosts.hardware.ports
+  - hosts.hardware.modules
+  - hosts.hardware.controllers
+  - hosts.hardware.memory.modules
+  - hosts.network.interfaces
+  - hosts.network.interfaces.addresses
+  - hosts.network.interfaces.lldp_neighbors
+  - hosts.network.routes
+  - hosts.network.vlans
+  - hosts.network.aggregates
+  - hosts.network.routing
+  - hosts.storage.zfs
+  - hosts.storage.zfs.filesystems
+  - hosts.storage.filesystems
+  - hosts.storage.mounts
+  - monitoring_targets
+  - monitoring_targets.checks
+  - subnets
+  composites:
+    hosts:
+    - - platform
+      - machine_type
+    - - device_type
+      - criticality
+    - - os.product
+      - os.version
+    hosts.hardware.disks:
+    - - kind
+      - bus
+    hosts.network.interfaces:
+    - - kind
+      - oper_status
+  references:
+    by_name:
+    - scope: hosts
+      fields:
+      - name
+      - aliases
+    - scope: hosts.network.interfaces.addresses
+      fields:
+      - dns_names
+      short_names: true
+    by_ip:
+    - scope: hosts
+      fields:
+      - checkmk_address
+    - scope: hosts.network.interfaces.addresses
+      fields:
+      - key
+    by_mac:
+    - scope: hosts.hardware.ports
+      fields:
+      - mac
+    - scope: hosts.network.interfaces
+      fields:
+      - mac
+    by_serial:
+    - scope: hosts
+      fields:
+      - hardware.server.product_uuid
+      - hardware.server.serial
+      - hardware.server.board.serial
+      - hardware.chassis.serial
+    - scope: hosts.hardware.disks
+      fields:
+      - serial
+      - wwn
+    - scope: hosts.hardware.modules
+      fields:
+      - serial
+    - scope: hosts.hardware.memory.modules
+      fields:
+      - serial
 
 kinds:
 

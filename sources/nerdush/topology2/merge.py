@@ -107,7 +107,7 @@ def merge(
             if host is not None:
                 _assign(host, fragment.path, {} if fragment.path in KEYED_BRANCHES else None)
                 if rebuild_indexes:
-                    reindex(snapshot)
+                    reindex(snapshot, declaration)
             snapshot.runs[(fragment.asset, fragment.function)] = run
             return run
         snapshot.runs[(fragment.asset, fragment.function)] = _keep_observed(snapshot, run)
@@ -169,7 +169,7 @@ def merge(
     run.observed_at = fragment.observed_at
     snapshot.runs[(fragment.asset, fragment.function)] = run
     if rebuild_indexes:
-        reindex(snapshot)
+        reindex(snapshot, declaration)
     return run
 
 
@@ -235,48 +235,59 @@ def _keep_observed(snapshot: Snapshot, run: Run) -> Run:
 
 
 # Produce the derived indexes; they are never serialized.
-def reindex(snapshot: Snapshot) -> None:
-    snapshot.by_name.clear()
-    snapshot.by_ip.clear()
-    snapshot.by_mac.clear()
-    snapshot.by_serial.clear()
-    snapshot.by_branch.clear()
+def reindex(snapshot: Snapshot, declaration: Declaration | None = None) -> None:
+    """Rebuild every index from the final graph; no old asset posting survives.
 
-    def add(index: dict[str, set[str]], key: Any, asset: str) -> None:
-        if isinstance(key, str) and key:
-            index.setdefault(key, set()).add(asset)
+    Build dictionaries privately before assigning them. Repositories call this
+    on a staged snapshot, so active requests retain a coherent older bundle.
+    """
+    import re
 
+    from .indexes import build_indexes
+
+    declaration = declaration or default_declaration()
+    bundle = build_indexes(snapshot, declaration)
+    namespaces = {name: {} for name in ("by_name", "by_ip", "by_mac", "by_serial")}
+    if bundle is not None:
+        namespaces.update(bundle.references)
+    else:
+        # Small/custom declarations still support the established host indexes.
+        for asset, host in snapshot.hosts.items():
+            namespaces["by_name"].setdefault(host.name, set()).add(asset)
+            for alias in host.aliases:
+                namespaces["by_name"].setdefault(alias, set()).add(asset)
+            if host.checkmk_address:
+                namespaces["by_ip"].setdefault(host.checkmk_address, set()).add(asset)
+    branch = {}
     for asset, host in snapshot.hosts.items():
-        add(snapshot.by_name, host.name, asset)
-        add(snapshot.by_ip, host.checkmk_address, asset)
-        connection_address = snapshot.connection_targets.get(asset, {}).get("address")
-        if connection_address:
+        address = snapshot.connection_targets.get(asset, {}).get("address")
+        if address:
             try:
-                add(snapshot.by_ip, str(ip_address(connection_address)), asset)
+                namespace, value = "by_ip", str(ip_address(address))
             except ValueError:
-                add(snapshot.by_name, connection_address, asset)
-        for alias in host.aliases:
-            add(snapshot.by_name, alias, asset)
-        for port in host.hardware.ports.values():
-            add(snapshot.by_mac, port.mac, asset)
-        for disk in host.hardware.disks.values():
-            add(snapshot.by_serial, disk.serial, asset)
-            add(snapshot.by_serial, disk.wwn, asset)
-        if host.hardware.server is not None:
-            add(snapshot.by_serial, host.hardware.server.product_uuid, asset)
-            add(snapshot.by_serial, host.hardware.server.serial, asset)
-            if host.hardware.server.board is not None:
-                add(snapshot.by_serial, host.hardware.server.board.serial, asset)
-        if host.hardware.chassis is not None:
-            add(snapshot.by_serial, host.hardware.chassis.serial, asset)
-        for interface in host.network.interfaces.values():
-            for address, record in interface.addresses.items():
-                add(snapshot.by_ip, address, asset)
-                for name in record.dns_names:
-                    add(snapshot.by_name, name, asset)
-                    add(snapshot.by_name, name.split(".")[0], asset)
-        for path in _branch_paths(to_mapping(host)):
-            snapshot.by_branch.setdefault(path, set()).add(asset)
+                namespace, value = "by_name", address
+            namespaces[namespace].setdefault(value, set()).add(asset)
+        for path in _branch_paths(to_mapping(host, declaration)):
+            branch.setdefault(path, set()).add(asset)
+    references = {asset.casefold(): {asset} for asset in snapshot.hosts}
+    ips_by_asset = {}
+    for address, assets in namespaces["by_ip"].items():
+        for asset in assets:
+            ips_by_asset.setdefault(asset, set()).add(address)
+    for index in namespaces.values():
+        for value, assets in index.items():
+            references.setdefault(value.casefold(), set()).update(assets)
+    if bundle is not None:
+        names = {asset for asset in snapshot.hosts}
+        for index in namespaces.values():
+            names.update(index)
+        bundle.reference_patterns = tuple((name, re.compile(
+            r"(?<![\w.:-])" + re.escape(name) + r"(?!\w|[.:-]\w)", re.IGNORECASE))
+            for name in sorted(names, key=len, reverse=True) if name)
+    for name, index in namespaces.items():
+        setattr(snapshot, name, index)
+    snapshot.by_branch, snapshot.by_reference, snapshot.indexes = branch, references, bundle
+    snapshot.ips_by_asset = ips_by_asset
 
 
 def _branch_paths(node: Any, prefix: str = "", depth: int = 0):

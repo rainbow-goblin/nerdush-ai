@@ -408,6 +408,7 @@ def condition(text, schema, kind, budget=None):
         def predicate(record, owner):
             """Keep an existence check's measured operand available to provenance."""
             return (expression.value(record, owner) is not None) == (op == "exists")
+        predicate.index_spec = ("leaf", expression, op, None)
         predicate.observation_paths = expression.observation_paths
         return predicate
     bit_operator = expression.value_type == "int" and op in {"~", "~~", "!~", "!~~", "=~", "!=~"}
@@ -477,6 +478,7 @@ def condition(text, schema, kind, budget=None):
         except TypeError as exc:
             raise QueryError("filter_value_type_mismatch") from exc
 
+    compare.index_spec = ("leaf", expression, op, expected)
     compare.observation_paths = expression.observation_paths
     return compare
 

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from uuid import uuid4
 from .build import build, collect
 from .catalogue import load_catalogue
 from .livestatus import LivestatusReader, build_reader
+from .merge import reindex
 from .model import Snapshot
 
 if TYPE_CHECKING:
@@ -88,10 +90,27 @@ class Topology2Repository:
         async with self._lock:
             return await self._publish()
 
+    async def rebuild_indexes(self) -> ResidentGraph:
+        """Rebuild derived indexes without collecting sources or changing assets.
+
+        Publish a private snapshot shell only after success. Pinned callers keep
+        the old shell and its indexes; records and generation metadata are shared.
+        """
+        async with self._lock:
+            previous = self.capture()
+            staged = copy(previous.snapshot)
+            await asyncio.to_thread(reindex, staged, self.reader.catalogue.declaration)
+            resident = ResidentGraph(staged, previous.generation, previous.collected_at, previous.inventory_path)
+            self._resident = resident
+            logger.info("TOPOLOGY2 resident indexes rebuilt generation=%s", resident.generation)
+            return resident
+
     def resolve_reference(self, selector: str) -> list[str]:
         """Resolve only published topology2 identities and its own indexes."""
         snapshot = self.snapshot
         key = selector.strip().casefold()
+        if snapshot.indexes is not None:
+            return sorted(snapshot.by_reference.get(key, ()))
         matches = {asset for asset, host in snapshot.hosts.items()
                    if key in {asset.casefold(), host.name.casefold(), *(a.casefold() for a in host.aliases)}}
         for index in (snapshot.by_name, snapshot.by_ip, snapshot.by_mac, snapshot.by_serial):
@@ -127,12 +146,13 @@ class Topology2Repository:
             locators["inventory_path"] = resident.inventory_path
         if connection.get("monitored", True):
             locators["checkmk_host"] = host.name
+        addresses = (resident.snapshot.ips_by_asset.get(host.asset, ()) if resident.snapshot.indexes is not None else
+                     (ip for ip, members in resident.snapshot.by_ip.items() if host.asset in members))
         return {"status": "verified", "canonical_name": host.name,
                 "platform_family": host.platform, "asset_id": host.asset,
                 "identity": {"aliases": list(host.aliases),
                              "product_uuid": host.hardware.server.product_uuid if host.hardware.server else "",
-                             "ipv4": sorted(ip for ip, members in resident.snapshot.by_ip.items()
-                                            if host.asset in members and ":" not in ip)},
+                             "ipv4": sorted(ip for ip in addresses if ":" not in ip)},
                 "locators": locators,
                 "generation": resident.generation}
 
@@ -144,20 +164,20 @@ class Topology2Repository:
         if not self.ready:
             return {"status": "unavailable", "references": [], "authoritative_host_count": 0}
         snapshot = self.snapshot
-        names = set(snapshot.hosts)
-        names.update(host.name for host in snapshot.hosts.values())
-        names.update(alias for host in snapshot.hosts.values() for alias in host.aliases)
-        for index in (snapshot.by_name, snapshot.by_ip, snapshot.by_mac, snapshot.by_serial):
-            names.update(index)
+        if snapshot.indexes is not None:
+            patterns = snapshot.indexes.reference_patterns
+        else:
+            names = set(snapshot.hosts)
+            names.update(host.name for host in snapshot.hosts.values())
+            names.update(alias for host in snapshot.hosts.values() for alias in host.aliases)
+            for index in (snapshot.by_name, snapshot.by_ip, snapshot.by_mac, snapshot.by_serial):
+                names.update(index)
+            patterns = tuple(
+                (name, re.compile(r"(?<![\w.:-])" + re.escape(name) + r"(?!\w|[.:-]\w)", re.IGNORECASE))
+                for name in sorted(names, key=len, reverse=True) if name)
         references, occupied = [], set()
-        for name in sorted(names, key=len, reverse=True):
-            if not name:
-                continue
-            for match in re.finditer(
-                r"(?<![\w.:-])" + re.escape(name) + r"(?!\w|[.:-]\w)",
-                text,
-                re.IGNORECASE,
-            ):
+        for name, pattern in patterns:
+            for match in pattern.finditer(text):
                 positions = set(range(match.start(), match.end()))
                 if positions & occupied:
                     continue

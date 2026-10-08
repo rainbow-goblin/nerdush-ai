@@ -55,6 +55,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
         "skipped_hosts": snapshot.skipped_hosts,
         "components": asdict(snapshot.component_report),
         "enrichment": snapshot.inventory_report,
+        "indexes": snapshot.indexes.report() if snapshot.indexes is not None else {},
         "quality": {
             "missing_fields": [
                 {"host": snapshot.hosts[run.asset].name, "path": run.path,

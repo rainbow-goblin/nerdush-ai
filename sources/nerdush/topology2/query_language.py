@@ -1,9 +1,11 @@
 """Execute compatible LQL selections over static topology or materialized result rows."""
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import is_dataclass
 from decimal import Decimal
+from time import perf_counter
 
 from .query_common import (
     OwnerContext,
@@ -17,6 +19,8 @@ from .query_common import (
     scalar_key,
 )
 from .query_expressions import Expression, condition, expressions, split_top
+
+logger = logging.getLogger(__name__)
 
 
 def parse_headers(lines):
@@ -163,11 +167,11 @@ def aggregate(fn, values):
     return reciprocal_sum if fn == "suminv" else reciprocal_sum / len(values)
 
 
-def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_lineage=False, lineage_key=None):
+def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_lineage=False, lineage_key=None, indexed=None):
     """Evaluate a full scope, sort resulting aggregates and apply only an explicit output limit."""
     columns, filters, stats, groups, order, limit = plan or compile_plan(lines, schema, kind, budget)
     matching, unknown_filters = [], 0
-    for record, owner in candidates:
+    for record, owner in (() if indexed is not None else candidates):
         budget.check()
         values = [predicate(record, owner) for predicate in filters]
         if False in values:
@@ -176,10 +180,16 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_l
             unknown_filters += 1
             continue
         matching.append((record, owner))
+    if indexed is not None:
+        matching, unknown_filters = indexed.rows, len(indexed.unknown)
     field_coverage, matched_coverage = {}, {}
     for expr, label in columns:
-        known_inputs = sum(expr.value(*item) is not None for item in candidates)
-        known_matched = sum(expr.value(*item) is not None for item in matching)
+        counts = indexed.coverage(expr) if indexed is not None else None
+        if counts is None:
+            known_inputs = sum(expr.value(*item) is not None for item in candidates)
+            known_matched = sum(expr.value(*item) is not None for item in matching)
+        else:
+            known_inputs, known_matched = counts
         field_coverage[label] = {"known": known_inputs, "unknown": len(candidates) - known_inputs}
         matched_coverage[label] = {"known": known_matched, "unknown": len(matching) - known_matched}
     coverage = {"inputs": len(candidates), "matched": len(matching), "unknown_filters": unknown_filters,
@@ -258,9 +268,10 @@ def select_rows(candidates, lines, schema, kind, budget, *, plan=None, include_l
     return result
 
 
-def execute(snapshot, query, schema, limits):
+def execute(snapshot, query, schema, limits, *, metrics=None):
     """Query a pinned static generation without socket reads or refresh side effects."""
     budget = WorkBudget(limits)
+    started = perf_counter()
     lines = query.strip().splitlines()
     if not lines or not lines[0].startswith("GET "):
         raise QueryError("provide_GET_root_path")
@@ -278,7 +289,13 @@ def execute(snapshot, query, schema, limits):
     plan = compile_plan(lines[1:], scoped, kind, budget)
     candidates = [(snapshot, OwnerContext(None, record=snapshot))]
     context_paths = {id(candidates[0][1]): ""}
-    for segment in segments:
+    bundle = getattr(snapshot, "indexes", None)
+    scope = bundle.scopes.get(path) if bundle is not None else None
+    indexed = None
+    if scope is not None:
+        candidates, context_paths = scope.rows, bundle.context_paths
+        indexed = scope.select(plan[1], budget)
+    for segment in (() if scope is not None else segments):
         children = []
         for record, owner in candidates:
             budget.check()
@@ -310,12 +327,20 @@ def execute(snapshot, query, schema, limits):
 
     include_origins = bool(getattr(snapshot, "inventory_origins", {}))
     result = select_rows(candidates, lines[1:], scoped, kind, budget, plan=plan,
-                         include_lineage=include_origins, lineage_key=lineage_key)
+                         include_lineage=include_origins, lineage_key=lineage_key, indexed=indexed)
     if include_origins:
         from .enrichment_provenance import source_cells
         result["_inventory_cells"] = source_cells(snapshot, result, result.pop("_row_lineage"), budget=budget)
     result.update(query_complete=not snapshot.source_failures, source="topology",
                   issues=[{"source": key, "error": value} for key, value in snapshot.source_failures.items()])
+    detail = {"access": "indexed_filter" if indexed is not None else "scope_index" if scope is not None else "full_scan",
+              "scope_rows": len(candidates), "matched": result["coverage"]["matched"],
+              "predicate_evaluations": 0 if indexed is not None else len(candidates) * len(plan[1]),
+              "indexed_fields": indexed.used if indexed is not None else [],
+              "elapsed_s": perf_counter() - started}
+    if metrics is not None:
+        metrics.update(detail)
+    logger.debug("TOPOLOGY2 query path=%s metrics=%s", path, detail)
     return result
 
 

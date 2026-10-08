@@ -13,14 +13,14 @@ remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.73
+## Current runtime: 1.0.74
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
 StatsGroupBy. Native Livestatus and configured fixed collectors supply other
 sources through the same service. See [responsibilities](../docs/responsibilities.md),
 [the query standard](../docs/infrastructure-query.md) and
-[release 1.0.73](../docs/releases/1.0.73.md).
+[release 1.0.74](../docs/releases/1.0.74.md).
 
 ## Shared equipment classification and persistent identity
 
@@ -49,14 +49,57 @@ Redis failures preserve the previous resident generation instead of silently
 starting with new IDs. Publication uses compare-and-set; failed inventory
 promotion rolls back this pass's checkpoint conditionally.
 
-For the first upgrade, import the current dump before starting 1.0.73; earlier
-versions had no durable anchor checkpoint. See the one-time command in the
-release notes. The importer refuses to overwrite an existing checkpoint.
+No dump import is required. The first successful collection creates the Redis
+checkpoint from the fresh graph; subsequent runs reconcile its anchors. Assets
+are technical unique keys. All derived indexes are rebuilt from the completed
+graph, so the old dump and its exact asset values need not be preserved. The
+optional importer is only for operators deliberately retaining old identities.
 
 Quality coverage is recalculated after source reconciliation, LLDP and component
 projection. Acquisition failures and incomplete walks stay visible separately.
 Equal MAC text with different case and RAM at its declared source resolution
 do not create false conflicts; genuinely different values remain conflicts.
+
+## Automatic index rebuild and indexed reads
+
+`schema.yml.indexing` declares collection scopes, composite fields and host
+reference rules. Scalar, presence, numeric range, scalar-list membership and
+collection cardinality indexes derive from the same canonical kind forms.
+Scope prefixes and enclosing-owner relations support `host`, `parent` and typed
+ancestor filters. No separate copy of record declarations is maintained in code.
+
+Startup and refresh call `nerdush.topology2.merge.reindex(snapshot, declaration)`
+once, after reconciliation, classification, LLDP, component projection and final
+quality diagnostics. Removed hosts/components and changed assets cannot leave
+stale postings. Indexes are derived resident data, outside the serialized graph
+and the Redis identity checkpoint.
+
+To rebuild the published graph's indexes without recollecting sources:
+
+```python
+resident = await repository.rebuild_indexes()
+```
+
+This method uses the same repository lock as refresh, builds indexes on a private
+snapshot shell in a worker thread and publishes it after success. Current
+callers retain their previous snapshot/index bundle. Failure or cancellation
+keeps the previous publication. Generation, collection time and connection
+inventory stay attached to the same graph. A standalone process cannot replace
+another process's resident indexes; call this method in the running application.
+
+LQL consumes the indexes for supported complete filter plans, including Boolean
+combinations, missing values and ancestor fields. Simple column coverage uses
+presence postings rather than evaluating every record. Aggregation and ordering
+operate on matching records; unsupported expressions retain full evaluation over
+the cached scope, with ordinary traversal for undeclared index scopes. Results,
+coverage, provenance and framing keep their existing standard. Host references
+use direct case-insensitive lookup; IPv4 extraction uses reverse asset postings.
+Compiled reference patterns are reused for NLP spans.
+
+`runs.json.indexes` reports scope/field/composite counts and construction time.
+DEBUG query logs report access mode, scope size, predicate evaluations and used
+fields. Counts do not serialize indexed values. See release 1.0.74 for measured
+performance and memory overhead on the supplied dump.
 
 ## Static enrichment
 

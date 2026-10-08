@@ -59,6 +59,9 @@ class Snapshot:
     skipped_hosts: dict[str, str] = field(default_factory=dict)
     runs: dict[tuple[str, str], Run] = field(default_factory=dict)
     component_report: ComponentReport = field(default_factory=ComponentReport)
+    indexes: Any = None
+    by_reference: dict[str, set[str]] = field(default_factory=dict)
+    ips_by_asset: dict[str, set[str]] = field(default_factory=dict)
     by_name: dict[str, set[str]] = field(default_factory=dict)
     by_ip: dict[str, set[str]] = field(default_factory=dict)
     by_mac: dict[str, set[str]] = field(default_factory=dict)

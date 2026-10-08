@@ -62,6 +62,7 @@ def member(value, name):
             return getattr(value, name)
         return member(value.record, name)
     if is_dataclass(value):
+        name = getattr(type(value), "_ALIASES", {}).get(name, name)
         if name not in {f.name for f in fields(value)}:
             raise QueryError(f"unknown_static_field: {type(value).__name__}.{name}")
         return getattr(value, name)
@@ -112,6 +113,7 @@ def combine(group, conjunction):
         values = [f(record, owner) for f in group]
         decisive = not conjunction
         return decisive if decisive in values else None if None in values else not decisive
+    predicate.index_spec = ("and" if conjunction else "or", tuple(group))
     predicate.observation_paths = tuple(sorted({path for item in group
                                                for path in getattr(item, "observation_paths", ())}))
     return predicate
@@ -123,6 +125,7 @@ def negate(previous):
         """Evaluate the original predicate only once."""
         value = previous(record, owner)
         return None if value is None else not value
+    predicate.index_spec = ("not", (previous,))
     predicate.observation_paths = getattr(previous, "observation_paths", ())
     return predicate
 

@@ -131,6 +131,8 @@ class Declaration:
                            or ("device_type" in rule and rule["device_type"] not in devices)
                            for rule in policy["product_rules"])):
                 raise SchemaError("unknown host classification value")
+        self.indexing = deepcopy(document.get("indexing") or {})
+        self._check_indexing()
         self.identity = deepcopy(document.get("identity") or {})
         self._check_identity()
 
@@ -227,6 +229,59 @@ class Declaration:
                             raise ValueError(f"{name}: classification needs values")
         except (ValueError, TypeError, KeyError, AttributeError, re.error) as exc:
             raise SchemaError(f"normalization: {exc}") from exc
+
+    def _check_indexing(self) -> None:
+        """Validate scope and composite paths against the same record forms."""
+        policy = self.indexing
+        if not policy:
+            return
+        try:
+            if set(policy) != {"version", "scalar_types", "scopes", "composites", "references"} or policy["version"] != 1:
+                raise ValueError("invalid index standard")
+            if (not isinstance(policy["scalar_types"], list)
+                    or set(policy["scalar_types"]) - (self.scalars | {"enum"})
+                    or not isinstance(policy["scopes"], list)
+                    or len(set(policy["scopes"])) != len(policy["scopes"])):
+                raise ValueError("invalid indexed scopes or scalar types")
+            def resolve(kind, path, *, traverse_collections=True):
+                names = path.split(".")
+                for index, name in enumerate(names):
+                    spec = self.kinds[kind]["fields"][name]
+                    declared = spec["type"].removesuffix("?")
+                    inner = re.fullmatch(r"(?:list|map)\[(?:str -> )?(\w+)\]", declared)
+                    if inner and not traverse_collections:
+                        if index != len(names) - 1:
+                            raise ValueError("traverse collections through an indexed scope")
+                        return declared
+                    kind = inner[1] if inner else declared
+                return kind
+            scopes = {path: resolve("Snapshot", path) for path in policy["scopes"]}
+            if any(kind not in self.kinds for kind in scopes.values()):
+                raise ValueError("index scope requires records")
+            for scope, composites in policy["composites"].items():
+                if scope not in scopes:
+                    raise ValueError("composite requires an indexed scope")
+                for fields in composites:
+                    if not isinstance(fields, list) or len(fields) < 2 or len(set(fields)) != len(fields):
+                        raise ValueError("invalid composite fields")
+                    for path in fields:
+                        if resolve(scopes[scope], path, traverse_collections=False) not in policy["scalar_types"]:
+                            raise ValueError("composite fields must be scalar")
+            if set(policy["references"]) - {"by_name", "by_ip", "by_mac", "by_serial"}:
+                raise ValueError("unknown reference namespace")
+            for rules in policy["references"].values():
+                for rule in rules:
+                    if (set(rule) - {"scope", "fields", "short_names"}
+                            or rule.get("scope") not in scopes or not isinstance(rule.get("fields"), list) or not rule["fields"]
+                            or type(rule.get("short_names", False)) is not bool):
+                        raise ValueError("invalid reference index rule")
+                    for path in rule["fields"]:
+                        if path != "key":
+                            declared = resolve(scopes[rule["scope"]], path, traverse_collections=False)
+                            if declared not in policy["scalar_types"] and not re.fullmatch(r"list\[(?:str|text|mac|ip|ipv4|ipv6)\]", declared):
+                                raise ValueError("references require scalar values or scalar lists")
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise SchemaError(f"indexing: {exc}") from exc
 
     def _path_spec(self, path: str) -> dict:
         """Resolve declared host fields for persistence without executable paths."""

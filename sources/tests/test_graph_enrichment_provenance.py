@@ -1,9 +1,10 @@
 """Verify measured graph evidence survives the complete query and result lifecycle."""
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from nerdush.config import load_settings
 from nerdush.infrastructure_query.engine import InfrastructureQueryService
 from nerdush.observations.adapters import (
@@ -25,6 +26,23 @@ CAPTURED = "2000-01-01T00:00:00+00:00"
 REFRESHED = "2000-01-02T00:00:00+00:00"
 UUID = "e14dc6c4-bdc1-11f1-a018-b083feda78f1"
 MAC = "b0:83:fe:da:78:f1"
+
+
+@pytest.mark.parametrize("query", [
+    "GET hosts\nColumns: name hardware.memory.usable_bytes\nFilter: name = srv",
+    "GET hosts.hardware.disks\nColumns: host.name key size_bytes\nFilter: host.name = srv",
+    "GET hosts.hardware.disks\nStats: sum size_bytes AS capacity\nFilter: host.name = srv",
+    "GET hosts.network.interfaces.lldp_neighbors\nColumns: host.name key system\nFilter: key =~ 0",
+])
+def test_final_indexes_preserve_measured_provenance(snapshot, settings, query):
+    """Index the reconciled facts/LLDP and preserve their exact cell evidence."""
+    fallback = copy(snapshot)
+    fallback.indexes = None
+    schema = QuerySchema(default_catalogue())
+    assert execute(snapshot, query, schema, settings.agent.topology2_query) == execute(
+        fallback, query, schema, settings.agent.topology2_query)
+    scope = snapshot.indexes.scopes["hosts.hardware.disks"]
+    assert scope.fields["size_bytes"].postings[1048576]
 
 
 @pytest.fixture(scope="module")
