@@ -10,7 +10,7 @@ from __future__ import annotations
 import keyword
 import re
 from copy import deepcopy
-from dataclasses import dataclass, field, make_dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 
-from .metrics import PerformanceProperties
+from .class_factory import factory_for
 from .schema import Declaration, load_declaration
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -232,9 +232,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
             ):
                 raise ValueError(f"{name}: invalid or duplicate owner binding")
             owners[owner] = name
-        classes[name] = _observation_class(spec["record"], tuple(
-            (prop, shape[prop]["type"]) for prop in fields
-        ))
+        classes[name] = factory_for(declaration).classes[spec["record"]]
     from .components import validate_components
     components, component_classes = validate_components(doc.get("components", {}), declaration, _TYPES)
     return Catalogue(doc, queries, collection, live, classes, owners, dict(headers), declaration,
@@ -261,12 +259,3 @@ def load_catalogue(path: Path, declaration: Declaration | None = None) -> Catalo
 def default_query_schema() -> Declaration:
     """Read typed response declarations from schema.yml, never from query templates."""
     return load_declaration(Path(__file__).resolve().parents[2] / "YAML" / "schema.yml")
-
-
-@cache
-def _observation_class(name: str, fields: tuple[tuple[str, str], ...]) -> type:
-    """Reuse a record type for identical schema shapes across compiled readers."""
-    return make_dataclass(name, [
-        (prop, _TYPES[scalar] | None, field(default=None)) for prop, scalar in fields
-    ], bases=(PerformanceProperties,) if any(p == "perf_data" for p, _ in fields) else (),
-       frozen=True, slots=True, kw_only=True)

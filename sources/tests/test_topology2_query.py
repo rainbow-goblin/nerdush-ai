@@ -1,9 +1,6 @@
 """Query semantics, full declaration coverage, real lazy Live and cursor isolation."""
 
-import asyncio
-import json
 from dataclasses import fields
-from decimal import Decimal
 
 import pytest
 
@@ -137,7 +134,9 @@ async def query(environment, text, **parts):
 
 def test_catalogue_describes_static_types_without_virtual_live_fields():
     schema = QuerySchema(default_catalogue())
-    assert set(schema.roots) == {field.name for field in fields(Snapshot)}
+    runtime_fields = set(default_catalogue().declaration.kinds["Snapshot"]["runtime_fields"])
+    assert set(schema.roots) == {field.name for field in fields(Snapshot)} - runtime_fields
+    assert not set(schema.roots).intersection(runtime_fields)
     assert "live" not in schema.kinds["Host"]["fields"]
     assert "SQL" not in schema.document()
     assert "GET hosts" in schema.description()
@@ -265,3 +264,4 @@ async def test_map_keys_preserve_ip_addresses_and_owner_context(environment):
 async def test_resident_identity_indexes_are_queryable_without_losing_map_keys(environment):
     result = await query(environment, "GET by_name\nColumns: key AS alias, len(value) AS candidates")
     assert result["rows"] == [{"alias": "shared", "candidates": 3}]
+

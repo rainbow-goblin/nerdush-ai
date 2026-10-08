@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.79** reads infrastructure inventory directly from the resident
+Version **1.0.80** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -31,7 +31,9 @@ The single configuration is `sources/config.yml`. Application YAML catalogues
 are under `sources/YAML/`; Git and GitHub configuration stays in place. Static
 `topology.collectors` enables only `check_mk` by default. `ansible_facts`,
 `netconf` and `snmp` can be enabled independently. Asset identities remain in
-memory and are recomputed from current sources after a restart.
+memory and are recomputed from current sources after a restart. Graph classes
+are generated from `sources/YAML/schema.yml`; asset collisions receive random
+salt so distinct hosts are retained under unique keys.
 
 Tavily requires
 `TAVILY_API_KEY`, `web_search.enabled` and the web source switch. Its HTTP client
@@ -45,6 +47,6 @@ sessions, semantic cache, checkpoints and persistence remain.
 ## Documentation
 
 - [Runtime architecture](sources/docs/architecture.md)
-- [Release 1.0.79](sources/docs/releases/1.0.79.md)
+- [Release 1.0.80](sources/docs/releases/1.0.80.md)
 - [Topology declaration](sources/YAML/README.md)
 - [Prompt layers](sources/prompts/README.md)

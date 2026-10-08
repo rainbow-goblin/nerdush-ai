@@ -14,7 +14,8 @@ from nerdush import __version__
 
 from .merge import default_declaration, read_path
 from .model import Snapshot
-from .records import BRANCH_TYPES, to_mapping
+from .records import to_mapping
+from .class_factory import factory_for
 from .schema import Declaration
 
 if TYPE_CHECKING:
@@ -65,7 +66,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
             "observation_issues": _observation_issues(snapshot, declaration),
         },
         "unfilled_branches": {
-            host.name: [path for path in BRANCH_TYPES
+            host.name: [path for path in factory_for(declaration).branch_types
                         if path not in {"hardware", "storage", "network"}
                         and declaration.path_applies(path, host.platform)
                         and to_mapping(read_path(snapshot, asset, path), declaration) in (None, {}, [])]

@@ -219,14 +219,16 @@ def test_an_unknown_machine_is_a_monitoring_target_and_its_gap_is_reported():
     assert len(snapshot.hosts) == 1
 
 
-def test_duplicate_hardware_identity_does_not_overwrite_the_first_host():
+def test_duplicate_hardware_identity_keeps_both_hosts_with_unique_assets():
     raw = _raw()
     raw.hosts["other"] = {"name": "other"}
     raw.inventory["other"] = _inventory()
     snapshot = build(raw)
-    assert len(snapshot.hosts) == 1
-    assert "other" in snapshot.skipped_hosts
-    assert "other" in snapshot.monitoring_targets
+    assert len(snapshot.hosts) == 2
+    assert "other" not in snapshot.skipped_hosts
+    assert "other" not in snapshot.monitoring_targets
+    assert {host.name for host in snapshot.hosts.values()} == {"node", "other"}
+    assert all(key == host.asset for key, host in snapshot.hosts.items())
 
 
 def test_corrupted_hardware_model_is_not_presented_as_a_server_model():

@@ -16,22 +16,19 @@ partial collection, so the gap to ``attempted_at`` is what makes a value stale.
 from __future__ import annotations
 
 from dataclasses import is_dataclass, replace
-from functools import lru_cache
 from ipaddress import ip_address
-from pathlib import Path
 from typing import Any
 
 from .model import Fragment, Run, Snapshot
 from .normalization import normalize
 from .records import (
-    BRANCH_TYPES,
-    KEYED_BRANCHES,
     Host,
     RecordError,
     from_mapping,
     to_mapping,
 )
-from .schema import Declaration, load_declaration
+from .schema import Declaration
+from .class_factory import default_declaration, factory_for
 
 
 class MergeRejected(RuntimeError):
@@ -58,26 +55,12 @@ def read_path(snapshot: Snapshot, asset: str, path: str) -> Any:
     return node
 
 
-# Produce the typed value of one branch from what its owner returned.
-def build_branch(path: str, value: Any) -> Any:
-    target = BRANCH_TYPES.get(path)
-    if target is None:
-        raise MergeRejected(f"{path} is not a declared branch")
+def build_branch(path: str, value: Any, declaration: Declaration | None = None) -> Any:
+    """Build any declared nested branch through its schema-generated factory."""
     try:
-        if path in KEYED_BRANCHES:
-            if not isinstance(value, dict):
-                raise RecordError(f"{path}: expected a mapping of records")
-            return {str(key): from_mapping(target, item) for key, item in value.items()}
-        return from_mapping(target, value)
+        return factory_for(declaration or default_declaration()).branch(path, value)
     except RecordError as exc:
         raise MergeRejected(str(exc)) from exc
-
-
-@lru_cache(maxsize=1)
-def default_declaration() -> Declaration:
-    """Use the shipped declaration for callers that do not supply one."""
-
-    return load_declaration(Path(__file__).resolve().parents[2] / "YAML" / "schema.yml")
 
 
 def merge(
@@ -86,7 +69,7 @@ def merge(
 ) -> Run:
     """Apply one fragment and return the run record it produced."""
 
-    run = Run(
+    run = type(snapshot)._FACTORY.classes["Run"](
         asset=fragment.asset,
         function=fragment.function,
         path=fragment.path,
@@ -100,12 +83,14 @@ def merge(
         if fragment.state == "not_applicable":
             declaration = declaration or default_declaration()
             host = snapshot.hosts.get(fragment.asset)
-            if fragment.path not in BRANCH_TYPES or host is None:
+            if fragment.path not in factory_for(declaration).branch_types or host is None:
                 return _reject(snapshot, run, "not_applicable needs a registered host and declared branch")
             if declaration.path_applies(fragment.path, host.platform):
                 return _reject(snapshot, run, f"{fragment.path} applies to {host.platform}")
             if host is not None:
-                _assign(host, fragment.path, {} if fragment.path in KEYED_BRANCHES else None)
+                _, spec = factory_for(declaration).field_at(fragment.path)
+                empty = {} if spec["type"].startswith("map[") else () if spec["type"].startswith("list[") else None
+                _assign(host, fragment.path, empty)
                 if rebuild_indexes:
                     reindex(snapshot, declaration)
             snapshot.runs[(fragment.asset, fragment.function)] = run
@@ -129,16 +114,17 @@ def merge(
             violations = declaration.check_record("Host", payload)
         else:
             current = snapshot.hosts.get(fragment.asset)
-            parts = fragment.path.split(".")
-            owner = "Host" if len(parts) == 1 else {
-                "hardware": "Hardware", "storage": "Storage", "network": "NetworkSection",
-            }.get(parts[0], "")
+            try:
+                owner, spec = factory_for(declaration).field_at(fragment.path)
+            except RecordError as exc:
+                return _reject(snapshot, run, str(exc))
+            field_name = fragment.path.split(".")[-1]
             platform = current.platform if current and current.platform != "unknown" else ""
             # Wrapping the branch in its owner lets one recursive function also
             # normalize maps/lists without another branch-specific converter.
             if owner in declaration.kinds:
-                payload = normalize({parts[-1]: payload}, owner, declaration).value[parts[-1]]
-            violations = declaration.check_field(owner, parts[-1], payload, fragment.path, platform)
+                payload = normalize({field_name: payload}, owner, declaration).value[field_name]
+            violations = declaration.check_field(owner, field_name, payload, fragment.path, platform)
     except ValueError as exc:
         return _reject(snapshot, run, str(exc))
     if violations:
@@ -146,7 +132,7 @@ def merge(
 
     if fragment.path == "":
         try:
-            host = from_mapping(Host, payload)
+            host = from_mapping(factory_for(declaration).classes["Host"], payload)
         except RecordError as exc:
             return _reject(snapshot, run, str(exc))
         existing = snapshot.hosts.get(fragment.asset)
@@ -156,7 +142,7 @@ def merge(
         if host is None:
             return _reject(snapshot, run, "the host is not registered yet")
         try:
-            value = build_branch(fragment.path, payload)
+            value = build_branch(fragment.path, payload, declaration)
         except MergeRejected as exc:
             return _reject(snapshot, run, str(exc))
         if fragment.state == "partial":
@@ -186,7 +172,9 @@ def _carry_branches(previous: Host | None, host: Host) -> Host:
 
     if previous is None:
         return host
-    for name in ("hardware", "storage", "network", "services", "os", "timezone", "hosted_on"):
+    for name in type(host)._FACTORY.branch_types:
+        if "." in name:
+            continue
         carried = getattr(previous, name)
         current = getattr(host, name)
         if carried is None:
@@ -197,11 +185,16 @@ def _carry_branches(previous: Host | None, host: Host) -> Host:
 
 
 def _assign(host: Host, path: str, value: Any) -> None:
-    parts = path.split(".")
-    node: Any = host
-    for part in parts[:-1]:
-        node = getattr(node, part)
-    setattr(node, parts[-1], value)
+    """Replace an immutable parent spine while assigning mutable containers once."""
+    def assign(node: Any, parts: list[str]) -> Any:
+        name = parts[0]
+        child = value if len(parts) == 1 else assign(getattr(node, name), parts[1:])
+        if type(node).__dataclass_params__.frozen:
+            return replace(node, **{name: child})
+        setattr(node, name, child)
+        return node
+
+    assign(host, path.split("."))
 
 
 # Produce a value that keeps whatever the owner could not collect this time.

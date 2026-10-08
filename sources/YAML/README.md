@@ -12,7 +12,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.79
+## Current runtime: 1.0.80
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
@@ -20,6 +20,42 @@ StatsGroupBy. Native Livestatus and configured fixed collectors supply other
 sources through the same service. See [responsibilities](../docs/responsibilities.md),
 [the query standard](../docs/infrastructure-query.md) and
 [release 1.0.77](../docs/releases/1.0.77.md).
+
+## Classes generated from schema.yml
+
+`nerdush.topology2.class_factory.ClassFactory` compiles every record from the
+schema once, before collecting sources. `records.py` exports these generated
+names; it contains no field declarations. `Snapshot`, `Run`, nested inventory
+records, selector diagnostics and Live shapes use the same factory. Adding a new
+nested kind/field requires only its schema definition and an observation producer;
+there is no Python class list or branch-to-class registry to update.
+
+The factory resolves scalar, enum, map and list types, including recursive
+`Dataset.filesystems`. Lists in immutable records become tuples; maps and root
+containers are allocated separately for each object. `python_name` provides safe
+attribute aliases such as `Controller.class -> cls`. `default`, `construct` and
+`constructor_required` declare initial values, eager nested containers and
+constructor requirements. `mutable_list` retains mutable diagnostic lists, and
+`pair_keys` preserves `(asset,function)` run keys.
+
+Each kind's optional `construction` policy declares mutability, keyword-only
+construction and an allow-listed behavior. Behaviors implement operations and
+request-time Live reads; YAML cannot select Python imports or expressions.
+`Snapshot.runtime_fields` declares internal source/index state separately from
+queryable fields. Nested writes resolve their owner/type through this same schema
+and replace frozen parent records while preserving their other observations.
+
+Every process starts with no graph state. Startup collects enabled sources,
+constructs a fresh nested graph, validates asset keys and rebuilds indexes before
+publication. No graph, asset list or salt is restored from Redis/files. In-process
+refresh can reconcile its current resident observations; shutdown/restart ends
+that lifetime.
+
+Equal UUID/serial/MAC evidence no longer causes the second host to be skipped.
+Registration checks the calculated asset against the new graph; a collision adds
+cryptographically random salt and rehashes, retrying if necessary. Both hosts and
+their observations remain; shared evidence indexes retain all candidate assets.
+Only a colliding key is salted. Asset IDs need not match between restarts.
 
 ## Shared equipment classification and process-local identity
 
@@ -601,13 +637,13 @@ There are 9 component families and 167 declared live properties, including the
 IPMI sensor collection. Adding a scalar live property to an existing component
 requires its typed field in `schema.yml` and its source binding in `queries.yml`;
 Python classes are generated from those declarations. New static component
-classes must also be added to `records.py` and the schema. A selected catalogue
+classes are generated from `schema.yml` automatically. A selected catalogue
 must be passed to both `build(..., catalogue=catalogue)` and `build_reader`.
 
 Component binding/observation diagnostics can be controlled through
 `logging.topology2.components.components` using the same DEBUG/INFO/etc. levels
 as other topology2 modules; no Checkmk or transport settings change. Static
-component identities and `Cpu.checkmk_descriptions` are the only new persisted
+component identities and `Cpu.checkmk_descriptions` are resident static
 observations. Unknown extensions from future collectors such as Ansible facts
 require a proposed schema placement and user review before implementing a
 separate storage location.

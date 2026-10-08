@@ -22,7 +22,7 @@ from nerdush.discovery import netconf_openssh as netconf
 from nerdush.discovery import snmp_tools as snmp
 
 from .connection_inventory import ConnectionTarget
-from .records import BRANCH_TYPES
+from .class_factory import factory_for
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def load_standard(path: str, declaration) -> dict:
         for destination, projection in spec["projections"].items():
             owner = "network" if destination.startswith("network.") else (
                 "hardware.server" if destination.startswith("hardware.server.") else destination)
-            if owner not in BRANCH_TYPES:
+            if owner not in factory_for(declaration).branch_types:
                 raise ValueError(f"{source}: undeclared graph destination {destination}")
             profile = declaration.normalization["profiles"].get(projection["profile"])
             if not profile or projection["kind"] not in profile["kinds"]:

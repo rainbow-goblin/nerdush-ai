@@ -46,7 +46,9 @@ class ResidentGraph:
 class Topology2Repository:
     """Build once at startup; retain the graph until an explicit successful refresh.
 
-    No request or dump recollects static data. Refresh stages a replacement away
+    Each repository lifetime starts with no resident state and collects from
+    enabled sources before publishing. No graph/assets are loaded from Redis or
+    files. No request or dump recollects static data. Refresh stages a replacement away
     from callers and swaps one reference only after validation. Consumers pin
     their generation before starting. Live observations are read from the monitoring socket on demand.
     """

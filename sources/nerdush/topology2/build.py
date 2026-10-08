@@ -3,7 +3,7 @@
 queries.yml chooses the collector for each branch. Only allow-listed inventory
 fields and monitoring descriptors enter the graph. Identity is derived from
 current evidence; an in-process refresh may reuse its previous generation.
-Hardware measurements never come from a Redis identity checkpoint. A missing
+No graph or identity state is restored between process lifetimes. A missing
 branch is reported without losing its host.
 """
 
@@ -17,16 +17,17 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 
-from .catalogue import Catalogue, default_catalogue
+from .catalogue import Catalogue, compile_catalogue, default_catalogue
 from .collectors import asset_of, clean, host_lldp, host_ports, ipairs
 from .components import project_components
 from .diagnostics import observation
-from .identity import select_identity_port
+from .identity import check_assets, select_identity_port, unique_asset
+from .class_factory import factory_for
 from .inventory import EXTRACTORS
 from .livestatus import LivestatusReader
 from .merge import MergeRejected, default_declaration, merge, reindex
 from .model import Fragment, Run, Snapshot
-from .records import MonitoringTarget, Subnet, from_mapping, to_mapping
+from .records import from_mapping, to_mapping
 from .schema import Declaration
 from .sources import RawData, read_all
 
@@ -47,7 +48,6 @@ def _skip_category(reason: str) -> str:
         ("inventory parse failed", "inventory_invalid"),
         ("Check_MK inventory is absent", "inventory_absent"),
         ("no hardware identity", "identity_absent"),
-        ("hardware identity duplicates", "identity_duplicate"),
     ):
         if reason.startswith(prefix):
             return category
@@ -112,9 +112,11 @@ def build(
     """Log both completed passes and fatal failures, preserving the traceback."""
 
     started = perf_counter()
-    if catalogue is not None:
-        declaration = declaration or catalogue.declaration
-        paths = catalogue.document["paths"] if paths is None else paths
+    catalogue = catalogue or default_catalogue()
+    declaration = declaration or catalogue.declaration
+    if catalogue.declaration is not declaration:
+        catalogue = compile_catalogue(catalogue.document, declaration)
+    paths = catalogue.document["paths"] if paths is None else paths
     logger.info("TOPOLOGY2 build started source_hosts=%s inventories=%s source_failures=%s",
                 len(raw.hosts), len(raw.inventory), len(raw.failures))
     try:
@@ -122,11 +124,12 @@ def build(
         if enrichment is not None:
             enrichment.finish(snapshot)
         from .classification import finalize_host_classification
-        finalize_host_classification(snapshot, declaration or (catalogue or default_catalogue()).declaration)
-        snapshot.component_report = project_components(snapshot, catalogue or default_catalogue())
+        finalize_host_classification(snapshot, declaration)
+        snapshot.component_report = project_components(snapshot, catalogue)
         from .quality import finalize_diagnostics
-        finalize_diagnostics(snapshot, declaration or (catalogue or default_catalogue()).declaration)
-        reindex(snapshot, declaration or (catalogue or default_catalogue()).declaration)
+        finalize_diagnostics(snapshot, declaration)
+        check_assets(snapshot)
+        reindex(snapshot, declaration)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
         raise
@@ -156,7 +159,7 @@ def _build(
 
     declaration = declaration or default_declaration()
     paths = _default_paths() if paths is None else paths
-    snapshot = Snapshot(source_failures=dict(raw.failures))
+    snapshot = factory_for(declaration).classes["Snapshot"](source_failures=dict(raw.failures))
     attempted_at = _now()
     candidate_rows = enrichment.candidate_rows(raw) if enrichment is not None else raw.hosts
     for name, row in sorted(candidate_rows.items()):
@@ -217,17 +220,14 @@ def _build(
             snapshot.skipped_hosts[name] = reason
             logger.debug("TOPOLOGY2 host skipped host=%s reason=%s", name, reason)
             if not row.get("_inventory_only"):
-                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
+                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality, declaration)
             continue
         anchor_kind, asset = anchor
-        if asset in snapshot.hosts:
-            snapshot.skipped_hosts[name] = (
-                f"hardware identity duplicates {snapshot.hosts[asset].name}; not merged"
-            )
-            logger.warning("TOPOLOGY2 host skipped host=%s reason=%s", name, snapshot.skipped_hosts[name])
-            if not row.get("_inventory_only"):
-                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
-            continue
+        candidate = asset
+        asset = unique_asset(candidate, snapshot.hosts)
+        if asset != candidate:
+            logger.warning("TOPOLOGY2 asset collision host=%s candidate=%s allocated=%s",
+                           name, candidate, asset)
         header: dict[str, Any] = {
             "name": name, "identity_anchor": anchor_kind, "platform": platform,
             "machine_type": machine, "criticality": criticality,
@@ -277,7 +277,7 @@ def _build(
             snapshot.skipped_hosts[name] = str(exc)
             logger.warning("TOPOLOGY2 host registration rejected host=%s reason=%s", name, exc)
             if not row.get("_inventory_only"):
-                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
+                _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality, declaration)
             continue
 
         if retained_header_fields:
@@ -326,13 +326,12 @@ def _build(
             _merge_branch(snapshot, fragment, declaration)
         from .extensions import capture as capture_extensions
         from .extensions import retain as retain_extensions
-        from .records import ExtensionSource
         extension = capture_extensions("checkmk", inventory, declaration, attempted_at,
             complete=inventory is not None) if inventory is not None else None
         old_extension = to_mapping(previous_host.extensions.get("checkmk"), declaration) if previous_host and "checkmk" in previous_host.extensions else None
         extension = retain_extensions(extension, old_extension, declaration)
         if extension:
-            snapshot.hosts[asset].extensions["checkmk"] = from_mapping(ExtensionSource, extension)
+            snapshot.hosts[asset].extensions["checkmk"] = from_mapping(factory_for(declaration).classes["ExtensionSource"], extension)
         if enrichment is not None:
             for path in enrichment.extra_paths(name, paths):
                 if not declaration.path_applies(path, platform):
@@ -364,7 +363,7 @@ def _build(
         if enrichment is None:
             from .classification import reconcile_host
             reconcile_host(snapshot, asset, declaration)
-        _subnets(snapshot, asset)
+        _subnets(snapshot, asset, declaration)
 
     return snapshot
 
@@ -409,11 +408,11 @@ def _services(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _monitoring_target(
     snapshot: Snapshot, name: str, row: dict[str, Any], services: list[dict[str, Any]],
-    criticality: str,
+    criticality: str, declaration: Declaration,
 ) -> None:
     """Preserve metadata and live bindings even when no hardware identity is known."""
     groups = row.get("groups") or []
-    snapshot.monitoring_targets[name] = from_mapping(MonitoringTarget, {
+    snapshot.monitoring_targets[name] = from_mapping(factory_for(declaration).classes["MonitoringTarget"], {
         "name": name, "criticality": criticality, **_metadata(row),
         **({"checkmk_group": str(groups[0])} if groups else {}),
         "checks": {description: {**detail, "kind": "checkmk_check"}
@@ -421,7 +420,7 @@ def _monitoring_target(
     })
 
 
-def _subnets(snapshot: Snapshot, asset: str) -> None:
+def _subnets(snapshot: Snapshot, asset: str, declaration: Declaration) -> None:
     """Derive canonical subnets from observed prefixes, without guessing NET labels."""
 
     host = snapshot.hosts[asset]
@@ -431,7 +430,7 @@ def _subnets(snapshot: Snapshot, asset: str) -> None:
             for address, record in interface.addresses.items()
         }
         for cidr in networks:
-            snapshot.subnets.setdefault(cidr, Subnet(cidr=cidr, declaration="discovered"))
+            snapshot.subnets.setdefault(cidr, factory_for(declaration).classes["Subnet"](cidr=cidr, declaration="discovered"))
         if len(networks) == 1:
             host.network.interfaces[name] = replace(interface, network_id=next(iter(networks)))
 

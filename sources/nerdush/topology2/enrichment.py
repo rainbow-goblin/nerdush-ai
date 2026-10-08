@@ -179,8 +179,8 @@ class EnrichmentPass:
         if fragment.value is not None and fragment.state in {"ok", "partial"}:
             observation = BranchObservation("checkmk", fragment.path, deepcopy(fragment.value), None,
                 fragment.observed_at, fragment.state == "ok", [fragment.reason] if fragment.reason else [], fragment.state)
-            from .records import BRANCH_TYPES
-            target = BRANCH_TYPES.get(fragment.path)
+            from .class_factory import default_declaration, factory_for
+            target = factory_for(default_declaration()).branch_types.get(fragment.path)
             if target and fragment.missing_fields:
                 gap = f"{target.__name__}: fields absent: {', '.join(fragment.missing_fields)}"
                 observation.coverage_only = fragment.reason == gap
@@ -441,7 +441,7 @@ class EnrichmentPass:
     def finish(self, snapshot):
         """Attach non-secret side tables without changing serialized graph records."""
         from .extensions import retain
-        from .records import ExtensionSource, from_mapping
+        from .records import from_mapping
         for asset, host in snapshot.hosts.items():
             previous = self.previous.hosts.get(asset) if self.previous and host.name not in self.replaced_hosts else None
             for source in self.policy.source_priority:
@@ -453,7 +453,7 @@ class EnrichmentPass:
                 old = to_mapping(previous.extensions.get(source), self.declaration) if previous and source in previous.extensions else None
                 result = retain(current, old, self.declaration)
                 if result:
-                    host.extensions[source] = from_mapping(ExtensionSource, result)
+                    host.extensions[source] = from_mapping(type(host)._FACTORY.classes["ExtensionSource"], result)
         snapshot.inventory_observations = deepcopy(self.observations)
         snapshot.inventory_lldp = deepcopy(self.lldp)
         from .merge import read_path

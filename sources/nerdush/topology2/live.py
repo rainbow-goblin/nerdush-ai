@@ -25,6 +25,8 @@ from .catalogue import default_catalogue
 from .components import ComponentBinding, bind_components, observe_component
 from .livestatus import LivestatusError
 from .metrics import LiveSource
+from .record_behaviors import ComponentLiveProperties
+
 
 if TYPE_CHECKING:
     from .livestatus import LivestatusReader
@@ -65,57 +67,6 @@ def current_request() -> _Request:
     if context is None or context.closed:
         raise LiveContextRequired("live properties require await snapshot.request(reader, consumer)")
     return context
-
-
-class LiveProperties:
-    """Expose declared live attributes through the same ordinary property access."""
-
-    __slots__ = ()
-
-    @property
-    def live(self) -> Any:
-        """Resolve the owner's YAML-bound observation in this same access."""
-        return current_request().read(self)
-
-    def __getattr__(self, name: str) -> Any:
-        """Handle only declared live properties; all other missing names stay absent."""
-        context = _CONTEXT.get()
-        catalogue = context.reader.catalogue if context is not None else default_catalogue()
-        if not catalogue.exposed(self, name):
-            raise AttributeError(name)
-        return getattr(current_request().read(self, property_name=name), name)
-
-
-class HostLiveProperties(LiveProperties):
-    """Compatibility mixin for host records; bindings are wholly declarative."""
-
-    __slots__ = ()
-
-    @property
-    def metrics(self):
-        """Return the host check's typed measurements, including ping metrics."""
-        return current_request().read(self, property_name="metrics").metrics
-
-
-class ServiceLiveProperties(LiveProperties):
-    """Compatibility mixin for service/check records; no query names live here."""
-
-    __slots__ = ()
-
-    @property
-    def metrics(self):
-        """Collect and return the typed performance metrics in this same access."""
-        return current_request().read(self, property_name="metrics").metrics
-
-
-class ComponentLiveProperties(LiveProperties):
-    """Use request-owned parent links for nested hardware and storage objects."""
-
-    __slots__ = ()
-
-    @property
-    def metrics(self):
-        return current_request().read(self, property_name="metrics").metrics
 
 
 @dataclass(slots=True)

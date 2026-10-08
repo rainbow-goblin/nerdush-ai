@@ -1,4 +1,4 @@
-"""Select the observed physical interface used by topology2's MAC fallback.
+"""Allocate graph-local asset keys and select the observed physical MAC fallback.
 
 UUID and serial priority belongs to host registration. This module only chooses
 which physical MAC may be used when those anchors are unavailable. Selection is
@@ -8,11 +8,36 @@ independent of source row order, link state and the numerical value of a MAC.
 from __future__ import annotations
 
 import re
+import hashlib
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
 from .normalization import normalize, normalize_mac
 from .schema import Declaration
+
+
+def unique_asset(candidate: str, occupied) -> str:
+    """Reserve no external state: salt a colliding key until this graph is unique.
+
+    Two source hosts can report the same UUID, serial or MAC. Keep both records
+    rather than interpreting equal hardware evidence as proof they are one host.
+    Random material exists only during allocation; no salt/checkpoint is saved.
+    """
+    asset = candidate
+    while asset in occupied:
+        material = candidate + ":salt=" + secrets.token_hex(32)
+        asset = "asset:sha256:" + hashlib.sha256(material.encode()).hexdigest()
+    return asset
+
+
+def check_assets(snapshot) -> None:
+    """Verify every graph key matches its host and no host ID is duplicated."""
+    seen = set()
+    for key, host in snapshot.hosts.items():
+        if key != host.asset or host.asset in seen:
+            raise ValueError("topology2 asset keys must be unique and match their hosts")
+        seen.add(host.asset)
 
 
 @dataclass(frozen=True, slots=True)

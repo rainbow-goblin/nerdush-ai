@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .normalization import classify_record
+from .class_factory import factory_for
 
 
 def reconcile_host(snapshot, asset, declaration, previous=None, origins=None):
@@ -43,19 +44,19 @@ def reconcile_host(snapshot, asset, declaration, previous=None, origins=None):
                 "source": "classification", "observed_at": None, "attempted_at": None,
                 "state": "partial" if classified == "unknown" else "ok"}
         if interface is None and kind != "physical":
-            from .records import Interface, from_mapping, to_mapping
+            from .records import from_mapping, to_mapping
             values = {name: value for name, value in to_mapping(port, declaration).items() if name in fields}
-            interface = from_mapping(Interface, {**values, "addresses": {}})
+            interface = from_mapping(factory_for(declaration).classes["Interface"], {**values, "addresses": {}})
         if interface is not None:
             neighbors = tuple(interface.lldp_neighbors)
             if port:
                 neighbors += tuple(item for item in port.lldp_neighbors if item not in neighbors)
             interfaces[key] = replace(interface, kind=kind, lldp_neighbors=neighbors)
         if port is None and interface is not None and kind == "physical":
-            from .records import Port, from_mapping, to_mapping
+            from .records import from_mapping, to_mapping
             values = {name: value for name, value in to_mapping(interface, declaration).items()
                       if name in declaration.kinds["Port"]["fields"]}
-            ports[key] = from_mapping(Port, {**values, "kind": kind})
+            ports[key] = from_mapping(factory_for(declaration).classes["Port"], {**values, "kind": kind})
             if origins is not None:
                 interface_origins = origins.get((host.name, "network"), {})
                 port_origins = origins.setdefault((host.name, "hardware.ports"), {})

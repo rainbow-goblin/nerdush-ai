@@ -6,12 +6,13 @@ import keyword
 import logging
 import math
 import re
-from dataclasses import dataclass, field, make_dataclass
+from dataclasses import dataclass
 from decimal import Decimal, localcontext
-from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from .metrics import ComponentObservation, LiveSource, SensorReading
+from .metrics import LiveSource, SensorReading
+from .class_factory import factory_for
+from .records import ComponentReport
 
 if TYPE_CHECKING:
     from .catalogue import Catalogue
@@ -28,33 +29,6 @@ class ComponentBinding:
     host: str = ""
     path: str = ""
     key: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class SelectorGap:
-    """A declared source command whose description did not identify a component."""
-
-    host: str
-    component: str
-    service: str
-    command: str
-    item_pattern: str
-
-
-@dataclass(slots=True)
-class SelectorCoverage:
-    selected: int = 0
-    matched: int = 0
-    unmatched: int = 0
-
-
-@dataclass(slots=True)
-class ComponentReport:
-    """Static selector coverage; no monitoring values or request-local bindings are stored."""
-
-    created: int = 0
-    coverage: dict[str, SelectorCoverage] = field(default_factory=dict)
-    gaps: list[SelectorGap] = field(default_factory=list)
 
 
 def validate_components(document: dict, declaration, scalar_types: dict) -> tuple[dict, dict]:
@@ -130,25 +104,8 @@ def validate_components(document: dict, declaration, scalar_types: dict) -> tupl
             multiplier = Decimal(str(rule.get("multiplier", 1)))
             if not multiplier.is_finite() or multiplier <= 0:
                 raise ValueError(f"{name}.{prop}: invalid unit multiplier")
-        classes[name] = _component_class(spec["record"], tuple((p, s["type"]) for p, s in shape.items()))
+        classes[name] = factory_for(declaration).classes[spec["record"]]
     return document, classes
-
-
-@cache
-def _component_class(name: str, shape: tuple) -> type:
-    """Build typed observations without copying their metric lists into Python."""
-    types = {"int": int, "float": float, "text": str, "str": str}
-    fields = []
-    for prop, scalar in shape:
-        if prop == "sources":
-            fields.append((prop, tuple[LiveSource, ...], field(default=())))
-        elif prop == "issues":
-            fields.append((prop, tuple[str, ...], field(default=())))
-        elif scalar == "list[SensorReading]":
-            fields.append((prop, tuple[SensorReading, ...], field(default=())))
-        else:
-            fields.append((prop, types[scalar] | None, field(default=None)))
-    return make_dataclass(name, fields, bases=(ComponentObservation,), frozen=True, slots=True, kw_only=True)
 
 
 def _selected(host, spec: dict, *, component: str = "", report: ComponentReport | None = None) -> list[tuple[str, Any]]:
@@ -161,7 +118,7 @@ def _selected(host, spec: dict, *, component: str = "", report: ComponentReport 
         command = (service.check_command or "").split("!", 1)[0]
         if command not in spec["commands"]:
             continue
-        coverage = report.coverage.setdefault(component, SelectorCoverage()) if report is not None else None
+        coverage = report.coverage.setdefault(component, type(report)._FACTORY.classes["SelectorCoverage"]()) if report is not None else None
         if coverage is not None:
             coverage.selected += 1
         match = pattern.fullmatch(service.checkmk_description or "")
@@ -172,8 +129,9 @@ def _selected(host, spec: dict, *, component: str = "", report: ComponentReport 
         else:
             if coverage is not None:
                 coverage.unmatched += 1
-                report.gaps.append(SelectorGap(host.name, component, service.checkmk_description,
-                                              command, pattern.pattern))
+                report.gaps.append(type(report)._FACTORY.classes["SelectorGap"](
+                    host=host.name, component=component, service=service.checkmk_description,
+                    command=command, item_pattern=pattern.pattern))
             logger.warning("TOPOLOGY2 component binding unmatched host=%s service=%s command=%s item_pattern=%s",
                            host.name, service.checkmk_description, command, pattern.pattern)
     return result
@@ -191,7 +149,8 @@ def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentRep
     """Create only identities witnessed in static service descriptors; never query metrics."""
     from . import records
 
-    report = ComponentReport(coverage={name: SelectorCoverage() for name in catalogue.components})
+    classes = factory_for(catalogue.declaration).classes
+    report = classes["ComponentReport"](coverage={name: classes["SelectorCoverage"]() for name in catalogue.components})
     for host in (*snapshot.hosts.values(), *snapshot.monitoring_targets.values()):
         for name, spec in catalogue.components.items():
             selected = _selected(host, spec, component=name, report=report)
@@ -215,7 +174,7 @@ def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentRep
                     violations = catalogue.declaration.check_record(target["kind"], values)
                     if violations:
                         raise ValueError(f"invalid component identity {target['path']}: {violations}")
-                    record = records.from_mapping(getattr(records, target["kind"]), values)
+                    record = records.from_mapping(factory_for(catalogue.declaration).classes[target["kind"]], values)
                     if target["keyed"]:
                         collection[item] = record
                     else:

@@ -104,7 +104,7 @@ def test_every_record_class_matches_the_declaration(declaration):
         cls = getattr(records, kind, None)
         if cls is None:
             continue
-        declared = set(spec["fields"])
+        declared = set(spec["fields"]) | set(spec.get("runtime_fields", {}))
         implemented = {aliases.get(item.name, item.name) for item in fields(cls)}
         assert implemented == declared, kind
 

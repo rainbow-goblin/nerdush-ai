@@ -1,4 +1,4 @@
-# Nerdush AI runtime — 1.0.65
+# Nerdush AI runtime — 1.0.80
 
 The infrastructure inventory is the published Python `topology2.model.Snapshot`.
 `Topology2Repository` pins its generation and collection time. Startup collects and
@@ -7,7 +7,11 @@ same atomic replacement. Failure or cancellation retains the previous generation
 There is no database projection or background Live-table ingestion.
 
 `YAML/schema.yml` owns record types, field meanings, units, applicability
-and normalization. `queries.yml` owns source collection and Live-property bindings.
+and normalization. `class_factory.py` generates the root and nested slotted
+dataclasses from this schema; `records.py` only exports their names. `queries.yml`
+owns source collection and Live-property bindings. Graph state is never restored
+between container lifetimes. Colliding asset hashes are rehashed with random salt
+until unique within the new graph, retaining both hosts.
 `YAML/prompts/topology.yml` defines the small direct-object query language; it is not a
 second inventory schema. Compatibility Live properties remain available to Python
 consumers and read the monitoring socket on demand.

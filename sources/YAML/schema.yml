@@ -1,4 +1,4 @@
-version: 11
+version: 12
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -637,35 +637,39 @@ inventory_extensions:
 kinds:
 
   Host:
-    description: "An asset with a validated stable identity; keyed by asset hash, distinct from monitoring-only targets."
+    description: "An asset with validated hardware evidence; keyed by a generation-unique hash, distinct from monitoring-only targets."
     key: {form: asset_id, pattern: '^asset:sha256:[0-9a-f]{64}$'}
     fields:
-      asset:            {type: str, required: true, pattern: '^asset:sha256:[0-9a-f]{64}$', description: "Stable asset:sha256 identity key derived by topology2 registration."}
-      name:             {type: str, required: true, description: "Primary registered host name; additional observations may appear in aliases."}
+      asset:            {type: str, required: true, pattern: '^asset:sha256:[0-9a-f]{64}$', description: "Graph-local asset:sha256 key; a collision is rehashed with fresh random salt.", constructor_required: true}
+      name:             {type: str, required: true, description: "Primary registered host name; additional observations may appear in aliases.", constructor_required: true}
       aliases:          {type: 'list[str]', description: "Additional observed names associated with this same identified asset."}
-      identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true, description: "Validated identity evidence chosen for asset registration: UUID, serial or fallback MAC."}
+      identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true, description: "Validated identity evidence chosen for asset registration: UUID, serial or fallback MAC.", constructor_required: true}
       identity_interface: {type: str, description: "Interface used as the fallback MAC identity anchor, when applicable."}
       identity_mac:       {type: mac, description: "Canonical fallback MAC identity anchor; numerical MAC order does not establish identity priority."}
-      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true, description: "Classified operating system/device platform; unknown means classification was unavailable."}
-      machine_type:     {type: enum, values: [physical, virtual, unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty. Physical does not imply the server role; switches and firewalls can also be physical."}
+      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true, description: "Classified operating system/device platform; unknown means classification was unavailable.", constructor_required: true}
+      machine_type:     {type: enum, values: [physical, virtual, unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty. Physical does not imply the server role; switches and firewalls can also be physical.", constructor_required: true}
       device_type:      {type: enum, values: [server, vm, switch, firewall, storage, workstation], description: "Classified infrastructure role, independent of platform and monitoring state."}
-      criticality:      {type: str, required: true, description: "Static criticality classification reported or assigned during registration."}
+      criticality:      {type: str, required: true, description: "Static criticality classification reported or assigned during registration.", constructor_required: true}
       checkmk_address:  {type: ipv4, description: "Validated IPv4 monitoring address; not every reported monitoring address is an IPv4."}
       checkmk_group:    {type: str, description: "Selected primary Checkmk group; use checkmk_groups for all memberships."}
       checkmk_groups:  {type: 'list[str]', description: "All retained Checkmk group memberships."}
-      checkmk_labels:  {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map."}
+      checkmk_labels:  {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map.", default: {}}
       checkmk_parents: {type: 'list[str]', description: "Reported monitoring parent names; monitoring dependency, not proof of physical connectivity."}
       checkmk_alias:   {type: str, description: "Human-facing Checkmk alias for this monitoring object."}
       reported_checkmk_address: {type: str, description: "Original Checkmk address text, including DNS names or unsupported/invalid address forms."}
       os:               {type: Os, description: "Operating system inventory branch."}
       timezone:         {type: Timezone, description: "Static timezone inventory branch."}
-      extensions: {type: 'map[str -> ExtensionSource]', description: "Source-scoped queryable unmapped inventory evidence with explicit completeness and provenance."}
+      extensions: {type: 'map[str -> ExtensionSource]', description: "Source-scoped queryable unmapped inventory evidence with explicit completeness and provenance.", default: {}}
       virtualization: {type: Virtualization, description: "Reported virtualization role and technologies, independent of hardware identity and workload role."}
       hosted_on:        {type: HostedOn, description: "Reported virtualization host/provider relation."}
-      hardware:         {type: Hardware, description: "Hardware inventory and monitored component identities."}
-      storage:          {type: Storage, description: "Storage inventory and monitored component identities."}
-      network:          {type: NetworkSection, description: "Network inventory and monitored interface identities."}
-      services:         {type: 'map[str -> Service]', description: "Attached services keyed by graph service identifier; iterate to retain each service correlation."}
+      hardware:         {type: Hardware, description: "Hardware inventory and monitored component identities.", construct: true}
+      storage:          {type: Storage, description: "Storage inventory and monitored component identities.", construct: true}
+      network:          {type: NetworkSection, description: "Network inventory and monitored interface identities.", construct: true}
+      services:         {type: 'map[str -> Service]', description: "Attached services keyed by graph service identifier; iterate to retain each service correlation.", default: {}}
+
+    construction:
+      mutable: true
+      behavior: host_live
 
   Os:
     description: "Operating system inventory reported at static collection time."
@@ -684,14 +688,14 @@ kinds:
     description: "Configured local timezone and UTC offset reported by the operating system."
     platforms: [linux, freebsd]
     fields:
-      name:        {type: str, required: true, description: "Reported timezone name/identifier."}
-      utc_offset:  {type: str, required: true, pattern: '^[+-]\d{2}:\d{2}$', description: "Reported UTC offset formatted as signed HH:MM; static capture, not a timezone conversion service."}
+      name:        {type: str, required: true, description: "Reported timezone name/identifier.", constructor_required: true}
+      utc_offset:  {type: str, required: true, pattern: '^[+-]\d{2}:\d{2}$', description: "Reported UTC offset formatted as signed HH:MM; static capture, not a timezone conversion service.", constructor_required: true}
 
   ExtensionValue:
     description: "A typed scalar or container marker at an escaped JSON pointer within an inventory object."
     fields:
       observed_at: {type: str, description: "Original capture time for this leaf or container marker; retained values keep their timestamp."}
-      value_type: {type: enum, values: [str, int, float, bool, 'null', map, list], required: true, description: "Original scalar/container type; null and empty containers are preserved."}
+      value_type: {type: enum, values: [str, int, float, bool, 'null', map, list], required: true, description: "Original scalar/container type; null and empty containers are preserved.", constructor_required: true}
       text: {type: text, description: "Original string value, including empty strings, without normalization."}
       integer: {type: int, description: "Original exact integer value."}
       number: {type: float, description: "Original finite numeric value."}
@@ -701,21 +705,21 @@ kinds:
   ExtensionObject:
     description: "Unmapped inventory leaves belonging to one source object. Paths use JSON pointer escaping."
     fields:
-      source_path: {type: str, required: true, description: "Source object identity/path; never a guessed canonical identity."}
-      fields: {type: 'map[str -> ExtensionValue]', required: true, description: "Typed values keyed by escaped source-relative paths."}
-      complete: {type: bool, required: true, description: "False when excluded sensitive data, unsupported values or incomplete acquisition prevent complete preservation."}
+      source_path: {type: str, required: true, description: "Source object identity/path; never a guessed canonical identity.", constructor_required: true}
+      fields: {type: 'map[str -> ExtensionValue]', required: true, description: "Typed values keyed by escaped source-relative paths.", default: {}}
+      complete: {type: bool, required: true, description: "False when excluded sensitive data, unsupported values or incomplete acquisition prevent complete preservation.", default: true}
       issues: {type: 'list[str]', description: "Explicit preservation gaps without excluded values."}
 
   ExtensionSource:
     description: "One source inventory capture, kept separate to prevent cross-source last-wins collisions."
     fields:
-      source: {type: str, required: true, description: "Acquisition source name."}
-      capture_complete: {type: bool, required: true, description: "Acquisition completeness, independent of extension safety/adapter gaps."}
+      source: {type: str, required: true, description: "Acquisition source name.", constructor_required: true}
+      capture_complete: {type: bool, required: true, description: "Acquisition completeness, independent of extension safety/adapter gaps.", constructor_required: true}
       observed_at: {type: str, description: "Original capture time; unknown for Checkmk inventory. Retained captures keep their time."}
-      attempted_at: {type: str, required: true, description: "Time this source was attempted."}
-      state: {type: enum, values: [ok, partial], required: true, description: "Preservation coverage of this source capture."}
-      complete: {type: bool, required: true, description: "Whether all selected source evidence was preserved without gaps."}
-      objects: {type: 'map[str -> ExtensionObject]', required: true, description: "Source objects indexed by their original inventory path."}
+      attempted_at: {type: str, required: true, description: "Time this source was attempted.", constructor_required: true}
+      state: {type: enum, values: [ok, partial], required: true, description: "Preservation coverage of this source capture.", constructor_required: true}
+      complete: {type: bool, required: true, description: "Whether all selected source evidence was preserved without gaps.", constructor_required: true}
+      objects: {type: 'map[str -> ExtensionObject]', required: true, description: "Source objects indexed by their original inventory path.", default: {}}
       issues: {type: 'list[str]', description: "Excluded source roots or other source coverage gaps, with no secret values."}
 
   Virtualization:
@@ -729,8 +733,8 @@ kinds:
   HostedOn:
     description: "Reported virtualization placement; host name is a reference, not an embedded host."
     fields:
-      host:      {type: str, required: true, ref: Host.name, description: "Referenced host name reported by the source."}
-      provider:  {type: str, required: true, description: "Virtualization/hypervisor provider as reported."}
+      host:      {type: str, required: true, ref: Host.name, description: "Referenced host name reported by the source.", constructor_required: true}
+      provider:  {type: str, required: true, description: "Virtualization/hypervisor provider as reported.", constructor_required: true}
 
   Hardware:
     description: "Static hardware inventory and identities of components with optional request-time monitoring."
@@ -738,23 +742,29 @@ kinds:
       sensor_groups:
         description: "Sensor group descriptors keyed by selected source item identity."
         type: map[str -> SensorGroup]
+        default: {}
       sensors:
         description: "Individual sensor descriptors keyed by selected source item identity."
         type: map[str -> Sensor]
+        default: {}
       gpus:
         description: "GPU inventory/descriptors keyed by source device identity."
         type: map[str -> Gpu]
+        default: {}
       server:              {type: Server, description: "System product identity, motherboard and firmware inventory."}
       chassis:             {type: Chassis, description: "Chassis identity inventory."}
-      modules:             {type: 'map[str -> Module]', description: "Installed chassis modules keyed by source module identity."}
+      modules:             {type: 'map[str -> Module]', description: "Installed chassis modules keyed by source module identity.", default: {}}
       cpu:                 {type: Cpu, description: "CPU inventory and its Live binding."}
       memory:              {type: Memory, description: "Memory inventory and its Live binding."}
-      controllers:         {type: 'map[str -> Controller]', description: "Storage controllers keyed by controller class."}
-      disks:               {type: 'map[str -> Disk]', key: {form: device_name}, description: "Inventory disks keyed by device name; partitions are contained in each disk."}
-      ports:               {type: 'map[str -> Port]', key: {form: interface_name, pattern: '^[A-Za-z][\w./+-]*$'}, description: "Hardware ports keyed by canonical interface name."}
+      controllers:         {type: 'map[str -> Controller]', description: "Storage controllers keyed by controller class.", default: {}}
+      disks:               {type: 'map[str -> Disk]', key: {form: device_name}, description: "Inventory disks keyed by device name; partitions are contained in each disk.", default: {}}
+      ports:               {type: 'map[str -> Port]', key: {form: interface_name, pattern: '^[A-Za-z][\w./+-]*$'}, description: "Hardware ports keyed by canonical interface name.", default: {}}
       power_supplies:      {type: 'list[str]', description: "Reported power supply inventory descriptions; this static list is not current health."}
       fans:                {type: 'list[str]', description: "Reported fan inventory descriptions; this static list is not current health."}
       temperature_sensors: {type: 'list[str]', description: "Reported temperature sensor inventory descriptions; no numeric measurement is implied."}
+
+    construction:
+      mutable: true
 
   Server:
     description: "System product and firmware identity from inventory."
@@ -803,7 +813,7 @@ kinds:
     platforms: [junos]
     key: {form: free}
     fields:
-      model:         {type: str, required: true, description: "Source-reported product/model identifier."}
+      model:         {type: str, required: true, description: "Source-reported product/model identifier.", constructor_required: true}
       model_number:  {type: str, description: "Manufacturer model number distinct from descriptive model."}
       clei:          {type: str, description: "Common Language Equipment Identifier as reported."}
       version:       {type: str, description: "Source-reported software/firmware/product version."}
@@ -823,14 +833,20 @@ kinds:
       threads_per_core:  {type: int, description: "Reported logical threads per physical core."}
       vcpus:             {type: int, description: "Reported virtual/logical CPU count."}
 
+    construction:
+      behavior: component_live
+
   Memory:
     description: "Physical/usable memory inventory and current monitoring binding; installed and usable capacities differ."
     fields:
       usable_bytes:      {type: int, unit: byte, description: "Static RAM capacity usable by the operating system; differs from installed capacity. Never current free/available RAM; current usage requires MemoryLive. Unit: byte."}
       installed_bytes:   {type: int, unit: byte, description: "Installed physical memory capacity in bytes, independent of currently usable/free memory. Unit: byte."}
       error_correction:  {type: str, description: "Reported memory error correction technology."}
-      modules:           {type: 'map[str -> MemoryModule]', key: {form: dimm_slot}, description: "RAM modules keyed by reported DIMM/slot identity."}
-      flash_devices:     {type: 'map[str -> MemoryDevice]', description: "Reported flash devices keyed by source identity."}
+      modules:           {type: 'map[str -> MemoryModule]', key: {form: dimm_slot}, description: "RAM modules keyed by reported DIMM/slot identity.", default: {}}
+      flash_devices:     {type: 'map[str -> MemoryDevice]', description: "Reported flash devices keyed by source identity.", default: {}}
+
+    construction:
+      behavior: component_live
 
   MemoryModule:
     description: "A reported RAM module or slot observation, retaining normalization issues."
@@ -868,8 +884,8 @@ kinds:
     platforms: [linux]
     key: {form: enum, values: [nvme, sata, sas, raid, scsi, storage, virtio]}
     fields:
-      class:  {type: str, required: true, description: "Reported storage controller class, distinct from its model."}
-      model:  {type: str, required: true, description: "Source-reported product/model identifier."}
+      class:  {type: str, required: true, description: "Reported storage controller class, distinct from its model.", python_name: cls, constructor_required: true}
+      model:  {type: str, required: true, description: "Source-reported product/model identifier.", constructor_required: true}
 
   Disk:
     description: "Physical/logical inventory disk identity, including optical devices; separate optical drives from storage capacity summaries. Current disk activity is read through Live."
@@ -884,7 +900,10 @@ kinds:
       serial:       {type: str, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
       wwn:          {type: str, description: "Reported disk World Wide Name identifier."}
       sas_address:  {type: str, description: "Reported SAS disk address."}
-      partitions:   {type: 'map[str -> int]', unit: byte, key: {form: device_name}, description: "Partition device names mapped to static byte capacities. Unit: byte."}
+      partitions:   {type: 'map[str -> int]', unit: byte, key: {form: device_name}, description: "Partition device names mapped to static byte capacities. Unit: byte.", default: {}}
+
+    construction:
+      behavior: component_live
 
   Port:
     description: "Hardware port inventory with LLDP observations; Live may bind to a Checkmk interface service."
@@ -913,11 +932,14 @@ kinds:
       transceiver:       {type: Transceiver, description: "Inserted transceiver inventory branch."}
       lldp_neighbor:     {type: LldpNeighbor, description: "Single-neighbor compatibility projection; lldp_neighbors preserves the complete observation list."}
 
+    construction:
+      behavior: component_live
+
   Transceiver:
     description: "Inserted optical/electrical transceiver inventory."
     platforms: [junos]
     fields:
-      model:   {type: str, required: true, description: "Source-reported product/model identifier."}
+      model:   {type: str, required: true, description: "Source-reported product/model identifier.", constructor_required: true}
       serial:  {type: str, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
       vendor:  {type: str, description: "Source-reported manufacturer/vendor."}
 
@@ -926,8 +948,8 @@ kinds:
     typed_fields:
       value: {by: family, types: {ipv4: ipv4, ipv6: ipv6, mac: mac}}
     fields:
-      family: {type: enum, values: [ipv4, ipv6, mac], required: true, description: "Address family determining the value validation: IPv4, IPv6 or MAC."}
-      value: {type: str, required: true, description: "Canonical typed observation value; interpretation and unit belong to its record."}
+      family: {type: enum, values: [ipv4, ipv6, mac], required: true, description: "Address family determining the value validation: IPv4, IPv6 or MAC.", constructor_required: true}
+      value: {type: str, required: true, description: "Canonical typed observation value; interpretation and unit belong to its record.", constructor_required: true}
 
   LldpNeighbor:
     description: "Reported LLDP peer information, retaining canonical and original values; not proof of bidirectional connectivity."
@@ -952,9 +974,9 @@ kinds:
     description: "LLDP row that could not be attached uniquely to one local inventory port."
     fields:
       local_port:  {type: str, description: "Reported local port text that could not be attached uniquely."}
-      neighbor:    {type: LldpNeighbor, required: true, description: "Complete LLDP peer observation from the unresolved row."}
+      neighbor:    {type: LldpNeighbor, required: true, description: "Complete LLDP peer observation from the unresolved row.", constructor_required: true}
       matches:     {type: 'list[str]', description: "Candidate local interface names; multiple matches are ambiguity, not a selected edge."}
-      source_row:  {type: int, required: true, description: "Original source observation row number for traceability."}
+      source_row:  {type: int, required: true, description: "Original source observation row number for traceability.", constructor_required: true}
 
   Storage:
     description: "Static storage topology plus identities of monitored storage components."
@@ -962,25 +984,31 @@ kinds:
       checks:
         description: "Monitoring checks keyed by source service description."
         type: map[str -> StorageCheck]
+        default: {}
       disk_activity:
         description: "Disk activity descriptors keyed by selected source item."
         type: map[str -> DiskActivity]
+        default: {}
       filesystems:
         description: "Filesystem monitoring descriptors keyed by selected service item."
         type: map[str -> Filesystem]
+        default: {}
       system_disk:  {type: SystemDisk, description: "System/root filesystem disk inventory."}
-      raid:         {type: 'map[str -> RaidArray]', description: "RAID arrays keyed by source array identifier."}
-      raid_disks:   {type: 'map[str -> RaidPhysicalDisk]', description: "Physical RAID disks keyed by controller/enclosure/slot."}
-      zfs:          {type: 'map[str -> ZfsPool]', key: {form: pool_name}, description: "ZFS pools keyed by pool name."}
-      mounts:       {type: 'map[str -> Mount]', key: {form: path}, description: "Remote mounts keyed by local mount path."}
+      raid:         {type: 'map[str -> RaidArray]', description: "RAID arrays keyed by source array identifier.", default: {}}
+      raid_disks:   {type: 'map[str -> RaidPhysicalDisk]', description: "Physical RAID disks keyed by controller/enclosure/slot.", default: {}}
+      zfs:          {type: 'map[str -> ZfsPool]', key: {form: pool_name}, description: "ZFS pools keyed by pool name.", default: {}}
+      mounts:       {type: 'map[str -> Mount]', key: {form: path}, description: "Remote mounts keyed by local mount path.", default: {}}
+
+    construction:
+      mutable: true
 
   SystemDisk:
     description: "The disk/filesystem hosting the system mount."
     platforms: [linux, freebsd]
     fields:
-      mount:       {type: path, required: true, description: "Local system mount path."}
-      device:      {type: str, required: true, description: "Reported device hosting this filesystem."}
-      filesystem:  {type: str, required: true, description: "Reported filesystem type."}
+      mount:       {type: path, required: true, description: "Local system mount path.", constructor_required: true}
+      device:      {type: str, required: true, description: "Reported device hosting this filesystem.", constructor_required: true}
+      filesystem:  {type: str, required: true, description: "Reported filesystem type.", constructor_required: true}
       size_bytes:  {type: int, unit: byte, description: "Reported capacity in bytes; static inventory, not current usage. Unit: byte."}
 
   RaidArray:
@@ -988,7 +1016,7 @@ kinds:
     platforms: [linux]
     key: {form: free}
     fields:
-      kind:     {type: enum, values: [mdraid, lsi], required: true, description: "Normalized object/service role within this graph branch."}
+      kind:     {type: enum, values: [mdraid, lsi], required: true, description: "Normalized object/service role within this graph branch.", constructor_required: true}
       level:    {type: str, description: "Reported RAID level text."}
       members:  {type: 'list[str]', description: "Reported member interface/device names; resolve explicitly against the appropriate branch."}
 
@@ -1005,22 +1033,22 @@ kinds:
     description: "ZFS pool containing a recursively nested dataset tree."
     platforms: [linux, freebsd, pfsense]
     fields:
-      filesystems:  {type: 'map[str -> Dataset]', key: {form: path_segment}, description: "Root datasets keyed by first path segment."}
+      filesystems:  {type: 'map[str -> Dataset]', key: {form: path_segment}, description: "Root datasets keyed by first path segment.", default: {}}
 
   Dataset:
     description: "ZFS dataset; filesystems recursively contains child datasets with no fixed depth."
     fields:
       nfs_export:   {type: bool, description: "Reported NFS export flag for this dataset; does not establish client access."}
-      filesystems:  {type: 'map[str -> Dataset]', key: {form: path_segment}, description: "Child datasets keyed by path segment; recursively traverse any declared depth."}
+      filesystems:  {type: 'map[str -> Dataset]', key: {form: path_segment}, description: "Child datasets keyed by path segment; recursively traverse any declared depth.", default: {}}
 
   Mount:
     description: "Remote filesystem mount with reported source and optionally resolved source host."
     platforms: [linux, freebsd]
     require_one_of: [[source, source_host]]
     fields:
-      kind:         {type: enum, values: [nfs, cifs], required: true, description: "Normalized object/service role within this graph branch."}
+      kind:         {type: enum, values: [nfs, cifs], required: true, description: "Normalized object/service role within this graph branch.", constructor_required: true}
       source:       {type: str, description: "Original reported remote mount source, before host/path resolution."}
-      source_path:  {type: path, required: true, description: "Remote exported/share path for this mount."}
+      source_path:  {type: path, required: true, description: "Remote exported/share path for this mount.", constructor_required: true}
       source_host:  {type: str, ref: Host.name, description: "Resolved remote source host name reference, when available."}
 
   NetworkSection:
@@ -1029,14 +1057,18 @@ kinds:
       monitored_interfaces:
         description: "Checkmk interface descriptors, including those without a static inventory match."
         type: map[str -> NetworkEndpoint]
-      interfaces:   {type: 'map[str -> Interface]', key: {form: interface_name}, description: "L3 interfaces keyed by canonical interface name."}
+        default: {}
+      interfaces:   {type: 'map[str -> Interface]', key: {form: interface_name}, description: "L3 interfaces keyed by canonical interface name.", default: {}}
       routes:       {type: 'list[Route]', description: "All normalized routes, retaining rejected/ambiguous source details in each record."}
       lldp_unresolved: {type: 'list[LldpObservation]', description: "LLDP rows with zero or multiple local port matches."}
       dns_servers:  {type: 'list[ipv4]', description: "Reported/configured IPv4 DNS resolver addresses; not proof that DNS is reachable."}
       dns_search:   {type: 'list[str]', description: "Reported DNS search suffixes."}
-      vlans:        {type: 'map[str -> Vlan]', key: {form: vlan_tag, pattern: '^\d{1,4}$'}, description: "VLAN inventory keyed by tag text."}
-      aggregates:   {type: 'map[str -> Aggregate]', key: {form: interface_name}, description: "Link aggregates keyed by interface name."}
-      routing:      {type: 'map[str -> RoutingInstance]', description: "Routing instances keyed by source instance name."}
+      vlans:        {type: 'map[str -> Vlan]', key: {form: vlan_tag, pattern: '^\d{1,4}$'}, description: "VLAN inventory keyed by tag text.", default: {}}
+      aggregates:   {type: 'map[str -> Aggregate]', key: {form: interface_name}, description: "Link aggregates keyed by interface name.", default: {}}
+      routing:      {type: 'map[str -> RoutingInstance]', description: "Routing instances keyed by source instance name.", default: {}}
+
+    construction:
+      mutable: true
 
   Interface:
     description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware port."
@@ -1054,13 +1086,16 @@ kinds:
       speed_mbps:        {type: int, unit: mbit_per_second, description: "Reported interface capacity in megabits per second; not measured current throughput. Unit: mbit_per_second."}
       admin_status:      {type: enum, values: [up, down, testing, unknown], description: "Configured administrative interface status from static inventory, not fresh monitoring."}
       oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down], description: "Reported operational interface status at static collection time."}
-      addresses:   {type: 'map[str -> Address]', key: {form: ip}, required: true, description: "IP address keys mapped to prefix length and DNS names; the IP is the MAP KEY, not an Address field."}
+      addresses:   {type: 'map[str -> Address]', key: {form: ip}, required: true, description: "IP address keys mapped to prefix length and DNS names; the IP is the MAP KEY, not an Address field.", default: {}}
       network_id:  {type: str, ref: Subnet, description: "Explicit reference to a Subnet map key; join against subnets.$key."}
+
+    construction:
+      behavior: component_live
 
   Address:
     description: "Properties of the IP address used as this map entry key."
     fields:
-      prefix:     {type: int, required: true, range: [0, 128], description: "IP prefix length; valid bounds depend on the address family in the containing map key."}
+      prefix:     {type: int, required: true, range: [0, 128], description: "IP prefix length; valid bounds depend on the address family in the containing map key.", constructor_required: true}
       dns_names:  {type: 'list[str]', required: true, description: "Reported DNS names associated with the containing address key."}
 
   Route:
@@ -1069,8 +1104,8 @@ kinds:
     require_one_of: [[destination, reported_target]]
     fields:
       destination:  {type: ip_network, description: "Canonical destination IP network; default routes retain the appropriate zero prefix."}
-      interface:    {type: str, required: true, description: "Reported egress/local interface name for this route."}
-      type:         {type: enum, values: [default, connected, static, unreachable, blackhole, prohibit, throw, unknown], required: true, description: "Normalized routing action/class; unknown retains unsupported source types separately."}
+      interface:    {type: str, required: true, description: "Reported egress/local interface name for this route.", constructor_required: true}
+      type:         {type: enum, values: [default, connected, static, unreachable, blackhole, prohibit, throw, unknown], required: true, description: "Normalized routing action/class; unknown retains unsupported source types separately.", constructor_required: true}
       gateway:      {type: ip, description: "Canonical route next-hop IP address when valid."}
       reported_target:  {type: str, description: "Original unnormalized route destination text."}
       reported_gateway: {type: str, description: "Original unnormalized route gateway text."}
@@ -1082,7 +1117,7 @@ kinds:
     description: "Network device VLAN inventory keyed by VLAN tag."
     platforms: [junos, comware]
     fields:
-      name:          {type: str, required: true, description: "Name identifying this object in its containing graph branch."}
+      name:          {type: str, required: true, description: "Name identifying this object in its containing graph branch.", constructor_required: true}
       members:       {type: 'list[str]', description: "Reported member interface/device names; resolve explicitly against the appropriate branch."}
       l3_interface:  {type: str, description: "Reported VLAN L3 interface name."}
 
@@ -1090,7 +1125,7 @@ kinds:
     description: "Link aggregation configuration and member interface names."
     platforms: [junos, comware]
     fields:
-      members:      {type: 'list[str]', required: true, description: "Reported member interface/device names; resolve explicitly against the appropriate branch."}
+      members:      {type: 'list[str]', required: true, description: "Reported member interface/device names; resolve explicitly against the appropriate branch.", constructor_required: true}
       lacp:         {type: enum, values: [active, passive], description: "Reported LACP mode; absent does not imply disabled."}
       description:  {type: str, description: "Source-provided descriptive text for this inventory object."}
       snmp_index:   {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
@@ -1098,58 +1133,68 @@ kinds:
       mtu:          {type: int, unit: byte, description: "Reported interface maximum transmission unit in bytes. Unit: byte."}
       mac:          {type: mac, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
 
+    construction:
+      behavior: component_live
+
   RoutingInstance:
     description: "Configured routing instance and protocol names."
     platforms: [junos]
     fields:
-      protocols:  {type: 'list[str]', required: true, description: "Reported routing protocol names in this instance."}
+      protocols:  {type: 'list[str]', required: true, description: "Reported routing protocol names in this instance.", constructor_required: true}
 
   Service:
     description: "Service attached to an identified asset, with optional Checkmk identity and Live observation."
     fields:
-      kind:      {type: str, required: true, description: "Normalized object/service role within this graph branch."}
-      source:    {type: str, required: true, description: "Source adapter/system declaring this service."}
+      kind:      {type: str, required: true, description: "Normalized object/service role within this graph branch.", constructor_required: true}
+      source:    {type: str, required: true, description: "Source adapter/system declaring this service.", constructor_required: true}
       checkmk_host_name:   {type: str, description: "Checkmk host name binding for this service/check Live query."}
       checkmk_description: {type: str, description: "Exact Checkmk service description binding for Live; this need not equal its graph map key."}
       checkmk_groups:      {type: 'list[str]', description: "All retained Checkmk group memberships."}
-      checkmk_labels:      {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map."}
+      checkmk_labels:      {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map.", default: {}}
       display_name:        {type: str, description: "Checkmk human-facing service display name."}
       check_command:       {type: str, description: "Source Checkmk check command used for component selection."}
       listen:    {type: 'list[Listen]', description: "Reported listening transport/port tuples."}
       provides:  {type: 'list[str]', description: "Reported capabilities provided by this service."}
 
+    construction:
+      behavior: service_live
+
   Listen:
     description: "Reported listening transport endpoint; does not assert current reachability."
     fields:
-      protocol:  {type: enum, values: [tcp, udp], required: true, description: "Listening transport protocol (TCP/UDP)."}
-      port:      {type: int, required: true, range: [1, 65535], description: "Reported listening TCP/UDP port number."}
+      protocol:  {type: enum, values: [tcp, udp], required: true, description: "Listening transport protocol (TCP/UDP).", constructor_required: true}
+      port:      {type: int, required: true, range: [1, 65535], description: "Reported listening TCP/UDP port number.", constructor_required: true}
 
   MonitoringTarget:
     description: "Checkmk object without a validated asset identity; keyed by monitoring name, never silently promoted to Host."
     key: {form: checkmk_name}
     fields:
-      hardware: {type: Hardware, description: "Hardware inventory and monitored component identities."}
-      storage: {type: Storage, description: "Storage inventory and monitored component identities."}
-      network: {type: NetworkSection, description: "Network inventory and monitored interface identities."}
-      name:           {type: str, required: true, description: "Exact monitoring name, not a stable asset identity."}
+      hardware: {type: Hardware, description: "Hardware inventory and monitored component identities.", construct: true}
+      storage: {type: Storage, description: "Storage inventory and monitored component identities.", construct: true}
+      network: {type: NetworkSection, description: "Network inventory and monitored interface identities.", construct: true}
+      name:           {type: str, required: true, description: "Exact monitoring name, not a stable asset identity.", constructor_required: true}
       checkmk_group:  {type: str, description: "Selected primary Checkmk group; use checkmk_groups for all memberships."}
       checkmk_groups:  {type: 'list[str]', description: "All retained Checkmk group memberships."}
-      checkmk_labels:  {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map."}
+      checkmk_labels:  {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map.", default: {}}
       checkmk_parents: {type: 'list[str]', description: "Reported monitoring parent names; monitoring dependency, not proof of physical connectivity."}
       checkmk_alias:   {type: str, description: "Human-facing Checkmk alias for this monitoring object."}
       reported_checkmk_address: {type: str, description: "Original Checkmk address text, including DNS names or unsupported/invalid address forms."}
-      criticality:    {type: str, required: true, description: "Static criticality classification reported or assigned during registration."}
-      checks:         {type: 'map[str -> Check]', key: {form: checkmk_service_description}, description: "Monitoring checks keyed by source service description."}
+      criticality:    {type: str, required: true, description: "Static criticality classification reported or assigned during registration.", constructor_required: true}
+      checks:         {type: 'map[str -> Check]', key: {form: checkmk_service_description}, description: "Monitoring checks keyed by source service description.", default: {}}
+
+    construction:
+      mutable: true
+      behavior: host_live
 
   Check:
     description: "Monitoring-only service/check or HTTP endpoint, retaining its Checkmk identity."
     fields:
-      kind:      {type: enum, values: [http_endpoint, checkmk_check], required: true, description: "Normalized object/service role within this graph branch."}
-      source:    {type: str, required: true, description: "Source adapter/system declaring this monitoring check."}
+      kind:      {type: enum, values: [http_endpoint, checkmk_check], required: true, description: "Normalized object/service role within this graph branch.", constructor_required: true}
+      source:    {type: str, required: true, description: "Source adapter/system declaring this monitoring check.", constructor_required: true}
       checkmk_host_name:   {type: str, description: "Checkmk host name binding for this service/check Live query."}
       checkmk_description: {type: str, description: "Exact Checkmk service description binding for Live; this need not equal its graph map key."}
       checkmk_groups:      {type: 'list[str]', description: "All retained Checkmk group memberships."}
-      checkmk_labels:      {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map."}
+      checkmk_labels:      {type: 'map[str -> str]', description: "Checkmk label keys and values, retained as an exact map.", default: {}}
       display_name:        {type: str, description: "Checkmk human-facing service display name."}
       check_command:       {type: str, description: "Source Checkmk check command used for component selection."}
       url:       {type: url, description: "Reported HTTP endpoint URL."}
@@ -1158,13 +1203,16 @@ kinds:
       port:      {type: int, range: [1, 65535], description: "Endpoint TCP port number, when reported."}
       path:      {type: path, description: "HTTP URL path retained from the endpoint description."}
 
+    construction:
+      behavior: service_live
+
   Subnet:
     description: "Configured or discovered IP network, keyed by network identifier."
     key: {form: network_id}
     fields:
-      cidr:         {type: ip_network, required: true, description: "Canonical IPv4/IPv6 subnet CIDR."}
+      cidr:         {type: ip_network, required: true, description: "Canonical IPv4/IPv6 subnet CIDR.", constructor_required: true}
       dns_servers:  {type: 'list[ipv4]', description: "Reported/configured IPv4 DNS resolver addresses; not proof that DNS is reachable."}
-      declaration:  {type: enum, values: [configured, discovered], required: true, description: "Whether the subnet was explicitly configured or discovered from observations."}
+      declaration:  {type: enum, values: [configured, discovered], required: true, description: "Whether the subnet was explicitly configured or discovered from observations.", constructor_required: true}
 
   # Live response types and validity rules; query bindings belong in queries.yml.
 
@@ -1216,6 +1264,9 @@ kinds:
         range:
         - 0
         - null
+
+    construction:
+      behavior: performance
 
   ServiceLive:
     description: "Fresh Checkmk service observation with original plugin output and performance data."
@@ -1276,6 +1327,9 @@ kinds:
         type: text
 
   # Request-time component observations and static descriptor identities.
+    construction:
+      behavior: performance
+
   Gpu:
     description: "GPU inventory identity and optional current monitoring binding."
     fields:
@@ -1283,6 +1337,7 @@ kinds:
         description: "Reported PCI bus/device/function address."
         type: str
         required: true
+        constructor_required: true
       model:
         description: "Source-reported product/model identifier."
         type: str
@@ -1292,6 +1347,9 @@ kinds:
       serial:
         description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."
         type: str
+    construction:
+      behavior: component_live
+
   Sensor:
     description: "Individual monitored sensor identity."
     fields:
@@ -1299,10 +1357,15 @@ kinds:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
+        constructor_required: true
       kind:
         description: "Selected sensor category from the source service identity."
         type: str
         required: true
+        constructor_required: true
+    construction:
+      behavior: component_live
+
   Filesystem:
     description: "Monitored filesystem identity selected from Checkmk service descriptions."
     fields:
@@ -1310,6 +1373,10 @@ kinds:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
+        constructor_required: true
+    construction:
+      behavior: component_live
+
   DiskActivity:
     description: "Monitored disk activity identity; not necessarily a matched inventory disk."
     fields:
@@ -1317,6 +1384,10 @@ kinds:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
+        constructor_required: true
+    construction:
+      behavior: component_live
+
   NetworkEndpoint:
     description: "Monitored interface identity; can exist without matching static interface inventory."
     fields:
@@ -1324,6 +1395,10 @@ kinds:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
+        constructor_required: true
+    construction:
+      behavior: component_live
+
   StorageCheck:
     description: "Monitored storage status identity, including SMART, RAID and ZFS checks."
     fields:
@@ -1331,6 +1406,10 @@ kinds:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
+        constructor_required: true
+    construction:
+      behavior: component_live
+
   SensorGroup:
     description: "Monitored sensor group identity and per-sensor status observations."
     fields:
@@ -1338,6 +1417,10 @@ kinds:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
+        constructor_required: true
+    construction:
+      behavior: component_live
+
   LiveSource:
     description: "One contributing Checkmk service and its complete fresh observation."
     fields:
@@ -1442,6 +1525,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   MemoryLive:
     description: "Current memory metrics; normalized bytes/percent only where schema and bindings declare that conversion."
     fields:
@@ -1891,6 +1977,9 @@ kinds:
     - left: hugetlb
       right: mem_total
       issue: hugetlb exceeds mem_total in the reported source; check collector scaling
+    construction:
+      behavior: component_observation
+
   GpuLive:
     description: "Current GPU metrics from declared services; memory, temperature, power and utilization retain declared units."
     fields:
@@ -1980,6 +2069,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   DiskLive:
     description: "Current disk I/O metrics and status; native metrics retain the Checkmk plugin scale."
     fields:
@@ -2054,6 +2146,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   FilesystemLive:
     description: "Current filesystem utilization, growth, inode metrics and source status."
     fields:
@@ -2099,6 +2194,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   InterfaceLive:
     description: "Current interface traffic/counters/status; inventory speed is a separate static field."
     fields:
@@ -2177,6 +2275,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   SensorLive:
     description: "Current individual sensor temperature/status and contributing source evidence."
     fields:
@@ -2204,6 +2305,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   SensorGroupLive:
     description: "Current group status and individually reported sensor readings."
     fields:
@@ -2232,6 +2336,9 @@ kinds:
         description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."
         type: list[str]
         required: true
+    construction:
+      behavior: component_observation
+
   StorageLive:
     description: "Current SMART/ZFS/storage metrics and status from bound checks."
     fields:
@@ -2336,6 +2443,9 @@ kinds:
         type: list[str]
         required: true
 
+    construction:
+      behavior: component_observation
+
   SensorReading:
     description: "One source-reported textual sensor status; textual OK does not imply a numeric temperature."
     fields:
@@ -2367,67 +2477,114 @@ kinds:
       issues: {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
 
 
-  # Query-only shapes for existing graph side tables; no new source/storage.
+  # Generated root and diagnostic shapes; runtime_fields are not query roots.
   Snapshot:
     description: 'The unified topology2 graph: resident static records, collection diagnostics and lookup indexes.
       Virtual Live is requested through owners.'
     fields:
       hosts:
         type: map[str -> Host]
-        description: Identified assets keyed by validated stable asset hash.
+        description: Identified assets keyed by a generation-unique asset hash.
+        default: {}
       monitoring_targets:
         type: map[str -> MonitoringTarget]
         description: Monitoring-only objects keyed by Checkmk name; they have no validated asset identity.
+        default: {}
       subnets:
         type: map[str -> Subnet]
         description: IP networks keyed by network identifier.
+        default: {}
       source_failures:
         type: map[str -> str]
         description: Required/optional collection source failures retained by topology2; keys are source query names.
+        default: {}
       skipped_hosts:
         type: map[str -> str]
         description: Hosts skipped during registration with the recorded reason.
+        default: {}
       runs:
         type: map[str -> Run]
         description: Owner-function outcomes keyed by (asset,function); query keys serialize as two-element arrays,
           not concatenated text.
+        default: {}
+        pair_keys: true
       component_report:
         type: ComponentReport
         description: Static component selection coverage and unmatched source service descriptors.
+        construct: true
       by_name:
         type: map[str -> AssetSet]
         description: Observed name/alias to ALL candidate asset keys; retain ambiguity and exact case.
+        default: {}
       by_ip:
         type: map[str -> AssetSet]
         description: Canonical IP address to ALL candidate asset keys; addresses may be shared.
+        default: {}
       by_mac:
         type: map[str -> AssetSet]
         description: Canonical MAC address to ALL candidate asset keys; MACs may be shared.
+        default: {}
       by_serial:
         type: map[str -> AssetSet]
         description: Observed serial to ALL candidate asset keys; serial collisions remain visible.
+        default: {}
       by_branch:
         type: map[str -> AssetSet]
         description: Populated branch index with limited indexed depth; traverse records for complete arbitrary path
           coverage.
+        default: {}
+    runtime_fields:
+      indexes:
+        type: any
+      by_reference:
+        type: map[str -> AssetSet]
+        default: {}
+      ips_by_asset:
+        type: map[str -> AssetSet]
+        default: {}
+      inventory_observations:
+        type: any
+        default: {}
+      inventory_lldp:
+        type: any
+        default: {}
+      inventory_origins:
+        type: any
+        default: {}
+      inventory_report:
+        type: any
+        default: {}
+      connection_targets:
+        type: any
+        default: {}
+    construction:
+      mutable: true
+      keyword_only: false
+      behavior: snapshot
+
   Run:
     description: Latest topology2 owner-function outcome for one asset/branch; partial merges can retain older values.
     fields:
       asset:
         type: str
         description: Asset key for this owner-function attempt.
+        constructor_required: true
       function:
         type: str
         description: Topology2 collector/owner function name.
+        constructor_required: true
       attempted_at:
         type: iso8601
         description: Time when collection was attempted; not the successful observation time.
+        constructor_required: true
       path:
         type: text
         description: Graph branch owned by this function; empty for a root/header outcome.
+        default: ''
       observed_at:
         type: text
         description: Time of a successful source observation, when available; empty on attempts without one.
+        default: ''
       state:
         type: enum
         values:
@@ -2437,57 +2594,86 @@ kinds:
         - not_applicable
         - failed
         description: Collection outcome; partial/failed can preserve previous branch values.
+        default: failed
       reason:
         type: text
         description: Reported outcome/failure explanation.
+        default: ''
       rejected:
         type: int
         description: Number of rejected source observations.
+        default: 0
       missing_fields:
         type: list[str]
         description: Declared fields the collector could not fill.
+    construction:
+      mutable: true
+
   ComponentReport:
     description: Component descriptor creation and source-selector coverage from static graph construction.
     fields:
       created:
         type: int
         description: Number of component descriptors created by selectors.
+        default: 0
       coverage:
         type: map[str -> SelectorCoverage]
         description: Component selector name to counts of selected, matched and unmatched services.
+        default: {}
       gaps:
         type: list[SelectorGap]
         description: Each source service that could not be assigned to a declared component item.
+        default: []
+        mutable_list: true
+    construction:
+      mutable: true
+      keyword_only: false
+
   SelectorCoverage:
     description: Static component source-selection counts.
     fields:
       selected:
         type: int
         description: Source services selected by command.
+        default: 0
       matched:
         type: int
         description: Selected services with a matched component identity.
+        default: 0
       unmatched:
         type: int
         description: Selected services without a matched component identity.
+        default: 0
+    construction:
+      mutable: true
+      keyword_only: false
+
   SelectorGap:
     description: Unmatched component selector source evidence.
     fields:
       host:
         type: str
         description: Source monitoring host name.
+        constructor_required: true
       component:
         type: str
         description: Declared component selector name.
+        constructor_required: true
       service:
         type: str
         description: Exact source service description.
+        constructor_required: true
       command:
         type: str
         description: Source check command.
+        constructor_required: true
       item_pattern:
         type: str
         description: Declared item extraction pattern that did not identify the component.
+        constructor_required: true
+    construction:
+      keyword_only: false
+
   MetricSet:
     description: Parsed perf_data preserving every metric occurrence and parse issue. Exact label lookup is allowed
       but rejects duplicates.
@@ -2505,3 +2691,4 @@ kinds:
     description: Unordered set of candidate asset keys; queried/serialized as a deterministic list of strings. Iterate
       it as a collection, retaining all candidates.
     fields: {}
+    construction: {collection: set, item_type: str}
